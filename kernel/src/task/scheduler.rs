@@ -180,13 +180,19 @@ impl Scheduler {
         self.schedule_next(current_ctx)
     }
 
-    /// Process exit handler issued by SYS_EXIT
+    /// Process exit handler issued by SYS_EXIT or fault containment
     /// Returns true if another process was activated, or false if run queues are exhausted
     pub fn exit_current(&mut self, exit_code: i32, current_ctx: &mut UserContext) -> bool {
         if let Some(mut cur) = self.current.take() {
             cur.state = ProcessState::Exited(exit_code);
             cur.exit_code = Some(exit_code);
             log_info!("sched", "Process {} ('{}') exited with status {}", cur.pid, cur.name, exit_code);
+
+            let pid = cur.pid;
+            let parent = cur.parent_pid;
+
+            // Record in ProcessManager for child reaping
+            crate::task::manager::PROCESS_MANAGER.lock().record_exit(pid, parent, exit_code, cur);
         }
 
         if let Some(mut next) = self.pick_next_process() {

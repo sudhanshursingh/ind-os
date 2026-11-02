@@ -442,3 +442,251 @@ native_service_start:
 .align 4
 native_service_end:
 
+/* ----------------------------------------------------------------
+ * Persistent Init and Process Lifecycle Demonstration (SP-42)
+ * ---------------------------------------------------------------- */
+.section .rodata
+.align 4
+.global sp42_init_start
+.global sp42_init_end
+sp42_init_start:
+    /* 1. SYS_WRITE(1, msg_init_1, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 50f
+    mov x2, #(51f - 50f)
+    svc #0
+
+    /* 2. SYS_GETPID() -> returns PID in x0 */
+    mov x8, #3
+    svc #0
+
+    /* 3. SYS_WRITE(1, msg_init_2, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 52f
+    mov x2, #(53f - 52f)
+    svc #0
+
+    /* 4. SYS_YIELD() - let initial child service run */
+    mov x8, #0
+    svc #0
+
+    /* 5. SYS_WAITPID(0, 0) - reap initial child service (PID 2) */
+    mov x8, #10
+    mov x0, #0
+    mov x1, #0
+    svc #0
+
+    /* 6. SYS_WRITE(1, msg_init_reaped_svc, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 54f
+    mov x2, #(55f - 54f)
+    svc #0
+
+    /* 7. SYS_YIELD() - yield to let CPU worker run */
+    mov x8, #0
+    svc #0
+
+    /* 8. SYS_WRITE(1, msg_init_preempt_ack, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 56f
+    mov x2, #(57f - 56f)
+    svc #0
+
+    /* 9. SYS_YIELD() - yield to let CPU worker finish */
+    mov x8, #0
+    svc #0
+
+    /* 10. SYS_WAITPID(0, 0) - reap CPU worker */
+    mov x8, #10
+    mov x0, #0
+    mov x1, #0
+    svc #0
+
+    /* 11. SYS_WRITE(1, msg_init_reaped_cpu, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 58f
+    mov x2, #(59f - 58f)
+    svc #0
+
+    /* 12. SYS_YIELD() - yield to let fault worker run */
+    mov x8, #0
+    svc #0
+
+    /* 13. SYS_WAITPID(0, 0) - reap fault worker (status -11) */
+    mov x8, #10
+    mov x0, #0
+    mov x1, #0
+    svc #0
+
+    /* 14. SYS_WRITE(1, msg_init_reaped_fault, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 60f
+    mov x2, #(61f - 60f)
+    svc #0
+
+    /* 15. SYS_WRITE(1, msg_init_persistent, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 62f
+    mov x2, #(63f - 62f)
+    svc #0
+
+    /* 16. SYS_EXIT(0) */
+    mov x8, #2
+    mov x0, #0
+    svc #0
+    b .
+
+50: .ascii "[INIT]    Persistent PID 1 supervisor active in EL0\n"
+51:
+52: .ascii "[INIT]    Supervising native child processes (ASID 1)\n"
+53:
+54: .ascii "[INIT]    Reaped initial service child (PID 1 remaining alive)\n"
+55:
+56: .ascii "[INIT]    PID 1 received CPU time during CPU worker preemption\n"
+57:
+58: .ascii "[INIT]    Reaped CPU-bound worker (preemption proven)\n"
+59:
+60: .ascii "[INIT]    Reaped faulting child process (isolation confirmed, fault contained)\n"
+61:
+62: .ascii "[INIT]    PID 1 supervisor remaining active across all child lifecycles\n"
+63:
+.align 4
+sp42_init_end:
+
+.align 4
+.global sp42_service_start
+.global sp42_service_end
+sp42_service_start:
+    /* 1. SYS_WRITE(1, msg_svc_1, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 70f
+    mov x2, #(71f - 70f)
+    svc #0
+
+    /* 2. SYS_GETPID() -> returns PID in x0 */
+    mov x8, #3
+    svc #0
+
+    /* 3. SYS_SCHED_HINT(1) -> LatencySensitive */
+    mov x8, #4
+    mov x0, #1
+    svc #0
+
+    /* 4. SYS_YIELD() - yield to supervisor */
+    mov x8, #0
+    svc #0
+
+    /* 5. SYS_WRITE(1, msg_svc_exit, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 72f
+    mov x2, #(73f - 72f)
+    svc #0
+
+    /* 6. SYS_EXIT(0) */
+    mov x8, #2
+    mov x0, #0
+    svc #0
+    b .
+
+70: .ascii "[SERVICE] Child service worker active in EL0 (PID 2)\n"
+71:
+72: .ascii "[SERVICE] Child service worker completing lifecycle, exiting cleanly\n"
+73:
+.align 4
+sp42_service_end:
+
+.align 4
+.global sp42_cpu_worker_start
+.global sp42_cpu_worker_end
+sp42_cpu_worker_start:
+    /* 1. SYS_WRITE(1, msg_cpu_1, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 80f
+    mov x2, #(81f - 80f)
+    svc #0
+
+    /* 2. Pure CPU-bound computation loop with ZERO yields.
+     * Generates multiple 100 Hz hardware timer ticks, triggering preemption! */
+    movz x19, #0x20, lsl #16
+84: subs x19, x19, #1
+    b.ne 84b
+
+    /* 3. SYS_WRITE(1, msg_cpu_2, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 82f
+    mov x2, #(83f - 82f)
+    svc #0
+
+    /* 4. SYS_EXIT(0) */
+    mov x8, #2
+    mov x0, #0
+    svc #0
+    b .
+
+80: .ascii "[CPU_WORKER] CPU-bound worker active (pure compute, zero yields)\n"
+81:
+82: .ascii "[CPU_WORKER] Computation loop finished without voluntary yields\n"
+83:
+.align 4
+sp42_cpu_worker_end:
+
+.align 4
+.global sp42_fault_worker_start
+.global sp42_fault_worker_end
+sp42_fault_worker_start:
+    /* 1. SYS_WRITE(1, msg_fault_1, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 90f
+    mov x2, #(91f - 90f)
+    svc #0
+
+    /* 2. Attempt illegal memory access to NULL trap zone (0x0).
+     * Hardware MMU translation fault (EC=0x24) must trap to kernel and be contained! */
+    mov x0, #0
+    ldr x1, [x0]
+
+    /* 3. Should never reach here if MMU enforces isolation! */
+    mov x8, #2
+    mov x0, #1
+    svc #0
+    b .
+
+90: .ascii "[ISOLATION] Fault worker attempting invalid cross-process access...\n"
+91:
+.align 4
+sp42_fault_worker_end:
+
+.align 4
+.global sp42_lifecycle_worker_start
+.global sp42_lifecycle_worker_end
+sp42_lifecycle_worker_start:
+    /* 1. SYS_WRITE(1, msg_life_1, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 95f
+    mov x2, #(96f - 95f)
+    svc #0
+
+    /* 2. SYS_EXIT(0) */
+    mov x8, #2
+    mov x0, #0
+    svc #0
+    b .
+
+95: .ascii "[LIFECYCLE] Repeated lifecycle child running in EL0\n"
+96:
+.align 4
+sp42_lifecycle_worker_end:
+

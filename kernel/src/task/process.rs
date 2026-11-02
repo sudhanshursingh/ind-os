@@ -7,8 +7,8 @@ use crate::mm::address_space::AddressSpace;
 
 pub type ProcessId = u32;
 
-/// Default permission bitmap allowing standard system calls (0..9)
-pub const DEFAULT_SYSCALL_MASK: u64 = 0x03FF;
+/// Default permission bitmap allowing standard system calls (0..11)
+pub const DEFAULT_SYSCALL_MASK: u64 = 0x0FFF;
 
 /// Process lifecycle state
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,6 +68,7 @@ pub struct KernelContext {
 /// Process Control Block (PCB)
 pub struct Process {
     pub pid: ProcessId,
+    pub parent_pid: Option<ProcessId>,
     pub name: &'static str,
     pub state: ProcessState,
     pub priority: crate::task::scheduler::Priority,
@@ -95,6 +96,7 @@ impl Process {
 
         Ok(Self {
             pid,
+            parent_pid: None,
             name,
             state: ProcessState::Ready,
             priority: crate::task::scheduler::Priority::Normal,

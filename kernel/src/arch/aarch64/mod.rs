@@ -67,15 +67,29 @@ pub extern "C" fn handle_lower_el_sync(ctx: &mut crate::task::UserContext) {
         // SVC instruction in AArch64 state
         crate::syscall::handle_syscall(ctx);
     } else {
-        crate::panic::EarlyUart::write_str("\n[LOWER_EL_SYNC] Unhandled Lower EL Exception!\n");
-        crate::panic::EarlyUart::write_str("  EC:  ");
-        crate::panic::EarlyUart::write_hex_u64(ec);
-        crate::panic::EarlyUart::write_str("\n  ESR: ");
-        crate::panic::EarlyUart::write_hex_u64(ctx.esr_el1);
-        crate::panic::EarlyUart::write_str("\n  ELR: ");
-        crate::panic::EarlyUart::write_hex_u64(ctx.elr_el1);
-        crate::panic::EarlyUart::write_str("\n");
-        panic!("Unhandled lower EL exception");
+        // Lower EL synchronous fault (Data Abort, Instruction Abort, Alignment, etc.)
+        let far: u64;
+        // SAFETY: Reading FAR_EL1 to capture the faulting virtual address.
+        unsafe {
+            core::arch::asm!("mrs {}, far_el1", out(reg) far, options(nomem, nostack));
+        }
+
+        let pid = crate::task::SCHEDULER.lock().current_process().map(|p| p.pid).unwrap_or(0);
+        let name = crate::task::SCHEDULER.lock().current_process().map(|p| p.name).unwrap_or("unknown");
+
+        crate::log_warn!(
+            "fault",
+            "Process {} ('{}') triggered synchronous EL0 fault (EC: {:#x}, ESR: {:#x}, FAR: {:#x}, ELR: {:#x}): containing failure",
+            pid,
+            name,
+            ec,
+            ctx.esr_el1,
+            far,
+            ctx.elr_el1
+        );
+
+        // Terminate the faulting process safely with exit status -11 (SIGSEGV/Fault)
+        crate::task::handle_user_fault(ctx, -11);
     }
 }
 

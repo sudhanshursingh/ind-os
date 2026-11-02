@@ -3,10 +3,14 @@
 
 pub mod process;
 pub mod scheduler;
+pub mod manager;
 
 pub use process::{KernelContext, Process, ProcessId, ProcessState, UserContext};
 pub use scheduler::{
     Priority, SchedHint, Scheduler, SCHEDULER, DEFAULT_TIME_QUANTUM_TICKS, MAX_PRIORITY_LEVELS,
+};
+pub use manager::{
+    spawn_process, ProcessError, ProcessManager, TerminatedProcess, PROCESS_MANAGER,
 };
 
 use crate::sync::Spinlock;
@@ -72,6 +76,12 @@ pub fn run_user_process(mut process: Process) -> i32 {
 /// Starts the preemptive priority scheduler with all queued ready processes (SP-12)
 /// Blocks until all queued processes exit cleanly, returning final scheduler metrics.
 pub fn run_scheduler() -> (u64, u64, u64, u64) {
+    let old_ttbr0: u64;
+    // SAFETY: Capture current TTBR0 translation regime before activating user processes.
+    unsafe {
+        core::arch::asm!("mrs {}, ttbr0_el1", out(reg) old_ttbr0, options(nomem, nostack));
+    }
+
     let mut first_proc = {
         let mut sched = SCHEDULER.lock();
         sched.pick_first().expect("run_scheduler called with no ready processes")
@@ -96,6 +106,17 @@ pub fn run_scheduler() -> (u64, u64, u64, u64) {
         kernel_call_user(user_ctx_ptr, kctx_ptr);
     }
 
+    // SAFETY: Restore original TTBR0 translation regime so kernel can execute safely in EL1.
+    unsafe {
+        core::arch::asm!(
+            "dsb ishst",
+            "msr ttbr0_el1, {}",
+            "isb",
+            in(reg) old_ttbr0,
+            options(nostack)
+        );
+    }
+
     SCHEDULER.lock().metrics()
 }
 
@@ -107,5 +128,15 @@ pub fn terminate_current_process(exit_code: i32) -> ! {
             core::ptr::addr_of!(KERNEL_SAVED_CONTEXT) as usize
         );
         kernel_return_from_user(kctx_ptr, exit_code);
+    }
+}
+
+/// Handles a synchronous fault originating in lower EL (EL0).
+/// Contains the fault by terminating the offending process with `exit_code`,
+/// preventing kernel panic and permitting the scheduler to resume the next process.
+pub fn handle_user_fault(ctx: &mut UserContext, exit_code: i32) {
+    let has_more = SCHEDULER.lock().exit_current(exit_code, ctx);
+    if !has_more {
+        terminate_current_process(exit_code);
     }
 }

@@ -34,7 +34,7 @@ pub struct IndbinHeader {
     pub checksum: u32,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoaderError {
     InvalidMagic,
     UnsupportedVersion,
@@ -277,6 +277,16 @@ extern "C" {
     static native_init_end: u8;
     static native_service_start: u8;
     static native_service_end: u8;
+    static sp42_init_start: u8;
+    static sp42_init_end: u8;
+    static sp42_service_start: u8;
+    static sp42_service_end: u8;
+    static sp42_cpu_worker_start: u8;
+    static sp42_cpu_worker_end: u8;
+    static sp42_fault_worker_start: u8;
+    static sp42_fault_worker_end: u8;
+    static sp42_lifecycle_worker_start: u8;
+    static sp42_lifecycle_worker_end: u8;
 }
 
 /// Returns the embedded machine code slice for test user process Alpha
@@ -312,6 +322,51 @@ pub fn get_native_service_code() -> &'static [u8] {
     let end = core::ptr::addr_of!(native_service_end) as usize;
     let len = end.saturating_sub(start);
     // SAFETY: native_service is placed in .rodata by user_trap.s with valid start/end bounds.
+    unsafe { core::slice::from_raw_parts(start as *const u8, len) }
+}
+
+/// Returns the embedded machine code slice for persistent PID 1 supervisor (SP-42)
+pub fn get_sp42_init_code() -> &'static [u8] {
+    let start = core::ptr::addr_of!(sp42_init_start) as usize;
+    let end = core::ptr::addr_of!(sp42_init_end) as usize;
+    let len = end.saturating_sub(start);
+    // SAFETY: sp42_init is placed in .rodata by user_trap.s with valid start/end bounds.
+    unsafe { core::slice::from_raw_parts(start as *const u8, len) }
+}
+
+/// Returns the embedded machine code slice for child service worker (SP-42)
+pub fn get_sp42_service_code() -> &'static [u8] {
+    let start = core::ptr::addr_of!(sp42_service_start) as usize;
+    let end = core::ptr::addr_of!(sp42_service_end) as usize;
+    let len = end.saturating_sub(start);
+    // SAFETY: sp42_service is placed in .rodata by user_trap.s with valid start/end bounds.
+    unsafe { core::slice::from_raw_parts(start as *const u8, len) }
+}
+
+/// Returns the embedded machine code slice for CPU-bound worker (SP-42)
+pub fn get_sp42_cpu_worker_code() -> &'static [u8] {
+    let start = core::ptr::addr_of!(sp42_cpu_worker_start) as usize;
+    let end = core::ptr::addr_of!(sp42_cpu_worker_end) as usize;
+    let len = end.saturating_sub(start);
+    // SAFETY: sp42_cpu_worker is placed in .rodata by user_trap.s with valid start/end bounds.
+    unsafe { core::slice::from_raw_parts(start as *const u8, len) }
+}
+
+/// Returns the embedded machine code slice for isolation fault worker (SP-42)
+pub fn get_sp42_fault_worker_code() -> &'static [u8] {
+    let start = core::ptr::addr_of!(sp42_fault_worker_start) as usize;
+    let end = core::ptr::addr_of!(sp42_fault_worker_end) as usize;
+    let len = end.saturating_sub(start);
+    // SAFETY: sp42_fault_worker is placed in .rodata by user_trap.s with valid start/end bounds.
+    unsafe { core::slice::from_raw_parts(start as *const u8, len) }
+}
+
+/// Returns the embedded machine code slice for repeated lifecycle worker (SP-42)
+pub fn get_sp42_lifecycle_worker_code() -> &'static [u8] {
+    let start = core::ptr::addr_of!(sp42_lifecycle_worker_start) as usize;
+    let end = core::ptr::addr_of!(sp42_lifecycle_worker_end) as usize;
+    let len = end.saturating_sub(start);
+    // SAFETY: sp42_lifecycle_worker is placed in .rodata by user_trap.s with valid start/end bounds.
     unsafe { core::slice::from_raw_parts(start as *const u8, len) }
 }
 

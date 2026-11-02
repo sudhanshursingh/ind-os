@@ -19,6 +19,8 @@ pub const SYS_CAP_REVOKE: u64 = 6;
 pub const SYS_IPC_SEND: u64 = 7;
 pub const SYS_IPC_RECV: u64 = 8;
 pub const SYS_IPC_CALL: u64 = 9;
+pub const SYS_WAITPID: u64 = 10;
+pub const SYS_SPAWN: u64 = 11;
 
 // Error codes
 pub const EPERM: i64 = -1;
@@ -288,6 +290,32 @@ pub fn handle_syscall(context: &mut UserContext) {
         SYS_IPC_CALL => {
             // Synchronous RPC call
             0
+        }
+
+        SYS_WAITPID => {
+            // arg0: target_child_pid (0 = any child)
+            // arg1: status_ptr (*mut i32)
+            let target_child_pid = arg0 as u32;
+            let status_ptr = arg1 as usize;
+
+            let caller_pid = SCHEDULER.lock().current_process().map(|p| p.pid).unwrap_or(0);
+
+            if let Some((child_pid, exit_status)) =
+                crate::task::PROCESS_MANAGER.lock().reap_child(caller_pid, target_child_pid)
+            {
+                if status_ptr != 0 {
+                    if let Ok(()) = validate_user_buffer(status_ptr, core::mem::size_of::<i32>()) {
+                        // SAFETY: validate_user_buffer confirmed status_ptr is inside valid user virtual address bounds.
+                        unsafe {
+                            let ptr = status_ptr as *mut i32;
+                            *ptr = exit_status;
+                        }
+                    }
+                }
+                child_pid as i64
+            } else {
+                0
+            }
         }
 
         _ => {

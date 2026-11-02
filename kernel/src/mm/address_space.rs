@@ -6,6 +6,7 @@
 //! - INV-MEM-004: Clean address-space separation (Kernel in TTBR1_EL1, User in TTBR0_EL1)
 
 use core::arch::asm;
+use alloc::vec::Vec;
 use crate::mm::frame::MemoryError;
 use crate::mm::page_table::{PageTableManager4K, PageTableFlags, PTE_PXN, PTE_NG, PAGE_SIZE_4K};
 
@@ -53,6 +54,7 @@ pub struct AddressSpace {
     page_table: PageTableManager4K,
     asid: u16,
     is_bootstrap: bool,
+    allocated_frames: Vec<usize>,
 }
 
 impl AddressSpace {
@@ -86,6 +88,7 @@ impl AddressSpace {
             page_table,
             asid,
             is_bootstrap: false,
+            allocated_frames: Vec::new(),
         })
     }
 
@@ -98,6 +101,7 @@ impl AddressSpace {
             page_table,
             asid: 0,
             is_bootstrap: true,
+            allocated_frames: Vec::new(),
         })
     }
 
@@ -120,7 +124,9 @@ impl AddressSpace {
         // Enforce INV-MEM-002: Kernel cannot execute user-space code (PXN bit) & mark Non-Global (NG)
         flags.0 |= PTE_PXN | PTE_NG;
 
-        self.page_table.map_page_4k(virt, phys, flags)
+        self.page_table.map_page_4k(virt, phys, flags)?;
+        self.allocated_frames.push(phys);
+        Ok(())
     }
 
     /// Unmaps a 4KB user virtual page with ASID-tagged TLB invalidation and canonical barriers
@@ -166,10 +172,17 @@ impl AddressSpace {
     }
 
     /// Destroys this address space, invalidates ASID TLB entries across the Inner Shareable domain,
-    /// reclaims all owned page-table nodes, and safely releases the hardware ASID.
+    /// reclaims all mapped user physical frames, tears down all owned page-table nodes, and safely releases the hardware ASID.
     pub fn destroy(&mut self) {
         if self.asid != 0 {
             crate::mm::asid::AsidAllocator::invalidate_asid_tlb(self.asid);
+
+            // Reclaim all user physical frames allocated for text, data, and stack
+            for phys in self.allocated_frames.drain(..) {
+                let mut slab = crate::mm::slab::SLAB_ALLOCATOR.lock();
+                let _ = slab.deallocate(phys, PAGE_SIZE_4K);
+            }
+
             let _ = self.page_table.teardown();
             crate::mm::asid::ASID_ALLOCATOR.lock().free_asid(self.asid);
             self.asid = 0;
