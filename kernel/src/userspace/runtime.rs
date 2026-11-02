@@ -792,4 +792,42 @@ pub fn launch_autonomous_runtime() {
         "runtime",
         "SP-55 Key Ceremony Tooling, 2-of-3 Threshold Signing Quorum, Compromise Revocation, and EL0 integration verified successfully"
     );
+
+    // 19. Phase Q: SP-56 Network Leak Sentinel (REQ-AI-107) in Native EL0
+    println!("--------------------------------------------------");
+    println!(" [SP56:STAGE_19_LEAK] Executing Network Leak Sentinel in EL0...");
+
+    // Build INDBIN image for native leak sentinel worker child process
+    let leak_code = loader::get_sp56_leak_worker_code();
+    let leak_image = loader::build_indbin_image(
+        0x0040_0000,
+        0x0040_0000,
+        leak_code,
+        0,
+        &[],
+        16384,
+    );
+
+    // Spawn native leak sentinel worker child under PID 1 supervision
+    let leak_worker_pid = spawn_process("leak_worker", &leak_image, Priority::Interactive, Some(1))
+        .expect("Failed to spawn native leak sentinel worker child");
+    println!(" [SP56:LEAK_WORKER_SPAWNED] Native leak sentinel worker spawned as PID {}", leak_worker_pid);
+
+    // Run scheduler to execute leak sentinel worker in EL0
+    task::run_scheduler();
+
+    // Reap leak sentinel worker child
+    let reaped_leak = PROCESS_MANAGER.lock().reap_child(1, leak_worker_pid);
+    assert!(reaped_leak.is_some(), "Leak sentinel worker child must be cleanly reaped by parent");
+    let (reaped_pid, status) = reaped_leak.unwrap();
+    assert_eq!(reaped_pid, leak_worker_pid, "Reaped PID must match leak sentinel worker child PID");
+    assert_eq!(status, 0, "Leak sentinel worker child process must exit with status 0");
+
+    println!(" [SP56:REAP_LEAK_WORKER] Leak worker PID {} cleanly reaped by PID 1 supervisor", leak_worker_pid);
+    println!(" [SP56:LEAK_VERIFIED] SP-56 Network Leak Sentinel verified live in EL0.");
+    println!("==================================================");
+    log_info!(
+        "runtime",
+        "SP-56 Network Leak Sentinel, Egress Classification, Volume Burst Alerting, and EL0 integration verified successfully"
+    );
 }

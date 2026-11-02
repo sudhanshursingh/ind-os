@@ -148,7 +148,8 @@ pub mod leak_sentinel;
 pub use leak_sentinel::{
     KernelFlowClass, KernelLeakAlert, KernelLeakAnomalyType, KernelNetworkFlowDescriptor,
     KernelNetworkLeakSentinel, KernelSentinelAction, KERNEL_LEAK_BURST_THRESHOLD_FACTOR,
-    KERNEL_MAX_LEAK_ALERTS, KERNEL_MAX_QUARANTINED_IPS,
+    KERNEL_MAX_LEAK_ALERTS, KERNEL_MAX_QUARANTINED_IPS, GLOBAL_LEAK_SENTINEL,
+    run_leak_sentinel_verification,
 };
 pub mod net_interop;
 pub use net_interop::{

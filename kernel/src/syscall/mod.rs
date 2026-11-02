@@ -58,6 +58,9 @@ pub const SYS_UPDATE_QUERY_SLOT: u64 = 45;
 pub const SYS_CEREMONY_SUBMIT_SIG: u64 = 46;
 pub const SYS_CEREMONY_VERIFY_QUORUM: u64 = 47;
 pub const SYS_CEREMONY_REVOKE_KEY: u64 = 48;
+pub const SYS_LEAK_INSPECT_FLOW: u64 = 49;
+pub const SYS_LEAK_QUERY_ALERTS: u64 = 50;
+pub const SYS_LEAK_QUARANTINE_IP: u64 = 51;
 
 // Error codes
 pub const EPERM: i64 = -1;
@@ -1058,6 +1061,61 @@ pub fn handle_syscall(context: &mut UserContext) {
             match engine.revoke_custodian(custodian_id) {
                 Ok(_) => 0i64,
                 Err(_) => ENOENT,
+            }
+        }
+
+        SYS_LEAK_INSPECT_FLOW => {
+            // arg0: dst_ip_packed, arg1: dst_port, arg2: bytes_sent, arg3: has_consent, arg4: is_critical
+            let ip_packed = arg0 as u32;
+            let ip = [
+                ((ip_packed >> 24) & 0xFF) as u8,
+                ((ip_packed >> 16) & 0xFF) as u8,
+                ((ip_packed >> 8) & 0xFF) as u8,
+                (ip_packed & 0xFF) as u8,
+            ];
+            let dst_port = arg1 as u16;
+            let bytes_sent = arg2 as usize;
+            let has_consent_token = arg3 != 0;
+            let is_system_critical = arg4 != 0;
+
+            let flow = crate::userspace::KernelNetworkFlowDescriptor {
+                src_port: 6000,
+                dst_ip: ip,
+                dst_port,
+                protocol: 6,
+                bytes_sent,
+                has_consent_token,
+                is_system_critical,
+            };
+
+            let mut sentinel = crate::userspace::GLOBAL_LEAK_SENTINEL.lock();
+            let action = sentinel.inspect_outbound_flow(&flow);
+            match action {
+                crate::userspace::KernelSentinelAction::Allow => 0i64,
+                crate::userspace::KernelSentinelAction::AlertOnly => 1i64,
+                crate::userspace::KernelSentinelAction::HoldForConsent => 2i64,
+                crate::userspace::KernelSentinelAction::Quarantine => 3i64,
+            }
+        }
+
+        SYS_LEAK_QUERY_ALERTS => {
+            let sentinel = crate::userspace::GLOBAL_LEAK_SENTINEL.lock();
+            sentinel.alert_count() as i64
+        }
+
+        SYS_LEAK_QUARANTINE_IP => {
+            let ip_packed = arg0 as u32;
+            let ip = [
+                ((ip_packed >> 24) & 0xFF) as u8,
+                ((ip_packed >> 16) & 0xFF) as u8,
+                ((ip_packed >> 8) & 0xFF) as u8,
+                (ip_packed & 0xFF) as u8,
+            ];
+            let sentinel = crate::userspace::GLOBAL_LEAK_SENTINEL.lock();
+            if sentinel.is_quarantined(ip) {
+                1i64
+            } else {
+                0i64
             }
         }
 

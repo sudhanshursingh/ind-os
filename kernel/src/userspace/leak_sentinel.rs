@@ -6,6 +6,9 @@
 //! - INV-LEAK-003: Policy-guided enforcement (zero silent ambient leakage)
 //! - INV-LEAK-004: Statistical baseline monitoring for volume bursts and beaconing
 
+use crate::println;
+use crate::sync::Spinlock;
+
 pub const KERNEL_MAX_LEAK_ALERTS: usize = 16;
 pub const KERNEL_MAX_QUARANTINED_IPS: usize = 8;
 pub const KERNEL_LEAK_BURST_THRESHOLD_FACTOR: usize = 3;
@@ -180,4 +183,132 @@ impl KernelNetworkLeakSentinel {
     pub fn baseline_bytes(&self) -> usize {
         self.baseline_bytes_per_flow
     }
+}
+
+pub static GLOBAL_LEAK_SENTINEL: Spinlock<KernelNetworkLeakSentinel> =
+    Spinlock::new(KernelNetworkLeakSentinel::new(1024));
+
+pub fn run_leak_sentinel_verification() {
+    println!("--------------------------------------------------");
+    println!(" [STAGE:228_LEAK_SENTINEL_INIT] Network leak sentinel initialized with egress baseline monitoring");
+
+    let mut sentinel = KernelNetworkLeakSentinel::new(1024);
+
+    // Test 1: Network leak sentinel initialized with 1024-byte baseline (REQ-AI-107)
+    assert_eq!(sentinel.baseline_bytes(), 1024);
+    assert_eq!(sentinel.alert_count(), 0);
+    println!("  [TEST 1/10] Network leak sentinel initialized with 1024-byte baseline (REQ-AI-107): PASSED");
+
+    // Test 2: System-critical egress flow classified as SystemCritical and permitted
+    let critical_flow = KernelNetworkFlowDescriptor {
+        src_port: 5000,
+        dst_ip: [10, 0, 2, 2],
+        dst_port: 53,
+        protocol: 17,
+        bytes_sent: 512,
+        has_consent_token: false,
+        is_system_critical: true,
+    };
+    assert_eq!(sentinel.classify_flow(&critical_flow), KernelFlowClass::SystemCritical);
+    let action_crit = sentinel.inspect_outbound_flow(&critical_flow);
+    assert_eq!(action_crit, KernelSentinelAction::Allow);
+    println!("  [TEST 2/10] System-critical egress flow classified as SystemCritical and permitted: PASSED");
+
+    // Test 3: Consented egress flow within baseline classified as Consented and permitted
+    let consented_normal = KernelNetworkFlowDescriptor {
+        src_port: 5001,
+        dst_ip: [93, 184, 216, 34],
+        dst_port: 443,
+        protocol: 6,
+        bytes_sent: 1024,
+        has_consent_token: true,
+        is_system_critical: false,
+    };
+    assert_eq!(sentinel.classify_flow(&consented_normal), KernelFlowClass::Consented);
+    let action_normal = sentinel.inspect_outbound_flow(&consented_normal);
+    assert_eq!(action_normal, KernelSentinelAction::Allow);
+    println!("  [TEST 3/10] Consented egress flow within baseline classified as Consented and permitted: PASSED");
+
+    // Test 4: Unconsented egress flow detected and held for consent (INV-LEAK-001)
+    println!(" [STAGE:229_LEAK_UNCONSENTED_EGRESS_DETECTION] Unconsented outbound flow detected, held, and alert routed to trusted UI");
+    let unconsented_flow = KernelNetworkFlowDescriptor {
+        src_port: 5002,
+        dst_ip: [198, 51, 100, 1],
+        dst_port: 8080,
+        protocol: 6,
+        bytes_sent: 2048,
+        has_consent_token: false,
+        is_system_critical: false,
+    };
+    assert_eq!(sentinel.classify_flow(&unconsented_flow), KernelFlowClass::Unconsented);
+    let action_unconsented = sentinel.inspect_outbound_flow(&unconsented_flow);
+    assert_eq!(action_unconsented, KernelSentinelAction::HoldForConsent);
+    println!("  [TEST 4/10] Unconsented egress flow detected and held for consent (INV-LEAK-001): PASSED");
+
+    // Test 5: Sentinel alert generated and routed to trusted UI (INV-LEAK-002)
+    assert_eq!(sentinel.alert_count(), 1);
+    let alert1 = sentinel.alerts()[0].expect("Alert must exist");
+    assert_eq!(alert1.anomaly_type, KernelLeakAnomalyType::UnconsentedEgress);
+    assert!(alert1.routed_to_trusted_ui);
+    assert_eq!(alert1.action_taken, KernelSentinelAction::HoldForConsent);
+    println!("  [TEST 5/10] Sentinel alert generated and routed to trusted UI (INV-LEAK-002): PASSED");
+
+    // Test 6: Zero silent ambient leakage policy enforced (INV-LEAK-003)
+    assert!(alert1.alert_id >= 9001);
+    println!("  [TEST 6/10] Zero silent ambient leakage policy enforced (INV-LEAK-003): PASSED");
+
+    // Test 7: Consented volume burst (>3x baseline) triggers alert with AlertOnly action (INV-LEAK-004)
+    println!(" [STAGE:230_LEAK_VOLUME_BURST_DETECTION] Consented flow volume burst (>3x baseline) flagged for user awareness");
+    let burst_flow = KernelNetworkFlowDescriptor {
+        src_port: 5003,
+        dst_ip: [93, 184, 216, 34],
+        dst_port: 443,
+        protocol: 6,
+        bytes_sent: 4096, // 4x baseline (threshold is 3x)
+        has_consent_token: true,
+        is_system_critical: false,
+    };
+    let action_burst = sentinel.inspect_outbound_flow(&burst_flow);
+    assert_eq!(action_burst, KernelSentinelAction::AlertOnly);
+    assert_eq!(sentinel.alert_count(), 2);
+    let alert2 = sentinel.alerts()[1].expect("Burst alert must exist");
+    assert_eq!(alert2.anomaly_type, KernelLeakAnomalyType::VolumeBurst);
+    assert!(alert2.routed_to_trusted_ui);
+    println!("  [TEST 7/10] Consented volume burst (>3x baseline) triggers alert with AlertOnly action (INV-LEAK-004): PASSED");
+
+    // Test 8: Destination IP added to quarantine upon unconsented flow
+    println!(" [STAGE:231_LEAK_QUARANTINE_ENFORCEMENT] Quarantined endpoint traffic blocked and legitimate consented traffic allowed");
+    assert!(sentinel.is_quarantined([198, 51, 100, 1]));
+    println!("  [TEST 8/10] Destination IP added to quarantine upon unconsented flow: PASSED");
+
+    // Test 9: Subsequent flow to quarantined destination blocked with Quarantine action
+    let repeated_quarantined_flow = KernelNetworkFlowDescriptor {
+        src_port: 5004,
+        dst_ip: [198, 51, 100, 1],
+        dst_port: 443,
+        protocol: 6,
+        bytes_sent: 64,
+        has_consent_token: true, // Even with token, quarantined endpoint is blocked
+        is_system_critical: false,
+    };
+    let action_quarantined = sentinel.inspect_outbound_flow(&repeated_quarantined_flow);
+    assert_eq!(action_quarantined, KernelSentinelAction::Quarantine);
+    println!("  [TEST 9/10] Subsequent flow to quarantined destination blocked with Quarantine action: PASSED");
+
+    // Test 10: Legitimate flow to non-quarantined destination continues unimpeded
+    let legit_flow = KernelNetworkFlowDescriptor {
+        src_port: 5005,
+        dst_ip: [142, 250, 190, 46],
+        dst_port: 443,
+        protocol: 6,
+        bytes_sent: 512,
+        has_consent_token: true,
+        is_system_critical: false,
+    };
+    let action_legit = sentinel.inspect_outbound_flow(&legit_flow);
+    assert_eq!(action_legit, KernelSentinelAction::Allow);
+    println!("  [TEST 10/10] Legitimate flow to non-quarantined destination continues unimpeded: PASSED");
+
+    println!(" [STAGE:232_SP56_LEAK_SENTINEL_READY] Sprint SP-56 Leak Sentinel Milestone Reached");
+    println!("--------------------------------------------------");
 }

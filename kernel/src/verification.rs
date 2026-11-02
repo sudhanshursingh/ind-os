@@ -3701,4 +3701,9 @@ pub fn run_verification_stages(kernel_root: usize) {
     // SPRINT SP-55: KEY CEREMONY TOOLING (REQ-SEC-108, DEF-003)
     // ==================================================
     crate::userspace::ceremony_core::run_ceremony_core_verification();
+
+    // ==================================================
+    // SPRINT SP-56: NETWORK LEAK SENTINEL (REQ-AI-107)
+    // ==================================================
+    crate::userspace::leak_sentinel::run_leak_sentinel_verification();
 }

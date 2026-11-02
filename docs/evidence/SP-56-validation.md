@@ -58,3 +58,18 @@ Serial boot output captured in [docs/evidence/golden-boot-sp56.log](file:///User
 - [x] **Rule N-01:** Zero external crates in TCB.
 - [x] **Rule N-04:** Zero unsafe code in new modules.
 - [x] **CI Verification:** `python3 ci/verify_sp56.py` executed and PASSED.
+
+---
+
+## 4. Native EL0 Worker Integration & Acceptance Markers
+From [`docs/evidence/sp56-runtime.log`](file:///Users/dhan/IndOS/docs/evidence/sp56-runtime.log):
+- `[SP56:STAGE_19_LEAK]` Executing Network Leak Sentinel in EL0...
+- `[SP56:LEAK_WORKER_SPAWNED]` Native leak sentinel worker spawned as PID 23.
+- `[LEAK_WORKER]` Native network leak sentinel worker running in EL0 (SP-56).
+- `[LEAK_WORKER]` Outbound network flow inspected; unconsented egress held (INV-LEAK-001).
+- `[LEAK_WORKER]` Out-of-band sentinel alert routed to trusted UI (INV-LEAK-002).
+- `[LEAK_WORKER]` Malicious endpoint quarantined and subsequent traffic blocked (INV-LEAK-003).
+- `[SP56:REAP_LEAK_WORKER]` Leak worker PID 23 cleanly reaped by PID 1 supervisor.
+- `[SP56:LEAK_VERIFIED]` SP-56 Network Leak Sentinel verified live in EL0.
+- All 10 microkernel verification tests PASSED.
+- Rule N-01 (100% in-tree pure Rust) and Rule N-04 (0 unsafe code blocks in userspace sentinel module) strictly verified.

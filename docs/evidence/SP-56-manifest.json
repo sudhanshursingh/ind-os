@@ -1,7 +1,7 @@
 {
   "docs/architecture/leak-sentinel-spec.md": "cb336dee394ad4dcae68b97768cfeb0a75b84f47bf2bcfe32bdbcf1d44de230f",
-  "docs/evidence/SP-56-validation.md": "838ae3e81313fe32648d10b1720f0797d01f0b0b8ffa628c59149f343dcbe9a6",
-  "docs/evidence/golden-boot-sp56.log": "bdf389e10c3e71bd378a717a9ff4683ed38469cf323a8bc976aca26be1b55284",
+  "docs/evidence/SP-56-validation.md": "f1389769b3b261ceb1c8d3bf2f62eb88ac6f432bcbfc3436a39919b53d0b50d3",
+  "docs/evidence/golden-boot-sp56.log": "a6089c7db46e7bfe1b18871de1412c8e61db393515bfaa4b3a218880643fffac",
   "userspace/net/src/sentinel.rs": "a1863f5833f1fccf35281f134850769dd598879eb0d893ec90aa992fc4199e91",
-  "kernel/src/userspace/leak_sentinel.rs": "b586f70909421843db8d2e4f79678e8697c315034afc2021998da03e2be6466e"
+  "kernel/src/userspace/leak_sentinel.rs": "c95b05f3a525f7bfa12d80351fc39c4fe8f02e2103d68d6e14e64c57a6e7802b"
 }

@@ -313,6 +313,8 @@ extern "C" {
     static sp54_update_worker_end: u8;
     static sp55_ceremony_worker_start: u8;
     static sp55_ceremony_worker_end: u8;
+    static sp56_leak_worker_start: u8;
+    static sp56_leak_worker_end: u8;
 }
 
 /// Returns the embedded machine code slice for test user process Alpha
@@ -510,6 +512,15 @@ pub fn get_sp55_ceremony_worker_code() -> &'static [u8] {
     let end = core::ptr::addr_of!(sp55_ceremony_worker_end) as usize;
     let len = end.saturating_sub(start);
     // SAFETY: sp55_ceremony_worker is placed in .rodata by user_trap.s with valid start/end bounds.
+    unsafe { core::slice::from_raw_parts(start as *const u8, len) }
+}
+
+/// Returns the embedded machine code slice for native leak sentinel worker (SP-56)
+pub fn get_sp56_leak_worker_code() -> &'static [u8] {
+    let start = core::ptr::addr_of!(sp56_leak_worker_start) as usize;
+    let end = core::ptr::addr_of!(sp56_leak_worker_end) as usize;
+    let len = end.saturating_sub(start);
+    // SAFETY: sp56_leak_worker is placed in .rodata by user_trap.s with valid start/end bounds.
     unsafe { core::slice::from_raw_parts(start as *const u8, len) }
 }
 

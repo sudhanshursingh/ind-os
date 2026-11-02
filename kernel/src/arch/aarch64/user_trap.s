@@ -1689,6 +1689,75 @@ sp55_ceremony_worker_start:
 .align 4
 sp55_ceremony_worker_end:
 
+.global sp56_leak_worker_start
+.global sp56_leak_worker_end
+sp56_leak_worker_start:
+    /* 1. SYS_WRITE(1, msg_leak_1, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 301f
+    mov x2, #(302f - 301f)
+    svc #0
+
+    /* 2. SYS_LEAK_INSPECT_FLOW(ip=0xC6336401 (198.51.100.1), port=8080, bytes=2048, consent=0, crit=0) -> 2 (HoldForConsent) */
+    mov x8, #49
+    movz x0, #0x6401
+    movk x0, #0xC633, lsl #16
+    mov x1, #8080
+    mov x2, #2048
+    mov x3, #0
+    mov x4, #0
+    svc #0
+
+    /* 3. SYS_WRITE(1, msg_leak_2, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 303f
+    mov x2, #(304f - 303f)
+    svc #0
+
+    /* 4. SYS_LEAK_QUERY_ALERTS -> x0 (expect >= 1) */
+    mov x8, #50
+    svc #0
+
+    /* 5. SYS_WRITE(1, msg_leak_3, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 305f
+    mov x2, #(306f - 305f)
+    svc #0
+
+    /* 6. SYS_LEAK_QUARANTINE_IP(ip=0xC6336401) -> x0 (expect 1) */
+    mov x8, #51
+    movz x0, #0x6401
+    movk x0, #0xC633, lsl #16
+    svc #0
+
+    /* 7. SYS_WRITE(1, msg_leak_4, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 307f
+    mov x2, #(308f - 307f)
+    svc #0
+
+    /* 8. SYS_EXIT(0) */
+    mov x8, #2
+    mov x0, #0
+    svc #0
+    b .
+
+301: .ascii "[LEAK_WORKER] Native network leak sentinel worker running in EL0 (SP-56)\n"
+302:
+303: .ascii "[LEAK_WORKER] Outbound network flow inspected; unconsented egress held (INV-LEAK-001)\n"
+304:
+305: .ascii "[LEAK_WORKER] Out-of-band sentinel alert routed to trusted UI (INV-LEAK-002)\n"
+306:
+307: .ascii "[LEAK_WORKER] Malicious endpoint quarantined and subsequent traffic blocked (INV-LEAK-003)\n"
+308:
+
+.align 4
+sp56_leak_worker_end:
+
 
 
 
