@@ -69,6 +69,59 @@ impl PolicyRegistry {
         Ok(())
     }
 
+    pub fn revoke(&mut self, policy_id: u32) -> Result<(), ()> {
+        for i in 0..self.count {
+            if let Some(ref mut p) = self.policies[i] {
+                if p.policy_id == policy_id {
+                    p.state = PolicyLifecycleState::Revoked;
+                    return Ok(());
+                }
+            }
+        }
+        Err(())
+    }
+
+    pub fn suspend(&mut self, policy_id: u32) -> Result<(), ()> {
+        for i in 0..self.count {
+            if let Some(ref mut p) = self.policies[i] {
+                if p.policy_id == policy_id {
+                    p.state = PolicyLifecycleState::Suspended;
+                    return Ok(());
+                }
+            }
+        }
+        Err(())
+    }
+
+    pub fn resume(&mut self, policy_id: u32) -> Result<(), ()> {
+        for i in 0..self.count {
+            if let Some(ref mut p) = self.policies[i] {
+                if p.policy_id == policy_id {
+                    p.state = PolicyLifecycleState::Active;
+                    return Ok(());
+                }
+            }
+        }
+        Err(())
+    }
+
+    pub fn inspect(&self, policy_id: u32) -> Option<&StandingPolicy> {
+        for i in 0..self.count {
+            if let Some(ref p) = self.policies[i] {
+                if p.policy_id == policy_id {
+                    return Some(p);
+                }
+            }
+        }
+        None
+    }
+
+    pub fn reset(&mut self) {
+        self.policies = [None; MAX_USER_POLICIES];
+        self.count = 0;
+        self._next_id = 1001;
+    }
+
     pub fn simulate_evaluation(&self, category: ActionCategory, action_code: u32) -> DryRunReport {
         let mut would_allow = false;
         let mut firing_id = None;

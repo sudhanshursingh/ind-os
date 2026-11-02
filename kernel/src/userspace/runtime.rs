@@ -221,4 +221,84 @@ pub fn launch_autonomous_runtime() {
         "runtime",
         "SP-42 Persistent Init and Generic Process Lifecycle verified successfully"
     );
+
+    // 6. Phase D: SP-43 Policy Engine v2 & Standing User Policies in Native EL0
+    println!("--------------------------------------------------");
+    println!(" [SP43:STAGE_6_POLICY] Executing Policy Engine v2 Standing Policies in EL0...");
+
+    // Setup standing user policies in GLOBAL_POLICY_V2
+    {
+        let mut policy = crate::userspace::GLOBAL_POLICY_V2.lock();
+        policy.reset();
+
+        // Standing Policy 1: Allow DeviceControl Bluetooth (prio 10)
+        let _ = policy.register_policy(
+            "allow_bluetooth_user",
+            crate::userspace::KernelActionCategory::DeviceControl,
+            101,
+            false,
+            10,
+        ).expect("Failed to register standing allow policy");
+
+        // Standing Policy 2: Competing Deny Lockdown for Bluetooth (prio 15 - higher priority)
+        let deny_id = policy.register_policy(
+            "deny_bluetooth_lockdown",
+            crate::userspace::KernelActionCategory::DeviceControl,
+            101,
+            true,
+            15,
+        ).expect("Failed to register standing deny policy");
+
+        // Conflict Resolution Verification (INV-POL-002)
+        assert!(!policy.evaluate(crate::userspace::KernelActionCategory::DeviceControl, 101),
+            "Competing Deny must strictly override Allow (INV-POL-002)");
+        println!(" [SP43:CONFLICT_RESOLVED] Explicit Deny (prio 15) strictly overrides Allow (prio 10)");
+
+        // Dry-Run Simulation Verification (INV-POL-003)
+        let sim = policy.simulate_dry_run(crate::userspace::KernelActionCategory::DeviceControl, 101);
+        assert!(!sim.would_allow, "Dry run must accurately reflect denial");
+        assert_eq!(sim.firing_rule_id, Some(deny_id), "Dry run must identify firing deny rule");
+        assert_eq!(sim.conflicts_detected, 1, "Dry run must detect conflicting allow rule");
+        println!(" [SP43:DRY_RUN_VERIFIED] Side-effect-free dry-run simulation verified");
+
+        // Dynamic Policy Revocation Verification (INV-POL-001)
+        policy.revoke_policy(deny_id).expect("Failed to revoke standing policy");
+        assert!(policy.evaluate(crate::userspace::KernelActionCategory::DeviceControl, 101),
+            "After revoking Deny, standing Allow policy must take effect");
+        println!(" [SP43:DYNAMIC_REVOCATION] Deny policy revoked; standing Allow policy reactivated live");
+    }
+
+    // Prepare INDBIN image for native policy worker child process
+    let policy_code = loader::get_sp43_policy_worker_code();
+    let policy_image = loader::build_indbin_image(
+        0x0040_0000,
+        0x0040_0000,
+        policy_code,
+        0,
+        &[],
+        16384,
+    );
+
+    // Spawn native policy worker child under PID 1 supervision
+    let policy_worker_pid = spawn_process("policy_worker", &policy_image, Priority::Interactive, Some(1))
+        .expect("Failed to spawn native policy worker child");
+    println!(" [SP43:POLICY_WORKER_SPAWNED] Native policy worker spawned as PID {}", policy_worker_pid);
+
+    // Run scheduler to execute policy worker in EL0
+    task::run_scheduler();
+
+    // Reap policy worker child
+    let reaped = PROCESS_MANAGER.lock().reap_child(1, policy_worker_pid);
+    assert!(reaped.is_some(), "Policy worker child must be cleanly reaped by parent");
+    let (reaped_pid, status) = reaped.unwrap();
+    assert_eq!(reaped_pid, policy_worker_pid, "Reaped PID must match policy worker child PID");
+    assert_eq!(status, 0, "Policy worker child process must exit with status 0");
+
+    println!(" [SP43:REAP_POLICY_WORKER] Policy worker PID {} cleanly reaped by PID 1 supervisor", policy_worker_pid);
+    println!(" [SP43:POLICY_VERIFIED] SP-43 Policy Engine v2 & Standing Policies verified live in EL0.");
+    println!("==================================================");
+    log_info!(
+        "runtime",
+        "SP-43 Policy Engine v2, Standing Policies, and EL0 integration verified successfully"
+    );
 }

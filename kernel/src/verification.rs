@@ -3636,5 +3636,8 @@ pub fn run_verification_stages(kernel_root: usize) {
     println!(" [GATE-G5] Phase 5 (Userspace & the Developer OS) OFFICIALLY CONCLUDED.");
     println!("==================================================");
 
-
+    // ==================================================
+    // SPRINT SP-43: POLICY ENGINE V2 (STANDING POLICIES, CONFLICTS, DRY-RUN)
+    // ==================================================
+    crate::userspace::policy_v2::run_policy_v2_verification();
 }

@@ -20,6 +20,19 @@ pub enum KernelActionCategory {
     NetworkTransfer = 5,
 }
 
+impl KernelActionCategory {
+    pub const fn from_u32(val: u32) -> Option<Self> {
+        match val {
+            1 => Some(Self::DeviceControl),
+            2 => Some(Self::FileOperation),
+            3 => Some(Self::SystemSetting),
+            4 => Some(Self::Notification),
+            5 => Some(Self::NetworkTransfer),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KernelSchemaDescriptor {
     pub category: KernelActionCategory,

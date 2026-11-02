@@ -16,9 +16,9 @@
   ],
   "checksums": {
     "docs/architecture/policy-engine-v2-spec.md": "c82f388993ed7aba42469714496b9f7cc3f647040ce01d6a8aa595f1182f41c3",
-    "docs/evidence/SP-43-validation.md": "a9fc566611a7d046497b0f6fc15d6422279e7b1bab473ff06d71c03e15264950",
-    "docs/evidence/golden-boot-sp43.log": "7077e6420ca863cbdbc49c41d758672e7baaa482c2f89f1877e8baa3a86f7bd7",
-    "userspace/ais/src/policy.rs": "1e2f795f0b0838354e01ebca00eab042292991916d3eda1ff5676eeedd2e1cc7",
-    "kernel/src/userspace/policy_v2.rs": "4259f38b5c265a5b5feedb8553cef93f9602b1221220d9d3eca255a62fc1c0bc"
+    "docs/evidence/SP-43-validation.md": "8a0482a6c13e7c4e47da5082c49454d72bc6f4045363bc028aacb9d6e4dd5b57",
+    "docs/evidence/golden-boot-sp43.log": "6e12707ad009d96060e298086a01ce6ee49950e3ef3c4a0179a30db1b616e62a",
+    "userspace/ais/src/policy.rs": "ee1a302ee2bacc9487ab8292403fa2666d306a505b93ba376432413495573c9a",
+    "kernel/src/userspace/policy_v2.rs": "a72cccccbe02af81e4314bb640ed4548dd7912245f7d27b5825f070b4ec7f297"
   }
 }

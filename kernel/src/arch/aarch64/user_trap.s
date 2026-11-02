@@ -690,3 +690,41 @@ sp42_lifecycle_worker_start:
 .align 4
 sp42_lifecycle_worker_end:
 
+.align 4
+.global sp43_policy_worker_start
+.global sp43_policy_worker_end
+sp43_policy_worker_start:
+    /* 1. SYS_WRITE(1, msg_pol_1, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 97f
+    mov x2, #(98f - 97f)
+    svc #0
+
+    /* 2. SYS_POLICY_QUERY(cat: 1, action: 101, dry_run: 0) */
+    mov x8, #12
+    mov x0, #1
+    mov x1, #101
+    mov x2, #0
+    svc #0
+
+    /* 3. SYS_WRITE(1, msg_pol_2, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 99f
+    mov x2, #(100f - 99f)
+    svc #0
+
+    /* 4. SYS_EXIT(0) */
+    mov x8, #2
+    mov x0, #0
+    svc #0
+    b .
+
+97: .ascii "[POLICY_WORKER] Native policy worker running in EL0 (SP-43)\n"
+98:
+99: .ascii "[POLICY_WORKER] Successfully queried standing policy via SYS_POLICY_QUERY\n"
+100:
+.align 4
+sp43_policy_worker_end:
+

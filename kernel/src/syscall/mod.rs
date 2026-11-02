@@ -21,6 +21,8 @@ pub const SYS_IPC_RECV: u64 = 8;
 pub const SYS_IPC_CALL: u64 = 9;
 pub const SYS_WAITPID: u64 = 10;
 pub const SYS_SPAWN: u64 = 11;
+pub const SYS_POLICY_QUERY: u64 = 12;
+pub const SYS_POLICY_REVOKE: u64 = 13;
 
 // Error codes
 pub const EPERM: i64 = -1;
@@ -315,6 +317,35 @@ pub fn handle_syscall(context: &mut UserContext) {
                 child_pid as i64
             } else {
                 0
+            }
+        }
+
+        SYS_POLICY_QUERY => {
+            // arg0: category_val (u32), arg1: action_code (u32), arg2: dry_run flag (u32)
+            let cat_u32 = arg0 as u32;
+            let action_code = arg1 as u32;
+            let dry_run = arg2 != 0;
+
+            if let Some(cat) = crate::userspace::KernelActionCategory::from_u32(cat_u32) {
+                let policy = crate::userspace::GLOBAL_POLICY_V2.lock();
+                if dry_run {
+                    let report = policy.simulate_dry_run(cat, action_code);
+                    if report.would_allow { 1 } else { 0 }
+                } else {
+                    if policy.evaluate(cat, action_code) { 1 } else { 0 }
+                }
+            } else {
+                EINVAL
+            }
+        }
+
+        SYS_POLICY_REVOKE => {
+            // arg0: policy_id (u32)
+            let policy_id = arg0 as u32;
+            let mut policy = crate::userspace::GLOBAL_POLICY_V2.lock();
+            match policy.revoke_policy(policy_id) {
+                Ok(()) => 0,
+                Err(()) => ENOENT,
             }
         }
 

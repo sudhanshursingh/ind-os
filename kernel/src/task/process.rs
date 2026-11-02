@@ -7,8 +7,8 @@ use crate::mm::address_space::AddressSpace;
 
 pub type ProcessId = u32;
 
-/// Default permission bitmap allowing standard system calls (0..11)
-pub const DEFAULT_SYSCALL_MASK: u64 = 0x0FFF;
+/// Default permission bitmap allowing standard system calls (0..13)
+pub const DEFAULT_SYSCALL_MASK: u64 = 0x3FFF;
 
 /// Process lifecycle state
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -69,7 +69,7 @@ pub use intent_broker::{
 pub mod policy_v2;
 pub use policy_v2::{
     KernelDryRunReport, KernelPolicyEngineV2, KernelPolicyLifecycleState, KernelStandingPolicy,
-    MAX_STANDING_POLICIES,
+    MAX_STANDING_POLICIES, GLOBAL_POLICY_V2, run_policy_v2_verification,
 };
 pub mod consent_v2;
 pub use consent_v2::{

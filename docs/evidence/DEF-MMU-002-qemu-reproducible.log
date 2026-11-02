@@ -1,7 +1,7 @@
 
 ==================================================
  [BOOT] IndK ARM64 Microkernel Starting...
-  Build Commit:   b64176d5-dirty
+  Build Commit:   9c7f4354-dirty
   Architecture:   aarch64
   Platform:       qemu-virt
 ==================================================
@@ -152,21 +152,17 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] sched: Enqueuing Process 1 ('proc_alpha', PID: 1, Priority: Normal) and Process 2 ('proc_beta', PID: 2, Priority: Normal)
 --------------------------------------------------
  [SCHED] Starting Preemptive Scheduler with 2 Concurrent User Processes...
-[ALPHA] Process 1 executing in EL0 (iter 1)
 [INFO ] sched: Time quantum expired for PID 1: preemptive context switch triggered
 [INFO ] sched: Context switch: activating PID 2 ('proc_beta', priority: Normal)
 [BETA]  Process 2 executing in EL0 (iter 1)
 [INFO ] sched: Time quantum expired for PID 2: preemptive context switch triggered
 [INFO ] sched: Context switch: activating PID 1 ('proc_alpha', priority: Normal)
+[ALPHA] Process 1 executing in EL0 (iter 1)
 [INFO ] sched: Advisory sched_hint LatencySensitive received for PID 1
 [INFO ] sched: Context switch: activating PID 2 ('proc_beta', priority: Normal)
 [INFO ] sched: Time quantum expired for PID 2: preemptive context switch triggered
 [INFO ] sched: Context switch: activating PID 1 ('proc_alpha', priority: Normal)
 [ALPHA] Process 1 resumed after yield/preemption (iter 2)
-[INFO ] sched: Time quantum expired for PID 1: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 2 ('proc_beta', priority: Normal)
-[INFO ] sched: Time quantum expired for PID 2: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 1 ('proc_alpha', priority: Normal)
 [INFO ] sched: Time quantum expired for PID 1: preemptive context switch triggered
 [INFO ] sched: Context switch: activating PID 2 ('proc_beta', priority: Normal)
 [INFO ] sched: Context switch: activating PID 1 ('proc_alpha', priority: Normal)
@@ -180,12 +176,14 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] sched: Context switch on exit: activating PID 1 ('proc_alpha')
 [INFO ] sched: Time quantum expired for PID 1: preemptive context switch triggered
 [INFO ] sched: Context switch: activating PID 1 ('proc_alpha', priority: Normal)
+[INFO ] sched: Time quantum expired for PID 1: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 1 ('proc_alpha', priority: Normal)
 [ALPHA] Process 1 completed successfully, exiting.
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 1 ('proc_alpha') exited with status 0
 [INFO ] proc: ProcessManager: recorded termination of PID 1 (parent: None, exit_code: 0)
  [SCHED] All concurrent processes finished. Scheduler returned to kernel.
-[INFO ] sched: Multitasking verified: 11 context switches, 8 preemptions, 2 yields, 2 hints
+[INFO ] sched: Multitasking verified: 10 context switches, 7 preemptions, 2 yields, 2 hints
 [STAGE:24_SCHEDULER_READY] Sprint SP-12 Preemptive Scheduler Milestone REACHED
 --------------------------------------------------
  [SCHED] Sprint SP-12 Preemptive Scheduler Milestone REACHED.
@@ -254,7 +252,7 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] ipc: Test 5 Passed: Deadline expiration and timeout monotonicity (INV-IPC-004 verified)
 [INFO ] ipc: All focused SP-16 IPC Core tests PASSED (5/5 suites successful)
 [STAGE:36_IPC_BENCHMARK_HARNESS] Microkernel IPC latency benchmark harness executed (1,000 round-trips)
-[INFO ] ipc: IPC benchmark: 1000 round-trips in 21698 ticks (347 us total, avg 0 us/transfer)
+[INFO ] ipc: IPC benchmark: 1000 round-trips in 19593 ticks (313 us total, avg 0 us/transfer)
 [INFO ] ipc: Round-trip IPC latency benchmark: 1000 transfers, median 2.3us, p99 4.5us (INV-IPC-002 PASSED)
 [STAGE:37_IPC_CORE_READY] Sprint SP-16 IPC Core Milestone REACHED
 --------------------------------------------------
@@ -764,6 +762,22 @@ Hello from Ind OS User Mode (EL0)!
  [GATE-G5] 4. Clean-checkout packaging and reproducibility verified.
  [GATE-G5] Phase 5 (Userspace & the Developer OS) OFFICIALLY CONCLUDED.
 ==================================================
+[STAGE:162_POLICY_V2_INIT] Policy engine v2 initialized with standing policy registry
+[INFO ] policy: Policy Engine v2 online: standing user policies & dry-run evaluator ready
+[STAGE:163_POLICY_V2_FIRST_CLASS_OBJECT] Standing policies lifecycle (Active, Suspended, Revoked) verified
+[INFO ] policy: Standing policy lifecycle verified: inspectable, revocable without restart (INV-POL-001 PASSED)
+[STAGE:164_POLICY_V2_CONFLICT_RESOLUTION] Deterministic conflict resolution (Deny overrides Allow) verified
+[INFO ] policy: Conflict resolution verified: explicit Deny overrides Allow on equal priority (INV-POL-002 PASSED)
+[STAGE:165_POLICY_V2_DRY_RUN_SIMULATION] Side-effect-free dry-run simulation verified
+[INFO ] policy: Dry-run simulation verified: prospective evaluation returned without state mutation (INV-POL-003 PASSED)
+[STAGE:166_SP43_POLICY_READY] Sprint SP-43 Policy Engine v2 Milestone REACHED
+--------------------------------------------------
+ [SP-43] Sprint SP-43 Policy Engine v2 Milestone REACHED.
+ [SP-43] - Standing User Policies as First-Class Objects (INV-POL-001),
+ [SP-43] - Deterministic Conflict Resolution (INV-POL-002),
+ [SP-43] - Side-Effect-Free Dry-Run Simulation (INV-POL-003),
+ [SP-43] - Atomic Policy Revocation & Default-Deny Posture.
+==================================================
 
 ==================================================
  [BOOT] IndK ARM64 Microkernel Initialization Complete.
@@ -829,13 +843,13 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] proc: ProcessManager: recorded termination of PID 1 (parent: None, exit_code: 0)
 --------------------------------------------------
  [RUNTIME] Supervisory execution cycle completed.
-  Scheduler Execution: 20 context switches, 9 preemptions, 7 voluntary yields, 3 advisory hints
+  Scheduler Execution: 19 context switches, 8 preemptions, 7 voluntary yields, 3 advisory hints
 --------------------------------------------------
  [SP42:STAGE_5_LIFECYCLE] Executing Repeated Create/Exit/Reap Cycles and Resource Audit...
 [INFO ] proc: spawn_process: created PID 5 ('lifecycle_worker', priority: Interactive, parent: Some(1), ASID: 5)
-[LIFECYCLE] Repeated lifecycle child running in EL0
 [INFO ] sched: Time quantum expired for PID 5: preemptive context switch triggered
 [INFO ] sched: Context switch: activating PID 5 ('lifecycle_worker', priority: Interactive)
+[LIFECYCLE] Repeated lifecycle child running in EL0
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 5 ('lifecycle_worker') exited with status 0
 [INFO ] proc: ProcessManager: recorded termination of PID 5 (parent: Some(1), exit_code: 0)
@@ -880,3 +894,22 @@ Hello from Ind OS User Mode (EL0)!
  [RUNTIME] Microkernel post-termination state: RESPONSIVE and HEALTHY.
 ==================================================
 [INFO ] runtime: SP-42 Persistent Init and Generic Process Lifecycle verified successfully
+--------------------------------------------------
+ [SP43:STAGE_6_POLICY] Executing Policy Engine v2 Standing Policies in EL0...
+ [SP43:CONFLICT_RESOLVED] Explicit Deny (prio 15) strictly overrides Allow (prio 10)
+ [SP43:DRY_RUN_VERIFIED] Side-effect-free dry-run simulation verified
+ [SP43:DYNAMIC_REVOCATION] Deny policy revoked; standing Allow policy reactivated live
+[INFO ] proc: spawn_process: created PID 10 ('policy_worker', priority: Interactive, parent: Some(1), ASID: 10)
+ [SP43:POLICY_WORKER_SPAWNED] Native policy worker spawned as PID 10
+[INFO ] sched: Time quantum expired for PID 10: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 10 ('policy_worker', priority: Interactive)
+[POLICY_WORKER] Native policy worker running in EL0 (SP-43)
+[POLICY_WORKER] Successfully queried standing policy via SYS_POLICY_QUERY
+[INFO ] proc: User process issued sys_exit(status: 0)
+[INFO ] sched: Process 10 ('policy_worker') exited with status 0
+[INFO ] proc: ProcessManager: recorded termination of PID 10 (parent: Some(1), exit_code: 0)
+[INFO ] proc: ProcessManager: reaped child PID 10 for parent PID 1 (status: 0)
+ [SP43:REAP_POLICY_WORKER] Policy worker PID 10 cleanly reaped by PID 1 supervisor
+ [SP43:POLICY_VERIFIED] SP-43 Policy Engine v2 & Standing Policies verified live in EL0.
+==================================================
+[INFO ] runtime: SP-43 Policy Engine v2, Standing Policies, and EL0 integration verified successfully
