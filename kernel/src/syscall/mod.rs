@@ -33,6 +33,8 @@ pub const SYS_MEM_EDIT: u64 = 20;
 pub const SYS_MEM_DELETE: u64 = 21;
 pub const SYS_PREDICT_INTENT: u64 = 22;
 pub const SYS_EXPLAIN_ACTION: u64 = 23;
+pub const SYS_SUBMIT_FEEDBACK_HINT: u64 = 24;
+pub const SYS_QUERY_FEEDBACK_STATUS: u64 = 25;
 
 // Error codes
 pub const EPERM: i64 = -1;
@@ -592,6 +594,65 @@ pub fn handle_syscall(context: &mut UserContext) {
                 } else {
                     ENOENT
                 }
+            }
+        }
+
+        SYS_SUBMIT_FEEDBACK_HINT => {
+            // arg0: category (u32), arg1: requested_val (i32), arg2: telemetry_seq (u64), arg3: memory_pressure (u64)
+            let cat_u32 = arg0 as u32;
+            let requested_val = arg1 as i32;
+            let telemetry_seq = arg2 as u64;
+            let memory_pressure = if arg3 > 100 { 100 } else { arg3 as u8 };
+
+            if let Some(category) = crate::userspace::KernelHintCategory::from_u32(cat_u32) {
+                let caller_pid = SCHEDULER.lock().current_process().map(|p| p.pid).unwrap_or(0);
+                let current_tick = crate::interrupts::get_ticks();
+                let mut arbiter = crate::userspace::GLOBAL_FEEDBACK_ARBITER.lock();
+                let mut log_bus = crate::userspace::KernelLogBus::new();
+                match arbiter.submit_hint(category, requested_val, caller_pid, telemetry_seq, current_tick, memory_pressure, &mut log_bus) {
+                    Ok(record) => record.applied_val as i64,
+                    Err(crate::userspace::KernelHintError::Unauthorized) => EPERM,
+                    Err(crate::userspace::KernelHintError::StaleTelemetry) => ETIMEDOUT,
+                    Err(crate::userspace::KernelHintError::RateLimited) => EBUSY,
+                    Err(crate::userspace::KernelHintError::MemoryContention) => ENOMEM,
+                    Err(crate::userspace::KernelHintError::OutOfRange) => EINVAL,
+                    Err(crate::userspace::KernelHintError::InvalidCategory) => EINVAL,
+                    Err(crate::userspace::KernelHintError::CapacityExceeded) => ENOMEM,
+                }
+            } else {
+                EINVAL
+            }
+        }
+
+        SYS_QUERY_FEEDBACK_STATUS => {
+            // arg0: hint_id (u32, 0 for latest), arg1: out_buf_ptr (usize), arg2: out_buf_len (usize)
+            let hint_id = arg0 as u32;
+            let out_buf_ptr = arg1 as usize;
+            let out_buf_len = arg2 as usize;
+
+            let arbiter = crate::userspace::GLOBAL_FEEDBACK_ARBITER.lock();
+            let record_opt = if hint_id == 0 {
+                arbiter.get_latest_record()
+            } else {
+                arbiter.get_hint_decision(hint_id)
+            };
+
+            if let Some(record) = record_opt {
+                if out_buf_ptr != 0 && out_buf_len > 0 {
+                    if let Err(err) = validate_user_buffer(out_buf_ptr, out_buf_len) {
+                        err
+                    } else {
+                        let reason_bytes = record.reason.as_bytes();
+                        let copy_len = if reason_bytes.len() < out_buf_len { reason_bytes.len() } else { out_buf_len };
+                        let dest = unsafe { core::slice::from_raw_parts_mut(out_buf_ptr as *mut u8, copy_len) };
+                        dest.copy_from_slice(&reason_bytes[..copy_len]);
+                        copy_len as i64
+                    }
+                } else {
+                    record.applied_val as i64
+                }
+            } else {
+                ENOENT
             }
         }
 

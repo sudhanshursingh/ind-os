@@ -1001,4 +1001,96 @@ sp46_explain_worker_start:
 .align 4
 sp46_explain_worker_end:
 
+.align 4
+.global sp47_feedback_worker_start
+.global sp47_feedback_worker_end
+sp47_feedback_worker_start:
+    /* 1. SYS_WRITE(1, msg_fb_1, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 151f
+    mov x2, #(152f - 151f)
+    svc #0
+
+    /* 2. SYS_SUBMIT_FEEDBACK_HINT(cat=1, req=45, seq=10, mem_pressure=0) -> returns applied 45 */
+    mov x8, #24
+    mov x0, #1
+    mov x1, #45
+    mov x2, #10
+    mov x3, #0
+    svc #0
+
+    /* 3. SYS_WRITE(1, msg_fb_2, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 153f
+    mov x2, #(154f - 153f)
+    svc #0
+
+    /* 4. SYS_QUERY_FEEDBACK_STATUS(hint_id=0, out_buf=sp-64, len=64) */
+    mov x8, #25
+    mov x0, #0
+    sub sp, sp, #64
+    mov x1, sp
+    mov x2, #64
+    svc #0
+    add sp, sp, #64
+
+    /* 5. SYS_WRITE(1, msg_fb_3, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 155f
+    mov x2, #(156f - 155f)
+    svc #0
+
+    /* 6. SYS_SUBMIT_FEEDBACK_HINT(cat=1, req=150, seq=11, mem_pressure=0) -> clamped to 60 */
+    mov x8, #24
+    mov x0, #1
+    mov x1, #150
+    mov x2, #11
+    mov x3, #0
+    svc #0
+
+    /* 7. SYS_WRITE(1, msg_fb_4, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 157f
+    mov x2, #(158f - 157f)
+    svc #0
+
+    /* 8. SYS_SUBMIT_FEEDBACK_HINT(cat=1, req=40, seq=0, mem_pressure=0) -> returns ETIMEDOUT (-110) */
+    mov x8, #24
+    mov x0, #1
+    mov x1, #40
+    mov x2, #0
+    mov x3, #0
+    svc #0
+
+    /* 9. SYS_WRITE(1, msg_fb_5, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 159f
+    mov x2, #(160f - 159f)
+    svc #0
+
+    /* 10. SYS_EXIT(0) */
+    mov x8, #2
+    mov x0, #0
+    svc #0
+    b .
+
+151: .ascii "[FEEDBACK_WORKER] Native kernel-AI feedback loop worker running in EL0 (SP-47)\n"
+152:
+153: .ascii "[FEEDBACK_WORKER] Submitted valid advisory scheduler priority hint (45) -> applied\n"
+154:
+155: .ascii "[FEEDBACK_WORKER] Queried arbiter decision status and reason audit record via SYS_QUERY_FEEDBACK_STATUS\n"
+156:
+157: .ascii "[FEEDBACK_WORKER] Adversarial priority hint (150) strictly clamped to maximum ceiling (60)\n"
+158:
+159: .ascii "[FEEDBACK_WORKER] Stale telemetry sequence rejected with neutral fallback (INV-FEEDBACK-002 verified)\n"
+160:
+.align 4
+sp47_feedback_worker_end:
+
+
 

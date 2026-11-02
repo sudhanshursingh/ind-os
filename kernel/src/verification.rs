@@ -3655,4 +3655,9 @@ pub fn run_verification_stages(kernel_root: usize) {
     // SPRINT SP-46: EXPLANATION ENGINE V1 & ADAPTIVE INTENT
     // ==================================================
     crate::userspace::explain_v1::run_explain_v1_verification();
+
+    // ==================================================
+    // SPRINT SP-47: KERNEL-AI FEEDBACK LOOP
+    // ==================================================
+    crate::userspace::feedback_loop::run_feedback_loop_verification();
 }

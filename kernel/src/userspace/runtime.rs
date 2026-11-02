@@ -436,4 +436,49 @@ pub fn launch_autonomous_runtime() {
         "runtime",
         "SP-46 Explanation Engine v1, Action Provenance, and EL0 integration verified successfully"
     );
+
+    // 10. Phase H: SP-47 Kernel-AI Feedback Loop (REQ-AI-106) in Native EL0
+    println!("--------------------------------------------------");
+    println!(" [SP47:STAGE_10_FEEDBACK] Executing Kernel-AI Feedback Loop in EL0...");
+
+    // Setup / Reset Feedback Arbiter state in GLOBAL_FEEDBACK_ARBITER
+    {
+        let mut arbiter = crate::userspace::GLOBAL_FEEDBACK_ARBITER.lock();
+        arbiter.reset();
+        println!(" [SP47:FEEDBACK_ARBITER_READY] Feedback arbiter initialized with bounded hints & anti-oscillation");
+    }
+
+    // Build INDBIN image for native feedback worker child process
+    let feedback_code = loader::get_sp47_feedback_worker_code();
+    let feedback_image = loader::build_indbin_image(
+        0x0040_0000,
+        0x0040_0000,
+        feedback_code,
+        0,
+        &[],
+        16384,
+    );
+
+    // Spawn native feedback worker child under PID 1 supervision
+    let feedback_worker_pid = spawn_process("feedback_worker", &feedback_image, Priority::Interactive, Some(1))
+        .expect("Failed to spawn native feedback worker child");
+    println!(" [SP47:FEEDBACK_WORKER_SPAWNED] Native feedback worker spawned as PID {}", feedback_worker_pid);
+
+    // Run scheduler to execute feedback worker in EL0
+    task::run_scheduler();
+
+    // Reap feedback worker child
+    let reaped_feedback = PROCESS_MANAGER.lock().reap_child(1, feedback_worker_pid);
+    assert!(reaped_feedback.is_some(), "Feedback worker child must be cleanly reaped by parent");
+    let (reaped_pid, status) = reaped_feedback.unwrap();
+    assert_eq!(reaped_pid, feedback_worker_pid, "Reaped PID must match feedback worker child PID");
+    assert_eq!(status, 0, "Feedback worker child process must exit with status 0");
+
+    println!(" [SP47:REAP_FEEDBACK_WORKER] Feedback worker PID {} cleanly reaped by PID 1 supervisor", feedback_worker_pid);
+    println!(" [SP47:FEEDBACK_VERIFIED] SP-47 Kernel-AI Feedback Loop verified live in EL0.");
+    println!("==================================================");
+    log_info!(
+        "runtime",
+        "SP-47 Kernel-AI Feedback Loop, Bounded Hints, Realtime Immunity, and EL0 integration verified successfully"
+    );
 }

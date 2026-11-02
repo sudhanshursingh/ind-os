@@ -1,0 +1,18 @@
+{
+  "sprint": "SP-47",
+  "title": "Kernel-AI Feedback Loop",
+  "status": "PASSED",
+  "log_path": "docs/evidence/sp47-runtime.log",
+  "log_sha256": "7d94a9d6c9943213db8cdbc47bba70293b0dfdbf492cb477223fd5d3144d1a90",
+  "markers_verified": 26,
+  "invariants": {
+    "INV-FEEDBACK-001": "PASSED: AI hints provably bounded (ceiling 60), Realtime (90) & Consent UI (95) immune",
+    "INV-FEEDBACK-002": "PASSED: Graceful degradation under contention, stale sequence rejection, median oscillation damping"
+  },
+  "el0_process": {
+    "worker": "feedback_worker",
+    "pid": 14,
+    "supervisor": 1,
+    "exit_status": 0
+  }
+}

@@ -91,8 +91,10 @@ pub use explain_v1::{
 };
 pub mod feedback_loop;
 pub use feedback_loop::{
-    KernelFeedbackArbiter, KernelHintCategory, KernelTelemetryHint,
+    KernelFeedbackArbiter, KernelHintCategory, KernelHintDecisionRecord, KernelHintError,
+    KernelHintStatus, KernelTelemetryHint, GLOBAL_FEEDBACK_ARBITER,
     KERNEL_CONSENT_UI_PRIORITY, KERNEL_MAX_AI_ADVISORY_PRIORITY, KERNEL_REALTIME_BASE_PRIORITY,
+    run_feedback_loop_verification,
 };
 pub mod sentinel_v1;
 pub use sentinel_v1::{

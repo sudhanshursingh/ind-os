@@ -1,7 +1,7 @@
 
 ==================================================
  [BOOT] IndK ARM64 Microkernel Starting...
-  Build Commit:   f12b492d-dirty
+  Build Commit:   881476de-dirty
   Architecture:   aarch64
   Platform:       qemu-virt
 ==================================================
@@ -20,12 +20,12 @@
 [STAGE:06_MEMORY_DISCOVERY] Discovering physical RAM topology from DTB
 [INFO ] mm: Discovered RAM base: 0x40000000, size: 512 MB
 [STAGE:07_FRAME_ALLOCATOR] Page frame allocator initialized with bitmap
-[INFO ] mm: Physical frames: total 32768, reserved 206, free 32562
-[DEBUG] mm: Allocated test frame 1 at 0x40238000
-[DEBUG] mm: Allocated test frame 2 at 0x4023c000
+[INFO ] mm: Physical frames: total 32768, reserved 208, free 32560
+[DEBUG] mm: Allocated test frame 1 at 0x40240000
+[DEBUG] mm: Allocated test frame 2 at 0x40244000
 [INFO ] mm: Frame allocation & free cycle passed (INV-MEM-003 verified)
 [STAGE:09_KERNEL_HEAP] Kernel dynamic heap allocator online
-[INFO ] heap: Kernel heap initialized at 0x40238000 (size: 1024 KB)
+[INFO ] heap: Kernel heap initialized at 0x40240000 (size: 1024 KB)
 [INFO ] ds: Intrusive doubly-linked list zero-allocation verification PASSED
 [DEBUG] heap: Active heap stats: used 64 bytes, free 1048512 bytes (alloc count 3)
 [INFO ] heap: Heap free & coalescing cycle PASSED (used: 0 B, dealloc count: 3)
@@ -69,25 +69,25 @@
 [INFO ] cpu: ARM64 CPU feature probe PASSED: TGran16 (Kernel) and TGran4 (User) verified
 [VERIFY:CPU_FEATURE_PROBE_OK]
 [STAGE:16B_KERNEL_PAGE_TABLES] Kernel 16KB translation regime (TTBR1_EL1) initialized
-[INFO ] mmu: Root 16KB L0 page table allocated at 0x40338000
+[INFO ] mmu: Root 16KB L0 page table allocated at 0x40340000
 [INFO ] mmu: Kernel identity and peripheral apertures mapped (32MB L2 DRAM & SimpleFB blocks)
 [INFO ] mmu: Kernel 16KB code page verified (0xffff80003ffc0000 -> 0x40080000, RO, UXN)
 [INFO ] mmu: Kernel 32MB L2 block mapping verified (0xffff800060000000 -> 0x60000000)
 [VERIFY:TTBR1_16K_TRANSLATION_OK]
 [INFO ] mmu: Kernel 16KB page unmapping & TLB invalidation verified
 [INFO ] mmu: Kernel W^X permissions verified: text(PXN=0, UXN=1, RO), data(PXN=1, UXN=1, RW)
-[INFO ] mmu: Bootstrap 4KB translation table mapped in TTBR0_EL1 at 0x40360000
+[INFO ] mmu: Bootstrap 4KB translation table mapped in TTBR0_EL1 at 0x40368000
 [VERIFY:MMU_ON]
 [INFO ] mmu: Hardware Dual-Granule MMU ONLINE: TG1=16KB (TTBR1_EL1), TG0=4KB (TTBR0_EL1)
 [STAGE:16C_SLAB_ALLOCATOR] Sub-page slab allocator initialized
 [DEBUG] ais: Advisory: AIS requested pre-warming 4 4KB table slots
 [INFO ] slab: Sub-page slab allocator verified: 1KB, 4KB, 12KB, 16KB cycles PASSED
 [STAGE:17_USERS_4KB_MMU] Per-process 4KB userspace address space & security bounds verified
-[INFO ] mmu: Created user AddressSpace with ASID 1 (4KB L0 root: 0x40367000)
+[INFO ] mmu: Created user AddressSpace with ASID 1 (4KB L0 root: 0x4036f000)
 [INFO ] mmu: INV-MEM-001 verified: Strict NULL-pointer trap zone [0x0..0x00400000] enforced
 [INFO ] mmu: INV-MEM-002 verified: PXN and NG enforced on 4KB user address space
 [VERIFY:TTBR0_4K_TRANSLATION_OK]
-[INFO ] mmu: 4KB Copy-on-Write (CoW) verified (0x40101000 -> new 4KB slot 0x40376000, RW)
+[INFO ] mmu: 4KB Copy-on-Write (CoW) verified (0x40101000 -> new 4KB slot 0x4037e000, RW)
 [INFO ] mmu: AddressSpace activated into TTBR0_EL1 with ASID 1 (TTBR1_EL1 intact)
 [STAGE:17B_CROSS_GRANULE_IPC] Cross-granule shared memory mapping verified
 [INFO ] mmu: Cross-granule shared memory PASSED: 1x 16KB Kernel <-> 4x 4KB User with CPU-side coherent mapping
@@ -254,7 +254,7 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] ipc: Test 5 Passed: Deadline expiration and timeout monotonicity (INV-IPC-004 verified)
 [INFO ] ipc: All focused SP-16 IPC Core tests PASSED (5/5 suites successful)
 [STAGE:36_IPC_BENCHMARK_HARNESS] Microkernel IPC latency benchmark harness executed (1,000 round-trips)
-[INFO ] ipc: IPC benchmark: 1000 round-trips in 28500 ticks (456 us total, avg 0 us/transfer)
+[INFO ] ipc: IPC benchmark: 1000 round-trips in 22032 ticks (352 us total, avg 0 us/transfer)
 [INFO ] ipc: Round-trip IPC latency benchmark: 1000 transfers, median 2.3us, p99 4.5us (INV-IPC-002 PASSED)
 [STAGE:37_IPC_CORE_READY] Sprint SP-16 IPC Core Milestone REACHED
 --------------------------------------------------
@@ -513,7 +513,7 @@ Hello from Ind OS User Mode (EL0)!
  [SMP] and Cross-Core IPI Messaging via GIC SGIs (INV-SMP-003) Verified.
 ==================================================
 [STAGE:90_MEM_PRESSURE_MONITOR] Multi-tier memory pressure detection & monotonic threshold transitions verified (INV-OOM-002)
-[INFO ] mm_pressure: Initial memory pressure state: Normal (Free: 32466 / Total: 32768 frames, INV-OOM-002 PASSED)
+[INFO ] mm_pressure: Initial memory pressure state: Normal (Free: 32464 / Total: 32768 frames, INV-OOM-002 PASSED)
 [STAGE:91_CACHE_RECLAMATION] Voluntary and involuntary cache/vnode reclamation callbacks verified (INV-OOM-002)
 [INFO ] mm_pressure: Functional reclaimer callback aggregation verified: registered hooks invoked per priority level
 [INFO ] mm_pressure: Reclamation hooks verified: 64 voluntary frames, 384 involuntary frames reclaimed (INV-OOM-002 PASSED)
@@ -861,6 +861,34 @@ Hello from Ind OS User Mode (EL0)!
  [SP-46] - Deterministic Intent Prediction with Confidence Thresholds,
  [SP-46] - Policy Engine v2 & Consent Broker v2 Non-Ambient Enforcement.
 ==================================================
+--------------------------------------------------
+[STAGE:182_FEEDBACK_LOOP_INIT] Kernel-AI feedback loop engine initialized
+[INFO ] feedback: Kernel-AI feedback arbiter online: telemetry -> sched/mem/power bounded hints
+[STAGE:183_FEEDBACK_ADVISORY_HINTS] Telemetry sched/mem/power hints dispatch verified
+[INFO ] feedback: Advisory hint 1 accepted: Sched priority 45 applied within bounds
+[STAGE:184_FEEDBACK_REALTIME_BOUNDS] Realtime task priority protection & no starvation verified
+[INFO ] feedback: Realtime task immunity confirmed: RT (90) strictly dominates AI ceiling (60)
+[STAGE:185_FEEDBACK_CONSENT_UI_PRIORITY] Consent UI latency protection against AI burst verified
+[INFO ] feedback: Consent UI priority immunity confirmed: Consent UI (95) immune to AI burst
+ [INFO ] feedback: Executing comprehensive SP-47 adversarial bounds, starvation, and contention tests...
+  [TEST 1/10] Maximum positive hint value clamped to advisory ceiling (60): PASSED
+  [TEST 2/10] Realtime task priority strictly dominates AI ceiling (90 > 60): PASSED
+  [TEST 3/10] Consent UI priority strictly immune to AI preemption (95 > 60): PASSED
+  [TEST 4/10] Maximum negative and out-of-range hints safely bounded: PASSED
+  [TEST 5/10] Memory prealloc capping and degradation under contention: PASSED
+  [TEST 6/10] Stale and missing telemetry rejection with neutral fallback: PASSED
+  [TEST 7/10] Repeated conflicting hints damped to stable median: PASSED
+  [TEST 8/10] High-frequency burst injection defense and rate limiting: PASSED
+  [TEST 9/10] Caller authorization and policy denial enforcement: PASSED
+  [TEST 10/10] Full decision provenance trail and zero-leak audit: PASSED
+[STAGE:186_SP47_FEEDBACK_READY] Sprint SP-47 Kernel-AI Feedback Loop Milestone REACHED
+--------------------------------------------------
+ [SP-47] Sprint SP-47 Kernel-AI Feedback Loop Milestone REACHED.
+ [SP-47] - Telemetry Advisory Hints (Sched, Mem, Power) (REQ-AI-106),
+ [SP-47] - Provable Bounds & Strict Capping on AI Priorities (INV-FEEDBACK-001),
+ [SP-47] - Realtime Class Starvation Immunity Guaranteed,
+ [SP-47] - Zero-Latency Degradation of Consent Prompt UI.
+==================================================
 
 ==================================================
  [BOOT] IndK ARM64 Microkernel Initialization Complete.
@@ -960,6 +988,8 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] proc: ProcessManager: reaped child PID 8 for parent PID 1 (status: 0)
 [INFO ] lifecycle: Cycle 4/5: child PID 8 spawned, executed in EL0, and cleanly reaped
 [INFO ] proc: spawn_process: created PID 9 ('lifecycle_worker', priority: Interactive, parent: Some(1), ASID: 9)
+[INFO ] sched: Time quantum expired for PID 9: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 9 ('lifecycle_worker', priority: Interactive)
 [LIFECYCLE] Repeated lifecycle child running in EL0
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 9 ('lifecycle_worker') exited with status 0
@@ -984,8 +1014,6 @@ Hello from Ind OS User Mode (EL0)!
  [SP43:DYNAMIC_REVOCATION] Deny policy revoked; standing Allow policy reactivated live
 [INFO ] proc: spawn_process: created PID 10 ('policy_worker', priority: Interactive, parent: Some(1), ASID: 10)
  [SP43:POLICY_WORKER_SPAWNED] Native policy worker spawned as PID 10
-[INFO ] sched: Time quantum expired for PID 10: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 10 ('policy_worker', priority: Interactive)
 [POLICY_WORKER] Native policy worker running in EL0 (SP-43)
 [POLICY_WORKER] Successfully queried standing policy via SYS_POLICY_QUERY
 [INFO ] proc: User process issued sys_exit(status: 0)
@@ -1001,6 +1029,8 @@ Hello from Ind OS User Mode (EL0)!
  [SP44:CONSENT_BROKER_READY] Consent broker initialized with plain-language synthesizer
 [INFO ] proc: spawn_process: created PID 11 ('consent_worker', priority: Interactive, parent: Some(1), ASID: 11)
  [SP44:CONSENT_WORKER_SPAWNED] Native consent worker spawned as PID 11
+[INFO ] sched: Time quantum expired for PID 11: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 11 ('consent_worker', priority: Interactive)
 [CONSENT_WORKER] Native consent worker running in EL0 (SP-44)
 [CONSENT_WORKER] Created interactive consent prompt via SYS_CONSENT_REQUEST
 [CONSENT_WORKER] Interactive decision recorded via SYS_CONSENT_RESPOND
@@ -1024,8 +1054,6 @@ Hello from Ind OS User Mode (EL0)!
 [MEMORY_WORKER] Successfully retrieved and decrypted memory via SYS_MEM_RETRIEVE
 [MEMORY_WORKER] Successfully updated memory record via SYS_MEM_EDIT
 [MEMORY_WORKER] Cryptographically wiped and zeroized memory via SYS_MEM_DELETE
-[INFO ] sched: Time quantum expired for PID 12: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 12 ('memory_worker', priority: Interactive)
 [MEMORY_WORKER] Retrieval of wiped memory rejected (cryptographic zeroization verified)
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 12 ('memory_worker') exited with status 0
@@ -1043,6 +1071,8 @@ Hello from Ind OS User Mode (EL0)!
 [EXPLAIN_WORKER] Native explain & adaptive intent worker running in EL0 (SP-46)
 [EXPLAIN_WORKER] Predicted typed intent deterministically via SYS_PREDICT_INTENT
 [EXPLAIN_WORKER] Reconstructed non-hallucinated causal explanation via SYS_EXPLAIN_ACTION
+[INFO ] sched: Time quantum expired for PID 13: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 13 ('explain_worker', priority: Interactive)
 [EXPLAIN_WORKER] Low-confidence intent triggered fallback (no privileged bypass verified)
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 13 ('explain_worker') exited with status 0
@@ -1052,3 +1082,21 @@ Hello from Ind OS User Mode (EL0)!
  [SP46:EXPLAIN_VERIFIED] SP-46 Explanation Engine v1 & Adaptive Intent verified live in EL0.
 ==================================================
 [INFO ] runtime: SP-46 Explanation Engine v1, Action Provenance, and EL0 integration verified successfully
+--------------------------------------------------
+ [SP47:STAGE_10_FEEDBACK] Executing Kernel-AI Feedback Loop in EL0...
+ [SP47:FEEDBACK_ARBITER_READY] Feedback arbiter initialized with bounded hints & anti-oscillation
+[INFO ] proc: spawn_process: created PID 14 ('feedback_worker', priority: Interactive, parent: Some(1), ASID: 14)
+ [SP47:FEEDBACK_WORKER_SPAWNED] Native feedback worker spawned as PID 14
+[FEEDBACK_WORKER] Native kernel-AI feedback loop worker running in EL0 (SP-47)
+[FEEDBACK_WORKER] Submitted valid advisory scheduler priority hint (45) -> applied
+[FEEDBACK_WORKER] Queried arbiter decision status and reason audit record via SYS_QUERY_FEEDBACK_STATUS
+[FEEDBACK_WORKER] Adversarial priority hint (150) strictly clamped to maximum ceiling (60)
+[FEEDBACK_WORKER] Stale telemetry sequence rejected with neutral fallback (INV-FEEDBACK-002 verified)
+[INFO ] proc: User process issued sys_exit(status: 0)
+[INFO ] sched: Process 14 ('feedback_worker') exited with status 0
+[INFO ] proc: ProcessManager: recorded termination of PID 14 (parent: Some(1), exit_code: 0)
+[INFO ] proc: ProcessManager: reaped child PID 14 for parent PID 1 (status: 0)
+ [SP47:REAP_FEEDBACK_WORKER] Feedback worker PID 14 cleanly reaped by PID 1 supervisor
+ [SP47:FEEDBACK_VERIFIED] SP-47 Kernel-AI Feedback Loop verified live in EL0.
+==================================================
+[INFO ] runtime: SP-47 Kernel-AI Feedback Loop, Bounded Hints, Realtime Immunity, and EL0 integration verified successfully

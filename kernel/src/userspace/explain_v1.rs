@@ -7,6 +7,15 @@
 //! - INV-EXPL-002: Cryptographically bound "Why" query interface
 //! - Rule N-01: Zero external crates
 //! - Rule N-04: Zero unsafe code in new modules
+//!
+//! Schema Precision Note (REQ-AI-104 Cardinality Resolution):
+//! The 5 logical tuple elements required by REQ-AI-104 are:
+//! 1. Action: typed entity represented by (action_id, category)
+//! 2. Rule Fired: rule_fired_id (Option<u32>)
+//! 3. Consent ID: consent_card_id (Option<u32>)
+//! 4. Model Version: model_version_hash (u32)
+//! 5. Input Provenance: input_source (&'static str)
+//! Optional fields evaluate to None when absent (e.g. denied before consent prompt, or no model inference).
 
 use crate::println;
 use crate::stage_marker;

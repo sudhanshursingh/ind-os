@@ -18,6 +18,6 @@
     "docs/evidence/SP-46-validation.md": "7f17d6e4d9072f4845c9cf52ed497d8a20250c51a25a51eef2a9b494a2421ec3",
     "docs/evidence/golden-boot-sp46.log": "26e0ee06afb9bee6507343e4b68a7dc92e9ba50b52dfb8805d8cc0eb08671ebd",
     "userspace/ais/src/explain.rs": "427ea52931986e138fc83f13d87cc004e89f225c31624e97054b6cf8fd976304",
-    "kernel/src/userspace/explain_v1.rs": "cfb3b31068883faf0b01513ca99f5597dc49660958e8fc60e75b63dd78a0c7a5"
+    "kernel/src/userspace/explain_v1.rs": "0cd9272697941956447b80fea590db227bacb7f57df742c74184b3ed47e522bc"
   }
 }
