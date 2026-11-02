@@ -2,7 +2,7 @@
   "sprint": "SP-06",
   "phase": "Phase 1: Kernel Bootstrap",
   "milestone": "Memory Discovery & Frame Allocator",
-  "timestamp_utc": "2026-11-02T04:39:08Z",
+  "timestamp_utc": "2026-11-02T05:08:44Z",
   "invariants_verified": [
     "INV-MEM-001",
     "INV-MEM-003"
@@ -19,12 +19,12 @@
   ],
   "artifacts": {
     "docs/evidence/golden-boot-sp06.log": "5413089f9aefe6b9a9569e2d55afa160b107b2c6ec02a663314b3a8cf9594199",
-    "evidence/SP-06/serial.log": "45af12545cc2e51998388e4b09666a6d42150910785dfe46e40bacc95f3893f1",
+    "evidence/SP-06/serial.log": "647809a5866965b15e5dca0ef463a6159fb33de2341d023aea71571dbc52289b",
     "kernel/src/mm/address_space.rs": "a65bb257bd8462345456ec3a4846762c78494617b7a0b7ed069c2bd59eb56ea7",
     "kernel/src/mm/dtb.rs": "197e37498f7fad0a24c7993406088bac89750f445bdd578ce30de6db384506e9",
     "kernel/src/mm/frame.rs": "ca5e24edde77ce0acb51713b5eb09e00ad77fec66042b9083def1d81f14b88df",
     "kernel/src/mm/mod.rs": "80a4cadb30645bf08f4e9898062cab062eef2775ee125ac14b51c824d4fd6608",
-    "kernel/target/aarch64-unknown-none/debug/indk": "88c399040a37c6e29ddb37d4d43a2e507e5336a19b2d491f4bdccddb117ac468",
-    "kernel/target/aarch64-unknown-none/debug/indk.bin": "e6b0424f255d01fbce259ed02d774b3f69f06235810603134792da0a11736c19"
+    "kernel/target/aarch64-unknown-none/debug/indk": "c537fb30769afede00d1f1b5adaab0d70aa7ffb564c614324ab17fd8171d7d3c",
+    "kernel/target/aarch64-unknown-none/debug/indk.bin": "179f6ff3bf382ccfa981a8edbd84a6d0f6cd31a67bc406540d7d511540ecef79"
   }
 }

@@ -162,6 +162,9 @@ pub extern "C" fn kernel_main_higher_half(kernel_root: usize) -> ! {
 /// - On Moto G60 (hanoip): executes physical display & touch event loop on top of the initialized kernel.
 /// - On QEMU virt / headless: enters architecture-appropriate low-power wait-for-event idle loop.
 fn enter_runtime() -> ! {
+    // Launch autonomous native userspace runtime (PID 1 / PID 2 EL0 execution)
+    userspace::launch_autonomous_runtime();
+
     if PLATFORM == "hanoip" {
         hal::platform::hanoip_display::run_interactive_display_loop();
     } else {

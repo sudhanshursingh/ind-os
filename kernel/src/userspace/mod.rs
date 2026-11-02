@@ -6,6 +6,7 @@
 //! - Rule N-04: Zero unsafe code in new modules
 
 pub mod init;
+pub mod runtime;
 pub mod core_libs;
 pub mod devmgr;
 pub mod shell;
@@ -20,6 +21,7 @@ pub use init::{
     ServiceManifest, ServiceProcess, ServiceState, KERNEL_BASELINE_SERVICES,
     MAX_INIT_BOOT_LOGS, MAX_INIT_SERVICES,
 };
+pub use runtime::launch_autonomous_runtime;
 pub use core_libs::{
     AllocError, KernelCapToken, KernelIpcClient, KernelUserHeap,
     CAP_RIGHTS_DELEGATE as CORE_CAP_DELEGATE, CAP_RIGHTS_READ as CORE_CAP_READ,

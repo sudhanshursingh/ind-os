@@ -328,3 +328,117 @@ user_task_beta_start:
 .align 4
 user_task_beta_end:
 
+/* ----------------------------------------------------------------
+ * Native Autonomous Userspace Processes (SP-41)
+ * ---------------------------------------------------------------- */
+.section .rodata
+.align 4
+.global native_init_start
+.global native_init_end
+native_init_start:
+    /* 1. SYS_WRITE(1, msg_init_1, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 30f
+    mov x2, #(31f - 30f)
+    svc #0
+
+    /* 2. SYS_GETPID() -> returns PID in x0 */
+    mov x8, #3
+    svc #0
+
+    /* 3. SYS_WRITE(1, msg_init_pid, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 32f
+    mov x2, #(33f - 32f)
+    svc #0
+
+    /* 4. SYS_YIELD() - yield execution to service worker */
+    mov x8, #0
+    svc #0
+
+    /* 5. SYS_WRITE(1, msg_init_resumed, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 34f
+    mov x2, #(35f - 34f)
+    svc #0
+
+    /* 6. SYS_EXIT(0) */
+    mov x8, #2
+    mov x0, #0
+    svc #0
+    b .
+
+30: .ascii "[INIT]    Autonomous native PID 1 (Init) active in EL0 userspace (ASID 1)\n"
+31:
+32: .ascii "[INIT]    Confirmed PID 1 identity via microkernel SYS_GETPID\n"
+33:
+34: .ascii "[INIT]    PID 1 resumed after cooperative yield to service worker\n"
+35:
+.align 4
+native_init_end:
+
+.align 4
+.global native_service_start
+.global native_service_end
+native_service_start:
+    /* 1. SYS_WRITE(1, msg_service_1, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 40f
+    mov x2, #(41f - 40f)
+    svc #0
+
+    /* 2. SYS_GETPID() -> returns PID in x0 */
+    mov x8, #3
+    svc #0
+
+    /* 3. SYS_WRITE(1, msg_service_pid, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 42f
+    mov x2, #(43f - 42f)
+    svc #0
+
+    /* 4. SYS_SCHED_HINT(hint=1 (LatencySensitive)) */
+    mov x8, #4
+    mov x0, #1
+    svc #0
+
+    /* 5. SYS_WRITE(1, msg_service_hint, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 44f
+    mov x2, #(45f - 44f)
+    svc #0
+
+    /* 6. SYS_YIELD() - yield execution back to PID 1 */
+    mov x8, #0
+    svc #0
+
+    /* 7. SYS_WRITE(1, msg_service_resumed, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 46f
+    mov x2, #(47f - 46f)
+    svc #0
+
+    /* 8. SYS_EXIT(0) */
+    mov x8, #2
+    mov x0, #0
+    svc #0
+    b .
+
+40: .ascii "[SERVICE] Native service worker active in EL0 userspace (PID 2)\n"
+41:
+42: .ascii "[SERVICE] Confirmed PID 2 identity via microkernel SYS_GETPID\n"
+43:
+44: .ascii "[SERVICE] Advisory scheduling hint LatencySensitive registered\n"
+45:
+46: .ascii "[SERVICE] Service worker resumed after scheduler dispatch\n"
+47:
+.align 4
+native_service_end:
+

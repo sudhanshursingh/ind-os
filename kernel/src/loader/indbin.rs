@@ -273,6 +273,10 @@ extern "C" {
     static user_task_alpha_end: u8;
     static user_task_beta_start: u8;
     static user_task_beta_end: u8;
+    static native_init_start: u8;
+    static native_init_end: u8;
+    static native_service_start: u8;
+    static native_service_end: u8;
 }
 
 /// Returns the embedded machine code slice for test user process Alpha
@@ -290,6 +294,24 @@ pub fn get_beta_user_code() -> &'static [u8] {
     let end = core::ptr::addr_of!(user_task_beta_end) as usize;
     let len = end.saturating_sub(start);
     // SAFETY: user_task_beta is placed in .rodata by user_trap.s with valid start/end bounds.
+    unsafe { core::slice::from_raw_parts(start as *const u8, len) }
+}
+
+/// Returns the embedded machine code slice for autonomous native PID 1 (Init)
+pub fn get_native_init_code() -> &'static [u8] {
+    let start = core::ptr::addr_of!(native_init_start) as usize;
+    let end = core::ptr::addr_of!(native_init_end) as usize;
+    let len = end.saturating_sub(start);
+    // SAFETY: native_init is placed in .rodata by user_trap.s with valid start/end bounds.
+    unsafe { core::slice::from_raw_parts(start as *const u8, len) }
+}
+
+/// Returns the embedded machine code slice for autonomous native PID 2 (Service)
+pub fn get_native_service_code() -> &'static [u8] {
+    let start = core::ptr::addr_of!(native_service_start) as usize;
+    let end = core::ptr::addr_of!(native_service_end) as usize;
+    let len = end.saturating_sub(start);
+    // SAFETY: native_service is placed in .rodata by user_trap.s with valid start/end bounds.
     unsafe { core::slice::from_raw_parts(start as *const u8, len) }
 }
 

@@ -1,18 +1,18 @@
 {
   "gate": "GATE-G2",
   "phase": "Phase 2 \u2014 Core Kernel",
-  "timestamp": 1793550711,
+  "timestamp": 1793596090,
   "technical_status": "PASS (9/9 CRITERIA MET)",
   "governance": {
-    "ratification_status": "RATIFIED",
-    "founder_signoff": "APPROVED & RATIFIED",
-    "ratification_timestamp": "2026-11-01T16:45:00Z",
-    "req_gov_106_status": "Ratified by Founder; Phase 3 authorized"
+    "ratification_status": "PENDING_RATIFICATION",
+    "founder_signoff": "PENDING",
+    "second_reviewer_signoff": "PENDING",
+    "req_gov_106_status": "Awaiting two-person sign-off per REQ-GOV-106"
   },
   "deliverables": {
     "docs/evidence/GATE-G2-AUDIT.md": {
-      "bytes": 5669,
-      "sha256": "c8700977a3d9788859d326507a980a1b305a3d63f1d08794887db76ec8471181"
+      "bytes": 5559,
+      "sha256": "250fad2a0c030e2a7f219c2cc9225dc57fd961027935e3c6d71768298f12e84b"
     },
     "docs/DECISIONS/gate-G2-dec001-review.md": {
       "bytes": 2446,

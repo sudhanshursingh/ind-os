@@ -2,7 +2,7 @@
   "sprint": "SP-10",
   "phase": "Phase 2 Core Kernel",
   "title": "Virtual Memory (AArch64 4-Level Page Tables, Per-Process Address Spaces & Memory Protection)",
-  "timestamp_utc": "2026-11-02T04:39:37Z",
+  "timestamp_utc": "2026-11-02T05:09:13Z",
   "invariants_verified": [
     "INV-MEM-001 (Strict NULL trap zone [0..4MB] unmapped)",
     "INV-MEM-002 (PXN and UXN execution protection)",
@@ -18,7 +18,7 @@
     "kernel/src/mm/page_table.rs": "ce307ea815fc7d34637b9fa868d3041e56461db351d709966052bb1080f6c06c",
     "kernel/src/mm/address_space.rs": "a65bb257bd8462345456ec3a4846762c78494617b7a0b7ed069c2bd59eb56ea7",
     "docs/evidence/golden-boot-sp10.log": "c666cdf07444fb4ef55376751e61b696b851d1466c6535358dc3e6f9601e0ec6",
-    "kernel/target/aarch64-unknown-none/debug/indk": "88c399040a37c6e29ddb37d4d43a2e507e5336a19b2d491f4bdccddb117ac468"
+    "kernel/target/aarch64-unknown-none/debug/indk": "c537fb30769afede00d1f1b5adaab0d70aa7ffb564c614324ab17fd8171d7d3c"
   },
   "test_result": "PASS",
   "qemu_execution": "SUCCESS"

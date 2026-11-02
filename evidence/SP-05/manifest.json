@@ -2,7 +2,7 @@
   "sprint": "SP-05",
   "phase": "Phase 1: Kernel Bootstrap",
   "milestone": "Serial Console & Leveled Logging",
-  "timestamp_utc": "2026-11-02T04:38:59Z",
+  "timestamp_utc": "2026-11-02T05:08:35Z",
   "requirements_verified": [
     "REQ-KRN-101"
   ],
@@ -22,17 +22,17 @@
   ],
   "artifacts": {
     "docs/evidence/golden-boot-sp05.log": "85bb5edc0abe2654d95958b185feaffe065d6ef8380a29fb043560892fd0ae40",
-    "evidence/SP-05/serial.log": "e1210aa058b8694150b69df77cc04fa658af8c41f61ebf5fd9dc1338903ccfe4",
+    "evidence/SP-05/serial.log": "24a95019273b9588f7d50b8d28b7dfda7485cf1e3c8a76f06045a8920d13c029",
     "kernel/build.rs": "50349ae6e9e0919cac54474d2d3dc5132c2c32bf0e8acdfd5fc847af06c62226",
     "kernel/src/console.rs": "2f0712e94eca771c40dc69992bf47ceefba8b0356ab416f274e25f47174252ff",
     "kernel/src/drivers/mod.rs": "63c5168cb85e8cf0f5ba4131f7cd39f55c250034c070c57bb55af59515b7b1b0",
     "kernel/src/drivers/pl011.rs": "54482c221b2547e49cb68653fb36ed8ddd7d741be9f782d7f6023a6bb7736ce4",
     "kernel/src/logger.rs": "780582a317eddb567e5940231d44d8dd8a6c805d9fc3f3ce8afcd27240cd0df8",
-    "kernel/src/main.rs": "09c67df1e3eb3fe740b64295cfc920429fa33c219098852ef968de606d3b7af0",
+    "kernel/src/main.rs": "062981481e55b283d31a9b7e09ef98d16a05659b8f4b2c5bbf4867a21127d056",
     "kernel/src/panic.rs": "74b6ee113b1e59884b1d602a2e9063ecdf89ac122a44d0359d7cd4bbcb28d28f",
     "kernel/src/sync/mod.rs": "f51ff00a8055f117291180cb9a4543b91eb6b02d8fc8282e1653fad407ffa1f0",
     "kernel/src/sync/spinlock.rs": "150aea4a748bb02b393f8c9b54b1c6bbcc6085d936ae4b9a77ab7e7429c24cc7",
-    "kernel/target/aarch64-unknown-none/debug/indk": "88c399040a37c6e29ddb37d4d43a2e507e5336a19b2d491f4bdccddb117ac468",
-    "kernel/target/aarch64-unknown-none/debug/indk.bin": "e6b0424f255d01fbce259ed02d774b3f69f06235810603134792da0a11736c19"
+    "kernel/target/aarch64-unknown-none/debug/indk": "c537fb30769afede00d1f1b5adaab0d70aa7ffb564c614324ab17fd8171d7d3c",
+    "kernel/target/aarch64-unknown-none/debug/indk.bin": "179f6ff3bf382ccfa981a8edbd84a6d0f6cd31a67bc406540d7d511540ecef79"
   }
 }

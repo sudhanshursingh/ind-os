@@ -2,7 +2,7 @@
   "sprint": "SP-08",
   "phase": "Phase 1: Kernel Bootstrap",
   "milestone": "Interrupts & Hardware Timers",
-  "timestamp_utc": "2026-11-02T04:39:25Z",
+  "timestamp_utc": "2026-11-02T05:09:01Z",
   "invariants_enforced": [
     "INV-INT-001 (Spurious IRQ 1023 filtered without panic)",
     "INV-INT-002 (Critical section DAIF discipline)",
@@ -25,11 +25,11 @@
   ],
   "artifacts": {
     "docs/evidence/golden-boot-sp08.log": "4df78633e59f211b2aecd6c18c343aca860c511dde942d6283b78ec0a8091859",
-    "evidence/SP-08/serial.log": "86d82218bc9b22e4f2fd4c87e0eb7f172f448380a3a5471643acbd045e297f85",
-    "kernel/src/drivers/gicv2.rs": "6df825a7c520ad11ad374d34f0e52dba69eb11b452da597923c88f441cabbbb6",
+    "evidence/SP-08/serial.log": "d2132df8047154ac823a892c2207e4cff4ae476eef33f4f64ab39e50dacf21e6",
+    "kernel/src/drivers/gicv2.rs": "2ee664f9cf23169913493534e90893bbcd3a2917d4dc7c811fc3543561ef44ff",
     "kernel/src/drivers/timer.rs": "1c32fd9f1db1f31a54903d8f5933e513f388ea44087fa5af60e4c2b0a8d7a3f8",
     "kernel/src/interrupts/mod.rs": "b25c890571802159133caff24cfe6a895c7304c773890ab8680ed6eda5c91e75",
-    "kernel/target/aarch64-unknown-none/debug/indk": "88c399040a37c6e29ddb37d4d43a2e507e5336a19b2d491f4bdccddb117ac468",
-    "kernel/target/aarch64-unknown-none/debug/indk.bin": "e6b0424f255d01fbce259ed02d774b3f69f06235810603134792da0a11736c19"
+    "kernel/target/aarch64-unknown-none/debug/indk": "c537fb30769afede00d1f1b5adaab0d70aa7ffb564c614324ab17fd8171d7d3c",
+    "kernel/target/aarch64-unknown-none/debug/indk.bin": "179f6ff3bf382ccfa981a8edbd84a6d0f6cd31a67bc406540d7d511540ecef79"
   }
 }

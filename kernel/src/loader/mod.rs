@@ -4,7 +4,7 @@
 pub mod indbin;
 
 pub use indbin::{
-    build_indbin_image, get_alpha_user_code, get_beta_user_code, load_indbin, parse_header,
-    IndbinHeader, LoaderError, DEFAULT_USER_STACK_SIZE, HELLO_USER_CODE, INDBIN_MAGIC,
-    INDBIN_VERSION, USER_STACK_TOP,
+    build_indbin_image, get_alpha_user_code, get_beta_user_code, get_native_init_code,
+    get_native_service_code, load_indbin, parse_header, IndbinHeader, LoaderError,
+    DEFAULT_USER_STACK_SIZE, HELLO_USER_CODE, INDBIN_MAGIC, INDBIN_VERSION, USER_STACK_TOP,
 };

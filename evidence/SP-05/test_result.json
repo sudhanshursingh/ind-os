@@ -1,10 +1,10 @@
 {
-  "timestamp_utc": "2026-11-02T04:38:59Z",
+  "timestamp_utc": "2026-11-02T05:08:35Z",
   "kernel_path": "kernel/target/aarch64-unknown-none/debug/indk",
-  "kernel_sha256": "88c399040a37c6e29ddb37d4d43a2e507e5336a19b2d491f4bdccddb117ac468",
+  "kernel_sha256": "c537fb30769afede00d1f1b5adaab0d70aa7ffb564c614324ab17fd8171d7d3c",
   "golden_path": "docs/evidence/golden-boot-sp05.log",
   "golden_sha256": "85bb5edc0abe2654d95958b185feaffe065d6ef8380a29fb043560892fd0ae40",
-  "serial_log_sha256": "e1210aa058b8694150b69df77cc04fa658af8c41f61ebf5fd9dc1338903ccfe4",
+  "serial_log_sha256": "24a95019273b9588f7d50b8d28b7dfda7485cf1e3c8a76f06045a8920d13c029",
   "qemu_exit_code": 0,
   "comparison_passed": true,
   "message": "All ordered patterns matched perfectly."
