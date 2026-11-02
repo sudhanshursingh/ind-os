@@ -1,38 +1,42 @@
 {
   "sprint": "SP-21",
   "title": "Consent Broker v1 (Trusted UI Channel, Isolated Display Plane, Hardware Input Mediation, Anti-Spoofing & Audit Linkage)",
-  "timestamp": "2026-11-02T03:58:23Z",
+  "timestamp": "2026-11-02T04:13:41Z",
   "invariants": {
     "INV-CON-001": "Unspoofable Consent Surface & Hardware Input Isolation (rejection of untrusted overlays and synthetic input)"
   },
   "files": {
     "docs/architecture/consent-broker-spec.md": {
-      "sha256": "a9b9672e617375199911ae0a0d67165251de8df6121b9afd0723e72a693ceac9",
-      "bytes": 5593
+      "sha256": "9a1ebb0da0f9c8662e77ded2c4be010636f96e939c455f4c6497d0464e45d35a",
+      "bytes": 7307
     },
     "docs/evidence/SP-21-validation.md": {
-      "sha256": "024ff8e57b115cd6bc8f9b6e939ca33bc6e0720cc20c8f23ce4fb7c14c2eaa59",
-      "bytes": 6227
+      "sha256": "2a3123d5a2166d9b31628e42cb70a7df725085555137b1f6a5d7d0e45b863bb1",
+      "bytes": 7462
     },
     "docs/evidence/golden-boot-sp21.log": {
-      "sha256": "fda9007413d1086fcbd84ea2487b0d651df297c234a54e6a7842c74a8e8406a8",
-      "bytes": 21307
+      "sha256": "479a4585ef8a0147664d4bb2084b5aaa9bad6cce713b5b3de0d8ecee9417a3f0",
+      "bytes": 47158
     },
     "kernel/src/consent/record.rs": {
-      "sha256": "0cc846a925538ff631cd7f7f53a9c5c3a68504b7b99f4aea4d8e225adc59f76a",
-      "bytes": 1150
+      "sha256": "b92c5e1deb9d34495c26dd34337422965cbf1cb177ac8f59ca5b12c624f3ca60",
+      "bytes": 1818
     },
     "kernel/src/consent/surface.rs": {
       "sha256": "45e4a7b7d20beea2a6b26e3f6951e09eab2ece9e013b0d7cd605b714f52c10c5",
       "bytes": 2368
     },
     "kernel/src/consent/broker.rs": {
-      "sha256": "b74f68c89bb156535da82de631d1de0af61133efb95a9c585430692aeee7bac9",
-      "bytes": 5287
+      "sha256": "ecf30c906fe5a061b9e2800d127efb6449d625d6b686a04d82778dffe04c8ba4",
+      "bytes": 9747
     },
     "kernel/src/consent/mod.rs": {
-      "sha256": "a7252f13c60747e2ab70259ca0c3af2cf140e1a49857607dc053996e4cea8c34",
-      "bytes": 520
+      "sha256": "5e9d95224553d633883c1ce939383818758c7fa6d413bc4ba75f4868f93545d2",
+      "bytes": 569
+    },
+    "kernel/src/consent/tests.rs": {
+      "sha256": "2953c51980c7584c80b22ee30d00ed12069abde76481ac5e3be48bbabd554538",
+      "bytes": 7854
     }
   }
 }

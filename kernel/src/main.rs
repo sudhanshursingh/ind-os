@@ -1860,6 +1860,7 @@ pub extern "C" fn kernel_main_higher_half(kernel_root: usize) -> ! {
 
     // Stage 56: Sprint SP-21 Milestone Reached
     stage_marker!("56_CONSENT_BROKER_READY", "Sprint SP-21 Consent Broker v1 Milestone REACHED");
+    consent::run_consent_tests();
     println!("--------------------------------------------------");
     println!(" [CON] Sprint SP-21 Consent Broker v1 Milestone REACHED.");
     println!(" [CON] Hardware-Isolated Display Surface, Kernel Input Mediation,");

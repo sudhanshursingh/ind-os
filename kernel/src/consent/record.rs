@@ -12,6 +12,7 @@ pub enum ConsentDecision {
     Granted = 1,
     Denied = 2,
     TimedOut = 3,
+    Revoked = 4,
 }
 
 /// Structured, cryptographically auditable consent record
@@ -24,7 +25,11 @@ pub struct ConsentRecord {
     pub granted_rights: CapRights,
     pub decision: ConsentDecision,
     pub timestamp: u64,
+    pub expiration: u64,
     pub audit_seq: u64,
+    pub is_one_time: bool,
+    pub use_count: u32,
+    pub max_uses: u32,
 }
 
 impl ConsentRecord {
@@ -37,7 +42,25 @@ impl ConsentRecord {
             granted_rights: CapRights::NONE,
             decision: ConsentDecision::Pending,
             timestamp: 0,
+            expiration: 0,
             audit_seq: 0,
+            is_one_time: false,
+            use_count: 0,
+            max_uses: 0,
         }
+    }
+
+    /// Checks if this consent record is currently valid and active
+    pub fn is_valid_at(&self, current_time: u64) -> bool {
+        if self.decision != ConsentDecision::Granted {
+            return false;
+        }
+        if self.expiration > 0 && current_time > self.expiration {
+            return false;
+        }
+        if self.is_one_time && self.use_count >= self.max_uses {
+            return false;
+        }
+        true
     }
 }

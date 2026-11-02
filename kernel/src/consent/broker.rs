@@ -28,13 +28,27 @@ impl ConsentBroker {
         }
     }
 
-    /// Requests user consent for a sensitive resource access, activating the isolated display plane
+    /// Requests standard user consent for a sensitive resource access, activating the isolated display plane
     pub fn request_consent(
         &mut self,
         requesting_pid: ProcessId,
         resource_id: u32,
         requested_rights: CapRights,
         timestamp: u64,
+    ) -> Result<u64, &'static str> {
+        self.request_consent_scoped(requesting_pid, resource_id, requested_rights, timestamp, 0, false, 0)
+    }
+
+    /// Requests scoped user consent with an explicit timeout deadline and usage bounds
+    pub fn request_consent_scoped(
+        &mut self,
+        requesting_pid: ProcessId,
+        resource_id: u32,
+        requested_rights: CapRights,
+        timestamp: u64,
+        timeout_duration: u64,
+        is_one_time: bool,
+        max_uses: u32,
     ) -> Result<u64, &'static str> {
         if self.count >= MAX_CONSENT_RECORDS {
             return Err("Consent record capacity exceeded");
@@ -60,6 +74,12 @@ impl ConsentBroker {
                 .unwrap_or(0)
         };
 
+        let expiration = if timeout_duration > 0 {
+            timestamp.saturating_add(timeout_duration)
+        } else {
+            0
+        };
+
         let record = ConsentRecord {
             consent_id,
             requesting_pid,
@@ -68,7 +88,11 @@ impl ConsentBroker {
             granted_rights: CapRights::NONE,
             decision: ConsentDecision::Pending,
             timestamp,
+            expiration,
             audit_seq,
+            is_one_time,
+            use_count: 0,
+            max_uses: if is_one_time && max_uses == 0 { 1 } else { max_uses },
         };
 
         self.records[self.count] = record;
@@ -134,6 +158,117 @@ impl ConsentBroker {
         self.surface.deactivate();
 
         Ok(self.records[idx])
+    }
+
+    /// Handles expiration / timeout for a pending consent request (fails closed)
+    pub fn handle_timeout(&mut self, consent_id: u64, current_time: u64) -> Result<(), &'static str> {
+        let mut found_idx = None;
+        for i in 0..self.count {
+            if self.records[i].consent_id == consent_id {
+                found_idx = Some(i);
+                break;
+            }
+        }
+
+        let idx = match found_idx {
+            Some(i) => i,
+            None => return Err("Consent ID not found"),
+        };
+
+        if self.records[idx].decision != ConsentDecision::Pending {
+            return Err("Consent request is not pending");
+        }
+
+        self.records[idx].decision = ConsentDecision::TimedOut;
+        self.records[idx].granted_rights = CapRights::NONE;
+
+        // Log PolicyDeny in audit log
+        let _ = AUDIT_LOG.lock().record(
+            AuditEventType::PolicyDeny,
+            self.records[idx].requesting_pid,
+            self.records[idx].resource_id,
+            CapRights::NONE,
+            current_time,
+        );
+
+        // Deactivate prompt surface
+        self.surface.deactivate();
+        Ok(())
+    }
+
+    /// Consumes a consent permission for a one-time or scoped request
+    pub fn consume_consent(&mut self, consent_id: u64, current_time: u64) -> Result<CapRights, &'static str> {
+        let mut found_idx = None;
+        for i in 0..self.count {
+            if self.records[i].consent_id == consent_id {
+                found_idx = Some(i);
+                break;
+            }
+        }
+
+        let idx = match found_idx {
+            Some(i) => i,
+            None => return Err("Consent ID not found"),
+        };
+
+        if !self.records[idx].is_valid_at(current_time) {
+            return Err("Consent is invalid, expired, exhausted, or not granted");
+        }
+
+        self.records[idx].use_count += 1;
+        Ok(self.records[idx].granted_rights)
+    }
+
+    /// Revokes active consent when an underlying capability is revoked
+    pub fn revoke_consent_for_resource(
+        &mut self,
+        pid: ProcessId,
+        resource_id: u32,
+        timestamp: u64,
+    ) -> usize {
+        let mut revoked_count = 0;
+        for i in 0..self.count {
+            if self.records[i].requesting_pid == pid && self.records[i].resource_id == resource_id {
+                if self.records[i].decision == ConsentDecision::Granted || self.records[i].decision == ConsentDecision::Pending {
+                    self.records[i].decision = ConsentDecision::Revoked;
+                    self.records[i].granted_rights = CapRights::NONE;
+                    revoked_count += 1;
+
+                    let _ = AUDIT_LOG.lock().record(
+                        AuditEventType::CapabilityRevoke,
+                        pid,
+                        resource_id,
+                        CapRights::NONE,
+                        timestamp,
+                    );
+                }
+            }
+        }
+
+        if self.surface.is_active() {
+            self.surface.deactivate();
+        }
+
+        revoked_count
+    }
+
+    /// Checks if a valid consent grant exists for a given subject and resource
+    pub fn check_consent(
+        &self,
+        pid: ProcessId,
+        resource_id: u32,
+        requested_rights: CapRights,
+        current_time: u64,
+    ) -> bool {
+        for i in 0..self.count {
+            let r = &self.records[i];
+            if r.requesting_pid == pid && r.resource_id == resource_id {
+                if r.is_valid_at(current_time) && r.granted_rights.contains(requested_rights) {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// Attempts to draw on the display plane from an untrusted process (INV-CON-001)

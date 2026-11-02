@@ -26,6 +26,7 @@ REQUIRED_SP21_FILES = [
     "kernel/src/consent/surface.rs",
     "kernel/src/consent/broker.rs",
     "kernel/src/consent/mod.rs",
+    "kernel/src/consent/tests.rs",
 ]
 
 def verify_sp21():
@@ -46,7 +47,7 @@ def verify_sp21():
     print("\n[CHECK 2/6] Verifying architectural symbols and invariants...")
     with open("kernel/src/consent/record.rs", "r") as f:
         rec_src = f.read()
-    for symbol in ["ConsentDecision", "ConsentRecord", "consent_id", "requesting_pid", "resource_id", "decision"]:
+    for symbol in ["ConsentDecision", "ConsentRecord", "consent_id", "requesting_pid", "resource_id", "decision", "is_valid_at"]:
         if symbol not in rec_src:
             print(f"❌ FAIL: record.rs missing symbol '{symbol}'")
             sys.exit(1)
@@ -62,11 +63,31 @@ def verify_sp21():
 
     with open("kernel/src/consent/broker.rs", "r") as f:
         broker_src = f.read()
-    for symbol in ["ConsentBroker", "MAX_CONSENT_RECORDS", "request_consent", "submit_decision", "attempt_untrusted_overlay", "attempt_untrusted_input"]:
+    for symbol in [
+        "ConsentBroker", "MAX_CONSENT_RECORDS", "request_consent", "request_consent_scoped",
+        "submit_decision", "handle_timeout", "consume_consent", "revoke_consent_for_resource",
+        "check_consent", "attempt_untrusted_overlay", "attempt_untrusted_input"
+    ]:
         if symbol not in broker_src:
             print(f"❌ FAIL: broker.rs missing symbol '{symbol}'")
             sys.exit(1)
-    print("  ✓ ConsentBroker state machine & anti-spoofing defense verified in broker.rs")
+    print("  ✓ ConsentBroker lifecycle, scoped consent, and anti-spoofing defense verified in broker.rs")
+
+    with open("kernel/src/consent/tests.rs", "r") as f:
+        tests_src = f.read()
+    for symbol in [
+        "test_con_001_consent_request_grant_lifecycle",
+        "test_con_002_consent_denial_fail_closed",
+        "test_con_003_consent_expiration_timeout",
+        "test_con_004_one_time_scoped_authorization",
+        "test_con_005_isolated_surface_anti_spoofing",
+        "test_con_006_revocation_invalidates_outstanding_consent",
+        "run_consent_tests",
+    ]:
+        if symbol not in tests_src:
+            print(f"❌ FAIL: tests.rs missing test suite '{symbol}'")
+            sys.exit(1)
+    print("  ✓ 6 focused in-kernel invariant test suites verified in consent/tests.rs")
 
     with open("kernel/src/consent/mod.rs", "r") as f:
         mod_src = f.read()
@@ -77,7 +98,13 @@ def verify_sp21():
 
     # 3. Unsafe-Code Budget Scanner Check
     print("\n[CHECK 3/6] Auditing unsafe code in consent subsystem...")
-    for path in ["kernel/src/consent/mod.rs", "kernel/src/consent/record.rs", "kernel/src/consent/surface.rs", "kernel/src/consent/broker.rs"]:
+    for path in [
+        "kernel/src/consent/mod.rs",
+        "kernel/src/consent/record.rs",
+        "kernel/src/consent/surface.rs",
+        "kernel/src/consent/broker.rs",
+        "kernel/src/consent/tests.rs",
+    ]:
         with open(path, "r") as f:
             content = f.read()
             if "unsafe " in content:
@@ -112,6 +139,13 @@ def verify_sp21():
         "Synthetic input injection from PID 4 rejected",
         "Spoofing & injection repelled: 100% defense verified (INV-CON-001 PASSED)",
         "[STAGE:56_CONSENT_BROKER_READY]",
+        "Test 1 Passed: Consent request & grant lifecycle verified (INV-CON-001)",
+        "Test 2 Passed: User denial strictly fails closed (INV-CON-001)",
+        "Test 3 Passed: Consent expiration & timeout fails closed (INV-CON-001)",
+        "Test 4 Passed: One-time scoped authorization exhausted & fails closed (INV-CON-001)",
+        "Test 5 Passed: Hardware-isolated surface anti-spoofing & input injection verified (INV-CON-001)",
+        "Test 6 Passed: Capability revocation invalidates outstanding consent (INV-CON-001)",
+        "All focused SP-21 Consent Broker v1 tests PASSED (6/6 invariant suites successful)",
         "[CON] Sprint SP-21 Consent Broker v1 Milestone REACHED.",
     ]
 
