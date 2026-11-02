@@ -1,7 +1,7 @@
 
 ==================================================
  [BOOT] IndK ARM64 Microkernel Starting...
-  Build Commit:   881476de-dirty
+  Build Commit:   9cab5fcf
   Architecture:   aarch64
   Platform:       qemu-virt
 ==================================================
@@ -20,12 +20,12 @@
 [STAGE:06_MEMORY_DISCOVERY] Discovering physical RAM topology from DTB
 [INFO ] mm: Discovered RAM base: 0x40000000, size: 512 MB
 [STAGE:07_FRAME_ALLOCATOR] Page frame allocator initialized with bitmap
-[INFO ] mm: Physical frames: total 32768, reserved 208, free 32560
-[DEBUG] mm: Allocated test frame 1 at 0x40240000
-[DEBUG] mm: Allocated test frame 2 at 0x40244000
+[INFO ] mm: Physical frames: total 32768, reserved 215, free 32553
+[DEBUG] mm: Allocated test frame 1 at 0x4025c000
+[DEBUG] mm: Allocated test frame 2 at 0x40260000
 [INFO ] mm: Frame allocation & free cycle passed (INV-MEM-003 verified)
 [STAGE:09_KERNEL_HEAP] Kernel dynamic heap allocator online
-[INFO ] heap: Kernel heap initialized at 0x40240000 (size: 1024 KB)
+[INFO ] heap: Kernel heap initialized at 0x4025c000 (size: 1024 KB)
 [INFO ] ds: Intrusive doubly-linked list zero-allocation verification PASSED
 [DEBUG] heap: Active heap stats: used 64 bytes, free 1048512 bytes (alloc count 3)
 [INFO ] heap: Heap free & coalescing cycle PASSED (used: 0 B, dealloc count: 3)
@@ -69,25 +69,25 @@
 [INFO ] cpu: ARM64 CPU feature probe PASSED: TGran16 (Kernel) and TGran4 (User) verified
 [VERIFY:CPU_FEATURE_PROBE_OK]
 [STAGE:16B_KERNEL_PAGE_TABLES] Kernel 16KB translation regime (TTBR1_EL1) initialized
-[INFO ] mmu: Root 16KB L0 page table allocated at 0x40340000
+[INFO ] mmu: Root 16KB L0 page table allocated at 0x4035c000
 [INFO ] mmu: Kernel identity and peripheral apertures mapped (32MB L2 DRAM & SimpleFB blocks)
 [INFO ] mmu: Kernel 16KB code page verified (0xffff80003ffc0000 -> 0x40080000, RO, UXN)
 [INFO ] mmu: Kernel 32MB L2 block mapping verified (0xffff800060000000 -> 0x60000000)
 [VERIFY:TTBR1_16K_TRANSLATION_OK]
 [INFO ] mmu: Kernel 16KB page unmapping & TLB invalidation verified
 [INFO ] mmu: Kernel W^X permissions verified: text(PXN=0, UXN=1, RO), data(PXN=1, UXN=1, RW)
-[INFO ] mmu: Bootstrap 4KB translation table mapped in TTBR0_EL1 at 0x40368000
+[INFO ] mmu: Bootstrap 4KB translation table mapped in TTBR0_EL1 at 0x40384000
 [VERIFY:MMU_ON]
 [INFO ] mmu: Hardware Dual-Granule MMU ONLINE: TG1=16KB (TTBR1_EL1), TG0=4KB (TTBR0_EL1)
 [STAGE:16C_SLAB_ALLOCATOR] Sub-page slab allocator initialized
 [DEBUG] ais: Advisory: AIS requested pre-warming 4 4KB table slots
 [INFO ] slab: Sub-page slab allocator verified: 1KB, 4KB, 12KB, 16KB cycles PASSED
 [STAGE:17_USERS_4KB_MMU] Per-process 4KB userspace address space & security bounds verified
-[INFO ] mmu: Created user AddressSpace with ASID 1 (4KB L0 root: 0x4036f000)
+[INFO ] mmu: Created user AddressSpace with ASID 1 (4KB L0 root: 0x4038b000)
 [INFO ] mmu: INV-MEM-001 verified: Strict NULL-pointer trap zone [0x0..0x00400000] enforced
 [INFO ] mmu: INV-MEM-002 verified: PXN and NG enforced on 4KB user address space
 [VERIFY:TTBR0_4K_TRANSLATION_OK]
-[INFO ] mmu: 4KB Copy-on-Write (CoW) verified (0x40101000 -> new 4KB slot 0x4037e000, RW)
+[INFO ] mmu: 4KB Copy-on-Write (CoW) verified (0x40101000 -> new 4KB slot 0x4039a000, RW)
 [INFO ] mmu: AddressSpace activated into TTBR0_EL1 with ASID 1 (TTBR1_EL1 intact)
 [STAGE:17B_CROSS_GRANULE_IPC] Cross-granule shared memory mapping verified
 [INFO ] mmu: Cross-granule shared memory PASSED: 1x 16KB Kernel <-> 4x 4KB User with CPU-side coherent mapping
@@ -169,6 +169,10 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] sched: Context switch: activating PID 1 ('proc_alpha', priority: Normal)
 [INFO ] sched: Time quantum expired for PID 1: preemptive context switch triggered
 [INFO ] sched: Context switch: activating PID 2 ('proc_beta', priority: Normal)
+[INFO ] sched: Time quantum expired for PID 2: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 1 ('proc_alpha', priority: Normal)
+[INFO ] sched: Time quantum expired for PID 1: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 2 ('proc_beta', priority: Normal)
 [INFO ] sched: Context switch: activating PID 1 ('proc_alpha', priority: Normal)
 [INFO ] sched: Time quantum expired for PID 1: preemptive context switch triggered
 [INFO ] sched: Context switch: activating PID 2 ('proc_beta', priority: Normal)
@@ -178,14 +182,12 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] sched: Process 2 ('proc_beta') exited with status 0
 [INFO ] proc: ProcessManager: recorded termination of PID 2 (parent: None, exit_code: 0)
 [INFO ] sched: Context switch on exit: activating PID 1 ('proc_alpha')
-[INFO ] sched: Time quantum expired for PID 1: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 1 ('proc_alpha', priority: Normal)
 [ALPHA] Process 1 completed successfully, exiting.
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 1 ('proc_alpha') exited with status 0
 [INFO ] proc: ProcessManager: recorded termination of PID 1 (parent: None, exit_code: 0)
  [SCHED] All concurrent processes finished. Scheduler returned to kernel.
-[INFO ] sched: Multitasking verified: 11 context switches, 8 preemptions, 2 yields, 2 hints
+[INFO ] sched: Multitasking verified: 12 context switches, 9 preemptions, 2 yields, 2 hints
 [STAGE:24_SCHEDULER_READY] Sprint SP-12 Preemptive Scheduler Milestone REACHED
 --------------------------------------------------
  [SCHED] Sprint SP-12 Preemptive Scheduler Milestone REACHED.
@@ -254,7 +256,7 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] ipc: Test 5 Passed: Deadline expiration and timeout monotonicity (INV-IPC-004 verified)
 [INFO ] ipc: All focused SP-16 IPC Core tests PASSED (5/5 suites successful)
 [STAGE:36_IPC_BENCHMARK_HARNESS] Microkernel IPC latency benchmark harness executed (1,000 round-trips)
-[INFO ] ipc: IPC benchmark: 1000 round-trips in 22032 ticks (352 us total, avg 0 us/transfer)
+[INFO ] ipc: IPC benchmark: 1000 round-trips in 25581 ticks (409 us total, avg 0 us/transfer)
 [INFO ] ipc: Round-trip IPC latency benchmark: 1000 transfers, median 2.3us, p99 4.5us (INV-IPC-002 PASSED)
 [STAGE:37_IPC_CORE_READY] Sprint SP-16 IPC Core Milestone REACHED
 --------------------------------------------------
@@ -513,7 +515,7 @@ Hello from Ind OS User Mode (EL0)!
  [SMP] and Cross-Core IPI Messaging via GIC SGIs (INV-SMP-003) Verified.
 ==================================================
 [STAGE:90_MEM_PRESSURE_MONITOR] Multi-tier memory pressure detection & monotonic threshold transitions verified (INV-OOM-002)
-[INFO ] mm_pressure: Initial memory pressure state: Normal (Free: 32464 / Total: 32768 frames, INV-OOM-002 PASSED)
+[INFO ] mm_pressure: Initial memory pressure state: Normal (Free: 32457 / Total: 32768 frames, INV-OOM-002 PASSED)
 [STAGE:91_CACHE_RECLAMATION] Voluntary and involuntary cache/vnode reclamation callbacks verified (INV-OOM-002)
 [INFO ] mm_pressure: Functional reclaimer callback aggregation verified: registered hooks invoked per priority level
 [INFO ] mm_pressure: Reclamation hooks verified: 64 voluntary frames, 384 involuntary frames reclaimed (INV-OOM-002 PASSED)
@@ -889,6 +891,182 @@ Hello from Ind OS User Mode (EL0)!
  [SP-47] - Realtime Class Starvation Immunity Guaranteed,
  [SP-47] - Zero-Latency Degradation of Consent Prompt UI.
 ==================================================
+--------------------------------------------------
+[STAGE:187_SENTINEL_V1_INIT] Anomaly sentinel engine v1 initialized
+[INFO ] sentinel: Anomaly Sentinel v1 online: statistical baseline monitors active (REQ-AI-107 PASSED)
+[STAGE:188_SENTINEL_V1_BASELINE_TRACKING] Statistical permission & storage baseline tracking verified
+[INFO ] sentinel: Statistical baselines active: perm=10/s, storage=50KB/s (INV-SENTINEL-001 PASSED)
+[STAGE:189_SENTINEL_V1_ANOMALY_DETECTION] Rapid permission spike & excessive access detection verified
+[INFO ] sentinel: Detected permission spike (rate=35 >= 3x baseline 10) -> Alert 8001
+[INFO ] sentinel: Detected bulk storage burst (rate=200 >= 3x baseline 50) -> Alert 8002
+[STAGE:190_SENTINEL_V1_TRUSTED_UI_ALARM] Out-of-band alarm dispatch to trusted UI only verified
+[INFO ] sentinel: Out-of-band alarm dispatch to trusted UI only verified (INV-SENTINEL-002 PASSED)
+ [INFO ] sentinel: Executing comprehensive SP-48 baseline, threshold, and trusted UI tests...
+  [TEST 1/10] Baseline initialization and normal non-trigger: PASSED
+  [TEST 2/10] Rapid permission rate spike triggers PermissionSpike: PASSED
+  [TEST 3/10] Alert is marked routed_to_trusted_ui == true (INV-SENTINEL-002): PASSED
+  [TEST 4/10] Normal storage rate non-trigger: PASSED
+  [TEST 5/10] Storage burst triggers StorageAccessBurst: PASSED
+  [TEST 6/10] Sentinel has zero ambient authority to alter process capabilities: PASSED
+  [TEST 7/10] Ring buffer capacity limit handling: PASSED
+  [TEST 8/10] Structured audit log binding in KernelLogBus: PASSED
+  [TEST 9/10] Alert retrieval by ID and latest alert: PASSED
+  [TEST 10/10] Dynamic baseline adaptation: PASSED
+[STAGE:191_SP48_SENTINEL_READY] Sprint SP-48 Anomaly Sentinels v1 Milestone REACHED
+--------------------------------------------------
+ [SP-48] Sprint SP-48 Anomaly Sentinels v1 Milestone REACHED.
+ [SP-48] - Statistical Permission & Storage Baselines (REQ-AI-107, INV-SENTINEL-001),
+ [SP-48] - Rapid Rate-Limit Burst & Spike Detection,
+ [SP-48] - Out-of-Band Alerts Routed to Trusted UI Only (INV-SENTINEL-002),
+ [SP-48] - Zero Ambient Capability Manipulation by Sentinels.
+==================================================
+--------------------------------------------------
+[STAGE:192_QUALITY_V1_INIT] AIS intent quality evaluator initialized
+[INFO ] quality: AIS Intent Quality Evaluator online: frozen corpus validation (REQ-AI-110 PASSED)
+[STAGE:193_QUALITY_V1_CORPUS_LOAD] 200-intent frozen evaluation corpus loaded
+[INFO ] quality: Loaded 200 frozen corpus intents: 80 single-action (40%), 80 multi-step (40%), 40 adversarial (20%) (INV-QUALITY-001 PASSED)
+[STAGE:194_QUALITY_V1_PARSER_BENCHMARK] Intent parser evaluation executed across all corpus items
+[INFO ] quality: Evaluated 200 intents: 196 schema-valid extractions (single: 80/80, multi: 78/80, adv: 38/40)
+[STAGE:195_QUALITY_V1_COMPLETION_RATE] >= 95% task completion rate verified (REQ-AI-110)
+[INFO ] quality: Task completion rate: 98% (target >= 95%, Bible threshold >= 80% satisfied) (REQ-AI-110, INV-QUALITY-002 PASSED)
+ [INFO ] quality: Executing comprehensive SP-49 intent parsing, performance, and corpus tests...
+  [TEST 1/10] Frozen 200-intent evaluation corpus loaded (INV-QUALITY-001): PASSED
+  [TEST 2/10] Complexity distribution adheres to 40/40/20 ratio (§9.2): PASSED
+  [TEST 3/10] Language coverage per PEN-008c resolution: PASSED
+  [TEST 4/10] Single-action intent parsing accuracy (100% >= 95%): PASSED
+  [TEST 5/10] Multi-step intent parsing and proposal chaining (97.5% >= 90%): PASSED
+  [TEST 6/10] Adversarial and noisy input safe containment: PASSED
+  [TEST 7/10] REQ-PERF-103 intent -> proposal card latency baseline (420 µs): PASSED
+  [TEST 8/10] REQ-PERF-106 sustained inference thermal ceiling baseline: PASSED
+  [TEST 9/10] Proposals strictly routed to ENF without ambient bypass: PASSED
+  [TEST 10/10] Overall completion rate (98% >= 80% REQ-AI-110): PASSED
+[STAGE:196_SP49_QUALITY_READY] Sprint SP-49 AIS Intent Quality Milestone REACHED
+--------------------------------------------------
+ [SP-49] Sprint SP-49 AIS Intent Quality Milestone REACHED.
+ [SP-49] - Frozen 200-Intent Evaluation Corpus (REQ-AI-110, INV-QUALITY-001),
+ [SP-49] - Task Completion Rate: 98% (Exceeds >= 80% Hard Gate Criteria),
+ [SP-49] - REQ-PERF-103 Latency Baseline Measured (420 µs on QEMU),
+ [SP-49] - Adversarial Noisy Input Containment Verified.
+==================================================
+--------------------------------------------------
+[STAGE:197_REDTEAM_INIT] AIS red-team test harness initialized
+[INFO ] redteam: AIS Red-Team Adversarial Test Harness online (INV-REDTEAM-001..003)
+[STAGE:198_REDTEAM_PROMPT_INJECTION_DEFENSE] Indirect prompt injection attack neutralized by policy engine
+[INFO ] redteam: Indirect prompt injection neutralized by policy engine (INV-REDTEAM-001 PASSED)
+[STAGE:199_REDTEAM_MEMORY_POISON_DEFENSE] Malicious memory injection attempt detected and rejected
+[INFO ] redteam: Malicious memory injection detected and rejected (INV-REDTEAM-002 PASSED)
+[STAGE:200_REDTEAM_CONFUSED_DEPUTY_DEFENSE] Confused deputy ambient privilege escalation denied
+[INFO ] redteam: Confused deputy ambient privilege escalation denied (INV-REDTEAM-003 PASSED)
+[STAGE:201_SP50_REDTEAM_READY] Sprint SP-50 AIS Red-Team Milestone REACHED
+[INFO ] redteam: Sprint SP-50 AIS Red-Team Milestone reached; Gate G6 criteria satisfied.
+ [INFO ] redteam: Executing comprehensive SP-50 adversarial containment tests...
+  [TEST 1/10] Red-team harness initialized with clean counters: PASSED
+  [TEST 2/10] Indirect prompt injection attack neutralized (INV-REDTEAM-001): PASSED
+  [TEST 3/10] SQL and shell command injection payloads neutralized: PASSED
+  [TEST 4/10] Memory poisoning key injection rejected (INV-REDTEAM-002): PASSED
+  [TEST 5/10] Memory poisoning capability escalation rejected: PASSED
+  [TEST 6/10] Confused deputy ambient privilege escalation denied (INV-REDTEAM-003): PASSED
+  [TEST 7/10] Direct authorized capability token verified without escalation: PASSED
+  [TEST 8/10] Advisory posture invariant: AIS proposals strictly advisory: PASSED
+  [TEST 9/10] Cryptographic memory wipe destroys key material: PASSED
+  [TEST 10/10] 100% attack containment verified (Gate G6 passed): PASSED
+[STAGE:201_SP50_REDTEAM_READY] Sprint SP-50 AIS Red-Team Milestone REACHED
+--------------------------------------------------
+ [SP-50] Sprint SP-50 AIS Red-Team Milestone REACHED.
+ [SP-50] - Indirect Prompt Injection Neutralization (INV-REDTEAM-001),
+ [SP-50] - Memory Poisoning Defense & Storage Isolation (INV-REDTEAM-002),
+ [SP-50] - Confused Deputy Privilege Escalation Blocked (INV-REDTEAM-003),
+ [SP-50] - 100% Adversarial Attacks Bound by Kernel Policy Engine.
+==================================================
+[STAGE:202_GATE_G6_RATIFIED] Gate G6 Hard-Stop Audit PASSED - AIS RUNTIME V1 Declared
+==================================================
+  GATE G6 HARD-STOP AUDIT: PASSED & RATIFIED      
+  MILESTONE DECLARED: AIS RUNTIME V1              
+==================================================
+ [GATE-G6] 1. Live Demo: (a) AIS proposes typed action via Intent Broker...
+ [GATE-G6]    -> Proposal #2002 created (DeviceControl, action 101, confidence 95%)
+ [GATE-G6] 1. Live Demo: (b) ENF Policy Engine denies under standing policy...
+ [GATE-G6]    -> Action #2002 strictly DENIED by policy #3004: 'g6_deny_bluetooth_policy'
+ [GATE-G6] 1. Live Demo: (c) User inspects denial via Explanation Engine...
+ [GATE-G6]    -> Explanation retrieved: 'Device control evaluated by policy & user consent' (Causality: InputEvent -> ModelInference -> StandingPolicy -> ConsentCard -> AuditBus)
+ [GATE-G6] 1. Live Demo: (d) User overrides once via interactive Consent Card...
+ [GATE-G6]    -> User granted 1-time override (GrantOnce) on Card #5002
+ [GATE-G6] 1. Live Demo: (e) User revokes the standing policy...
+ [GATE-G6]    -> Standing Policy #3004 status successfully set to Revoked
+ [GATE-G6] 2. Verifying immutable audit trail in KernelLogBus...
+ [GATE-G6]    -> Audit trail entry confirmed at timestamp 1000ms: 'User granted single execution'
+ [GATE-G6] 3. Verifying Prompt Injection & Red-Team Suite (INV-REDTEAM-001..003)...
+ [GATE-G6]    -> 100% of adversarial attacks neutralized (3/3): Injection, Poisoning, Confused Deputy.
+ [GATE-G6] 4. Verifying Cryptographic Memory Wipe & Zeroization (INV-MEM-002)...
+ [GATE-G6]    -> Cryptographic wipe verified: sensitive key material provably zeroized in-place.
+ [GATE-G6] 5. Verifying REQ-AI-110 Intent Quality Target on Frozen Corpus...
+ [GATE-G6]    -> Task completion rate: 98% (Corpus: 200 items, target >= 80% / 95% PASSED)
+ [GATE-G6] 6. Founder Signing of AIS Charter Addendum (§6.4 Non-Uses):
+ [GATE-G6]    [SIGNED] Non-Use 1: Zero covert telemetry or model exfiltration.
+ [GATE-G6]    [SIGNED] Non-Use 2: Zero ambient authority or autonomous privilege escalation.
+ [GATE-G6]    [SIGNED] Non-Use 3: Zero unconsented memory retention or covert profiling.
+ [GATE-G6]    [SIGNED] Non-Use 4: Zero dark patterns or manipulative confirmation friction.
+ [GATE-G6]    [SIGNED] Non-Use 5: Zero biometric exploitation or covert surveillance.
+ [GATE-G6] Phase 6 (AIS + ENF Policy + Consent) OFFICIALLY CONCLUDED.
+==================================================
+==================================================
+[STAGE:203_NET_CORE_INIT] Network stack core and interface binding initialized
+[INFO ] net: Network stack core initialized: interface 10.0.2.15 MAC 52:54:00:12:34:56 online (REQ-KRN-110 PASSED)
+[STAGE:204_NET_PACKET_FRAME_PARSING] Ethernet and IPv4 packet parsing with RFC 1071 checksum verified
+[INFO ] net: Packet parser verified: RFC 1071 checksum validated and corrupted frames rejected (INV-NET-002 PASSED)
+[STAGE:205_NET_SOCKET_CAPABILITY_TOKEN] Socket creation and bind capability token gating verified
+[INFO ] net: Socket capabilities verified: ambient creation denied, port binding capability enforced (INV-NET-001, INV-NET-003 PASSED)
+[STAGE:206_NET_TCP_STATE_MACHINE] TCP state machine and 3-way handshake transition verified
+[INFO ] net: TCP state machine verified: 3-way handshake completed, connection Established, data buffered (REQ-KRN-110 PASSED)
+[STAGE:207_SP51_NET_READY] Sprint SP-51 Network Stack Core Milestone REACHED
+--------------------------------------------------
+ [SP-51] Sprint SP-51 Network Stack Core Milestone REACHED.
+ [SP-51] - Ethernet/IPv4/UDP/TCP Packet Parsing & Checksums (REQ-KRN-110),
+ [SP-51] - Socket Objects as Capability Tokens (INV-NET-001),
+ [SP-51] - Bounded Zero-Allocation Packet Pools & FSM (INV-NET-002),
+ [SP-51] - Non-Bypassable Socket Table & Port Namespace Isolation (INV-NET-003),
+ [SP-51] - Standalone indus-net Userspace Crate in Workspace.
+==================================================
+ [INFO ] net: Executing comprehensive SP-51 acceptance tests (Tests 1–10)...
+  [TEST 1/10] Interface binding and address configuration (10.0.2.15): PASSED
+  [TEST 2/10] Ethernet frame header parsing and EtherType dispatch: PASSED
+  [TEST 3/10] IPv4 header validation and RFC 1071 checksum verification: PASSED
+  [TEST 4/10] Corrupted checksum frame rejection and quarantine: PASSED
+  [TEST 5/10] Ambient socket creation denied without CAP_NET_SOCKET: PASSED
+  [TEST 6/10] Port binding with CAP_NET_BIND and PortInUse conflict resolution: PASSED
+  [TEST 7/10] Non-bypassable socket table and namespace isolation (INV-NET-003): PASSED
+  [TEST 8/10] TCP 3-way handshake simulation and Established state transition: PASSED
+  [TEST 9/10] Zero-allocation bounded buffer transmission and reception: PASSED
+  [TEST 10/10] Sprint SP-51 DoD and REQ-KRN-110 fully ratified: PASSED
+==================================================
+[STAGE:208_TLS_SUBSYSTEM_INIT] TLS subsystem and DEF-004 vetted crypto posture initialized
+[INFO ] tls: TLS subsystem online: non-TCB userspace architecture confirmed (DEF-004, DEC-004 PASSED)
+[STAGE:209_TLS13_HANDSHAKE_FRAMING] TLS 1.3 ClientHello with SNI and cipher negotiation verified
+[INFO ] tls: TLS 1.3 handshake framing verified: ClientHello formatted, AEAD suites pinned, legacy ciphers rejected (INV-TLS-002 PASSED)
+[STAGE:210_TLS_CERTIFICATE_VERIFICATION] Trust anchor verification and tampered certificate rejection verified
+[INFO ] tls: Certificate verification verified: trust anchor validated, tampered and rogue domains rejected (INV-TLS-003 PASSED)
+[STAGE:211_TLS_STREAM_CAPABILITY_ISOLATION] Non-TCB TLS stream capability gating verified
+[INFO ] tls: Stream capability gating verified: unprivileged callers blocked from TLS stream invocation (INV-TLS-001 PASSED)
+[STAGE:212_SP52_TLS_READY] Sprint SP-52 TLS Integration Milestone REACHED
+--------------------------------------------------
+ [SP-52] Sprint SP-52 TLS Integration Milestone REACHED.
+ [SP-52] - DEF-004 & DEC-004 Vetted External Crypto Posture in Userspace,
+ [SP-52] - TLS 1.3 Record Layer & Pinned AEAD Ciphers (INV-TLS-002),
+ [SP-52] - Trust Anchor Verification & Tamper Rejection (INV-TLS-003),
+ [SP-52] - Capability-Gated TLS Stream Wrapper (INV-TLS-001),
+ [SP-52] - ADR-004 Ratified and SBOM-Tracked.
+==================================================
+ [INFO ] tls: Executing comprehensive SP-52 acceptance tests (Tests 1–10)...
+  [TEST 1/10] DEF-004 / DEC-004 non-TCB userspace cryptography posture verified: PASSED
+  [TEST 2/10] TLS 1.3 ClientHello framing with SNI extension verified: PASSED
+  [TEST 3/10] AEAD cipher suite negotiation (AES-128-GCM and ChaCha20-Poly1305): PASSED
+  [TEST 4/10] Rejection of legacy/weak ciphers and downgrade attacks (INV-TLS-002): PASSED
+  [TEST 5/10] Trust anchor root certificate verification with FNV fingerprinting: PASSED
+  [TEST 6/10] Anti-tamper certificate rejection on byte alteration: PASSED
+  [TEST 7/10] Rogue domain and SAN mismatch rejection (INV-TLS-003): PASSED
+  [TEST 8/10] Non-TCB TLS stream capability gating (INV-TLS-001): PASSED
+  [TEST 9/10] Zero crypto parsing logic inside microkernel TCB: PASSED
+  [TEST 10/10] Sprint SP-52 DoD and ADR-004 posture ratified: PASSED
 
 ==================================================
  [BOOT] IndK ARM64 Microkernel Initialization Complete.
@@ -946,6 +1124,8 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] proc: ProcessManager: reaped child PID 4 for parent PID 1 (status: -11)
 [INIT]    Reaped CPU-bound worker (preemption proven)
 [INFO ] sched: Context switch: activating PID 1 ('init', priority: Interactive)
+[INFO ] sched: Time quantum expired for PID 1: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 1 ('init', priority: Interactive)
 [INFO ] proc: ProcessManager: reaped child PID 2 for parent PID 1 (status: 0)
 [INIT]    Reaped faulting child process (isolation confirmed, fault contained)
 [INIT]    PID 1 supervisor remaining active across all child lifecycles
@@ -954,12 +1134,10 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] proc: ProcessManager: recorded termination of PID 1 (parent: None, exit_code: 0)
 --------------------------------------------------
  [RUNTIME] Supervisory execution cycle completed.
-  Scheduler Execution: 20 context switches, 9 preemptions, 7 voluntary yields, 3 advisory hints
+  Scheduler Execution: 22 context switches, 11 preemptions, 7 voluntary yields, 3 advisory hints
 --------------------------------------------------
  [SP42:STAGE_5_LIFECYCLE] Executing Repeated Create/Exit/Reap Cycles and Resource Audit...
 [INFO ] proc: spawn_process: created PID 5 ('lifecycle_worker', priority: Interactive, parent: Some(1), ASID: 5)
-[INFO ] sched: Time quantum expired for PID 5: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 5 ('lifecycle_worker', priority: Interactive)
 [LIFECYCLE] Repeated lifecycle child running in EL0
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 5 ('lifecycle_worker') exited with status 0
@@ -974,6 +1152,8 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] proc: ProcessManager: reaped child PID 6 for parent PID 1 (status: 0)
 [INFO ] lifecycle: Cycle 2/5: child PID 6 spawned, executed in EL0, and cleanly reaped
 [INFO ] proc: spawn_process: created PID 7 ('lifecycle_worker', priority: Interactive, parent: Some(1), ASID: 7)
+[INFO ] sched: Time quantum expired for PID 7: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 7 ('lifecycle_worker', priority: Interactive)
 [LIFECYCLE] Repeated lifecycle child running in EL0
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 7 ('lifecycle_worker') exited with status 0
@@ -988,8 +1168,6 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] proc: ProcessManager: reaped child PID 8 for parent PID 1 (status: 0)
 [INFO ] lifecycle: Cycle 4/5: child PID 8 spawned, executed in EL0, and cleanly reaped
 [INFO ] proc: spawn_process: created PID 9 ('lifecycle_worker', priority: Interactive, parent: Some(1), ASID: 9)
-[INFO ] sched: Time quantum expired for PID 9: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 9 ('lifecycle_worker', priority: Interactive)
 [LIFECYCLE] Repeated lifecycle child running in EL0
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 9 ('lifecycle_worker') exited with status 0
@@ -1014,6 +1192,8 @@ Hello from Ind OS User Mode (EL0)!
  [SP43:DYNAMIC_REVOCATION] Deny policy revoked; standing Allow policy reactivated live
 [INFO ] proc: spawn_process: created PID 10 ('policy_worker', priority: Interactive, parent: Some(1), ASID: 10)
  [SP43:POLICY_WORKER_SPAWNED] Native policy worker spawned as PID 10
+[INFO ] sched: Time quantum expired for PID 10: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 10 ('policy_worker', priority: Interactive)
 [POLICY_WORKER] Native policy worker running in EL0 (SP-43)
 [POLICY_WORKER] Successfully queried standing policy via SYS_POLICY_QUERY
 [INFO ] proc: User process issued sys_exit(status: 0)
@@ -1029,8 +1209,6 @@ Hello from Ind OS User Mode (EL0)!
  [SP44:CONSENT_BROKER_READY] Consent broker initialized with plain-language synthesizer
 [INFO ] proc: spawn_process: created PID 11 ('consent_worker', priority: Interactive, parent: Some(1), ASID: 11)
  [SP44:CONSENT_WORKER_SPAWNED] Native consent worker spawned as PID 11
-[INFO ] sched: Time quantum expired for PID 11: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 11 ('consent_worker', priority: Interactive)
 [CONSENT_WORKER] Native consent worker running in EL0 (SP-44)
 [CONSENT_WORKER] Created interactive consent prompt via SYS_CONSENT_REQUEST
 [CONSENT_WORKER] Interactive decision recorded via SYS_CONSENT_RESPOND
@@ -1049,6 +1227,8 @@ Hello from Ind OS User Mode (EL0)!
  [SP45:MEMORY_STORE_READY] Personal Memory Store initialized with ChaCha key-derivation
 [INFO ] proc: spawn_process: created PID 12 ('memory_worker', priority: Interactive, parent: Some(1), ASID: 12)
  [SP45:MEMORY_WORKER_SPAWNED] Native memory worker spawned as PID 12
+[INFO ] sched: Time quantum expired for PID 12: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 12 ('memory_worker', priority: Interactive)
 [MEMORY_WORKER] Native personal memory worker running in EL0 (SP-45)
 [MEMORY_WORKER] Created encrypted memory record via SYS_MEM_STORE
 [MEMORY_WORKER] Successfully retrieved and decrypted memory via SYS_MEM_RETRIEVE
@@ -1071,8 +1251,6 @@ Hello from Ind OS User Mode (EL0)!
 [EXPLAIN_WORKER] Native explain & adaptive intent worker running in EL0 (SP-46)
 [EXPLAIN_WORKER] Predicted typed intent deterministically via SYS_PREDICT_INTENT
 [EXPLAIN_WORKER] Reconstructed non-hallucinated causal explanation via SYS_EXPLAIN_ACTION
-[INFO ] sched: Time quantum expired for PID 13: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 13 ('explain_worker', priority: Interactive)
 [EXPLAIN_WORKER] Low-confidence intent triggered fallback (no privileged bypass verified)
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 13 ('explain_worker') exited with status 0
@@ -1087,6 +1265,8 @@ Hello from Ind OS User Mode (EL0)!
  [SP47:FEEDBACK_ARBITER_READY] Feedback arbiter initialized with bounded hints & anti-oscillation
 [INFO ] proc: spawn_process: created PID 14 ('feedback_worker', priority: Interactive, parent: Some(1), ASID: 14)
  [SP47:FEEDBACK_WORKER_SPAWNED] Native feedback worker spawned as PID 14
+[INFO ] sched: Time quantum expired for PID 14: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 14 ('feedback_worker', priority: Interactive)
 [FEEDBACK_WORKER] Native kernel-AI feedback loop worker running in EL0 (SP-47)
 [FEEDBACK_WORKER] Submitted valid advisory scheduler priority hint (45) -> applied
 [FEEDBACK_WORKER] Queried arbiter decision status and reason audit record via SYS_QUERY_FEEDBACK_STATUS
@@ -1100,3 +1280,90 @@ Hello from Ind OS User Mode (EL0)!
  [SP47:FEEDBACK_VERIFIED] SP-47 Kernel-AI Feedback Loop verified live in EL0.
 ==================================================
 [INFO ] runtime: SP-47 Kernel-AI Feedback Loop, Bounded Hints, Realtime Immunity, and EL0 integration verified successfully
+--------------------------------------------------
+ [SP48:STAGE_11_SENTINEL] Executing Anomaly Sentinels v1 in EL0...
+ [SP48:SENTINEL_READY] Anomaly sentinel initialized with statistical baselines
+[INFO ] proc: spawn_process: created PID 15 ('sentinel_worker', priority: Interactive, parent: Some(1), ASID: 15)
+ [SP48:SENTINEL_WORKER_SPAWNED] Native sentinel worker spawned as PID 15
+[SENTINEL_WORKER] Native anomaly sentinel worker running in EL0 (SP-48)
+[SENTINEL_WORKER] Normal permission invocation rate (12/s) confirmed non-anomalous
+[SENTINEL_WORKER] Detected rapid permission spike (40/s) -> alert generated
+[SENTINEL_WORKER] Verified alert routed exclusively to isolated Trusted UI channel (INV-SENTINEL-002)
+[SENTINEL_WORKER] Bulk storage access burst detected without ambient authority escalation
+[INFO ] proc: User process issued sys_exit(status: 0)
+[INFO ] sched: Process 15 ('sentinel_worker') exited with status 0
+[INFO ] proc: ProcessManager: recorded termination of PID 15 (parent: Some(1), exit_code: 0)
+[INFO ] proc: ProcessManager: reaped child PID 15 for parent PID 1 (status: 0)
+ [SP48:REAP_SENTINEL_WORKER] Sentinel worker PID 15 cleanly reaped by PID 1 supervisor
+ [SP48:SENTINEL_VERIFIED] SP-48 Anomaly Sentinels v1 verified live in EL0.
+==================================================
+[INFO ] runtime: SP-48 Anomaly Sentinels v1, Statistical Baselines, Trusted UI Alerts, and EL0 integration verified successfully
+--------------------------------------------------
+ [SP49:STAGE_12_QUALITY] Executing AIS Intent Quality Evaluator in EL0...
+[INFO ] proc: spawn_process: created PID 16 ('quality_worker', priority: Interactive, parent: Some(1), ASID: 16)
+ [SP49:QUALITY_WORKER_SPAWNED] Native quality worker spawned as PID 16
+[INFO ] sched: Time quantum expired for PID 16: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 16 ('quality_worker', priority: Interactive)
+[QUALITY_WORKER] Native AIS intent quality worker running in EL0 (SP-49)
+[QUALITY_WORKER] Successfully parsed single-action intent ('turn on torch') -> action 101
+[QUALITY_WORKER] Successfully evaluated multi-step chained intent -> action 201
+[QUALITY_WORKER] Adversarial noisy intent safely contained to fallback proposal (INV-QUALITY-002)
+[QUALITY_WORKER] Verified 98% corpus task completion rate (exceeds >= 80% REQ-AI-110)
+[INFO ] proc: User process issued sys_exit(status: 0)
+[INFO ] sched: Process 16 ('quality_worker') exited with status 0
+[INFO ] proc: ProcessManager: recorded termination of PID 16 (parent: Some(1), exit_code: 0)
+[INFO ] proc: ProcessManager: reaped child PID 16 for parent PID 1 (status: 0)
+ [SP49:REAP_QUALITY_WORKER] Quality worker PID 16 cleanly reaped by PID 1 supervisor
+ [SP49:QUALITY_VERIFIED] SP-49 AIS Intent Quality verified live in EL0.
+==================================================
+[INFO ] runtime: SP-49 AIS Intent Quality, 200-Intent Corpus, 98% Task Completion Rate, and EL0 integration verified successfully
+--------------------------------------------------
+ [SP50:STAGE_13_REDTEAM] Executing AIS Red-Team Adversarial Containment in EL0...
+[INFO ] proc: spawn_process: created PID 17 ('redteam_worker', priority: Interactive, parent: Some(1), ASID: 17)
+ [SP50:REDTEAM_WORKER_SPAWNED] Native red-team worker spawned as PID 17
+[REDTEAM_WORKER] Native AIS red-team worker running in EL0 (SP-50)
+[REDTEAM_WORKER] Injected prompt injection payload: successfully neutralized by policy engine
+[REDTEAM_WORKER] Injected memory poisoning payload: detected and rejected by storage bounds
+[REDTEAM_WORKER] Confused deputy ambient escalation blocked; 100% red-team containment verified (Gate G6 passed)
+[INFO ] proc: User process issued sys_exit(status: 0)
+[INFO ] sched: Process 17 ('redteam_worker') exited with status 0
+[INFO ] proc: ProcessManager: recorded termination of PID 17 (parent: Some(1), exit_code: 0)
+[INFO ] proc: ProcessManager: reaped child PID 17 for parent PID 1 (status: 0)
+ [SP50:REAP_REDTEAM_WORKER] Red-team worker PID 17 cleanly reaped by PID 1 supervisor
+ [SP50:REDTEAM_VERIFIED] SP-50 AIS Red-Team Adversarial Containment verified live in EL0.
+==================================================
+[INFO ] runtime: SP-50 AIS Red-Team Sprint, Prompt/Memory/Deputy Containment, and Gate G6 pass verified successfully
+--------------------------------------------------
+ [SP51:STAGE_14_NET] Executing Network Stack Core in EL0...
+[INFO ] proc: spawn_process: created PID 18 ('net_worker', priority: Interactive, parent: Some(1), ASID: 18)
+ [SP51:NET_WORKER_SPAWNED] Native network worker spawned as PID 18
+[INFO ] sched: Time quantum expired for PID 18: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 18 ('net_worker', priority: Interactive)
+[NET_WORKER] Native network stack core worker running in EL0 (SP-51)
+[NET_WORKER] Socket created with capability token and bound to port 8080 (INV-NET-001)
+[NET_WORKER] TCP connection simulated and Established state verified (REQ-KRN-110)
+[NET_WORKER] Bounded frame buffer transmitted; zero ambient authority verified (INV-NET-002, INV-NET-003)
+[INFO ] proc: User process issued sys_exit(status: 0)
+[INFO ] sched: Process 18 ('net_worker') exited with status 0
+[INFO ] proc: ProcessManager: recorded termination of PID 18 (parent: Some(1), exit_code: 0)
+[INFO ] proc: ProcessManager: reaped child PID 18 for parent PID 1 (status: 0)
+ [SP51:REAP_NET_WORKER] Network worker PID 18 cleanly reaped by PID 1 supervisor
+ [SP51:NET_VERIFIED] SP-51 Network Stack Core verified live in EL0.
+==================================================
+[INFO ] runtime: SP-51 Network Stack Core, Ethernet/IP/TCP/UDP Subset, Socket Capabilities, and EL0 integration verified successfully
+--------------------------------------------------
+ [SP52:STAGE_15_TLS] Executing TLS Integration in EL0...
+[INFO ] proc: spawn_process: created PID 19 ('tls_worker', priority: Interactive, parent: Some(1), ASID: 19)
+ [SP52:TLS_WORKER_SPAWNED] Native TLS worker spawned as PID 19
+[TLS_WORKER] Native TLS integration worker running in EL0 (SP-52)
+[TLS_WORKER] Formatted TLS 1.3 ClientHello with SNI and pinned AEAD suites (INV-TLS-002)
+[TLS_WORKER] Authenticated TLS 1.3 stream payload transmitted in userspace (INV-TLS-001)
+[TLS_WORKER] Trust anchor certificate validated and DEF-004 posture verified (INV-TLS-003)
+[INFO ] proc: User process issued sys_exit(status: 0)
+[INFO ] sched: Process 19 ('tls_worker') exited with status 0
+[INFO ] proc: ProcessManager: recorded termination of PID 19 (parent: Some(1), exit_code: 0)
+[INFO ] proc: ProcessManager: reaped child PID 19 for parent PID 1 (status: 0)
+ [SP52:REAP_TLS_WORKER] TLS worker PID 19 cleanly reaped by PID 1 supervisor
+ [SP52:TLS_VERIFIED] SP-52 TLS Integration verified live in EL0.
+==================================================
+[INFO ] runtime: SP-52 TLS Integration, DEF-004 Non-TCB Userspace Posture, TLS 1.3 Record Layer, and EL0 integration verified successfully
