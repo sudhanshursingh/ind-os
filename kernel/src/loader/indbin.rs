@@ -311,6 +311,8 @@ extern "C" {
     static sp53_netservice_worker_end: u8;
     static sp54_update_worker_start: u8;
     static sp54_update_worker_end: u8;
+    static sp55_ceremony_worker_start: u8;
+    static sp55_ceremony_worker_end: u8;
 }
 
 /// Returns the embedded machine code slice for test user process Alpha
@@ -499,6 +501,15 @@ pub fn get_sp54_update_worker_code() -> &'static [u8] {
     let end = core::ptr::addr_of!(sp54_update_worker_end) as usize;
     let len = end.saturating_sub(start);
     // SAFETY: sp54_update_worker is placed in .rodata by user_trap.s with valid start/end bounds.
+    unsafe { core::slice::from_raw_parts(start as *const u8, len) }
+}
+
+/// Returns the embedded machine code slice for native key ceremony worker (SP-55)
+pub fn get_sp55_ceremony_worker_code() -> &'static [u8] {
+    let start = core::ptr::addr_of!(sp55_ceremony_worker_start) as usize;
+    let end = core::ptr::addr_of!(sp55_ceremony_worker_end) as usize;
+    let len = end.saturating_sub(start);
+    // SAFETY: sp55_ceremony_worker is placed in .rodata by user_trap.s with valid start/end bounds.
     unsafe { core::slice::from_raw_parts(start as *const u8, len) }
 }
 

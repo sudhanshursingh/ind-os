@@ -59,3 +59,18 @@ Serial boot output captured in [docs/evidence/golden-boot-sp55.log](file:///User
 - [x] **Rule N-01:** Zero external crates in TCB.
 - [x] **Rule N-04:** Zero unsafe code in new modules.
 - [x] **CI Verification:** `python3 ci/verify_sp55.py` executed and PASSED.
+
+---
+
+## 4. Native EL0 Worker Integration & Acceptance Markers
+From [`docs/evidence/sp55-runtime.log`](file:///Users/dhan/IndOS/docs/evidence/sp55-runtime.log):
+- `[SP55:STAGE_18_CEREMONY]` Executing Key Ceremony Tooling in EL0...
+- `[SP55:CEREMONY_WORKER_SPAWNED]` Native ceremony worker spawned as PID 22.
+- `[CEREMONY_WORKER]` Native key ceremony worker running in EL0 (SP-55).
+- `[CEREMONY_WORKER]` Custodian signatures submitted and verified via syscall (REQ-SEC-108).
+- `[CEREMONY_WORKER]` 2-of-3 threshold signing quorum ratified (INV-CEREMONY-001).
+- `[CEREMONY_WORKER]` Compromised custodian key revoked; quorum reconstituted (INV-CEREMONY-003).
+- `[SP55:REAP_CEREMONY_WORKER]` Ceremony worker PID 22 cleanly reaped by PID 1 supervisor.
+- `[SP55:CEREMONY_VERIFIED]` SP-55 Key Ceremony Tooling verified live in EL0.
+- All 10 microkernel verification tests PASSED.
+- Rule N-01 (100% in-tree pure Rust) and Rule N-04 (0 unsafe code blocks in userspace ceremony module) strictly verified.

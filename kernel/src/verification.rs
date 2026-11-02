@@ -3696,4 +3696,9 @@ pub fn run_verification_stages(kernel_root: usize) {
     // SPRINT SP-54: A/B UPDATE SERVICE (REQ-USE-205)
     // ==================================================
     crate::userspace::update_service::run_update_service_verification();
+
+    // ==================================================
+    // SPRINT SP-55: KEY CEREMONY TOOLING (REQ-SEC-108, DEF-003)
+    // ==================================================
+    crate::userspace::ceremony_core::run_ceremony_core_verification();
 }

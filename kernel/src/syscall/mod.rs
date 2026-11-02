@@ -55,6 +55,9 @@ pub const SYS_DNS_RESOLVE: u64 = 42;
 pub const SYS_UPDATE_STAGE_MANIFEST: u64 = 43;
 pub const SYS_UPDATE_ATOMIC_SWITCH: u64 = 44;
 pub const SYS_UPDATE_QUERY_SLOT: u64 = 45;
+pub const SYS_CEREMONY_SUBMIT_SIG: u64 = 46;
+pub const SYS_CEREMONY_VERIFY_QUORUM: u64 = 47;
+pub const SYS_CEREMONY_REVOKE_KEY: u64 = 48;
 
 // Error codes
 pub const EPERM: i64 = -1;
@@ -1026,6 +1029,36 @@ pub fn handle_syscall(context: &mut UserContext) {
         SYS_UPDATE_QUERY_SLOT => {
             let mgr = crate::userspace::GLOBAL_UPDATE_MGR.lock();
             mgr.active_slot as i64
+        }
+
+        SYS_CEREMONY_SUBMIT_SIG => {
+            // arg0: custodian_id, arg1: signature
+            let custodian_id = arg0 as u32;
+            let sig = arg1 as u32;
+            let mut engine = crate::userspace::GLOBAL_CEREMONY_ENGINE.lock();
+            match engine.submit_signature(custodian_id, sig) {
+                Ok(_) => 0i64,
+                Err(_) => EACCES,
+            }
+        }
+
+        SYS_CEREMONY_VERIFY_QUORUM => {
+            let engine = crate::userspace::GLOBAL_CEREMONY_ENGINE.lock();
+            if engine.is_quorum_satisfied() {
+                1i64
+            } else {
+                0i64
+            }
+        }
+
+        SYS_CEREMONY_REVOKE_KEY => {
+            // arg0: custodian_id
+            let custodian_id = arg0 as u32;
+            let mut engine = crate::userspace::GLOBAL_CEREMONY_ENGINE.lock();
+            match engine.revoke_custodian(custodian_id) {
+                Ok(_) => 0i64,
+                Err(_) => ENOENT,
+            }
         }
 
         _ => {

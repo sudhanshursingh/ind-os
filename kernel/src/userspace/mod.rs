@@ -141,7 +141,8 @@ pub use update_service::{
 pub mod ceremony_core;
 pub use ceremony_core::{
     KernelCeremonyError, KernelCustodianKey, KernelCustodianStatus, KernelThresholdSigningEngine,
-    KERNEL_MAX_CUSTODIANS, KERNEL_REQUIRED_THRESHOLD,
+    KERNEL_MAX_CUSTODIANS, KERNEL_REQUIRED_THRESHOLD, GLOBAL_CEREMONY_ENGINE,
+    run_ceremony_core_verification,
 };
 pub mod leak_sentinel;
 pub use leak_sentinel::{

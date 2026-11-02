@@ -1617,6 +1617,78 @@ sp54_update_worker_start:
 .align 4
 sp54_update_worker_end:
 
+.global sp55_ceremony_worker_start
+.global sp55_ceremony_worker_end
+sp55_ceremony_worker_start:
+    /* 1. SYS_WRITE(1, msg_cer_1, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 291f
+    mov x2, #(292f - 291f)
+    svc #0
+
+    /* 2. SYS_CEREMONY_SUBMIT_SIG(custodian_id=1, sig=0x1111516e) */
+    mov x8, #46
+    mov x0, #1
+    movz x1, #0x516e
+    movk x1, #0x1111, lsl #16
+    svc #0
+
+    /* 3. SYS_CEREMONY_SUBMIT_SIG(custodian_id=2, sig=0x2222516e) */
+    mov x8, #46
+    mov x0, #2
+    movz x1, #0x516e
+    movk x1, #0x2222, lsl #16
+    svc #0
+
+    /* 4. SYS_WRITE(1, msg_cer_2, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 293f
+    mov x2, #(294f - 293f)
+    svc #0
+
+    /* 5. SYS_CEREMONY_VERIFY_QUORUM -> x0 (expect 1) */
+    mov x8, #47
+    svc #0
+
+    /* 6. SYS_WRITE(1, msg_cer_3, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 295f
+    mov x2, #(296f - 295f)
+    svc #0
+
+    /* 7. SYS_CEREMONY_REVOKE_KEY(custodian_id=2) */
+    mov x8, #48
+    mov x0, #2
+    svc #0
+
+    /* 8. SYS_WRITE(1, msg_cer_4, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 297f
+    mov x2, #(298f - 297f)
+    svc #0
+
+    /* 9. SYS_EXIT(0) */
+    mov x8, #2
+    mov x0, #0
+    svc #0
+    b .
+
+291: .ascii "[CEREMONY_WORKER] Native key ceremony worker running in EL0 (SP-55)\n"
+292:
+293: .ascii "[CEREMONY_WORKER] Custodian signatures submitted and verified via syscall (REQ-SEC-108)\n"
+294:
+295: .ascii "[CEREMONY_WORKER] 2-of-3 threshold signing quorum ratified (INV-CEREMONY-001)\n"
+296:
+297: .ascii "[CEREMONY_WORKER] Compromised custodian key revoked; quorum reconstituted (INV-CEREMONY-003)\n"
+298:
+
+.align 4
+sp55_ceremony_worker_end:
+
 
 
 

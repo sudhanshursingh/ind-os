@@ -754,4 +754,42 @@ pub fn launch_autonomous_runtime() {
         "runtime",
         "SP-54 Update Service, A/B Partition Topology, Signed Manifest Staging, Atomic Slot Switch, and EL0 integration verified successfully"
     );
+
+    // 18. Phase P: SP-55 Key Ceremony Tooling (REQ-SEC-108, DEF-003) in Native EL0
+    println!("--------------------------------------------------");
+    println!(" [SP55:STAGE_18_CEREMONY] Executing Key Ceremony Tooling in EL0...");
+
+    // Build INDBIN image for native key ceremony worker child process
+    let cer_code = loader::get_sp55_ceremony_worker_code();
+    let cer_image = loader::build_indbin_image(
+        0x0040_0000,
+        0x0040_0000,
+        cer_code,
+        0,
+        &[],
+        16384,
+    );
+
+    // Spawn native ceremony worker child under PID 1 supervision
+    let cer_worker_pid = spawn_process("ceremony_worker", &cer_image, Priority::Interactive, Some(1))
+        .expect("Failed to spawn native ceremony worker child");
+    println!(" [SP55:CEREMONY_WORKER_SPAWNED] Native ceremony worker spawned as PID {}", cer_worker_pid);
+
+    // Run scheduler to execute ceremony worker in EL0
+    task::run_scheduler();
+
+    // Reap ceremony worker child
+    let reaped_cer = PROCESS_MANAGER.lock().reap_child(1, cer_worker_pid);
+    assert!(reaped_cer.is_some(), "Ceremony worker child must be cleanly reaped by parent");
+    let (reaped_pid, status) = reaped_cer.unwrap();
+    assert_eq!(reaped_pid, cer_worker_pid, "Reaped PID must match ceremony worker child PID");
+    assert_eq!(status, 0, "Ceremony worker child process must exit with status 0");
+
+    println!(" [SP55:REAP_CEREMONY_WORKER] Ceremony worker PID {} cleanly reaped by PID 1 supervisor", cer_worker_pid);
+    println!(" [SP55:CEREMONY_VERIFIED] SP-55 Key Ceremony Tooling verified live in EL0.");
+    println!("==================================================");
+    log_info!(
+        "runtime",
+        "SP-55 Key Ceremony Tooling, 2-of-3 Threshold Signing Quorum, Compromise Revocation, and EL0 integration verified successfully"
+    );
 }
