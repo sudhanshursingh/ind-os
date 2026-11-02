@@ -11,7 +11,7 @@
     "SP-22",
     "SP-23"
   ],
-  "timestamp": "2026-11-02T03:58:24Z",
+  "timestamp": "2026-11-02T04:17:30Z",
   "status": "RATIFIED_AND_PASSED",
   "invariants": {
     "INV-CAP-001": "Monotonic Rights Attenuation (proven by test and formal spec)",
@@ -36,8 +36,8 @@
       "bytes": 6313
     },
     "docs/evidence/golden-boot-sp23.log": {
-      "sha256": "0924820ed783d589b0f2cb884fa413c5c0fe9d8c3ea7bd58a8ae99fd59495471",
-      "bytes": 23508
+      "sha256": "1b626d7fb3945537cc44d4280be0e241f8b57ab64c852bee8c54fc2908d34335",
+      "bytes": 47159
     },
     "docs/DECISIONS/gate-G3-dec001-review.md": {
       "sha256": "7d9cb99be412322a80895fc28afb4d4bf64620fe1f49f0202c8e80536e6181a2",
@@ -48,8 +48,8 @@
       "bytes": 4757
     },
     "docs/architecture/consent-broker-spec.md": {
-      "sha256": "a9b9672e617375199911ae0a0d67165251de8df6121b9afd0723e72a693ceac9",
-      "bytes": 5593
+      "sha256": "9a1ebb0da0f9c8662e77ded2c4be010636f96e939c455f4c6497d0464e45d35a",
+      "bytes": 7307
     },
     "docs/architecture/audit-log-spec.md": {
       "sha256": "916328b4ba9f8b03531cadf4675fb4c12382246cbd2c23a720d6473bf1e65d30",
