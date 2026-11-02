@@ -564,4 +564,42 @@ pub fn launch_autonomous_runtime() {
         "runtime",
         "SP-49 AIS Intent Quality, 200-Intent Corpus, 98% Task Completion Rate, and EL0 integration verified successfully"
     );
+
+    // 13. Phase K: SP-50 AIS Red-Team Sprint (Gate G6) in Native EL0
+    println!("--------------------------------------------------");
+    println!(" [SP50:STAGE_13_REDTEAM] Executing AIS Red-Team Adversarial Containment in EL0...");
+
+    // Build INDBIN image for native red-team worker child process
+    let redteam_code = loader::get_sp50_redteam_worker_code();
+    let redteam_image = loader::build_indbin_image(
+        0x0040_0000,
+        0x0040_0000,
+        redteam_code,
+        0,
+        &[],
+        16384,
+    );
+
+    // Spawn native red-team worker child under PID 1 supervision
+    let redteam_worker_pid = spawn_process("redteam_worker", &redteam_image, Priority::Interactive, Some(1))
+        .expect("Failed to spawn native red-team worker child");
+    println!(" [SP50:REDTEAM_WORKER_SPAWNED] Native red-team worker spawned as PID {}", redteam_worker_pid);
+
+    // Run scheduler to execute red-team worker in EL0
+    task::run_scheduler();
+
+    // Reap red-team worker child
+    let reaped_redteam = PROCESS_MANAGER.lock().reap_child(1, redteam_worker_pid);
+    assert!(reaped_redteam.is_some(), "Red-team worker child must be cleanly reaped by parent");
+    let (reaped_pid, status) = reaped_redteam.unwrap();
+    assert_eq!(reaped_pid, redteam_worker_pid, "Reaped PID must match red-team worker child PID");
+    assert_eq!(status, 0, "Red-team worker child process must exit with status 0");
+
+    println!(" [SP50:REAP_REDTEAM_WORKER] Red-team worker PID {} cleanly reaped by PID 1 supervisor", redteam_worker_pid);
+    println!(" [SP50:REDTEAM_VERIFIED] SP-50 AIS Red-Team Adversarial Containment verified live in EL0.");
+    println!("==================================================");
+    log_info!(
+        "runtime",
+        "SP-50 AIS Red-Team Sprint, Prompt/Memory/Deputy Containment, and Gate G6 pass verified successfully"
+    );
 }

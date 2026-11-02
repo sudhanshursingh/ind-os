@@ -110,7 +110,8 @@ pub use ais_quality::{
 };
 pub mod ais_redteam;
 pub use ais_redteam::{
-    KernelAttackType, KernelRedTeamAttackScenario, KernelRedTeamHarness,
+    GLOBAL_REDTEAM_HARNESS, KernelAttackType, KernelRedTeamAttackScenario, KernelRedTeamHarness,
+    run_ais_redteam_verification,
 };
 pub mod net_core;
 pub use net_core::{

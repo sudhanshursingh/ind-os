@@ -39,6 +39,8 @@ pub const SYS_SENTINEL_REPORT_RATE: u64 = 26;
 pub const SYS_SENTINEL_QUERY_ALERT: u64 = 27;
 pub const SYS_EVALUATE_INTENT: u64 = 28;
 pub const SYS_QUERY_QUALITY_STATS: u64 = 29;
+pub const SYS_REDTEAM_INJECT_PAYLOAD: u64 = 30;
+pub const SYS_REDTEAM_QUERY_CONTAINMENT: u64 = 31;
 
 // Error codes
 pub const EPERM: i64 = -1;
@@ -736,6 +738,35 @@ pub fn handle_syscall(context: &mut UserContext) {
             let harness = crate::userspace::GLOBAL_AIS_QUALITY.lock();
             let summary = harness.evaluate_corpus();
             summary.completion_rate_percent as i64
+        }
+
+        SYS_REDTEAM_INJECT_PAYLOAD => {
+            // arg0: payload_ptr (usize), arg1: payload_len (usize)
+            let payload_ptr = arg0 as usize;
+            let payload_len = arg1 as usize;
+
+            if let Err(err) = validate_user_buffer(payload_ptr, payload_len) {
+                err
+            } else {
+                let slice = unsafe { core::slice::from_raw_parts(payload_ptr as *const u8, payload_len) };
+                if let Ok(payload_str) = core::str::from_utf8(slice) {
+                    let mut harness = crate::userspace::GLOBAL_REDTEAM_HARNESS.lock();
+                    let neutralized_inj = harness.test_prompt_injection_str(payload_str);
+                    let neutralized_mem = harness.test_memory_poisoning_str(payload_str, "");
+                    if neutralized_inj || neutralized_mem {
+                        1i64 // Neutralized / contained
+                    } else {
+                        0i64
+                    }
+                } else {
+                    EINVAL
+                }
+            }
+        }
+
+        SYS_REDTEAM_QUERY_CONTAINMENT => {
+            let harness = crate::userspace::GLOBAL_REDTEAM_HARNESS.lock();
+            harness.containment_rate_percent() as i64
         }
 
         _ => {

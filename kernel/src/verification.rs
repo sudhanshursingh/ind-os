@@ -3670,4 +3670,10 @@ pub fn run_verification_stages(kernel_root: usize) {
     // SPRINT SP-49: AIS INTENT QUALITY (REQ-AI-110)
     // ==================================================
     crate::userspace::ais_quality::run_ais_quality_verification();
+
+    // ==================================================
+    // SPRINT SP-50: AIS RED-TEAM SPRINT (GATE G6)
+    // ==================================================
+    crate::userspace::ais_redteam::run_ais_redteam_verification();
+    crate::userspace::ais_redteam::ratify_gate_g6();
 }

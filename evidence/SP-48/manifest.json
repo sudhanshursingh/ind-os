@@ -15,7 +15,7 @@
   ],
   "checksums": {
     "docs/architecture/anomaly-sentinels-v1-spec.md": "9293748350ef003662db6e842d7dcb215c40b076ad19e55955259a5de731451d",
-    "docs/evidence/SP-48-validation.md": "fc99d0a333dce5375941db01741638bd2554bc57b22328d8f7e38c7d903ac1d8",
+    "docs/evidence/SP-48-validation.md": "c501cca62b8e98a8e4020fbb8a0e069d6acda18bede64b093f11cda7a29ac958",
     "docs/evidence/golden-boot-sp48.log": "73c7924f3b421bf1af20b4f7d4ef698eaa8144f99aa9a2c93fdf1f7268d8d4da",
     "userspace/ais/src/sentinel.rs": "596c4d04b93bd96f9c38dee270ee292015521f3e4fd1bc22114a8c4d07f12a69",
     "kernel/src/userspace/sentinel_v1.rs": "6868b0e9048435817d1b0a7c7f265705ac6be0677d952b9e833073bc355b9fb1"
