@@ -41,6 +41,7 @@ REQUIRED_SP17_FILES = [
     "docs/evidence/golden-boot-sp17.log",
     "kernel/src/capability/namespace.rs",
     "kernel/src/capability/table.rs",
+    "kernel/src/capability/tests.rs",
     "kernel/src/capability/mod.rs",
 ]
 
@@ -70,7 +71,17 @@ def verify_sp17():
 
     with open("kernel/src/capability/namespace.rs", "r") as f:
         ns_src = f.read()
-    for symbol in ["CapNamespace", "NamespaceRegistry", "MAX_NAMESPACES", "create_namespace", "delegate", "lookup", "install_object"]:
+    for symbol in [
+        "CapNamespace",
+        "NamespaceRegistry",
+        "MAX_NAMESPACES",
+        "create_namespace",
+        "delegate",
+        "lookup",
+        "lookup_object",
+        "ipc_transfer_capability",
+        "install_object",
+    ]:
         if symbol not in ns_src:
             print(f"❌ FAIL: namespace.rs missing symbol '{symbol}'")
             sys.exit(1)
@@ -78,23 +89,58 @@ def verify_sp17():
 
     with open("kernel/src/capability/table.rs", "r") as f:
         tbl_src = f.read()
-    for symbol in ["Object(KObjectId)", "mint_object_cap", "revoke_with_objects", "delegate_object_to"]:
+    for symbol in [
+        "Object(KObjectId)",
+        "mint_object_cap",
+        "revoke_with_objects",
+        "delegate_object_to",
+        "cap_handle_index",
+        "cap_handle_generation",
+        "make_cap_handle",
+    ]:
         if symbol not in tbl_src:
             print(f"❌ FAIL: table.rs missing symbol '{symbol}'")
             sys.exit(1)
-    print("  ✓ Object-Table integration & retain/release tracking present in table.rs")
+    print("  ✓ Object-Table integration, generation tracking, and retain/release present in table.rs")
+
+    with open("kernel/src/capability/tests.rs", "r") as f:
+        tests_src = f.read()
+    for symbol in [
+        "run_capability_tests",
+        "test_token_forgery_and_invalid_token_rejection",
+        "test_cross_process_capability_isolation",
+        "test_authorized_and_unauthorized_minting",
+        "test_authorized_granting_and_rights_attenuation",
+        "test_rights_escalation_rejection",
+        "test_recursive_revocation_across_delegated_capabilities",
+        "test_revocation_and_fast_cache_invalidation",
+        "test_stale_generation_handle_rejection",
+        "test_object_reference_count_correctness",
+        "test_namespace_destruction_and_process_teardown",
+        "test_concurrent_capability_operations_and_ipc_interaction",
+    ]:
+        if symbol not in tests_src:
+            print(f"❌ FAIL: tests.rs missing symbol '{symbol}'")
+            sys.exit(1)
+    print("  ✓ Complete SP-17 focused in-kernel test suite present (11/11 categories)")
 
     with open("kernel/src/capability/mod.rs", "r") as f:
         mod_src = f.read()
-    for symbol in ["NAMESPACE_REGISTRY", "CapNamespace", "NamespaceRegistry"]:
+    for symbol in ["NAMESPACE_REGISTRY", "CapNamespace", "NamespaceRegistry", "run_capability_tests"]:
         if symbol not in mod_src:
             print(f"❌ FAIL: mod.rs missing symbol '{symbol}'")
             sys.exit(1)
-    print("  ✓ Global NAMESPACE_REGISTRY declared and re-exported in capability/mod.rs")
+    print("  ✓ Global NAMESPACE_REGISTRY and test suite exported in capability/mod.rs")
 
     # 3. Unsafe-Code Budget Scanner Check
     print("\n[CHECK 3/6] Auditing unsafe code in capability subsystem...")
-    for path in ["kernel/src/capability/mod.rs", "kernel/src/capability/rights.rs", "kernel/src/capability/table.rs", "kernel/src/capability/namespace.rs"]:
+    for path in [
+        "kernel/src/capability/mod.rs",
+        "kernel/src/capability/rights.rs",
+        "kernel/src/capability/table.rs",
+        "kernel/src/capability/namespace.rs",
+        "kernel/src/capability/tests.rs",
+    ]:
         with open(path, "r") as f:
             content = f.read()
             if "unsafe " in content:
@@ -126,6 +172,19 @@ def verify_sp17():
         "(INV-CAP-004 PASSED)",
         "(INV-CAP-002, INV-CAP-003)",
         "[INFO ] cap: KObject successfully destroyed upon final reference release (INV-CAP-003 PASSED)",
+        "Beginning focused SP-17 Capabilities I test suite...",
+        "Test 1 Passed: Token forgery & invalid-token rejection verified",
+        "Test 2 Passed: Cross-process capability isolation verified (INV-CAP-004)",
+        "Test 3 Passed: Authorized and unauthorized minting verified",
+        "Test 4 Passed: Authorized granting & monotonic attenuation verified (INV-CAP-001)",
+        "Test 5 Passed: Adversarial rights escalation strictly rejected (INV-CAP-001)",
+        "Test 6 Passed: Recursive revocation across delegation trees verified (INV-CAP-002)",
+        "Test 7 Passed: Revocation & fast-cache invalidation verified",
+        "Test 8 Passed: Stale-generation handle rejection (Anti-ABA protection verified)",
+        "Test 9 Passed: KObject reference-count coherence verified (INV-CAP-003)",
+        "Test 10 Passed: Namespace destruction & process teardown verified",
+        "Test 11 Passed: IPC capability transfer & revocation interaction verified",
+        "All focused SP-17 Capabilities I tests PASSED (11/11 categories successful)",
         "[STAGE:40_CAPABILITY_SYSTEM_READY]",
         "[CAP] Sprint SP-17 Capabilities I Milestone REACHED.",
     ]

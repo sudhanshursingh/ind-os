@@ -1,7 +1,7 @@
 {
   "sprint": "SP-14",
   "title": "Kernel Object Model",
-  "timestamp": 1793052554,
+  "timestamp": 1793591903,
   "status": "PASS",
   "deliverables": {
     "docs/architecture/object-model-spec.md": {
@@ -25,8 +25,8 @@
       "sha256": "170d3df54cf71312b1e75f54b811dc48c7c158b395e7a3110000826e83400d7f"
     },
     "docs/evidence/golden-boot-sp14.log": {
-      "bytes": 19358,
-      "sha256": "3292992edd3ae18b04937c9fca0171115af7a8f0b8cfa43051ed2a65842c2854"
+      "bytes": 13287,
+      "sha256": "6cb75176c0177f013f2ed2a5b6ea581bb4b5549b2404541193edf27f73e521cf"
     }
   },
   "invariants": {

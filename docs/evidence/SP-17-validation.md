@@ -20,20 +20,37 @@ In strict adherence to Development Bible §8.9 (`Phase 3 — The Security Spine:
 
 2. **Per-Process Capability Namespace Subsystem ([kernel/src/capability/namespace.rs](file:///Users/dhan/IndOS/kernel/src/capability/namespace.rs)):**
    - Implements `CapNamespace` representing a process-local Capability Space (CSpace).
-   - Implements `NamespaceRegistry` (`MAX_NAMESPACES = 16`) providing isolated capability lookup, allocation, cross-namespace delegation, and namespace destruction without heap allocations.
+   - Implements `NamespaceRegistry` (`MAX_NAMESPACES = 16`) providing isolated capability lookup, allocation, cross-namespace delegation, IPC transfer consolidation, and namespace destruction without heap allocations.
+   - Implements unified `lookup_object` and `lookup_process_object`, resolving `KObject`s while verifying process ownership, capability handle generation, and `KObject` generation.
 
-3. **Object-Table Integration & Lifecycle Tracking ([kernel/src/capability/table.rs](file:///Users/dhan/IndOS/kernel/src/capability/table.rs)):**
+3. **Object-Table Integration, Unforgeable Handles & Lifecycle Tracking ([kernel/src/capability/table.rs](file:///Users/dhan/IndOS/kernel/src/capability/table.rs)):**
+   - Implements unforgeable generation-tracked capability handles (`cap_handle_index`, `cap_handle_generation`, `make_cap_handle`).
+   - Rejects stale handles across slot reallocations (Anti-ABA protection) and rejects forged handles with bogus generation bits.
    - Extends `CapType` with first-class `CapType::Object(KObjectId)` and `CapType::Notification(u32)`.
    - Implements `mint_object_cap()`, `revoke_with_objects()`, and `delegate_object_to()`, coupling capability token lifecycles directly to `KObjectTable::retain()` and `KObjectTable::release()`.
    - Guarantees zero dangling object references and immediate destruction upon zero capability references.
 
-4. **Boot Integration & Invariant Validation ([kernel/src/main.rs](file:///Users/dhan/IndOS/kernel/src/main.rs)):**
+4. **Focused SP-17 In-Kernel Test Suite ([kernel/src/capability/tests.rs](file:///Users/dhan/IndOS/kernel/src/capability/tests.rs)):**
+   - Complete 100% pure safe Rust test suite verifying all 11 critical capability paths:
+     1. Token forgery and invalid-token rejection (OOB, bad generation, inverted bits $\rightarrow$ `EBADF`).
+     2. Cross-process capability isolation (`INV-CAP-004`).
+     3. Authorized and unauthorized minting (lacking `GRANT` or expanding rights $\rightarrow$ `EPERM`).
+     4. Authorized granting and rights attenuation (`ALL` $\rightarrow$ `READ|WRITE|GRANT` $\rightarrow$ `READ|GRANT` $\rightarrow$ `READ`).
+     5. Adversarial rights escalation rejection (`INV-CAP-001`).
+     6. Recursive revocation across multi-hop delegation trees (`INV-CAP-002`).
+     7. Revocation and fast-cache invalidation (`CapFastCache::invalidate_handle`).
+     8. Stale-generation handle rejection (Anti-ABA protection proven).
+     9. Object reference-count coherence (`INV-CAP-003`).
+     10. Namespace destruction and process teardown.
+     11. Concurrent capability operations and IPC interaction (`ipc_transfer_capability`).
+
+5. **Boot Integration & Invariant Validation ([kernel/src/main.rs](file:///Users/dhan/IndOS/kernel/src/main.rs)):**
    - **Stage 38 (`38_CAPABILITY_TOKENS_INIT`)**: Initializes per-process CSpace namespaces for PID 1 and PID 2, validating double-allocation rejection (`EEXIST`).
-   - **Stage 39 (`39_CAP_OBJECT_INTEGRATION`)**: Installs a `MemoryRegion` KObject into PID 1 (`ref_count = 2`), mints derived capabilities with attenuated rights (`GRANT | READ -> READ`, `ref_count = 3` and `4`), enforces rights expansion rejection (`INV-CAP-001`), delegates capability across namespaces to PID 2 (`ref_count = 5`, `INV-CAP-003`), verifies namespace isolation where presenting foreign handles fails with `EBADF` (`INV-CAP-004`), triggers cascading revocation across the lineage tree (`ref_count` drops to 2, `INV-CAP-002`), and destroys the underlying object on final reference release (`ref_count = 0`, generation bumped, `INV-OBJ-001`, `INV-CAP-003`).
+   - **Stage 39 (`39_CAP_OBJECT_INTEGRATION`)**: Installs a `MemoryRegion` KObject into PID 1 (`ref_count = 2`), mints derived capabilities with attenuated rights (`GRANT | READ -> READ`, `ref_count = 3` and `4`), enforces rights expansion rejection (`INV-CAP-001`), delegates capability across namespaces to PID 2 (`ref_count = 5`, `INV-CAP-003`), verifies namespace isolation where presenting foreign handles fails with `EBADF` (`INV-CAP-004`), triggers cascading revocation across the lineage tree (`ref_count` drops to 2, `INV-CAP-002`), destroys the underlying object on final reference release (`ref_count = 0`, generation bumped, `INV-OBJ-001`, `INV-CAP-003`), and executes the 11-category focused test suite.
    - **Stage 40 (`40_CAPABILITY_SYSTEM_READY`)**: Reaches the SP-17 Milestone with full validation banners.
 
-5. **Golden Boot Log ([docs/evidence/golden-boot-sp17.log](file:///Users/dhan/IndOS/docs/evidence/golden-boot-sp17.log)):**
-   - Complete, un-truncated QEMU boot execution log documenting Stages 00 through 40.
+6. **Golden Boot Log ([docs/evidence/golden-boot-sp17.log](file:///Users/dhan/IndOS/docs/evidence/golden-boot-sp17.log)):**
+   - Complete, un-truncated QEMU boot execution log documenting Stages 00 through 40 with dual-granule MMU and focused SP-17 verification output.
 
 ---
 
@@ -63,13 +80,15 @@ Running `ci/verify_sp17.py` produces 100% green output across all validation che
   ✓ Found docs/evidence/golden-boot-sp17.log
   ✓ Found kernel/src/capability/namespace.rs
   ✓ Found kernel/src/capability/table.rs
+  ✓ Found kernel/src/capability/tests.rs
   ✓ Found kernel/src/capability/mod.rs
 
 [CHECK 2/6] Verifying Capability Tokens architecture & invariants...
   ✓ Capability Tokens invariants INV-CAP-001..004 documented in INDOS-SPEC-CAP-02
   ✓ Per-process Capability Namespace & Registry primitives present
-  ✓ Object-Table integration & retain/release tracking present in table.rs
-  ✓ Global NAMESPACE_REGISTRY declared and re-exported in capability/mod.rs
+  ✓ Object-Table integration, generation tracking, and retain/release present in table.rs
+  ✓ Complete SP-17 focused in-kernel test suite present (11/11 categories)
+  ✓ Global NAMESPACE_REGISTRY and test suite exported in capability/mod.rs
 
 [CHECK 3/6] Auditing unsafe code in capability subsystem...
   ✓ 100% pure safe Rust in kernel/src/capability/ (Zero unsafe blocks)
@@ -87,6 +106,19 @@ Running `ci/verify_sp17.py` produces 100% green output across all validation che
   ✓ Found boot verification signature: (INV-CAP-004 PASSED)
   ✓ Found boot verification signature: (INV-CAP-002, INV-CAP-003)
   ✓ Found boot verification signature: [INFO ] cap: KObject successfully destroyed upon final reference release (INV-CAP-003 PASSED)
+  ✓ Found boot verification signature: Beginning focused SP-17 Capabilities I test suite...
+  ✓ Found boot verification signature: Test 1 Passed: Token forgery & invalid-token rejection verified
+  ✓ Found boot verification signature: Test 2 Passed: Cross-process capability isolation verified (INV-CAP-004)
+  ✓ Found boot verification signature: Test 3 Passed: Authorized and unauthorized minting verified
+  ✓ Found boot verification signature: Test 4 Passed: Authorized granting & monotonic attenuation verified (INV-CAP-001)
+  ✓ Found boot verification signature: Test 5 Passed: Adversarial rights escalation strictly rejected (INV-CAP-001)
+  ✓ Found boot verification signature: Test 6 Passed: Recursive revocation across delegation trees verified (INV-CAP-002)
+  ✓ Found boot verification signature: Test 7 Passed: Revocation & fast-cache invalidation verified
+  ✓ Found boot verification signature: Test 8 Passed: Stale-generation handle rejection (Anti-ABA protection verified)
+  ✓ Found boot verification signature: Test 9 Passed: KObject reference-count coherence verified (INV-CAP-003)
+  ✓ Found boot verification signature: Test 10 Passed: Namespace destruction & process teardown verified
+  ✓ Found boot verification signature: Test 11 Passed: IPC capability transfer & revocation interaction verified
+  ✓ Found boot verification signature: All focused SP-17 Capabilities I tests PASSED (11/11 categories successful)
   ✓ Found boot verification signature: [STAGE:40_CAPABILITY_SYSTEM_READY]
   ✓ Found boot verification signature: [CAP] Sprint SP-17 Capabilities I Milestone REACHED.
 

@@ -6,10 +6,15 @@
 pub mod namespace;
 pub mod rights;
 pub mod table;
+pub mod tests;
 
 pub use namespace::{CapNamespace, NamespaceRegistry, MAX_NAMESPACES};
 pub use rights::CapRights;
-pub use table::{CapHandle, CapTable, CapType, Capability, MAX_CAPABILITIES};
+pub use table::{
+    cap_handle_generation, cap_handle_index, make_cap_handle, CapHandle, CapTable, CapType,
+    Capability, MAX_CAPABILITIES,
+};
+pub use tests::{run_capability_tests, run_sp18_delegation_tests};
 
 use crate::sync::Spinlock;
 

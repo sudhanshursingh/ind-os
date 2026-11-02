@@ -29,6 +29,12 @@ def calculate_sha256(filepath: str) -> str:
 def run_test(kernel_path: str, golden_path: str, evidence_dir: str, timeout: int = 15) -> bool:
     os.makedirs(evidence_dir, exist_ok=True)
     serial_log = os.path.join(evidence_dir, "serial.log")
+    result_file = os.path.join(evidence_dir, "test_result.json")
+
+    # Eliminate stale-artifact success conditions: remove previous output before run
+    if os.path.exists(serial_log):
+        os.remove(serial_log)
+
     runner_script = os.path.join(os.path.dirname(__file__), "..", "tools", "run_qemu.sh")
 
     cmd = [
@@ -42,6 +48,24 @@ def run_test(kernel_path: str, golden_path: str, evidence_dir: str, timeout: int
     print(f"• Launching QEMU test runner: {' '.join(cmd)}")
     p = subprocess.run(cmd)
     qemu_exit = p.returncode
+
+    # Fail loudly if runner process failed
+    if qemu_exit != 0:
+        print(f"❌ FAIL: QEMU runner process exited with error code {qemu_exit}")
+        fail_data = {
+            "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "kernel_path": kernel_path,
+            "kernel_sha256": calculate_sha256(kernel_path) if os.path.exists(kernel_path) else None,
+            "golden_path": golden_path,
+            "golden_sha256": calculate_sha256(golden_path) if os.path.exists(golden_path) else None,
+            "serial_log_sha256": None,
+            "qemu_exit_code": qemu_exit,
+            "comparison_passed": False,
+            "message": f"QEMU runner exited with code {qemu_exit}",
+        }
+        with open(result_file, "w", encoding="utf-8") as rf:
+            json.dump(fail_data, rf, indent=2)
+        return False
 
     if not os.path.isfile(serial_log):
         print(f"❌ FAIL: Serial log not generated at {serial_log}")

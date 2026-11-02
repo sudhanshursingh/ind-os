@@ -3,6 +3,16 @@
 
 use core::arch::global_asm;
 
+pub mod cpu;
+pub mod errata;
+pub use cpu::{CpuFeatures, GranuleSupport, PhysicalAddressRange, CpuImplementer, CpuPart};
+pub use errata::{
+    check_cortex_a55_2441007, check_cortex_a76_1286807,
+    apply_bbm_tlbi_workaround_if_needed,
+    apply_bbm_tlbi_workaround_broadcast,
+    apply_bbm_tlbi_workaround_local,
+};
+
 // Embed boot entry, exception vectors, and user mode traps
 global_asm!(include_str!("boot.s"));
 global_asm!(include_str!("exceptions.s"));
@@ -23,9 +33,29 @@ pub struct ExceptionContext {
     pub _reserved: u64,       // 16-byte alignment padding
 }
 
+const PLATFORM: &str = env!("INDK_PLATFORM");
+static mut IN_EXCEPTION_REPORT: bool = false;
+
 /// Early exception handler dispatched from vector table
 #[no_mangle]
 pub extern "C" fn handle_early_exception(ctx: &ExceptionContext) -> ! {
+    if PLATFORM == "hanoip" {
+        unsafe {
+            crate::hal::platform::touch_controller_core::FAULT_COUNT =
+                crate::hal::platform::touch_controller_core::FAULT_COUNT.wrapping_add(1);
+
+            if !IN_EXCEPTION_REPORT {
+                IN_EXCEPTION_REPORT = true;
+                for &fb_addr in &[
+                    crate::hal::platform::hanoip_display::HANOIP_SPLASH_FB_PRIMARY,
+                    crate::hal::platform::hanoip_display::HANOIP_SPLASH_FB_SECONDARY,
+                ] {
+                    let mut painter = crate::hal::platform::hanoip_display::HardwareScreenPainter::new(fb_addr);
+                    crate::hal::platform::hanoip_display::paint_diagnostic_hud(&mut painter);
+                }
+            }
+        }
+    }
     crate::panic::panic_exception(ctx);
 }
 

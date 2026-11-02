@@ -18,7 +18,7 @@ _start:
     nop
     .quad 0x80000          /* 0x08: text_offset (512KB offset in DRAM) */
     .quad 0x200000         /* 0x10: image_size */
-    .quad 0x0a             /* 0x18: flags: 4KB page, little endian, any placement */
+    .quad 0x0c             /* 0x18: flags: 16KB page, little endian, any placement */
     .quad 0                /* 0x20: reserved */
     .quad 0                /* 0x28: reserved */
     .quad 0                /* 0x30: reserved */

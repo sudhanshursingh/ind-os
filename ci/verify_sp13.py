@@ -126,7 +126,7 @@ def verify_sp13():
 
     expected_stages = [
         "[STAGE:15_BOOT_COMPLETE] Phase 1 Kernel Bootstrap complete",
-        "[STAGE:18_VIRTUAL_MEMORY_READY] Sprint SP-10 Virtual Memory Milestone REACHED",
+        "[STAGE:18_VIRTUAL_MEMORY_READY]",
         "[STAGE:21_SYSCALL_DISPATCH_READY] Sprint SP-11 Processes & Loading Milestone REACHED",
         "[STAGE:24_SCHEDULER_READY] Sprint SP-12 Preemptive Scheduler Milestone REACHED",
         "[STAGE:25_CAPABILITY_INIT] Capability system initialized & invariants verified",

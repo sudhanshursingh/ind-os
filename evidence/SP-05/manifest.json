@@ -2,7 +2,7 @@
   "sprint": "SP-05",
   "phase": "Phase 1: Kernel Bootstrap",
   "milestone": "Serial Console & Leveled Logging",
-  "timestamp_utc": "2026-10-26T22:09:04Z",
+  "timestamp_utc": "2026-11-02T03:57:24Z",
   "requirements_verified": [
     "REQ-KRN-101"
   ],
@@ -22,17 +22,17 @@
   ],
   "artifacts": {
     "docs/evidence/golden-boot-sp05.log": "85bb5edc0abe2654d95958b185feaffe065d6ef8380a29fb043560892fd0ae40",
-    "evidence/SP-05/serial.log": "4071fa644384eda31e57a39a1182075a4b2f2f84caec2da9a9922fd12325208c",
-    "kernel/build.rs": "2f0bf375d40af02de56b667ef477e83b091129cedb4424c5762d3544ecd8d974",
-    "kernel/src/console.rs": "3d0e7d4e0147b852f3b91b0d7c202cf425ff2544acb3263ca0b2731f95a82475",
+    "evidence/SP-05/serial.log": "d6e4a52436cb8fd92071309c76656e43ab6b81353e18b01890905f5f80e979cb",
+    "kernel/build.rs": "50349ae6e9e0919cac54474d2d3dc5132c2c32bf0e8acdfd5fc847af06c62226",
+    "kernel/src/console.rs": "2f0712e94eca771c40dc69992bf47ceefba8b0356ab416f274e25f47174252ff",
     "kernel/src/drivers/mod.rs": "63c5168cb85e8cf0f5ba4131f7cd39f55c250034c070c57bb55af59515b7b1b0",
-    "kernel/src/drivers/pl011.rs": "4fac7f0865618aa43e01abc46c8262bfa15ac11bf3a23d56a07c56e5ce2435e5",
+    "kernel/src/drivers/pl011.rs": "54482c221b2547e49cb68653fb36ed8ddd7d741be9f782d7f6023a6bb7736ce4",
     "kernel/src/logger.rs": "780582a317eddb567e5940231d44d8dd8a6c805d9fc3f3ce8afcd27240cd0df8",
-    "kernel/src/main.rs": "eedc86a1bc2af66c554dd425b18cf3aa8f1544d78851496a597dae63fe844a32",
-    "kernel/src/panic.rs": "8532f7434d33ed7c98c5eac90077e7269defd8e3eec5330ed4d3be06352ca9b1",
+    "kernel/src/main.rs": "b895032fb8466163ec554ee8dded1ca24e3e94ec72be18478e2377e7f8378b5e",
+    "kernel/src/panic.rs": "74b6ee113b1e59884b1d602a2e9063ecdf89ac122a44d0359d7cd4bbcb28d28f",
     "kernel/src/sync/mod.rs": "f51ff00a8055f117291180cb9a4543b91eb6b02d8fc8282e1653fad407ffa1f0",
     "kernel/src/sync/spinlock.rs": "150aea4a748bb02b393f8c9b54b1c6bbcc6085d936ae4b9a77ab7e7429c24cc7",
-    "kernel/target/aarch64-unknown-none/debug/indk": "cb564c600fa383502999a070ec60f648ddad74454efa6aa88e7bc8ea41df0384",
-    "kernel/target/aarch64-unknown-none/debug/indk.bin": "c969e0ffc0dd2db0cfe472342dd5c582383fa85b03ccd47af8530008c3518325"
+    "kernel/target/aarch64-unknown-none/debug/indk": "ae28311939392b2176fa78fbda64e0986070222829e67c52e8dd482042c367a5",
+    "kernel/target/aarch64-unknown-none/debug/indk.bin": "2b3973532c961fdd9e60d008cd98882026e8dd703441b172539c6d9ec78bb9ed"
   }
 }

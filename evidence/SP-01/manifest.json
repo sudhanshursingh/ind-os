@@ -1,10 +1,10 @@
 {
   "sprint": "SP-01",
   "title": "Toolchain & Environment Bootstrap",
-  "timestamp_utc": "2026-10-26T22:08:56Z",
+  "timestamp_utc": "2026-11-01T11:51:55Z",
   "status": "PASS",
   "file_hashes": {
-    "Makefile": "5b8bdcc806eed6e807d6ce14d2459bf2f8d38cd444227af529a3e3ed5121d79c",
+    "Makefile": "0621ccbb4b98d91f77e2192bd87c4b963330a00f67251080b2252336985fdbb0",
     "docs/architecture/qemu-boot-path-spike.md": "4cd31b832978f5c26bb26b3d188fd9dde023e41545e878d0b453f305ee0fe184",
     "rust-toolchain.toml": "6485d578ec4a53771c5f0c7e1ca32cf7375f0f1051e78d5681598071e50fdda7",
     "tools/Containerfile": "541b8dd17bdabc79914612b77382a033c13a3bc8ae718bf44fa0179e3927748b",

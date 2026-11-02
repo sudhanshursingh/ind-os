@@ -53,6 +53,20 @@ impl CapFastCache {
         self.cached_badge = cap.badge;
         Ok(self.cached_badge)
     }
+
+    /// Explicitly invalidates the cached capability entry
+    pub fn invalidate(&mut self) {
+        self.cached_handle = CapHandle::MAX;
+        self.cached_rights = CapRights::from_bits(0);
+        self.cached_badge = 0;
+    }
+
+    /// Invalidates the cache entry if it matches the specified handle (e.g. upon revocation)
+    pub fn invalidate_handle(&mut self, handle: CapHandle) {
+        if self.cached_handle == handle {
+            self.invalidate();
+        }
+    }
 }
 
 /// Synchronous register-based IPC message
@@ -322,16 +336,17 @@ impl EndpointRegistry {
         }
     }
 
-    /// Direct cross-process synchronous transfer test helper
+    /// Direct cross-process synchronous transfer test helper with monotonic rights attenuation (INV-CAP-001)
     /// Validates INV-IPC-001 zero-copy register payload transfer and capability delegation
-    pub fn rendezvous_transfer(
+    pub fn rendezvous_transfer_attenuated(
         &mut self,
-        _sender_pid: ProcessId,
+        sender_pid: ProcessId,
         sender_table: &CapTable,
         _receiver_pid: ProcessId,
         receiver_table: &mut CapTable,
         ep_id: EndpointId,
         msg: IpcMessage,
+        target_rights: Option<CapRights>,
     ) -> Result<(IpcMessage, Option<CapHandle>), i64> {
         let idx = ep_id as usize;
         if idx >= MAX_ENDPOINTS || !self.endpoints[idx].is_allocated {
@@ -345,7 +360,19 @@ impl EndpointRegistry {
             if !cap.rights.contains(CapRights::GRANT) {
                 return Err(EPERM);
             }
-            Some(*cap)
+            let rights = if let Some(att_rights) = target_rights {
+                if !cap.rights.can_attenuate_to(att_rights) {
+                    return Err(EPERM);
+                }
+                att_rights
+            } else {
+                cap.rights
+            };
+            let mut attenuated_cap = *cap;
+            attenuated_cap.rights = rights;
+            attenuated_cap.parent_pid = Some(sender_pid);
+            attenuated_cap.parent_handle = Some(cap_slot);
+            Some(attenuated_cap)
         } else {
             None
         };
@@ -360,6 +387,28 @@ impl EndpointRegistry {
         self.total_rendezvous_events += 1;
 
         Ok((msg, received_cap_handle))
+    }
+
+    /// Direct cross-process synchronous transfer test helper
+    /// Validates INV-IPC-001 zero-copy register payload transfer and capability delegation
+    pub fn rendezvous_transfer(
+        &mut self,
+        sender_pid: ProcessId,
+        sender_table: &CapTable,
+        receiver_pid: ProcessId,
+        receiver_table: &mut CapTable,
+        ep_id: EndpointId,
+        msg: IpcMessage,
+    ) -> Result<(IpcMessage, Option<CapHandle>), i64> {
+        self.rendezvous_transfer_attenuated(
+            sender_pid,
+            sender_table,
+            receiver_pid,
+            receiver_table,
+            ep_id,
+            msg,
+            None,
+        )
     }
 
     pub fn metrics(&self) -> (u64, u64) {

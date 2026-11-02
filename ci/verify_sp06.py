@@ -9,7 +9,7 @@ Verifies:
    - INV-MEM-001: Address 0x0 is strictly unmapped (NULL pointer trap zone).
    - INV-MEM-003: Physical page allocations are identity-audited (double-free causes immediate panic).
 3. DTB parser structure verification (no_std FDT reader, unaligned safe access).
-4. Frame allocator granularity (strictly 4 KB / 4096 bytes).
+4. Frame allocator granularity (strictly 16 KB / 16384 bytes).
 5. Clean compilation and headless QEMU execution validation against golden boot reference.
 6. Generation of evidence/SP-06/manifest.json.
 """
@@ -79,8 +79,8 @@ def verify_sp06():
     with open("kernel/src/mm/frame.rs", "r", encoding="utf-8") as f:
         frame_src = f.read()
 
-    if "PAGE_SIZE: usize = 4096" not in frame_src:
-        print("❌ FAIL: PAGE_SIZE is not defined as 4096 (4KB)")
+    if "PAGE_SIZE: usize = 16384" not in frame_src:
+        print("❌ FAIL: PAGE_SIZE is not defined as 16384 (16KB)")
         return False
     if "INV-MEM-003" not in frame_src or "Double-free" not in frame_src:
         print("❌ FAIL: INV-MEM-003 double-free audit missing in frame allocator")
@@ -88,7 +88,7 @@ def verify_sp06():
     if "MemoryError::OutOfMemory" not in frame_src:
         print("❌ FAIL: Typed OutOfMemory error missing in frame allocator")
         return False
-    print("  [OK] PageFrameAllocator (4KB granularity, typed error handling, INV-MEM-003) verified.")
+    print("  [OK] PageFrameAllocator (16KB granularity, typed error handling, INV-MEM-003) verified.")
 
     # 4. Check Address Space Layout & INV-MEM-001
     with open("kernel/src/mm/address_space.rs", "r", encoding="utf-8") as f:
@@ -173,7 +173,7 @@ def verify_sp06():
             "REQ-KRN-102",
             "REQ-KRN-103",
         ],
-        "page_size_bytes": 4096,
+        "page_size_bytes": 16384,
         "stage_markers_verified": [
             "06_MEMORY_DISCOVERY",
             "07_FRAME_ALLOCATOR",

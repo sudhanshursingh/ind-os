@@ -26,13 +26,27 @@ In strict compliance with **Bible §6.3 (The AIS–ENF Separation)**:
    In the absence of an explicit, active `PolicyAction::Allow` rule matching the requesting subject, target resource, and requested rights, the Policy Engine returns `PolicyDecision::Denied`. Ambient or implicit authority is mathematically impossible:
    $$\forall (S, R, \text{rights}) : \left( \nexists r \in \text{Rules} : \text{matches}(r, S, R, \text{rights}) \land r.\text{action} = \text{Allow} \right) \implies \text{evaluate}(S, R, \text{rights}) = \text{Denied}$$
 
-2. **`INV-ENF-002` (Deterministic Precedence & Versioned Rule Resolution):**
-   Rules evaluate with fixed, deterministic precedence:
-   - Explicit `Deny` rules with priority $\ge$ matching `Allow` or `RequireConsent` rules strictly override them.
-   - Higher numeric priority takes precedence over lower numeric priority.
-   - All rules declare explicit schema versions and rule IDs for tamper-evident provenance.
+2. **`INV-ENF-002` (No Privilege Escalation & Dual-Check Enforcement):**
+   Policy evaluation may deny or further restrict a capability operation, but it must never create, expand, or restore capability authority. The effective authorization model is strictly:
+   $$\text{effective\_permission} = \text{capability\_authority} \cap \text{policy\_permission}$$
+   A policy `ALLOW` cannot override missing capability rights. If capability authority is absent, the operation fails with `Err(EPERM)` regardless of policy configuration.
 
-3. **`REQ-SEC-001` (Dual-Check Capability Supremacy):**
+3. **`INV-ENF-003` (Version-Pinned Decisions):**
+   Every policy evaluation is strictly attributable to a specific, immutable policy version ($V$). The engine evaluates only active rules matching $V$; evaluation across mismatched versions fails closed.
+
+4. **`INV-ENF-004` (Deterministic Evaluation):**
+   Given the same subject, resource, capability rights, and policy version, the engine deterministically produces the exact same decision. Precedence is strictly ordered:
+   - Explicit `Deny` rules with priority $\ge$ matching `Allow` or `RequireConsent` rules strictly override them.
+   - For identical priority, `Deny` overrides `Allow`.
+   - Identical priority rules break ties deterministically by lower numeric `rule_id`.
+
+5. **`INV-ENF-005` (Fail Closed):**
+   Malformed policies, syntax errors, or evaluation errors immediately abort and deny the operation. Batch rule loading is atomic; if any rule fails to parse, previous state is preserved and uncommitted rules are rejected.
+
+6. **`INV-ENF-006` (Authority / Policy Separation):**
+   Policy installation, replacement, or version changes must not mutate existing capability rights, capability lineage, namespace ownership, or kernel-object references. The capability and policy systems remain independent, auditable state machines.
+
+7. **`REQ-SEC-001` (Dual-Check Capability Supremacy):**
    A kernel capability invocation succeeds if and only if:
    $$\text{is\_valid}(C) \quad \land \quad \text{rights}(C) \supseteq \text{requested} \quad \land \quad \text{evaluate}(\text{Process}(P), C.\text{resource}, \text{requested}) = \text{Allowed}$$
 

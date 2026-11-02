@@ -4,6 +4,8 @@ rustflags = [
     "-C", "link-arg=-Lkernel",
     "-C", "link-arg=-Tlinker.ld",
     "-C", "link-arg=-nostdlib",
+    "-C", "link-arg=-z",
+    "-C", "link-arg=max-page-size=16384",
 ]
 
 [build]

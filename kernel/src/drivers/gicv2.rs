@@ -44,6 +44,12 @@ impl GicV2 {
         }
     }
 
+    /// Updates distributor and CPU interface base addresses (e.g. after MMU activation)
+    pub fn set_bases(&mut self, dist_base: usize, cpu_base: usize) {
+        self.dist_base = dist_base;
+        self.cpu_base = cpu_base;
+    }
+
     #[inline]
     fn dist_read32(&self, offset: usize) -> u32 {
         // SAFETY: dist_base is verified MMIO page mapped for GICD.

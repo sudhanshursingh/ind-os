@@ -22,7 +22,7 @@ SECTIONS
     } > RAM
 
     /* Executable kernel code */
-    .text : ALIGN(4K) {
+    .text : ALIGN(16K) {
         *(.text .text.*)
     } > RAM
 
@@ -33,12 +33,12 @@ SECTIONS
     } > RAM
 
     /* Read-only data */
-    .rodata : ALIGN(4K) {
+    .rodata : ALIGN(16K) {
         *(.rodata .rodata.*)
     } > RAM
 
     /* Initialized writable data */
-    .data : ALIGN(4K) {
+    .data : ALIGN(16K) {
         *(.data .data.*)
     } > RAM
 
@@ -58,7 +58,7 @@ SECTIONS
     __stack_top = .;
 
     /* End of kernel image marker */
-    . = ALIGN(4K);
+    . = ALIGN(16K);
     __kernel_image_end = .;
 
     /DISCARD/ : {

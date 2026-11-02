@@ -64,6 +64,63 @@ impl KernelInteractiveShellEngine {
         self.heartbeat_ticks += 1;
     }
 
+    /// Navigates to the next card in the shell deck
+    pub fn next_card(&mut self) -> KernelActiveCard {
+        self.touch_switches += 1;
+        self.active_card = match self.active_card {
+            KernelActiveCard::Telemetry => KernelActiveCard::WhyExplorer,
+            KernelActiveCard::WhyExplorer => KernelActiveCard::SettingsApp,
+            KernelActiveCard::SettingsApp => KernelActiveCard::ConsentModal,
+            KernelActiveCard::ConsentModal => KernelActiveCard::NotesApp,
+            KernelActiveCard::NotesApp => KernelActiveCard::TerminalApp,
+            KernelActiveCard::TerminalApp => KernelActiveCard::FilesApp,
+            _ => KernelActiveCard::Telemetry,
+        };
+        self.active_card
+    }
+
+    /// Navigates to the previous card in the shell deck
+    pub fn prev_card(&mut self) -> KernelActiveCard {
+        self.touch_switches += 1;
+        self.active_card = match self.active_card {
+            KernelActiveCard::Telemetry => KernelActiveCard::FilesApp,
+            KernelActiveCard::FilesApp => KernelActiveCard::TerminalApp,
+            KernelActiveCard::TerminalApp => KernelActiveCard::NotesApp,
+            KernelActiveCard::NotesApp => KernelActiveCard::ConsentModal,
+            KernelActiveCard::ConsentModal => KernelActiveCard::SettingsApp,
+            KernelActiveCard::SettingsApp => KernelActiveCard::WhyExplorer,
+            _ => KernelActiveCard::Telemetry,
+        };
+        self.active_card
+    }
+
+    /// Alias for next_card (preserves backwards compatibility)
+    pub fn cycle_card(&mut self) -> KernelActiveCard {
+        self.next_card()
+    }
+
+    /// Primary action / select on the active card (long-press or enter)
+    pub fn select_card(&mut self) -> Option<KernelAppAction> {
+        self.touch_switches += 1;
+        match self.active_card {
+            KernelActiveCard::ConsentModal => {
+                // Confirm consent and return to Telemetry
+                self.active_card = KernelActiveCard::Telemetry;
+                Some(KernelAppAction::ReturnHome)
+            }
+            KernelActiveCard::Telemetry => {
+                // From Bento Home, select opens the Consent Modal (highest-privilege isolation surface)
+                self.active_card = KernelActiveCard::ConsentModal;
+                Some(KernelAppAction::OpenConsentModal)
+            }
+            _ => {
+                // From any app card (WhyExplorer, SettingsApp, NotesApp, TerminalApp, FilesApp), return home
+                self.active_card = KernelActiveCard::Telemetry;
+                Some(KernelAppAction::ReturnHome)
+            }
+        }
+    }
+
     pub fn handle_tap(&mut self, x: u32, y: u32, caps: u64) -> Result<Option<KernelAppAction>, KernelInteractiveShellError> {
         if (caps & KERNEL_CAP_INTERACTIVE_SHELL) == 0 {
             return Err(KernelInteractiveShellError::PermissionDenied);

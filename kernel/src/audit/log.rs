@@ -2,6 +2,7 @@
 //! Compliant with Bible §8.9 (SP-20), §10, §14 and Invariant INV-AUD-001.
 
 use crate::audit::entry::{AuditEntry, AuditEventType};
+use crate::audit::sha256::Sha256;
 use crate::capability::rights::CapRights;
 use crate::task::ProcessId;
 
@@ -154,12 +155,61 @@ impl AuditLog {
         Ok(())
     }
 
-    /// Restores an entry after a tamper test
-    pub fn restore_entry(&mut self, index: usize, entry: AuditEntry) -> Result<(), &'static str> {
+    /// Artificially introduces a 1-bit tamper in the payload of an entry (e.g. rights)
+    pub fn tamper_flip_payload(&mut self, index: usize) -> Result<(), &'static str> {
         if index >= self.count {
             return Err("Index out of bounds");
         }
+        self.entries[index].rights = CapRights::from_bits(
+            self.entries[index].rights.bits() ^ 0x01
+        );
+        Ok(())
+    }
+
+    /// Artificially introduces a 1-bit tamper in the prev_hash link
+    pub fn tamper_flip_prev_hash(&mut self, index: usize, byte_offset: usize) -> Result<(), &'static str> {
+        if index >= self.count {
+            return Err("Index out of bounds");
+        }
+        if byte_offset >= 32 {
+            return Err("Byte offset out of bounds");
+        }
+        self.entries[index].prev_hash[byte_offset] ^= 0x01;
+        Ok(())
+    }
+
+    /// Computes a cryptographic seal over the entire log state up to the current entry (INV-AUD-001)
+    /// Guarantees that historical entries cannot be silently truncated or rolled back.
+    pub fn compute_seal(&self) -> Option<[u8; 32]> {
+        if self.count == 0 {
+            return None;
+        }
+        let last = &self.entries[self.count - 1];
+        let mut hasher = Sha256::new();
+        hasher.update(b"INDK_AUDIT_SEAL_V1");
+        hasher.update(&last.sequence.to_be_bytes());
+        hasher.update(&(self.count as u64).to_be_bytes());
+        hasher.update(&last.entry_hash);
+        Some(hasher.finalize())
+    }
+
+    /// Verifies that the audit log matches an issued checkpoint seal
+    pub fn verify_seal(&self, expected_seal: &[u8; 32]) -> bool {
+        match self.compute_seal() {
+            Some(seal) => &seal == expected_seal,
+            None => false,
+        }
+    }
+
+    /// Restores an entry after a tamper test or populates a test clone
+    pub fn restore_entry(&mut self, index: usize, entry: AuditEntry) -> Result<(), &'static str> {
+        if index > self.count || index >= MAX_AUDIT_ENTRIES {
+            return Err("Index out of bounds");
+        }
         self.entries[index] = entry;
+        if index == self.count {
+            self.count += 1;
+        }
         Ok(())
     }
 }

@@ -1,0 +1,66 @@
+{
+  "milestone": "Moto G60 Physical Hardware Validation",
+  "target_device": "Motorola Moto G60 (hanoip / SM7150 / Snapdragon 732G)",
+  "device_serial": "ZD2225QGHM",
+  "timestamp_utc": "2026-11-01T12:15:00Z",
+  "validation_method": "fastboot boot (non-destructive RAM boot)",
+  "status": {
+    "physical_ram_boot_validation": "PASSED",
+    "physical_mmu_diagnostic_validation": "PASSED",
+    "hardware_partition_flashing": "NOT PERFORMED",
+    "peripheral_subsystems_validation": "NOT YET VALIDATED"
+  },
+  "founder_acceptance_records": [
+    {
+      "event": "Initial Kernel RAM Boot Validation",
+      "target_image": "target/indos-hanoip-boot.img",
+      "image_sha256": "65d2759136683eefa749d3b284013fb37c1747f8e77d4690b6f99358d90df926",
+      "boot_method": "fastboot boot",
+      "authority": "Founder & Chief Architect",
+      "status": "PASSED",
+      "statement": "The Ind OS kernel booted successfully on the physical Moto G60. The build is working correctly, and I manually verified the result. Physical RAM-boot validation is accepted as PASSED.",
+      "verification_date": "2026-11-01",
+      "verified_scope": [
+        "Physical kernel bootloader handover via fastboot boot",
+        "Kernel execution on Qualcomm SM7150 hardware",
+        "Display continuous splash rendering on Tianma FHD+ panel"
+      ]
+    },
+    {
+      "event": "Dual-Granule MMU Diagnostic Hardware Validation",
+      "target_image": "target/indos-hanoip-mmudiag.img",
+      "image_sha256": "fcd1454b1adfadd6d9ee9c90780a555253460c6e6e10a3dba087090a7db4d453",
+      "boot_method": "fastboot boot",
+      "authority": "Founder & Chief Architect",
+      "status": "PASSED",
+      "displayed_status": "DIAGNOSIS STATUS: PASSED",
+      "statement": "The actual Moto G60 rendered the expected diagnostic screen and displayed DIAGNOSIS STATUS: PASSED. Physical MMU diagnostic validation: PASSED.",
+      "verification_date": "2026-11-01",
+      "verified_scope": [
+        "Physical bootloader handover via fastboot boot",
+        "Dual-granule MMU activation (SCTLR_EL1.M = 1) on Kryo 470 silicon",
+        "Kernel translation regime (TTBR1_EL1, 16 KB granule, 32 MB L2 blocks)",
+        "User translation regime (TTBR0_EL1, 4 KB granule, 2 MB L2 blocks)",
+        "Physical display HUD rendering to framebuffer aperture (0x9C00_0000)"
+      ]
+    }
+  ],
+  "explicit_non_claims": [
+    "Touchscreen input not yet validated",
+    "UFS storage driver operation not yet validated",
+    "Wi-Fi, Bluetooth, cellular baseband not yet validated",
+    "Power/thermal management not yet validated",
+    "Permanent partition installation not performed",
+    "Unrelated subsystem or release gates have not automatically passed"
+  ],
+  "partition_writes": 0,
+  "artifacts": {
+    "docs/evidence/MOTO-G60-PHYSICAL-HARDWARE-VALIDATION.md": "265e0d10c695ea7d46253b5a2c9c30caf91fbf2f3b83036697936bc03179d2c6",
+    "kernel/target_hanoip/aarch64-unknown-none/debug/indk": "7dbb2fbec733bade6b92df65fc6ebb6e9f174dbd653f1946cb24d7d7b91c820b",
+    "target/indk-hanoip.bin": "2fc394ed13864a4a48a88dbe0813703c31581475d1e514dce5b6ffe98c0538e1",
+    "target/indos-hanoip-boot.img": "65d2759136683eefa749d3b284013fb37c1747f8e77d4690b6f99358d90df926",
+    "target/indos-hanoip-boot-v3.img": "3a9b12ab8d28f2ef96887677498111644d20a305dfffdb07a64eecdb758a124c",
+    "target/indk-hanoip-mmudiag.bin": "ab9f2e8f98e37e85d697f944071f7da856a69f98f7cb7fd8b6a4efdf04852b02",
+    "target/indos-hanoip-mmudiag.img": "fcd1454b1adfadd6d9ee9c90780a555253460c6e6e10a3dba087090a7db4d453"
+  }
+}

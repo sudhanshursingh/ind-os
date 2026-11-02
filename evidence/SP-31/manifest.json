@@ -9,10 +9,10 @@
     "kernel/src/hal/traits.rs": "80a4142e39160efee86ea5d6283aa534a197e8b442c549ca9f33cfe2ebfaae02",
     "kernel/src/hal/platform/qemu_virt.rs": "1a1a3c771cfdc3168f5c1c046d84a5c49e7a502e46171cda6523a61f0b24085f",
     "kernel/src/hal/platform/hanoip.rs": "97737c4f000bb021e2c5a4ab014894cf7b52a1fadb3f813070b956312ab1452e",
-    "kernel/src/hal/platform/mod.rs": "8544c98bda715c02f131fddee3b816c7b5fe4d996c0cdaebaf0427d9926648c6",
-    "kernel/src/hal/mod.rs": "42be3a4c05d6ebca24fb8a5e38f650f181d9fbb1dc44f9b2f9d92d62a70a914c",
+    "kernel/src/hal/platform/mod.rs": "868ee9c51d7c5425b410f82d93aee7ba09b0dec91308ac14c42998c0a67df721",
+    "kernel/src/hal/mod.rs": "985371ded13226207600a95a41f066bbd179d00c797ff950d856b7a70deac8b4",
     "Cargo.toml": "6dc57e24a4d2c5d9ff600f95656a7f3161824ace2d2f6c5d2f29b98bc684188d",
-    "kernel/Cargo.toml": "b48bd59456ec9b338d82994dfbba0515b1cb200b681aeced86c262c0b601aa10",
+    "kernel/Cargo.toml": "c811eed6a4019091b859c5b7ed897d91a1b2048972172b2406cd2d2dfe0459e4",
     "evidence/SP-31/test_result.json": "d7d6f8b17fdf62166433a73aef199492df15902668d8a34d03d944157bd9bfd6"
   }
 }

@@ -11,7 +11,7 @@
     "SP-22",
     "SP-23"
   ],
-  "timestamp": "2026-10-26T22:09:15Z",
+  "timestamp": "2026-11-02T03:58:24Z",
   "status": "RATIFIED_AND_PASSED",
   "invariants": {
     "INV-CAP-001": "Monotonic Rights Attenuation (proven by test and formal spec)",
@@ -52,12 +52,12 @@
       "bytes": 5593
     },
     "docs/architecture/audit-log-spec.md": {
-      "sha256": "717d32318d36a14377c1d1c03fa853db86059329deb60e63a2a9f908d255c351",
-      "bytes": 6477
+      "sha256": "916328b4ba9f8b03531cadf4675fb4c12382246cbd2c23a720d6473bf1e65d30",
+      "bytes": 8758
     },
     "docs/architecture/policy-engine-spec.md": {
-      "sha256": "6885221c3266cfd48d62d465a1b9c4b5f067efae5a3a92d6746073d70cd164a9",
-      "bytes": 6039
+      "sha256": "0ed4f4d7353899e5e838c79e03578c9c4a61dc8b30395d55c582d38088e1d199",
+      "bytes": 7452
     },
     "docs/architecture/capability-delegation-revocation-spec.md": {
       "sha256": "2228b9ccd89055fc09e90a63b79b8713c3a3a6bebb11a1128053c4d38adede77",

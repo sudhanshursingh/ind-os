@@ -4,9 +4,11 @@
 
 pub mod engine;
 pub mod rule;
+pub mod tests;
 
 pub use engine::{PolicyEngine, MAX_POLICY_RULES};
 pub use rule::{PolicyAction, PolicyDecision, PolicyRule, Resource, Subject};
+pub use tests::run_policy_tests;
 
 use crate::sync::Spinlock;
 

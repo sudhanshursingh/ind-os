@@ -328,7 +328,7 @@ pub unsafe fn paint_status_bar(painter: &mut HardwareScreenPainter, uptime_sec: 
 
     // RSSI & Battery (steady; no blink)
     let _ = blink;
-    painter.draw_string(740, 24, "WIFI 5G", TOK_COLOR_TEXT_1, 2);
+    painter.draw_string(740, 24, "V30", TOK_COLOR_ALERT, 2);
     painter.draw_string(880, 24, "88%", TOK_COLOR_OK, 2);
     painter.fill_rect(960, 26, 26, 14, TOK_COLOR_GLASS_BORDER);
     painter.fill_rect(962, 28, 20, 10, TOK_COLOR_OK);
@@ -728,6 +728,7 @@ pub unsafe fn render_interactive_view(card: KernelActiveCard, uptime_sec: u32, b
     }
 }
 
+#[allow(dead_code)]
 fn format_hex8(val: u32, out: &mut [u8]) {
     const HEX: &[u8] = b"0123456789ABCDEF";
     for i in 0..8 {
@@ -742,27 +743,280 @@ fn format_hex4(val: u32, out: &mut [u8]) {
     }
 }
 
+fn format_hex2(val: u32, out: &mut [u8]) {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    out[0] = HEX[((val >> 4) & 0xF) as usize];
+    out[1] = HEX[(val & 0xF) as usize];
+}
+
+#[allow(dead_code)]
+fn format_hex1(val: u32, out: &mut [u8]) {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    out[0] = HEX[(val & 0xF) as usize];
+}
+
 pub unsafe fn paint_diagnostic_hud(painter: &mut HardwareScreenPainter) {
-    let (cfg9, io9, io58, ev_count) = super::touch_controller_core::get_telemetry();
+    let (_gcc, _hlt, _rof, _src, sts, _mirq, _txs, _txc, _rxs, _rx, _csb, _csa, _cse, _rst, _seq) =
+        super::touch_controller_core::get_cycle14_telemetry();
+    let (stg, fault) = super::touch_controller_core::get_boot_stage_and_fault();
+    let (_icew, _dwr, _dum, _raw0, _raw1, pid, _pu, _pd, _ios, _a3_raw0) =
+        super::touch_controller_core::get_v29_touch_diag();
+    let (
+        io9_live,
+        touch_attempts,
+        touch_success,
+        _touch_fail,
+        first_fail_reason,
+        _ack,
+        _pid_byte,
+        _csum_status,
+        touch_x,
+        touch_y,
+        _touch_state,
+        _ice_exit,
+        _first_fail_rw0,
+        _rx_raw_w1,
+    ) = super::touch_controller_core::get_v30_2_touch_diag();
+    let (
+        _cr_ok,
+        _ice_ok,
+        ice_stage,
+        raw_ap,
+        ap_ack,
+        ap_echo,
+        ap_ver,
+        core_ver,
+        fw_ver,
+        ap_ready,
+    ) = super::touch_controller_core::get_v30_13_ice_telemetry();
+    let (rcv_started, rcv_rst_ok, rcv_ice_ok, rcv_err) =
+        super::touch_controller_core::get_v30_14_recovery_telemetry();
+    let (
+        _ap_exp, ap_act, _dt_exp, dt_act, _tu_exp, tu_act,
+        fail_addr, fail_exp, fail_act, fail_op
+    ) = super::touch_controller_core::get_v30_15_stage4_telemetry();
+    let (ap_raw, _dt_raw, _tu_raw) = super::touch_controller_core::get_stage4_raw_trailers();
+    let duration_ms = super::touch_controller_core::get_stage4_duration_ms();
+    let (id_ok, fw_ok, crc_ok, rst_ok, icx_ok, apr_ok, pkt_ok, dec_ok, dsp_ok) =
+        super::touch_controller_core::get_pipeline_outcomes();
+    let (_fw_comp, _iram_ok, _cr_ok2, _ice_ok2, _ap_q_ok, _tch_ok, _cnt_cnt, _xy, last_fail_err) =
+        super::touch_controller_core::get_v30_10_runtime_telemetry();
+    let last_fail_stage = super::touch_controller_core::TELEM_LAST_FAIL_STAGE;
 
-    let hud_y = 2276;
-    let hud_w = HANOIP_PANEL_WIDTH - 80;
-    painter.fill_rect(40, hud_y, hud_w, 44, TOK_COLOR_BASE_1);
-    painter.fill_rect(40, hud_y, hud_w, 2, TOK_COLOR_GLASS_BORDER);
+    let hud_y = 2100;
+    let hud_x = 12;
+    let hud_w = HANOIP_PANEL_WIDTH - 24;
+    let hud_h = 222;
+    painter.fill_rect(hud_x, hud_y, hud_w, hud_h, TOK_COLOR_BASE_1);
+    painter.fill_rect(hud_x, hud_y, hud_w, 2, TOK_COLOR_GLASS_BORDER);
 
-    let mut buf = [b' '; 50];
-    buf[0..4].copy_from_slice(b"CFG:");
-    format_hex8(cfg9, &mut buf[4..12]);
-    buf[12..18].copy_from_slice(b"  IO9:");
-    format_hex8(io9, &mut buf[18..26]);
-    buf[26..32].copy_from_slice(b"  K58:");
-    format_hex8(io58, &mut buf[32..40]);
-    buf[40..45].copy_from_slice(b"  EV:");
-    format_hex4(ev_count, &mut buf[45..49]);
+    // Line 0 (56 chars): [INDK] STG:_  PID:________  ICE:_________  FS:_  FE:____
+    let mut line0 = [b' '; 56];
+    line0[0..11].copy_from_slice(b"[INDK] STG:");
+    format_hex1(stg as u32, &mut line0[11..12]);
+    line0[12..18].copy_from_slice(b"  PID:");
+    format_hex8(pid, &mut line0[18..26]);
+    line0[26..32].copy_from_slice(b"  ICE:");
+    line0[32..41].copy_from_slice(&ice_stage);
+    line0[41..46].copy_from_slice(b"  FS:");
+    format_hex1(last_fail_stage, &mut line0[46..47]);
+    line0[47..52].copy_from_slice(b"  FE:");
+    format_hex4(last_fail_err, &mut line0[52..56]);
 
-    if let Ok(s) = core::str::from_utf8(&buf[..49]) {
-        let col = if ev_count > 0 { TOK_COLOR_OK } else { TOK_COLOR_ACCENT };
-        painter.draw_string(60, hud_y + 12, s, col, 2);
+    let stg_col = if last_fail_err > 0 || &ice_stage == b"EXIT_FAIL" || fault > 0 {
+        TOK_COLOR_ALERT // RED if failure occurred or ICE exit failed
+    } else if (pid & 0xFFFF_FF00) == 0x7807_1C00 && &ice_stage == b"EXIT_OK  " {
+        TOK_COLOR_OK // GREEN if touch controller PID acquired and ICE:EXIT_OK verified
+    } else if &ice_stage == b"WAIT     " {
+        TOK_COLOR_ACCENT // ACCENT if dummy check verified and ICE waiting
+    } else {
+        TOK_COLOR_TEXT_0
+    };
+
+    if let Ok(s) = core::str::from_utf8(&line0[..56]) {
+        painter.draw_string(24, hud_y + 6, s, stg_col, 2);
+    }
+
+    // Line 1 (56 chars): Pipeline Stages or Bounded Recovery Status
+    let mut line1 = [b' '; 56];
+    if rcv_started == 1 {
+        // RCV: RST:_ ICX:_ ERR:_ ID:_ FW:_ CRC:_ APR:_ PKT:_ DSP:_
+        line1[0..9].copy_from_slice(b"RCV: RST:");
+        format_hex1(rcv_rst_ok, &mut line1[9..10]);
+        line1[10..15].copy_from_slice(b" ICX:");
+        format_hex1(rcv_ice_ok, &mut line1[15..16]);
+        line1[16..21].copy_from_slice(b" ERR:");
+        format_hex1(rcv_err, &mut line1[21..22]);
+        line1[22..26].copy_from_slice(b" ID:");
+        format_hex1(id_ok, &mut line1[26..27]);
+        line1[27..31].copy_from_slice(b" FW:");
+        format_hex1(fw_ok, &mut line1[31..32]);
+        line1[32..37].copy_from_slice(b" CRC:");
+        format_hex1(crc_ok, &mut line1[37..38]);
+        line1[38..43].copy_from_slice(b" APR:");
+        format_hex1(apr_ok, &mut line1[43..44]);
+        line1[44..49].copy_from_slice(b" PKT:");
+        format_hex1(pkt_ok, &mut line1[49..50]);
+        line1[50..55].copy_from_slice(b" DSP:");
+        format_hex1(dsp_ok, &mut line1[55..56]);
+    } else {
+        // STG: ID:_ FW:_ CRC:_ RST:_ ICX:_ APR:_ PKT:_ DEC:_ DSP:_
+        line1[0..8].copy_from_slice(b"STG: ID:");
+        format_hex1(id_ok, &mut line1[8..9]);
+        line1[9..13].copy_from_slice(b" FW:");
+        format_hex1(fw_ok, &mut line1[13..14]);
+        line1[14..19].copy_from_slice(b" CRC:");
+        format_hex1(crc_ok, &mut line1[19..20]);
+        line1[20..25].copy_from_slice(b" RST:");
+        format_hex1(rst_ok, &mut line1[25..26]);
+        line1[26..31].copy_from_slice(b" ICX:");
+        format_hex1(icx_ok, &mut line1[31..32]);
+        line1[32..37].copy_from_slice(b" APR:");
+        format_hex1(apr_ok, &mut line1[37..38]);
+        line1[38..43].copy_from_slice(b" PKT:");
+        format_hex1(pkt_ok, &mut line1[43..44]);
+        line1[44..49].copy_from_slice(b" DEC:");
+        format_hex1(dec_ok, &mut line1[49..50]);
+        line1[50..55].copy_from_slice(b" DSP:");
+        format_hex1(dsp_ok, &mut line1[55..56]);
+    }
+
+    let line1_col = if dsp_ok == 1 || pkt_ok == 1 {
+        TOK_COLOR_OK
+    } else if apr_ok == 1 {
+        TOK_COLOR_ACCENT
+    } else if rcv_err > 0 || (rcv_started == 1 && rcv_ice_ok == 0) {
+        TOK_COLOR_ALERT
+    } else if rcv_started == 1 {
+        TOK_COLOR_ACCENT
+    } else {
+        TOK_COLOR_TEXT_0
+    };
+
+    if let Ok(s) = core::str::from_utf8(&line1[..56]) {
+        painter.draw_string(24, hud_y + 41, s, line1_col, 2);
+    }
+
+    // Line 2 (53 chars): AP: __ __ __ __ __ __ __  ACK:__  EC:__  STS:________
+    let mut line2 = [b' '; 53];
+    line2[0..3].copy_from_slice(b"AP:");
+    for i in 0..7 {
+        line2[3 + i * 3] = b' ';
+        format_hex2(raw_ap[i] as u32, &mut line2[4 + i * 3..6 + i * 3]);
+    }
+    line2[24..30].copy_from_slice(b"  ACK:");
+    format_hex2(ap_ack as u32, &mut line2[30..32]);
+    line2[32..37].copy_from_slice(b"  EC:");
+    format_hex2(ap_echo as u32, &mut line2[37..39]);
+    line2[39..45].copy_from_slice(b"  STS:");
+    format_hex8(sts, &mut line2[45..53]);
+
+    let line2_col = if ap_ack == 0xA3 && ap_echo == 0x22 {
+        TOK_COLOR_OK
+    } else if ap_ack != 0 {
+        TOK_COLOR_ALERT
+    } else {
+        TOK_COLOR_TEXT_1
+    };
+
+    if let Ok(s) = core::str::from_utf8(&line2[..53]) {
+        painter.draw_string(24, hud_y + 76, s, line2_col, 2);
+    }
+
+    // Line 3: Failure details (54 chars) if failure occurred, else Version Info (47 chars)
+    if last_fail_stage > 0 {
+        // FL: S:_  OP:_  AD:________  EXP:________  ACT:________
+        let mut line3 = [b' '; 54];
+        line3[0..6].copy_from_slice(b"FL: S:");
+        format_hex1(last_fail_stage, &mut line3[6..7]);
+        line3[7..12].copy_from_slice(b"  OP:");
+        format_hex1(fail_op, &mut line3[12..13]);
+        line3[13..18].copy_from_slice(b"  AD:");
+        format_hex8(fail_addr, &mut line3[18..26]);
+        line3[26..32].copy_from_slice(b"  EXP:");
+        format_hex8(fail_exp, &mut line3[32..40]);
+        line3[40..46].copy_from_slice(b"  ACT:");
+        format_hex8(fail_act, &mut line3[46..54]);
+
+        if let Ok(s) = core::str::from_utf8(&line3[..54]) {
+            painter.draw_string(24, hud_y + 111, s, TOK_COLOR_ALERT, 2);
+        }
+    } else {
+        // VER: P:______  C:________  FW:________  MS:____
+        let mut line3 = [b' '; 46];
+        line3[0..7].copy_from_slice(b"VER: P:");
+        format_hex2(ap_ver[0] as u32, &mut line3[7..9]);
+        format_hex2(ap_ver[1] as u32, &mut line3[9..11]);
+        format_hex2(ap_ver[2] as u32, &mut line3[11..13]);
+        line3[13..17].copy_from_slice(b"  C:");
+        format_hex8(core_ver, &mut line3[17..25]);
+        line3[25..29].copy_from_slice(b"  F:");
+        format_hex8(fw_ver, &mut line3[29..37]);
+        line3[37..42].copy_from_slice(b"  MS:");
+        format_hex4(duration_ms, &mut line3[42..46]);
+
+        let line3_col = if ap_ready == 1 {
+            TOK_COLOR_OK
+        } else {
+            TOK_COLOR_TEXT_0
+        };
+
+        if let Ok(s) = core::str::from_utf8(&line3[..46]) {
+            painter.draw_string(24, hud_y + 111, s, line3_col, 2);
+        }
+    }
+
+    // Line 4 (56 chars): CRC: AP:________  DT:________  TU:________  RAW:________
+    let mut line4 = [b' '; 56];
+    line4[0..8].copy_from_slice(b"CRC: AP:");
+    format_hex8(ap_act, &mut line4[8..16]);
+    line4[16..21].copy_from_slice(b"  DT:");
+    format_hex8(dt_act, &mut line4[21..29]);
+    line4[29..34].copy_from_slice(b"  TU:");
+    format_hex8(tu_act, &mut line4[34..42]);
+    line4[42..48].copy_from_slice(b"  RAW:");
+    format_hex8(ap_raw, &mut line4[48..56]);
+
+    let line4_col = if crc_ok == 1 {
+        TOK_COLOR_OK
+    } else if last_fail_stage == 4 {
+        TOK_COLOR_ALERT
+    } else if ap_act != 0 {
+        TOK_COLOR_ACCENT
+    } else {
+        TOK_COLOR_TEXT_1
+    };
+
+    if let Ok(s) = core::str::from_utf8(&line4[..56]) {
+        painter.draw_string(24, hud_y + 146, s, line4_col, 2);
+    }
+
+    // Line 5 (50 chars): TCH: L9:_  ATT:____  OK:____  F1:_  X:____  Y:____
+    let mut line5 = [b' '; 50];
+    line5[0..5].copy_from_slice(b"TCH: ");
+    line5[5..8].copy_from_slice(b"L9:");
+    format_hex1(io9_live, &mut line5[8..9]);
+    line5[9..15].copy_from_slice(b"  ATT:");
+    format_hex4(touch_attempts, &mut line5[15..19]);
+    line5[19..24].copy_from_slice(b"  OK:");
+    format_hex4(touch_success, &mut line5[24..28]);
+    line5[28..33].copy_from_slice(b"  F1:");
+    format_hex1(first_fail_reason, &mut line5[33..34]);
+    line5[34..38].copy_from_slice(b"  X:");
+    format_hex4(touch_x, &mut line5[38..42]);
+    line5[42..46].copy_from_slice(b"  Y:");
+    format_hex4(touch_y, &mut line5[46..50]);
+
+    let line5_col = if touch_success > 0 {
+        TOK_COLOR_OK
+    } else if touch_attempts > 0 {
+        TOK_COLOR_ACCENT
+    } else {
+        TOK_COLOR_TEXT_0
+    };
+
+    if let Ok(s) = core::str::from_utf8(&line5[..50]) {
+        painter.draw_string(24, hud_y + 181, s, line5_col, 2);
     }
 }
 

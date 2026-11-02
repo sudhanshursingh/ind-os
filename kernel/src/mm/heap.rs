@@ -170,6 +170,27 @@ impl HeapAllocatorInner {
     pub fn dealloc_count(&self) -> usize {
         self.dealloc_count
     }
+
+    /// Shift the heap arena base and block headers to higher-half direct map (TTBR1_EL1)
+    pub unsafe fn shift_to_higher_half(&mut self) {
+        if self.arena_start < crate::mm::address_space::PHYS_DIRECT_MAP {
+            self.arena_start += crate::mm::address_space::PHYS_DIRECT_MAP;
+            let mut curr = self.head;
+            if !curr.is_null() && (curr as usize) < crate::mm::address_space::PHYS_DIRECT_MAP {
+                self.head = (curr as usize + crate::mm::address_space::PHYS_DIRECT_MAP) as *mut BlockHeader;
+                curr = self.head;
+            }
+            while !curr.is_null() {
+                if !(*curr).next.is_null() && ((*curr).next as usize) < crate::mm::address_space::PHYS_DIRECT_MAP {
+                    (*curr).next = ((*curr).next as usize + crate::mm::address_space::PHYS_DIRECT_MAP) as *mut BlockHeader;
+                }
+                if !(*curr).prev.is_null() && ((*curr).prev as usize) < crate::mm::address_space::PHYS_DIRECT_MAP {
+                    (*curr).prev = ((*curr).prev as usize + crate::mm::address_space::PHYS_DIRECT_MAP) as *mut BlockHeader;
+                }
+                curr = (*curr).next;
+            }
+        }
+    }
 }
 
 /// Global thread-safe Kernel Heap Allocator
@@ -182,6 +203,10 @@ impl LockedHeap {
 
     pub unsafe fn init(&self, start: usize, size: usize) {
         self.0.lock().init(start, size);
+    }
+
+    pub unsafe fn shift_to_higher_half(&self) {
+        self.0.lock().shift_to_higher_half();
     }
 
     pub fn stats(&self) -> (usize, usize, usize, usize) {

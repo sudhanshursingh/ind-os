@@ -2,7 +2,7 @@
   "sprint": "SP-11",
   "phase": "Phase 2 Core Kernel",
   "title": "Processes & Loading (PCB, INDBIN Native Loader, Real EL0 User Mode, & SVC Syscalls)",
-  "timestamp_utc": "2026-10-26T22:09:13Z",
+  "timestamp_utc": "2026-11-02T03:58:10Z",
   "adr_recorded": "ADR-001 (docs/DECISIONS/ADR-001-binary-format.md)",
   "invariants_verified": [
     "INV-MEM-001 (Strict NULL trap zone [0..4MB] enforced)",
@@ -22,14 +22,14 @@
   ],
   "sha256_checksums": {
     "docs/DECISIONS/ADR-001-binary-format.md": "e9e9dc85ca35f80b1e8b9f62e44b91be098cb0ef059671528ef68a6eef5e24fc",
-    "kernel/src/loader/indbin.rs": "4c8d9b5633648fce5bc8a8bf9d6cf50243484fb014f8b811cfe4b1c91a452267",
+    "kernel/src/loader/indbin.rs": "2242314794f7a388df8b3db3b0ed5d006a8d596fb4dec5005d5589df4733a7eb",
     "kernel/src/loader/mod.rs": "db83d42c68b9b533f976213ed1e4df02eb51e7c3e11ad0a0ec2ed8bf45700956",
     "kernel/src/task/process.rs": "ec4de0734b4524e7beade1962250217e79c6ea450b58cac3c2decaf8dd9b2d4e",
-    "kernel/src/task/mod.rs": "4d3ab4bcf75dc569f4554dc23599066fea973fa1d0502135bccd2fa5b5ec5480",
+    "kernel/src/task/mod.rs": "fa22c02e5a370bd19125effc3d6fc73e7642d6e74e1a86211268c6204eb134fb",
     "kernel/src/syscall/mod.rs": "b4eb00b9fbd5b061550a586c74796823c09a28e2165b7343f6f34ec5c8c2b9f0",
     "kernel/src/arch/aarch64/user_trap.s": "1570107c8bbc001cf01a980f327a5edffb4b1c469050f98f1d47e33afbb20592",
-    "docs/evidence/golden-boot-sp11.log": "1ad85b833e209e7dab5f9f479f63451c2096cda2490f18c5df8f494dbd5b04ee",
-    "kernel/target/aarch64-unknown-none/debug/indk": "cb564c600fa383502999a070ec60f648ddad74454efa6aa88e7bc8ea41df0384"
+    "docs/evidence/golden-boot-sp11.log": "3652a688b754250bd05a8c567ee4b5cedb37e4077f2dea4216cdf6d4b2b9034e",
+    "kernel/target/aarch64-unknown-none/debug/indk": "ae28311939392b2176fa78fbda64e0986070222829e67c52e8dd482042c367a5"
   },
   "test_result": "PASS",
   "qemu_execution": "SUCCESS"

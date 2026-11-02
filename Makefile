@@ -1,4 +1,4 @@
-.PHONY: all bootstrap check clean test-harness kernel qemu-boot gate-g1 gate-g2 gate-g3 gate-g4 gate-g5
+.PHONY: all bootstrap check clean test-harness kernel qemu-boot gate-g1 gate-g2 gate-g3 gate-g4 gate-g5 verify-dual-granule-qemu
 
 KERNEL_ELF = kernel/target/aarch64-unknown-none/debug/indk
 KERNEL_BIN = $(KERNEL_ELF).bin
@@ -19,16 +19,37 @@ kernel:
 
 kernel-hanoip:
 	@echo "Building IndK ARM64 microkernel for Qualcomm SM7150 (Moto G60)..."
-	@cd kernel && INDK_PLATFORM=hanoip RUSTFLAGS="-C link-arg=-L. -C link-arg=-Lkernel -C link-arg=-Tlinker_hanoip.ld -C link-arg=-nostdlib" cargo build --target aarch64-unknown-none --target-dir target_hanoip
+	@cd kernel && INDK_PLATFORM=hanoip RUSTFLAGS="-C link-arg=-L. -C link-arg=-Lkernel -C link-arg=-Tlinker_hanoip.ld -C link-arg=-nostdlib -C link-arg=-z -C link-arg=max-page-size=16384" cargo build --target aarch64-unknown-none --target-dir target_hanoip
 	@mkdir -p target
 	@if [ -n "$(LLVM_OBJCOPY)" ]; then \
 		$(LLVM_OBJCOPY) -O binary kernel/target_hanoip/aarch64-unknown-none/debug/indk target/indk-hanoip.bin; \
 	fi
 	@python3 tools/package_boot_image.py target/indk-hanoip.bin target/indos-hanoip-boot.img
 
+kernel-hanoip-touchupload:
+	@echo "Building IndK ARM64 microkernel for Qualcomm SM7150 with hardware touch upload enabled..."
+	@cd kernel && INDK_PLATFORM=hanoip RUSTFLAGS="-C link-arg=-L. -C link-arg=-Lkernel -C link-arg=-Tlinker_hanoip.ld -C link-arg=-nostdlib -C link-arg=-z -C link-arg=max-page-size=16384" cargo build --target aarch64-unknown-none --features hardware_touch_upload --target-dir target_hanoip_upload
+	@mkdir -p target
+	@if [ -n "$(LLVM_OBJCOPY)" ]; then \
+		$(LLVM_OBJCOPY) -O binary kernel/target_hanoip_upload/aarch64-unknown-none/debug/indk target/indk-hanoip-touchupload.bin; \
+	fi
+	@python3 tools/package_boot_image.py target/indk-hanoip-touchupload.bin target/indos-hanoip-boot-touchupload.img
+
+kernel-hanoip-mmudiag:
+	@echo "Building IndK MMU Diagnostic for Qualcomm SM7150 (Moto G60)..."
+	@cd kernel && INDK_PLATFORM=hanoip RUSTFLAGS="-C link-arg=-L. -C link-arg=-Lkernel -C link-arg=-Tlinker_hanoip.ld -C link-arg=-nostdlib -C link-arg=-z -C link-arg=max-page-size=16384" cargo build --bin indk-mmudiag --target aarch64-unknown-none --target-dir target_hanoip_diag
+	@mkdir -p target
+	@if [ -n "$(LLVM_OBJCOPY)" ]; then \
+		$(LLVM_OBJCOPY) -O binary kernel/target_hanoip_diag/aarch64-unknown-none/debug/indk-mmudiag target/indk-hanoip-mmudiag.bin; \
+	fi
+	@python3 tools/package_boot_image.py target/indk-hanoip-mmudiag.bin target/indos-hanoip-mmudiag.img
+
 qemu-boot: kernel
 	@echo "Booting IndK kernel in headless QEMU..."
 	@./tools/run_qemu.sh --kernel $(KERNEL_ELF) --timeout 5
+
+verify-dual-granule-qemu:
+	@python3 ci/verify_dual_granule_qemu.py
 
 check:
 	@echo "Running Ind OS CI repository & commit checks..."

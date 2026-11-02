@@ -4,6 +4,7 @@
 
 pub mod endpoint;
 pub mod notification;
+pub mod tests;
 
 pub use endpoint::{
     CapFastCache, EndpointId, EndpointRegistry, EndpointState, IpcEndpoint, IpcMessage,
@@ -13,6 +14,7 @@ pub use notification::{
     NotificationId, NotificationObject, NotificationRegistry, NotificationState,
     MAX_NOTIFICATIONS,
 };
+pub use tests::run_ipc_core_tests;
 
 use crate::sync::Spinlock;
 

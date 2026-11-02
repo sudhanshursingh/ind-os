@@ -41,6 +41,7 @@ REQUIRED_SP19_FILES = [
     "kernel/src/policy/rule.rs",
     "kernel/src/policy/engine.rs",
     "kernel/src/policy/mod.rs",
+    "kernel/src/policy/tests.rs",
 ]
 
 def verify_sp19():
@@ -61,11 +62,19 @@ def verify_sp19():
     print("\n[CHECK 2/6] Verifying Policy Engine architecture & invariants...")
     with open("docs/architecture/policy-engine-spec.md", "r") as f:
         spec_src = f.read()
-    for inv in ["INV-ENF-001", "INV-ENF-002", "REQ-SEC-001"]:
+    for inv in [
+        "INV-ENF-001",
+        "INV-ENF-002",
+        "INV-ENF-003",
+        "INV-ENF-004",
+        "INV-ENF-005",
+        "INV-ENF-006",
+        "REQ-SEC-001"
+    ]:
         if inv not in spec_src:
             print(f"❌ FAIL: Policy spec missing invariant '{inv}'")
             sys.exit(1)
-    print("  ✓ Policy Engine invariants INV-ENF-001, INV-ENF-002, and REQ-SEC-001 documented in INDOS-SPEC-ENF-01")
+    print("  ✓ Policy Engine invariants INV-ENF-001..006 and REQ-SEC-001 documented in INDOS-SPEC-ENF-01")
 
     with open("kernel/src/policy/rule.rs", "r") as f:
         rule_src = f.read()
@@ -77,28 +86,49 @@ def verify_sp19():
 
     with open("kernel/src/policy/engine.rs", "r") as f:
         engine_src = f.read()
-    for symbol in ["PolicyEngine", "evaluate", "check_capability_access", "load_declarations", "MAX_POLICY_RULES"]:
+    for symbol in ["PolicyEngine", "evaluate", "evaluate_at_version", "check_capability_access", "effective_rights", "load_declarations", "MAX_POLICY_RULES"]:
         if symbol not in engine_src:
             print(f"❌ FAIL: engine.rs missing symbol '{symbol}'")
             sys.exit(1)
     print("  ✓ PolicyEngine evaluation, dual-check capability enforcement, and ruleset loading present in engine.rs")
 
+    with open("kernel/src/policy/tests.rs", "r") as f:
+        test_src = f.read()
+    for test_fn in [
+        "test_enf_001_default_deny",
+        "test_enf_002_no_privilege_escalation",
+        "test_enf_003_version_pinned_decisions",
+        "test_enf_004_deterministic_evaluation",
+        "test_enf_005_fail_closed_and_malformed_input",
+        "test_enf_006_authority_policy_separation",
+        "run_policy_tests",
+    ]:
+        if test_fn not in test_src:
+            print(f"❌ FAIL: tests.rs missing test function '{test_fn}'")
+            sys.exit(1)
+    print("  ✓ 6 focused in-kernel invariant test suites verified in policy/tests.rs")
+
     with open("kernel/src/policy/mod.rs", "r") as f:
         mod_src = f.read()
-    if "POLICY_ENGINE" not in mod_src:
-        print("❌ FAIL: mod.rs missing global POLICY_ENGINE singleton")
+    if "POLICY_ENGINE" not in mod_src or "run_policy_tests" not in mod_src:
+        print("❌ FAIL: mod.rs missing global POLICY_ENGINE or run_policy_tests")
         sys.exit(1)
-    print("  ✓ Global POLICY_ENGINE singleton declared and re-exported in policy/mod.rs")
+    print("  ✓ Global POLICY_ENGINE singleton and run_policy_tests declared in policy/mod.rs")
 
     # 3. Unsafe-Code Budget Scanner Check
     print("\n[CHECK 3/6] Auditing unsafe code in policy subsystem...")
-    for path in ["kernel/src/policy/mod.rs", "kernel/src/policy/rule.rs", "kernel/src/policy/engine.rs"]:
+    for path in [
+        "kernel/src/policy/mod.rs",
+        "kernel/src/policy/rule.rs",
+        "kernel/src/policy/engine.rs",
+        "kernel/src/policy/tests.rs",
+    ]:
         with open(path, "r") as f:
             content = f.read()
             if "unsafe " in content:
                 print(f"❌ FAIL: Forbidden unsafe code detected in {path}")
                 sys.exit(1)
-    print("  ✓ 100% pure safe Rust in kernel/src/policy/ (Zero unsafe blocks)")
+    print("  ✓ 100% pure safe Rust across all kernel/src/policy/ modules (Zero unsafe blocks)")
 
     # 4. Clean Kernel Compilation Check
     print("\n[CHECK 4/6] Verifying clean kernel compilation...")
@@ -129,6 +159,14 @@ def verify_sp19():
         "Dual-check: PID 2 authorized for READ (token valid + policy allowed)",
         "Dual-check: PID 2 WRITE blocked by standing policy despite possessing token (REQ-SEC-001 PASSED)",
         "[STAGE:48_POLICY_ENGINE_READY]",
+        "Beginning focused SP-19 Policy Engine v1 test suite...",
+        "Test 1 Passed: Default-Deny verified across all unmatched domains (INV-ENF-001)",
+        "Test 2 Passed: No privilege escalation verified (INV-ENF-002)",
+        "Test 3 Passed: Version-pinned decisions verified (INV-ENF-003)",
+        "Test 4 Passed: Deterministic evaluation & conflict resolution verified (INV-ENF-004)",
+        "Test 5 Passed: Fail-closed & malformed input rejection verified (INV-ENF-005)",
+        "Test 6 Passed: Authority / Policy separation verified (INV-ENF-006)",
+        "All focused SP-19 Policy Engine v1 tests PASSED (6/6 invariant suites successful)",
         "[ENF] Sprint SP-19 Policy Engine v1 Milestone REACHED.",
     ]
 
@@ -149,8 +187,12 @@ def verify_sp19():
         "title": "Policy Engine v1 (ENF: Declarative Rule Language, Default-Deny, Deterministic Precedence, Dual-Check Capability Access)",
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "invariants": {
-            "INV-ENF-001": "Default-Deny Security Model (absence of allow yields deterministic denial)",
-            "INV-ENF-002": "Deterministic Precedence & Versioned Rule Resolution (deny overrides allow, priority ordering)",
+            "INV-ENF-001": "Default Deny: Absence of matching allow rule deterministically denies",
+            "INV-ENF-002": "No Privilege Escalation: Policy ALLOW never overrides missing capability rights (effective_permission = capability AND policy)",
+            "INV-ENF-003": "Version-Pinned Decisions: Decisions are strictly bound to an immutable policy ruleset version; rules across versions cannot be mixed",
+            "INV-ENF-004": "Deterministic Evaluation: Total precedence ordering (Deny >= Consent >= Allow) with lower rule_id tie-breaking",
+            "INV-ENF-005": "Fail Closed: Parsing errors, invalid syntax, or evaluation failures fail closed (Err/Denied); atomic ruleset load",
+            "INV-ENF-006": "Authority/Policy Separation: Policy modifications cannot mutate capability tables, lineages, or kernel objects",
             "REQ-SEC-001": "Dual-Check Capability Enforcement (capability token valid AND policy allows access)"
         },
         "files": {}

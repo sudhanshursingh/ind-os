@@ -15,6 +15,8 @@
 | **DEC-003** | Multi-year horizon | 2026-10-26 | Quality gates govern progress; no calendar commitments without empirical evidence. |
 | **DEC-004** | Cryptography posture | 2026-10-26 | Vetted, audited external TLS library (`rustls` or equivalent) in non-TCB userspace position. |
 | **ADR-001** | Binary Format Strategy | 2026-10-26 | Native hardened micro-binary format (`INDBIN`) in kernel; ELF64 toolchain conversion (`docs/DECISIONS/ADR-001-binary-format.md`). |
+| **PEN-013** | Application Ecosystem & Compatibility Strategy | 2026-11-01 | **Option (c) — Zero Compatibility (Pure Ind Native).** 100% native Ind execution model, system calls, and runtime; zero Linux/Android/POSIX compatibility layers. BINDING & FINAL (`docs/DECISIONS/PEN-013-android-app-compatibility.md`). |
+| **DEC-005** | Continuous Implementation Authorization (SP-21 to SP-40) | 2026-11-02 | **Continuous Implementation Authorization.** Founder grants scoped single-founder authorization for sequential implementation through the Developer OS boot milestone (SP-21 through SP-40). Second-person sign-off waived for routine sprint execution within this scope. Mandatory integration checkpoints enforced at SP-23, SP-27, SP-31, SP-36, and SP-40. Does not waive post-SP-40 gate rules or PEN-013. |
 | **PEN-APP-008** | Browser Engine & Multimedia Architecture | 2026-10-28 | Production 4-part specification: WebKit-class engine, dav1d (AV1)/libvpx (VP9/VP8) ARM64 NEON software decoders, Wayland-to-uxd bridge (`INV-COMP-001`), HLS/DASH over `indus-net` TLS 1.3 (`ADR-004`), ClearKey AES-128 native DRM and sandboxed Widevine in Android container. |
 
 ---
@@ -34,7 +36,7 @@
 
 | ID | Title | Question Summary | Blocking Impact |
 | :--- | :--- | :--- | :--- |
-| **PEN-013** | Android app compatibility | (a) VM/microVM, (b) Clean-room runtime, (c) Zero compat (Ind-native only), (d) Return to Android | **Blocks Phase 1 Kernel Sprints** (Phase 0 proceeds) |
+| **PEN-013** | Android app compatibility | (a) VM/microVM, (b) Clean-room runtime, (c) Zero compat (Ind-native only), (d) Return to Android | **RESOLVED (2026-11-01)** per Founder Directive: Option (c) Zero Compatibility. Moved to Section 1. |
 | **PEN-001** | Scope of "from scratch" | Are external specifications (ELF, DTB) permitted? *(Default: Specs allowed, code forbidden)* | Open |
 | **PEN-002** | Rust toolchain licensing | Accept standard MIT/Apache-2.0 or require formal legal review? | Open |
 | **PEN-003** | Kernel & OS naming | Formal public names beyond codenames `IndK` and `IndUS`. | Open |

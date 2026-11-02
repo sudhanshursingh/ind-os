@@ -26,6 +26,7 @@ REQUIRED_SP20_FILES = [
     "kernel/src/audit/entry.rs",
     "kernel/src/audit/log.rs",
     "kernel/src/audit/mod.rs",
+    "kernel/src/audit/tests.rs",
 ]
 
 def verify_sp20():
@@ -62,11 +63,31 @@ def verify_sp20():
 
     with open("kernel/src/audit/log.rs", "r") as f:
         log_src = f.read()
-    for symbol in ["AuditLog", "MAX_AUDIT_ENTRIES", "init", "record", "verify_integrity", "tamper_flip_byte", "restore_entry"]:
+    for symbol in [
+        "AuditLog", "MAX_AUDIT_ENTRIES", "init", "record", "verify_integrity",
+        "tamper_flip_byte", "tamper_flip_payload", "tamper_flip_prev_hash",
+        "compute_seal", "verify_seal", "restore_entry"
+    ]:
         if symbol not in log_src:
             print(f"❌ FAIL: log.rs missing symbol '{symbol}'")
             sys.exit(1)
-    print("  ✓ Hash-chained AuditLog and tamper-detection protocol verified in log.rs")
+    print("  ✓ Hash-chained AuditLog, multi-vector tamper detection & checkpoint sealing verified in log.rs")
+
+    with open("kernel/src/audit/tests.rs", "r") as f:
+        tests_src = f.read()
+    for symbol in [
+        "test_aud_001_sha256_nist_vectors",
+        "test_aud_002_genesis_and_chaining",
+        "test_aud_003_tamper_detection_and_localization",
+        "test_aud_004_log_checkpoint_sealing_and_truncation_defense",
+        "test_aud_005_bounded_capacity_fail_closed",
+        "test_aud_006_pure_safe_rust_and_concurrency",
+        "run_audit_tests",
+    ]:
+        if symbol not in tests_src:
+            print(f"❌ FAIL: tests.rs missing test suite '{symbol}'")
+            sys.exit(1)
+    print("  ✓ 6 focused in-kernel invariant test suites verified in audit/tests.rs")
 
     with open("kernel/src/audit/mod.rs", "r") as f:
         mod_src = f.read()
@@ -77,7 +98,13 @@ def verify_sp20():
 
     # 3. Unsafe-Code Budget Scanner Check
     print("\n[CHECK 3/6] Auditing unsafe code in audit subsystem...")
-    for path in ["kernel/src/audit/mod.rs", "kernel/src/audit/sha256.rs", "kernel/src/audit/entry.rs", "kernel/src/audit/log.rs"]:
+    for path in [
+        "kernel/src/audit/mod.rs",
+        "kernel/src/audit/sha256.rs",
+        "kernel/src/audit/entry.rs",
+        "kernel/src/audit/log.rs",
+        "kernel/src/audit/tests.rs",
+    ]:
         with open(path, "r") as f:
             content = f.read()
             if "unsafe " in content:
@@ -111,6 +138,13 @@ def verify_sp20():
         "Tamper detected at entry #2: Entry content hash mismatch: payload modified (INV-AUD-001 verified)",
         "Tamper test passed: 1-bit mutation detected and localized (INV-AUD-001 PASSED)",
         "[STAGE:52_AUDIT_V1_READY]",
+        "Test 1 Passed: Pure safe Rust SHA-256 matches NIST FIPS 180-4 standard vectors (INV-AUD-001)",
+        "Test 2 Passed: Genesis initialization & monotonic hash-chaining verified (INV-AUD-001)",
+        "Test 3 Passed: Multi-vector tamper detection & localization verified (INV-AUD-001)",
+        "Test 4 Passed: Checkpoint sealing & truncation defense verified (INV-AUD-001)",
+        "Test 5 Passed: Bounded capacity (128 entries) & fail-closed saturation verified (INV-AUD-001)",
+        "Test 6 Passed: Concurrency discipline & global singleton integration verified (INV-AUD-001)",
+        "All focused SP-20 Cryptographic Audit v1 tests PASSED (6/6 invariant suites successful)",
         "[AUD] Sprint SP-20 Audit v1 Milestone REACHED.",
     ]
 

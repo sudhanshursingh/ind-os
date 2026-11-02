@@ -1,0 +1,25 @@
+{
+  "gate": "G1",
+  "phase": "Phase 1: Kernel Bootstrap (SP-04 through SP-09)",
+  "timestamp_utc": "2026-10-30T09:36:18Z",
+  "founder_signoff": "APPROVED & RATIFIED",
+  "phase_lead_signoff": "APPROVED & RATIFIED",
+  "dec001_reexamination": "CONTINUE",
+  "cold_boots_matrix": {
+    "total_attempts": 20,
+    "successful_boots": 20,
+    "pass_rate_pct": 100.0
+  },
+  "corrupt_image_rejected": true,
+  "clean_build_reproducible": true,
+  "zero_external_crates": true,
+  "artifacts": {
+    "docs/DECISIONS/gate-G1-dec001-review.md": "6729ac3be72896a86e28c22cae6bc77014eb0b3969b15af06ba69e741b4dc3c3",
+    "docs/evidence/GATE-G1-AUDIT.md": "2e271a6c0231e5374b356341f16321ad6c2e10481ef55251f1fe488f8b367a83",
+    "docs/evidence/boot-time-budget.md": "b3248f56869d9686a98d09db272fb4645e5e7b6007271464f75febaaddb1a368",
+    "evidence/G1/cold_boots/summary.json": "52dfc12b8fab646f4a91a9e07cebf1c33b734fae3d71e7224a3bddd2f38a27d7",
+    "evidence/G1/corrupt_rejection_report.json": "b6fcc9add2ceaaf9b04f600d2d653a65936744f29904c08e348bb379af2688b4",
+    "kernel/target/aarch64-unknown-none/debug/indk": "b549579df3b9812f507c1b4ea4d5fbb6ab302680b834d12d5cc202f428c9900a",
+    "kernel/target/aarch64-unknown-none/debug/indk.bin": "7c34f4d839946de4848d926b16653194a22f6dc8eab4a00b7fa3ad6dbc37e4f8"
+  }
+}

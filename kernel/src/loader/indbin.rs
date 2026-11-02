@@ -7,14 +7,14 @@
 //! - Data segment payload
 
 use crate::mm::address_space::{is_valid_user_address, AddressSpace, USER_SPACE_END};
-use crate::mm::frame::{MemoryError, PAGE_SIZE};
-use crate::mm::page_table::PageTableFlags;
-use crate::mm::FRAME_ALLOCATOR;
+use crate::mm::frame::MemoryError;
+use crate::mm::page_table::{PageTableFlags, PAGE_SIZE_4K};
+use crate::mm::slab::SLAB_ALLOCATOR;
 
 pub const INDBIN_MAGIC: [u8; 4] = *b"INDB";
 pub const INDBIN_VERSION: u32 = 1;
 pub const USER_STACK_TOP: usize = 0x0000_7FFF_FFFF_0000;
-pub const DEFAULT_USER_STACK_SIZE: usize = 16 * 1024; // 16 KB (4 pages)
+pub const DEFAULT_USER_STACK_SIZE: usize = 16 * 1024; // 16 KB (4x 4KB user pages)
 
 /// 80-Byte Fixed Header for INDBIN executables
 #[repr(C)]
@@ -122,23 +122,22 @@ pub fn load_indbin(
     let header = parse_header(image)?;
 
     // 1. Load Text Segment (USER_CODE permissions: RO, UXN=0, PXN=1)
-    let text_pages = (header.text_size as usize + PAGE_SIZE - 1) / PAGE_SIZE;
+    let text_pages = (header.text_size as usize + PAGE_SIZE_4K - 1) / PAGE_SIZE_4K;
     let mut file_offset = header.text_offset as usize;
     let mut vaddr = header.text_vaddr as usize;
 
     for _ in 0..text_pages {
-        let mut allocator = FRAME_ALLOCATOR.lock();
-        let frame = allocator.alloc_frame()?;
-        drop(allocator);
+        let mut slab = SLAB_ALLOCATOR.lock();
+        let phys = slab.allocate(PAGE_SIZE_4K)?;
+        drop(slab);
 
-        let phys = frame.addr();
-        let frame_ptr = phys as *mut u8;
+        let frame_ptr = crate::mm::page_table::phys_to_kernel_ptr::<u8>(phys);
 
-        // SAFETY: frame_ptr points to a newly allocated, owned physical page frame of PAGE_SIZE bytes.
+        // SAFETY: frame_ptr points to a newly allocated 4KB slot.
         unsafe {
-            core::ptr::write_bytes(frame_ptr, 0, PAGE_SIZE);
+            core::ptr::write_bytes(frame_ptr, 0, PAGE_SIZE_4K);
             let bytes_to_copy = core::cmp::min(
-                PAGE_SIZE,
+                PAGE_SIZE_4K,
                 (header.text_offset as usize + header.text_size as usize).saturating_sub(file_offset),
             );
             if bytes_to_copy > 0 {
@@ -148,28 +147,27 @@ pub fn load_indbin(
         }
 
         address_space.map_user(vaddr, phys, PageTableFlags::USER_CODE)?;
-        vaddr += PAGE_SIZE;
+        vaddr += PAGE_SIZE_4K;
     }
 
     // 2. Load Data Segment if present (USER_DATA permissions: RW, UXN=1, PXN=1)
     if header.data_size > 0 {
-        let data_pages = (header.data_size as usize + PAGE_SIZE - 1) / PAGE_SIZE;
+        let data_pages = (header.data_size as usize + PAGE_SIZE_4K - 1) / PAGE_SIZE_4K;
         let mut data_file_offset = header.data_offset as usize;
         let mut data_vaddr = header.data_vaddr as usize;
 
         for _ in 0..data_pages {
-            let mut allocator = FRAME_ALLOCATOR.lock();
-            let frame = allocator.alloc_frame()?;
-            drop(allocator);
+            let mut slab = SLAB_ALLOCATOR.lock();
+            let phys = slab.allocate(PAGE_SIZE_4K)?;
+            drop(slab);
 
-            let phys = frame.addr();
-            let frame_ptr = phys as *mut u8;
+            let frame_ptr = crate::mm::page_table::phys_to_kernel_ptr::<u8>(phys);
 
-            // SAFETY: frame_ptr points to a newly allocated, owned physical page frame of PAGE_SIZE bytes.
+            // SAFETY: frame_ptr points to a newly allocated 4KB slot.
             unsafe {
-                core::ptr::write_bytes(frame_ptr, 0, PAGE_SIZE);
+                core::ptr::write_bytes(frame_ptr, 0, PAGE_SIZE_4K);
                 let bytes_to_copy = core::cmp::min(
-                    PAGE_SIZE,
+                    PAGE_SIZE_4K,
                     (header.data_offset as usize + header.data_size as usize).saturating_sub(data_file_offset),
                 );
                 if bytes_to_copy > 0 {
@@ -179,30 +177,29 @@ pub fn load_indbin(
             }
 
             address_space.map_user(data_vaddr, phys, PageTableFlags::USER_DATA)?;
-            data_vaddr += PAGE_SIZE;
+            data_vaddr += PAGE_SIZE_4K;
         }
     }
 
     // 3. Allocate and map User Stack (anchored at USER_STACK_TOP, growing downwards)
     let stack_size = if header.stack_size > 0 {
-        (header.stack_size as usize + PAGE_SIZE - 1) / PAGE_SIZE * PAGE_SIZE
+        (header.stack_size as usize + PAGE_SIZE_4K - 1) / PAGE_SIZE_4K * PAGE_SIZE_4K
     } else {
         DEFAULT_USER_STACK_SIZE
     };
-    let stack_pages = stack_size / PAGE_SIZE;
+    let stack_pages = stack_size / PAGE_SIZE_4K;
     let stack_bottom = USER_STACK_TOP - stack_size;
 
     for i in 0..stack_pages {
-        let page_vaddr = stack_bottom + (i * PAGE_SIZE);
-        let mut allocator = FRAME_ALLOCATOR.lock();
-        let frame = allocator.alloc_frame()?;
-        drop(allocator);
+        let page_vaddr = stack_bottom + (i * PAGE_SIZE_4K);
+        let mut slab = SLAB_ALLOCATOR.lock();
+        let phys = slab.allocate(PAGE_SIZE_4K)?;
+        drop(slab);
 
-        let phys = frame.addr();
-        let frame_ptr = phys as *mut u8;
-        // SAFETY: frame_ptr points to a newly allocated, owned physical page frame of PAGE_SIZE bytes.
+        let frame_ptr = crate::mm::page_table::phys_to_kernel_ptr::<u8>(phys);
+        // SAFETY: frame_ptr points to a newly allocated 4KB slot.
         unsafe {
-            core::ptr::write_bytes(frame_ptr, 0, PAGE_SIZE);
+            core::ptr::write_bytes(frame_ptr, 0, PAGE_SIZE_4K);
         }
 
         address_space.map_user(page_vaddr, phys, PageTableFlags::USER_DATA)?;

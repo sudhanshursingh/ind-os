@@ -53,6 +53,7 @@ def check_tree():
         "CONTRIBUTING.md",
         "CODEOWNERS",
         "docs/DECISIONS/DEC-001-founder-reasoning.md",
+        "docs/DECISIONS/PEN-013-android-app-compatibility.md",
         "docs/DECISIONS/register.md",
         "docs/engineering/licensing-and-sbom.md",
         "ci/check_commit_msg.py",
@@ -63,6 +64,20 @@ def check_tree():
             print(f"❌ FAIL: Missing required file: {f}")
             return False
         print(f"  [OK] {f}")
+
+    # 2b. Verify PEN-013 Founder Resolution Integrity (Rule N-12)
+    print("\n• Enforcing PEN-013 Founder Resolution Integrity (Option c: Zero Compatibility)...")
+    with open("docs/DECISIONS/register.md", "r", encoding="utf-8") as rf:
+        reg_content = rf.read()
+    if "Option (c) — Zero Compatibility" not in reg_content or "PEN-013" not in reg_content:
+        print("❌ FAIL: register.md does not record PEN-013 resolved as Option (c)")
+        return False
+    with open("docs/DECISIONS/PEN-013-android-app-compatibility.md", "r", encoding="utf-8") as pf:
+        pen_content = pf.read()
+    if "Option (c)" not in pen_content or "Zero Compatibility" not in pen_content:
+        print("❌ FAIL: PEN-013-android-app-compatibility.md missing Option (c) Zero Compatibility directive")
+        return False
+    print("  [OK] PEN-013 Founder Directive verified (Option c: Pure Ind Native).")
 
     # 3. Rule N-01 Source Scan (Audit kernel and userspace source trees)
     print("\n• Enforcing Rule N-01 (zero Linux/AOSP/BSD code copying)...")
@@ -85,8 +100,10 @@ def check_tree():
     manifest_path = os.path.join(evidence_dir, "manifest.json")
 
     file_hashes = {}
-    for root, _, files in os.walk("."):
-        if ".git" in root or "evidence" in root:
+    for root, dirs, files in os.walk("."):
+        # Prune ignored and build directories
+        dirs[:] = [d for d in dirs if d not in {".git", "evidence", "target", "target_hanoip", "target_hanoip_upload", "stock_dump", "build"}]
+        if any(ignored in root for ignored in [".git", "evidence", "target", "stock_dump", "build"]):
             continue
         for f in sorted(files):
             p = os.path.join(root, f)

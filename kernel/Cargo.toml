@@ -10,5 +10,13 @@ license = "GPL-2.0-only"
 name = "indk"
 path = "src/main.rs"
 
+[[bin]]
+name = "indk-mmudiag"
+path = "src/bin/mmudiag.rs"
+
 [dependencies]
 # Zero external crates: from scratch (Rule N-01)
+
+[features]
+default = []
+hardware_touch_upload = []

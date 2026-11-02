@@ -1,7 +1,7 @@
 {
   "sprint": "SP-15",
   "title": "Stress & Soak Testing, Lock Discipline & Gate G2 Exit",
-  "timestamp": 1793052554,
+  "timestamp": 1793591903,
   "status": "PASS",
   "deliverables": {
     "docs/architecture/stress-soak-spec.md": {
@@ -17,8 +17,8 @@
       "sha256": "9b25a5685bdddb4f6defdb3e00a233723c3566b9b8a53603671de857d302b84b"
     },
     "docs/evidence/golden-boot-sp15.log": {
-      "bytes": 19881,
-      "sha256": "330d3a32b3f81b21aa168d3fd54d84f2ba0b69b3cd94f8ca0dce3b9609d6d7b7"
+      "bytes": 14623,
+      "sha256": "ecda6bc92570af5f4b7dd2c6bc3ccb1a72f6cfd4b770375b054d52d1442cf3c8"
     }
   },
   "invariants": {

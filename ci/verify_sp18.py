@@ -41,6 +41,7 @@ REQUIRED_SP18_FILES = [
     "docs/evidence/golden-boot-sp18.log",
     "kernel/src/capability/namespace.rs",
     "kernel/src/capability/table.rs",
+    "kernel/src/capability/tests.rs",
     "kernel/src/capability/mod.rs",
 ]
 
@@ -84,6 +85,14 @@ def verify_sp18():
             sys.exit(1)
     print("  ✓ Cross-process parent lineage fields present in Capability struct")
 
+    with open("kernel/src/capability/tests.rs", "r") as f:
+        tests_src = f.read()
+    for symbol in ["run_sp18_delegation_tests", "test_sp18_deep_delegation_chain_attenuation", "test_sp18_branching_tree_revocation", "test_sp18_capability_leak_stress_soak", "test_sp18_ipc_delegation_and_revocation_soundness"]:
+        if symbol not in tests_src:
+            print(f"❌ FAIL: tests.rs missing symbol '{symbol}'")
+            sys.exit(1)
+    print("  ✓ Dedicated SP-18 delegation & leak-prevention test suites verified in tests.rs")
+
     with open("kernel/src/object/table.rs", "r") as f:
         obj_src = f.read()
     if "active_count" not in obj_src:
@@ -93,7 +102,7 @@ def verify_sp18():
 
     # 3. Unsafe-Code Budget Scanner Check
     print("\n[CHECK 3/6] Auditing unsafe code in capability subsystem...")
-    for path in ["kernel/src/capability/mod.rs", "kernel/src/capability/rights.rs", "kernel/src/capability/table.rs", "kernel/src/capability/namespace.rs"]:
+    for path in ["kernel/src/capability/mod.rs", "kernel/src/capability/rights.rs", "kernel/src/capability/table.rs", "kernel/src/capability/namespace.rs", "kernel/src/capability/tests.rs"]:
         with open(path, "r") as f:
             content = f.read()
             if "unsafe " in content:
@@ -130,6 +139,12 @@ def verify_sp18():
         "[STAGE:43_CAP_LEAK_SUITE]",
         "(INV-CAP-LEAK-001 PASSED)",
         "[STAGE:44_CAPABILITY_II_READY]",
+        "Beginning focused SP-18 Capabilities II test suite...",
+        "SP-18 Test 1 Passed: Deep multi-hop delegation chain with monotonic attenuation verified",
+        "SP-18 Test 2 Passed: Branching delegation tree with selective subtree revocation verified",
+        "SP-18 Test 3 Passed: Zero-leak invariant under high churn and process termination verified",
+        "SP-18 Test 4 Passed: IPC capability transfer with multi-hop delegation & revocation verified",
+        "All focused SP-18 Capabilities II tests PASSED (4/4 suites successful)",
         "[CAP] Sprint SP-18 Capabilities II Milestone REACHED.",
     ]
 

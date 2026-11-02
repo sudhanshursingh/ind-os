@@ -1,7 +1,7 @@
 {
   "sprint": "SP-17",
   "title": "Capabilities I (Unforgeable Tokens, Object-Table Integration, Mint/Grant/Revoke, Per-Process Namespaces)",
-  "timestamp": "2026-10-26T22:09:15Z",
+  "timestamp": "2026-11-02T03:58:23Z",
   "invariants": {
     "INV-CAP-001": "Monotonic Rights Attenuation (target_rights subset enforced)",
     "INV-CAP-002": "Revocation Soundness (transitive lineage tree invalidation)",
@@ -14,24 +14,28 @@
       "bytes": 5356
     },
     "docs/evidence/SP-17-validation.md": {
-      "sha256": "6fb8ff88c277a01ee8837d08d1a0443f0ad62bbb234bd23c843807509614199b",
-      "bytes": 8279
+      "sha256": "ed3352b38b34d3ef561b1013b14d1e4c2efa7d8f7756233219fcab725e4bf7a4",
+      "bytes": 11608
     },
     "docs/evidence/golden-boot-sp17.log": {
-      "sha256": "88cf50b0fde8ef3474e19d5a928c5f82694aab2483711ba8f141ff7e4b0a4ff8",
-      "bytes": 15915
+      "sha256": "fdddc7c2e5dc7d64c6621ba17d8cb5be9c394205981358c6bf581068554c8efd",
+      "bytes": 20795
     },
     "kernel/src/capability/namespace.rs": {
-      "sha256": "a4293d1f7c13b25dc16d99d4af19d7f4dc0762822ced3f0afaff4703da9ea779",
-      "bytes": 13197
+      "sha256": "60762aa866f91eeddcad6ea9cfe1b140e2d80be24943741e327a4d9e7180897e",
+      "bytes": 16955
     },
     "kernel/src/capability/table.rs": {
-      "sha256": "7bdfb42384fa6b07d2927a5243c63785d8bc99ec776d8a8386a995d49d78a4ca",
-      "bytes": 11462
+      "sha256": "e5e9b020add7d92cd1e2996bdfee70273b543397ff46bb3a677b9df566d374a8",
+      "bytes": 14014
+    },
+    "kernel/src/capability/tests.rs": {
+      "sha256": "7e04e4a6f4cc27c06d01f45562226b9fb5ba902176305fb178dcb94592fd8a47",
+      "bytes": 31333
     },
     "kernel/src/capability/mod.rs": {
-      "sha256": "81c84a6e40aa96b7705a4436c0a5ca5d279a8dd51e14e112063482695e48e256",
-      "bytes": 732
+      "sha256": "548e5d07eb8354948e86de477c3246684c4723e7d4fe54820ab8348d6ed7f685",
+      "bytes": 882
     }
   }
 }

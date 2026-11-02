@@ -10,6 +10,7 @@
 //! - Rule N-04: Zero unsafe code in new kernel modules
 
 pub mod platform;
+pub mod touch;
 pub mod traits;
 
 pub use platform::qemu_virt::{

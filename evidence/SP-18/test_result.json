@@ -1,0 +1,11 @@
+{
+  "timestamp_utc": "2026-11-01T23:31:10Z",
+  "kernel_path": "kernel/target/aarch64-unknown-none/debug/indk",
+  "kernel_sha256": "a87d2f5530485caf4cb5b2dfc1816927d8ef3aa52a95325b56285d5cc37704e6",
+  "golden_path": "docs/evidence/golden-boot-sp18.log",
+  "golden_sha256": "37a2936b249878887805ef30f7396b961fc2d2d6cdacb9125d4e457c1417f5f2",
+  "serial_log_sha256": "7cea5b6e89cb96dc5460aa55330007f1867c8ebb812f3f5277b799fffee52da5",
+  "qemu_exit_code": 0,
+  "comparison_passed": false,
+  "message": "Pattern #3 '  Build Commit:   1761d66a-dirty' not satisfied in serial sequence."
+}

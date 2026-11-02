@@ -1,21 +1,31 @@
 //! Memory Management Subsystem for IndK
-//! Includes DTB discovery, 4KB page frame allocator, address space layout, and kernel heap.
+//! Includes DTB discovery, 16KB page frame allocator, address space layout, and kernel heap.
 
 pub mod address_space;
+pub mod asid;
 pub mod dtb;
 pub mod frame;
 pub mod heap;
+pub mod mmu_tests;
 pub mod oom;
 pub mod page_table;
 pub mod pressure;
+pub mod slab;
 
 pub use address_space::*;
+pub use asid::{AsidAllocator, ASID_ALLOCATOR};
 pub use dtb::{DtbError, DtbParser, PhysicalMemoryRegion};
 pub use frame::{MemoryError, PageFrameAllocator, PhysFrame, PAGE_SIZE};
 pub use heap::{LockedHeap, DEFAULT_HEAP_SIZE};
 pub use oom::{OomCandidate, OomImmunityReason, OomKiller};
-pub use page_table::{PageTable, PageTableEntry, PageTableFlags, PageTableManager};
+pub use page_table::{
+    PageTable, PageTable16K, PageTable4K, PageTableEntry, PageTableFlags,
+    PageTableManager, PageTableManager16K, PageTableManager4K,
+    map_cross_granule_shared, teardown_cross_granule_shared, enable_dual_granule_mmu, enable_mmu,
+    PAGE_SIZE_16K, PAGE_SIZE_4K, BLOCK_SIZE_32M,
+};
 pub use pressure::{MemoryPressureLevel, MemoryPressureManager, ReclamationType};
+pub use slab::{SubPageAllocator, SLAB_ALLOCATOR, AisMemoryHint, ais_mem_hint, AllocContext};
 
 use crate::sync::Spinlock;
 
@@ -72,7 +82,7 @@ pub fn init_memory(dtb_ptr: usize) -> Result<PhysicalMemoryRegion, DtbError> {
 
 /// Initialize the dynamic kernel heap by allocating contiguous frames
 pub fn init_heap() -> usize {
-    let frame_count = DEFAULT_HEAP_SIZE / PAGE_SIZE; // 256 frames (1 MB)
+    let frame_count = DEFAULT_HEAP_SIZE / PAGE_SIZE; // 64 frames (1 MB)
     let mut allocator = FRAME_ALLOCATOR.lock();
 
     // Allocate the first frame to anchor the heap arena

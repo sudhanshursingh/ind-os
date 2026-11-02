@@ -1,9 +1,9 @@
-//! 4 KB Page Frame Allocator for IndK
+//! 16 KB Page Frame Allocator for IndK
 //! Implements INV-MEM-001 and INV-MEM-003 from docs/architecture/memory-spec.md
 
-pub const PAGE_SIZE: usize = 4096;
-const MAX_FRAMES: usize = 262_144; // Manages up to 1 GB RAM (262,144 * 4KB)
-const BITMAP_WORDS: usize = MAX_FRAMES / 64; // 4,096 u64 words = 32 KB
+pub const PAGE_SIZE: usize = 16384;
+const MAX_FRAMES: usize = 65_536; // Manages up to 1 GB RAM (65,536 * 16KB)
+const BITMAP_WORDS: usize = MAX_FRAMES / 64; // 1,024 u64 words = 8 KB
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct PhysFrame(pub usize);
@@ -101,7 +101,7 @@ impl PageFrameAllocator {
         }
     }
 
-    /// Allocate a single 4 KB physical frame
+    /// Allocate a single 16 KB physical frame
     pub fn alloc_frame(&mut self) -> Result<PhysFrame, MemoryError> {
         for word_idx in 0..BITMAP_WORDS {
             if self.bitmap[word_idx] != !0u64 {

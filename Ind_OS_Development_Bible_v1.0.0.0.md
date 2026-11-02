@@ -46,9 +46,9 @@ Every change goes through Section 21 change control. There is no silent edit. Ev
     continuation.
 6.  Sections 0–7 and the Non-Negotiable Rules (Section 5) are frozen except by
     founder-signed change request.
-7.  **PEN-013 (Section 7.3) MUST be resolved by the founder before Sprint SP-00
-    begins.** No Phase 0 sprint starts on an unresolved PEN-013. This is the
-    single largest open question in the programme, larger than crypto or GPU.
+7.  **PEN-013 (Section 7.3) is formally RESOLVED by Founder Directive (2026-11-01) as Option (c): Zero Compatibility (Pure Ind Native).**
+    The former blocker on Sprint SP-00 and Phase 1 is cleared per `docs/DECISIONS/PEN-013-android-app-compatibility.md`.
+    Ind OS pursues a 100% native Ind execution model without Linux/Android compatibility subsystems.
 
 ---
 
@@ -397,27 +397,18 @@ making irreversible decisions; AI replacing the consent broker.
 
 ### 7.3 Pending questions — AGENTS MUST ASK, NOT ASSUME
 
-Ordered by blocking severity. PEN-013 blocks Sprint SP-00; PEN-APP-008 is resolved for Sprint SP-154.
+Ordered by blocking severity. PEN-013 is resolved; PEN-APP-008 is resolved for Sprint SP-154.
 
-- **PEN-013 (BLOCKS SP-00)** **Android application compatibility strategy.**
-  The founding positioning targets "the next billion users," who depend on
-  roughly 30 Android apps (WhatsApp, PhonePe, YouTube, etc.) that will have no
-  Ind-native version for years. A from-scratch kernel + from-scratch userspace
-  + new app framework means **zero existing apps run**. Options (founder must
-  pick one, with reasoning recorded):
-  - (a) Android apps in a compatibility VM / runtime layer (Wine-for-Android
-    class — massive scope; feasibility spike required; would be its own
-    programme track).
-  - (b) Android runtime reimplementation from scratch (Alien Dalvik / Waydroid
-    class — years of work; legal review of clean-room constraints required).
-  - (c) **Zero app compatibility**; Ind-native apps only; first users are
-    developers and enthusiasts, not the "next billion" (positioning statement
-    must be revised accordingly).
-  - (d) Abandon from-scratch; return to an Android foundation (reverses DEC-001).
-  Until resolved: Phase 0 may proceed ONLY on toolchain/repo/spec work (SP-00 to
-  SP-03 are PEN-013-independent); Phase 1 kernel sprints require PEN-013
-  resolved, because the answer may alter the syscall surface and app framework
-  design.
+- **PEN-013 [RESOLVED: 2026-11-01 — Option (c) Zero Compatibility (Pure Ind Native)]** **Application ecosystem & compatibility strategy.**
+  The founding positioning was evaluated between Android app compatibility and sovereign purity.
+  A from-scratch kernel + from-scratch userspace + new app framework means **zero existing apps run**. Options:
+  - (a) Android apps in a compatibility VM / runtime layer (Rejected: massive TCB/overhead).
+  - (b) Android runtime reimplementation from scratch (Rejected: multi-decade legal/clean-room liability).
+  - (c) **Zero app compatibility; Ind-native apps only.**
+  - (d) Abandon from-scratch; return to an Android foundation (Rejected: reverses DEC-001).
+  **RESOLVED BY FOUNDER DIRECTIVE (2026-11-01):** Option (c) is adopted as final, binding, and non-negotiable (`docs/DECISIONS/PEN-013-android-app-compatibility.md`).
+  Ind OS pursues a pure-native architecture. Compatibility with Linux, Android, BSD, or POSIX software environments is NOT a project objective.
+  Initial users are developers, security researchers, and privacy/sovereignty advocates. Phase 0 and Phase 1 kernel sprints are unblocked from a PEN-013 decision perspective. Standard hardware protocols and CPU architectures (AArch64, GIC) are standard hardware requirements, not OS compatibility layers.
 - **PEN-001** Does "from scratch" exclude using *specifications or headers*
   from other OS projects (ELF format, DTB spec), or only code? *(Default until
   answered: specs/formats allowed, code forbidden — reflected in N-01 scope
@@ -551,14 +542,14 @@ Therefore Phase 9 is **40 sprints of planned work**, and it is explicitly classi
 
 ### 8.6 Phase 0 — Foundation (SP-00 – SP-03) → Gate G0
 
-**Goal:** a reproducible, honest workspace where a machine (or human) can execute sprints deterministically. **Precondition: PEN-013 resolved by founder before SP-00 begins (§7.3).**
+**Goal:** a reproducible, honest workspace where a machine (or human) can execute sprints deterministically. **Precondition: PEN-013 resolved by founder before SP-00 begins (§7.3) — SATISFIED (Option c recorded in `docs/DECISIONS/PEN-013-android-app-compatibility.md`).**
 
 - **SP-00 — Repository & governance bootstrap**
   - Monorepo layout (kernel/, userspace/, ais/, apps/, tools/, ci/, docs/, evidence/).
   - CONTRIBUTING, CODEOWNERS, commit-message spec with REQ-ID tagging (N-10), branch protection, CI skeleton.
   - Decision register created (`docs/DECISIONS/`), seeded with every DEF/PEN item from Part 1 §7, including the §1.2 divergence record.
   - `docs/DECISIONS/DEC-001-founder-reasoning.md` authored: the founder's written reasons for the from-scratch path.
-  - PEN-013 resolution recorded with reasoning; ecosystem/positioning consequences noted.
+  - PEN-013 resolution recorded with reasoning (Option c, Pure Ind Native); ecosystem/positioning consequences noted.
   - Deliverable: empty `main` builds a no-op artifact, hash-logged.
 - **SP-01 — Toolchain & environment**
   - Rust pinned version (DEF-002), `aarch64-unknown-none` cross build, QEMU pinned, linker, GDB; U-Boot vs. direct QEMU `-kernel` chosen via documented spike.
@@ -1492,7 +1483,7 @@ Deprecation of any interface requires: (a) ≥ 2 minor versions of overlap, (b) 
 
 | Gate | After phase | After sprint | Pass criteria (abbreviated — full text in Part 2 §8, matched here) | Fail action | Evidence pack | DEC-001 re-exam |
 |---|---|---|---|---|---|---|
-| **G0** | 0 | SP-03 | Clean-machine bootstrap; CI green; specs signed; **PEN-013 resolved**; PEN-012 resolved; PRD ratification signed; DEC-001 reasoning file on record | No kernel work begins | `evidence/G0/` | **Required (first)** |
+| **G0** | 0 | SP-03 | Clean-machine bootstrap; CI green; specs signed; **PEN-013 resolved (Option c on file)**; PEN-012 resolved; PRD ratification signed; DEC-001 reasoning file on record | No kernel work begins | `evidence/G0/` | **Required (first)** |
 | **G1** | 1 | SP-09 | 20/20 cold boots; build uniquely identified; reproducible from clean checkout; corrupt-image rejected | Fix boot path; no memory work | `evidence/G1/` | Required |
 | **G2** | 2 | SP-15 | Two+ isolated processes preempt under stress; address-space separation proven; syscall ABI frozen; unsafe-budget review passed; DEF-001/002 sunset reviews held | Kernel core redesign, not patch-on-patch | `evidence/G2/` | Required |
 | **G3** | 3 | SP-23 | Capability invariants proven by test + machine-checkable specs; **no ambient authority (grep + runtime)**; IPC latency within budget; **consent broker un-spoofable**; audit tamper test passes | **HARD STOP.** Whole security architecture re-reviewed by founder. Phase 4 does not begin on a broken spine. | `evidence/G3/` | Required |
@@ -1666,13 +1657,12 @@ Every change goes through §21.1. No silent edits. Ever. The current version (1.
 
 ### 22.3 PEN-013 resolution (the pivotal item)
 
-Recorded in `docs/DECISIONS/PEN-013-android-app-compatibility.md` with:
+**STATUS: RESOLVED (2026-11-01) by Founder Directive.** Recorded in `docs/DECISIONS/PEN-013-android-app-compatibility.md` with:
 
-- Chosen option (a/b/c/d from Part 1 §7.3).
-- Founder reasoning (written, not verbal).
-- Impact on positioning statement, target users, and app-framework design (Part 2 §8.14).
-- Impact on risk R-02 (ecosystem risk) — updated in §23.
-- Reference from DEC-001 reasoning file (Part 1 §1.2) if the choice is to abandon from-scratch (PEN-013 option d).
+- Chosen option: **Option (c) Zero Compatibility (Pure Ind Native)**.
+- Founder reasoning recorded: preserves sovereign microkernel purity; eliminates hypervisor/container and clean-room ART liabilities; establishes pure capability execution model.
+- Impact on positioning: initial users are developers, researchers, and sovereignty advocates; no legacy Android app execution.
+- Impact on risk R-02 (ecosystem risk) and R-20 (banking risk): updated in §23. Zero legacy app compatibility; financial access via browser standards (`ADR-004`).
 
 ### 22.4 Decision latency SLA (per REQ-GOV-103)
 
@@ -1697,7 +1687,7 @@ Recorded in `docs/DECISIONS/PEN-013-android-app-compatibility.md` with:
 | ID | Risk | Likelihood | Impact | Mitigation / Gate | Notes |
 |---|---|---|---|---|---|
 | **R-01** | **Driver famine** — from-scratch kernel + Qualcomm hardware requires re-implementing every driver; Phase 9 may take far longer than 40 sprints | High | High | HAL (DEF-005) reduces redesign; dev-board intermediate (§14.1); honest re-baselining at every gate (Part 2 §8.3) | **Re-examined at every gate** per Part 1 §1.2 |
-| **R-02** | **Ecosystem risk** — no Android apps run on from-scratch OS; users cannot adopt | High | High | **PEN-013 resolution required before SP-00**; positioning statement revised per PEN-013 outcome; Developer OS as ecosystem seed | **Blocks SP-00** |
+| **R-02** | **Ecosystem risk** — no Android apps run on from-scratch OS; users cannot adopt | High | High | **PEN-013 RESOLVED (Option c)**; positioning statement revised to developer/sovereignty focus; ecosystem seeded via Ind Native SDK; zero legacy app compatibility | **Active Strategy** |
 | **R-03** | **Agent architectural drift** — AI agents invent architecture despite locked decisions | Medium | Critical | §10.5 agent code policy; Part 2 §8.4 sprint validation; N-03 escalation discipline; agent prompts versioned | Mitigated by discipline, not eliminated |
 | **R-04** | **Founder decision latency** blocks sprints | Medium | Medium | REQ-GOV-103 SLA; §21.4 delegate protocol; batched decisions; DEF items keep work moving | Weekly latency review |
 | **R-05** | **Crypto from scratch introduces exploitable flaws** | Low (mitigated) | Critical | **DEF-004 revised: vetted external library default**; from-scratch requires founder sign-off + external crypto audit | Mitigated by DEC-004 |
@@ -1715,7 +1705,7 @@ Recorded in `docs/DECISIONS/PEN-013-android-app-compatibility.md` with:
 | **R-17** | **Microkernel IPC performance overrun** — hybrid microkernel slower than required for voice-path latency | Medium | Medium | DEF-001 sunset review at G3/G4; benchmark harnesses continuously; fallback: selective in-kernel fast-path for critical IPC | Mitigated by benchmarking early |
 | **R-18** | **AIS quality insufficient** — 80% task completion not achievable on current models | Medium | High | REQ-AI-110 hard gate at G6; SP-49 iteration budget; PEN-008c guides model strategy | Gate-blocking if unmet |
 | **R-19** | **Single-founder bottleneck** | High | Medium | §21.4 delegate protocol; N-14 two-person rule; steering group from G5 | Foundational for long programme |
-| **R-20** | **Banking app compatibility** — no from-scratch UPI apps | High (if PEN-013=c) | High (product positioning) | PEN-013 resolution shapes strategy; if PEN-013=(a/b), feasibility spike in Phase 8 | Tied to R-02 |
+| **R-20** | **Banking app compatibility** — no from-scratch UPI apps | High (if PEN-013=c) | High (product positioning) | **PEN-013 resolved as Option (c)**: zero native UPI compatibility; banking mediated via secure browser web standards (ADR-004) or future sovereign specifications; no Phase 8 Android compatibility spike | **Active Strategy** |
 | **R-21** | **Firmware blob licensing** — modem firmware cannot ship publicly | Medium | Medium (blocks cellular in public builds) | §15.5 blob licensing review; documented per-blob; feature shipped-or-not tracked in hardware matrix | Shipping legal risk |
 | **R-22** | **Regulatory risk** — on-device AI may face jurisdiction-specific rules (EU AI Act, India DPDP) | Medium | Medium | Legal review at G10; consent architecture exceeds GDPR baseline; on-device-only defaults reduce exposure | Multi-jurisdictional |
 | **R-23** | **Trust in transparency log** — the log itself must be verifiable independently | Medium | High | External audit at G10; public verifier tool at SP-69; hash-chain design reviewed at G5 | Trust depends on verifiability |
@@ -2047,7 +2037,7 @@ hereby ratify it as the single source of truth for Ind OS development.
 I acknowledge:
 - DEC-001 (from-scratch path) is my decision, made against the audit's recommendation,
   and I have recorded my reasoning in docs/DECISIONS/DEC-001-founder-reasoning.md.
-- PEN-013 (Android app compatibility) MUST be resolved before Sprint SP-00 begins.
+- PEN-013 (Application compatibility strategy) is formally RESOLVED as Option (c) Zero Compatibility per Founder Directive (2026-11-01).
 - DEC-001 will be re-examined at every gate (§19.3); I may re-open the audit's
   recommendation at any gate if evidence warrants.
 - The 5–10 year horizon is my accepted position (DEC-003).
@@ -2062,7 +2052,7 @@ Date: __________________________
 
 | Review finding | Priority | Where addressed | How |
 |---|---|---|---|
-| **F-01** — No Android app compatibility strategy | P0 | Part 1 §7.3 (PEN-013); §22.3 (resolution record); §8.14 (Part 2 Phase 8); R-02/R-20 | PEN-013 blocks SP-00; positioning revised per PEN-013 outcome |
+| **F-01** — No Android app compatibility strategy | P0 | Part 1 §7.3 (PEN-013); §22.3 (resolution record); §8.14 (Part 2 Phase 8); R-02/R-20 | PEN-013 resolved as Option (c); positioning revised per PEN-013 outcome |
 | **F-02** — DEF-004 crypto default is dangerous | P0 | Part 1 §7.2 (DEF-004 revised); §7.1 (DEC-004); R-05 | Vetted external TLS library is default; from-scratch requires founder exception; SBOM-tracked, non-TCB |
 | **F-03** — Sprint count contradicts timeline | P0 | Part 2 §8.1 (corrected); Part 1 §5 N-13 (applies to itself); R-15 | Plan of record: 126 sprints = 5 years pure velocity; realistic 5–10 years; no false precision |
 | **F-04** — QEMU→hardware cliff miscalculated | P1 | Part 2 §8.5 (honest accounting); Part 2 §8.15 (40 sprints Phase 9); §9.6 (REQ-HAL series); §14.2 | Re-estimated from 9 to 40 sprints; HAL interface at Phase 4; explicitly classified as re-implementation |
@@ -2087,6 +2077,7 @@ Date: __________________________
 
 - **1.0.0.0 — 2026-10-26 — Initial ratified version.** Incorporates Expert Review R-01 (all 10 findings, see §27.5). Resolves PRD-002 v1.0's ambiguities (sprint count, crypto default, Option labels). Adds REQ-AI-110, REQ-QA-201/202/203, REQ-PERF-101..107, REQ-GOV-101..107, REQ-HAL-101..105, REQ-SEC-111. Establishes N-14 (two-person rule for constitutional change). Establishes §21.4 founder-unavailability protocol. Splits PEN-008 into 008a/008b/008c. Adds §25 (governance transition) and §26 (post-G10 roadmap) as G10-activated placeholders. Document status: RATIFIED (Sprint SP-00 authorized upon PEN-013 resolution).
 - **1.1.0.0 — 2026-10-27 — Phase 11 & 12 Activation + Full App & UX Requirements Absorption.** Absorbs INDOS-UX-PRD-001 v1.0.0.0 (Ind Surface v2) and INDOS-APPS-PRD-001 v1.0.0.0 (Primary Applications). Gate G10 formally ratified at SP-126. Adds: §8.18 (Phase 11, 44 sprints, SP-127–170), §8.19 (Phase 12, 14 sprints, SP-171–184), §8.20 (Universal App Charter + offline-first mandate + ind-ui library), §9.9 (REQ-APP series for all 12 apps + REQ-PERF-401..415), §7.2 additions (DEF-UX-001..003, DEF-APP-001..008), §7.3 additions (PEN-UX-001..007, PEN-APP-001..015), §19 updated to G0–G12 + G13+ (explicit G11/G12 rows), §23.2 additions (R-26..R-38), §26 activated (Phase 11/12 plan of record replacing placeholder), Appendix A (normative design tokens), Appendix B (app capability matrix), Appendix C (app semantic tree spec), Appendix D (deferred apps spec), Appendix E (app evidence pack additions), Appendix F (app launch targets). Source documents INDOS-UX-PRD-001 and INDOS-APPS-PRD-001 absorbed and retired. Total sprints re-baselined: 126 → 185 (SP-00 through SP-184).
+- **1.1.1.0 — 2026-11-01 — Founder Resolution of PEN-013 & Clause Reconciliation.** Records Founder's binding decision on PEN-013: Option (c) Zero Compatibility (Pure Ind Native). Ind OS pursues 100% native architecture with zero Linux/Android/POSIX compatibility layers. Reconciles contradictory gating clauses across §0.7, §7.3, §8.6, §19, §22.2, §22.3, §27.2, §27.5. Formally unblocks Phase 0 and Phase 1 kernel sprints from a PEN-013 decision perspective. Full record in `docs/DECISIONS/PEN-013-android-app-compatibility.md` and `docs/audits/BIBLE_PEN013_RECONCILIATION_RECORD.md`.
 
 ### 27.8 Glossary
 

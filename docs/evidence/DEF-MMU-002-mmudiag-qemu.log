@@ -1,0 +1,32 @@
+==================================================
+ Ind OS Moto G60 MMU Hardware Diagnostic         
+ Binary: indk-mmudiag | Architecture: aarch64
+ Platform: qemu-virt | Git Commit: 699c33d9-dirty
+==================================================
+[HW] CurrentEL:          EL1 (raw: 0x04)
+[HW] MIDR_EL1:           0x00000000414FD0B1
+[HW] ID_AA64MMFR0_EL1:   0x0000000000101122
+[HW] Early TCR_EL1:      0x0000000000000000
+[HW] Early SCTLR_EL1:    0x0000000030C50838
+--------------------------------------------------
+[HW] Core Name:          ARM Cortex-A76
+[HW] Implementer/Part:   0x41 / 0xd0b
+[HW] PA Range:           40 bits
+[HW] ASID Width:         16-bit
+[HW] TGran16 (Kernel):   Supported
+[HW] TGran4 (User):      Supported
+[HW] Errata A76#1286807: false
+[HW] Errata A55#2441007: false
+[HW] Errata Kryo-Silver: Unresolved/Disabled
+[HW] Dual-Granule hardware capability check: PASSED
+[HW] TTBR1_16K_TRANSLATION_OK
+[HW] TTBR0_4K_TRANSLATION_OK
+--------------------------------------------------
+[HW] Activating ARM64 Dual-Granule MMU (TCR TG1=16KB, TG0=4KB)...
+[HW] MMU_ON
+[HW] DUAL_GRANULE_BOOT_OK
+==================================================
+ [HW] MMU Hardware Diagnostic PASSED.             
+ [HW] Kernel Translation: 16KB Granule (TTBR1_EL1) 
+ [HW] User Translation:   4KB Granule  (TTBR0_EL1) 
+==================================================

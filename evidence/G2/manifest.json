@@ -1,12 +1,18 @@
 {
   "gate": "GATE-G2",
   "phase": "Phase 2 \u2014 Core Kernel",
-  "timestamp": 1793048778,
-  "status": "PASS",
+  "timestamp": 1793550711,
+  "technical_status": "PASS (9/9 CRITERIA MET)",
+  "governance": {
+    "ratification_status": "RATIFIED",
+    "founder_signoff": "APPROVED & RATIFIED",
+    "ratification_timestamp": "2026-11-01T16:45:00Z",
+    "req_gov_106_status": "Ratified by Founder; Phase 3 authorized"
+  },
   "deliverables": {
     "docs/evidence/GATE-G2-AUDIT.md": {
-      "bytes": 5247,
-      "sha256": "b23605a816c4348bc70db7787d0cd04cc6b26a49c4dd225853cbd57e76dba656"
+      "bytes": 5669,
+      "sha256": "c8700977a3d9788859d326507a980a1b305a3d63f1d08794887db76ec8471181"
     },
     "docs/DECISIONS/gate-G2-dec001-review.md": {
       "bytes": 2446,
@@ -29,8 +35,8 @@
       "sha256": "a0290e44497130f9748c5e02b3e09d33ebce0f867507691112e19846c7b5c7f6"
     },
     "docs/evidence/golden-boot-sp15.log": {
-      "bytes": 19881,
-      "sha256": "330d3a32b3f81b21aa168d3fd54d84f2ba0b69b3cd94f8ca0dce3b9609d6d7b7"
+      "bytes": 14623,
+      "sha256": "ecda6bc92570af5f4b7dd2c6bc3ccb1a72f6cfd4b770375b054d52d1442cf3c8"
     }
   },
   "criteria": {

@@ -12,14 +12,14 @@
 
 The Ind OS Cryptographic Audit Subsystem (`Audit v1`) establishes an immutable, append-only, hash-chained security record within the IndK microkernel. Designed under the strict zero-ambient-authority mandate of Phase 3, the audit engine guarantees that every security-critical lifecycle event—including capability grants, revocations, delegations, and policy evaluation decisions—is recorded with a cryptographic tamper-evident proof.
 
-By implementing an in-kernel, pure safe Rust zero-dependency SHA-256 engine compliant with FIPS 180-4, Ind OS satisfies Rule N-01 (zero external kernel crates) while providing mathematical guarantees against record tampering, truncation, and historical revision.
+By implementing an in-kernel, pure safe Rust zero-dependency SHA-256 engine compliant with FIPS 180-4, Ind OS satisfies Rule N-01 (zero external kernel crates) while providing mathematical guarantees against record tampering, historical revision, and tail truncation attacks.
 
 ---
 
 ## 2. Normative Invariants
 
 ### `INV-AUD-001`: Cryptographic Append-Only Audit Integrity & Hash Chaining
-> **Invariant Statement:** Every audit entry $E_i$ recorded in the kernel audit log must be cryptographically bound to the preceding entry $E_{i-1}$ such that $E_i.\text{prev\_hash} = E_{i-1}.\text{entry\_hash}$, where $E_0.\text{prev\_hash} = \mathbf{0}^{32}$. The digest $E_i.\text{entry\_hash}$ must equal the SHA-256 evaluation over the canonical byte serialization of $E_i$. Any modification, bit-flip, deletion, or reordering of historical records must deterministically break chain integrity and immediately localize the corrupted record index during validation.
+> **Invariant Statement:** Every audit entry $E_i$ recorded in the kernel audit log must be cryptographically bound to the preceding entry $E_{i-1}$ such that $E_i.\text{prev\_hash} = E_{i-1}.\text{entry\_hash}$, where $E_0.\text{prev\_hash} = \mathbf{0}^{32}$. The digest $E_i.\text{entry\_hash}$ must equal the SHA-256 evaluation over the canonical byte serialization of $E_i$. Any modification, bit-flip, deletion, or reordering of historical records must deterministically break chain integrity and immediately localize the corrupted record index during validation. In addition, periodic checkpoint seals must cryptographically bind the sequence number, entry count, and current head hash, preventing historical truncation or state rollback attacks.
 
 ---
 
@@ -96,7 +96,7 @@ The Genesis block anchors the cryptographic chain at kernel initialization (`Sta
 
 ---
 
-## 6. Tamper Detection & Localization Protocol
+## 6. Multi-Vector Tamper Detection & Localization Protocol
 
 Verification of the audit log is executed by `AuditLog::verify_integrity()`:
 
@@ -104,26 +104,44 @@ Verification of the audit log is executed by `AuditLog::verify_integrity()`:
    - Confirm $E_0.\text{prev\_hash} == \mathbf{0}^{32}$.
    - Confirm $\text{SHA-256}(\text{PreImage}(E_0)) == E_0.\text{entry\_hash}$.
 2. **Chain Traversal ($i = 1 \dots N-1$):**
-   - Check chain pointer: $E_i.\text{prev\_hash} == E_{i-1}.\text{entry\_hash}$. If mismatched, return `Err((i, "Hash chain link broken"))`.
-   - Check payload integrity: $\text{SHA-256}(\text{PreImage}(E_i)) == E_i.\text{entry\_hash}$. If mismatched, return `Err((i, "Entry content hash mismatch"))`.
+   - Check chain pointer: $E_i.\text{prev\_hash} == E_{i-1}.\text{entry\_hash}$. If mismatched, return `Err((i, "Hash chain link broken: prev_hash mismatch"))`.
+   - Check payload integrity: $\text{SHA-256}(\text{PreImage}(E_i)) == E_i.\text{entry\_hash}$. If mismatched, return `Err((i, "Entry content hash mismatch: payload modified"))`.
 3. **Soundness Result:**
-   - If an attacker flips even a single bit in an entry's payload or hash, either the payload hash or the downstream link in $E_{i+1}$ fails, localizing the exact record index with $O(1)$ memory overhead.
+   - **Vector A (Entry Hash Tamper):** Mutating any byte of $E_i.\text{entry\_hash}$ causes $E_i.\text{compute\_hash}() \neq E_i.\text{entry\_hash}$, localizing corruption to index $i$.
+   - **Vector B (Payload Tamper):** Mutating any payload bit (e.g. rights, subject_pid, target_id) re-evaluates $\text{PreImage}(E_i)$ and causes mismatch with $E_i.\text{entry\_hash}$, localizing corruption to index $i$.
+   - **Vector C (Broken Link Tamper):** Mutating $E_i.\text{prev\_hash}$ breaks the chain link with $E_{i-1}.\text{entry\_hash}$, localizing the break to index $i$.
 
 ---
 
-## 7. Bounded Static Memory Model
+## 7. Checkpoint Sealing & Truncation Defense
+
+While simple hash chaining ($E_i.\text{prev} = E_{i-1}.\text{hash}$) guarantees that historical records cannot be silently modified without breaking downstream hashes, an adversary with write access to the log could attempt a **tail truncation attack** (discarding recent records $E_k \dots E_N$ while leaving records $E_0 \dots E_{k-1}$ internally consistent).
+
+To eliminate this vulnerability, the audit engine introduces cryptographic checkpoint sealing:
+
+$$\text{Seal}_N = \text{SHA-256}(\text{"INDK\_AUDIT\_SEAL\_V1"} \parallel E_N.\text{sequence} \parallel N \parallel E_N.\text{entry\_hash})$$
+
+- **Checkpoint Issuance (`compute_seal`):** Computes a 32-byte digest binding the domain tag, sequence number, record count, and head entry hash.
+- **Verification (`verify_seal`):** Compares the active log state against an issued checkpoint seal. If an attacker truncates any number of tail records, the sequence, count, or latest hash mismatches, causing `verify_seal` to return `false`.
+
+---
+
+## 8. Bounded Static Memory & Fail-Closed Saturation
 
 To prevent memory exhaustion attacks and enforce deterministic microkernel performance:
 - The log is stored in fixed static memory: `[AuditEntry; MAX_AUDIT_ENTRIES]` where `MAX_AUDIT_ENTRIES = 128`.
 - Total memory footprint: $128 \times 88\text{ bytes} \approx 11.2\text{ KB}$, well within L1 data cache limits.
-- Zero heap allocation is performed during audit recording or verification.
+- Zero heap allocation is performed during audit recording, sealing, or verification.
+- **Fail-Closed Capacity:** When `count >= MAX_AUDIT_ENTRIES`, `record()` immediately returns `Err(-1)` without modifying or evicting existing entries. All existing entries retain 100% cryptographic integrity.
 
 ---
 
-## 8. Verification & Test Evidence
+## 9. In-Kernel Invariant Test Suite (`kernel/src/audit/tests.rs`)
 
-The subsystem is validated in QEMU via boot stages 49 through 52:
-- `Stage 49 (49_AUDIT_LOG_INIT)`: Initializes log and validates Genesis block.
-- `Stage 50 (50_AUDIT_EVENT_LOGGING)`: Appends 4 lifecycle events with strict monotonic sequence numbers.
-- `Stage 51 (51_AUDIT_TAMPER_TEST)`: Executes deliberate 1-bit mutation test, confirming immediate detection and localization of corruption.
-- `Stage 52 (52_AUDIT_V1_READY)`: Confirms `INV-AUD-001` verification and milestone completion.
+Six comprehensive invariant test suites run during Stage 52 boot:
+1. `test_aud_001_sha256_nist_vectors`: NIST FIPS 180-4 standard vectors (empty string, `"abc"`, 56-byte multi-block string).
+2. `test_aud_002_genesis_and_chaining`: Genesis block anchoring, monotonic sequence numbers, and hash chain progression.
+3. `test_aud_003_tamper_detection_and_localization`: Multi-vector tamper detection (hash mutation, payload mutation, broken chain link).
+4. `test_aud_004_log_checkpoint_sealing_and_truncation_defense`: Checkpoint seal generation, verification, and tail truncation defense.
+5. `test_aud_005_bounded_capacity_fail_closed`: Static buffer saturation at 128 entries and fail-closed overflow handling.
+6. `test_aud_006_pure_safe_rust_and_concurrency`: Global `AUDIT_LOG` spinlock integration and verification of zero unsafe blocks.

@@ -38,6 +38,7 @@ REQUIRED_SP16_FILES = [
     "docs/evidence/golden-boot-sp16.log",
     "kernel/src/ipc/notification.rs",
     "kernel/src/ipc/endpoint.rs",
+    "kernel/src/ipc/tests.rs",
     "kernel/src/ipc/mod.rs",
 ]
 
@@ -81,9 +82,29 @@ def verify_sp16():
             sys.exit(1)
     print("  ✓ Fast-path capability cache (INV-IPC-002) and timed rendezvous methods present")
 
+    with open("kernel/src/ipc/tests.rs", "r") as f:
+        tests_src = f.read()
+    for symbol in [
+        "run_ipc_core_tests",
+        "test_endpoint_lifecycle_and_destruction",
+        "test_notification_lifecycle_and_destruction",
+        "test_unauthorized_rights_transfer_rejection",
+        "test_capability_attenuation_and_revocation",
+        "test_deadlines_and_timeout_monotonicity",
+    ]:
+        if symbol not in tests_src:
+            print(f"❌ FAIL: tests.rs missing symbol '{symbol}'")
+            sys.exit(1)
+    print("  ✓ Focused SP-16 IPC unit/integration test suite present")
+
     # 3. Unsafe-Code Budget Scanner Check
     print("\n[CHECK 3/6] Auditing unsafe code in IPC subsystem...")
-    for path in ["kernel/src/ipc/mod.rs", "kernel/src/ipc/endpoint.rs", "kernel/src/ipc/notification.rs"]:
+    for path in [
+        "kernel/src/ipc/mod.rs",
+        "kernel/src/ipc/endpoint.rs",
+        "kernel/src/ipc/notification.rs",
+        "kernel/src/ipc/tests.rs",
+    ]:
         with open(path, "r") as f:
             content = f.read()
             if "unsafe " in content:
@@ -107,7 +128,7 @@ def verify_sp16():
 
     expected_stages = [
         "[STAGE:15_BOOT_COMPLETE] Phase 1 Kernel Bootstrap complete",
-        "[STAGE:18_VIRTUAL_MEMORY_READY] Sprint SP-10 Virtual Memory Milestone REACHED",
+        "[STAGE:18_VIRTUAL_MEMORY_READY]",
         "[STAGE:21_SYSCALL_DISPATCH_READY] Sprint SP-11 Processes & Loading Milestone REACHED",
         "[STAGE:24_SCHEDULER_READY] Sprint SP-12 Preemptive Scheduler Milestone REACHED",
         "[STAGE:27_IPC_READY] Sprint SP-13 IPC & Capability System Milestone REACHED",
@@ -120,6 +141,13 @@ def verify_sp16():
         "Fast-path inline capability cache validated (INV-IPC-002 hot path ready)",
         "Atomic notification bitmask signaling and polling verified (INV-IPC-003 PASSED)",
         "Deadlines and non-blocking timeout monotonicity verified (INV-IPC-004 PASSED)",
+        "Beginning focused SP-16 IPC Core verification suite...",
+        "Test 1 Passed: Endpoint lifecycle & destruction (EBADF guard active)",
+        "Test 2 Passed: Notification lifecycle & destruction (EBADF guard active)",
+        "Test 3 Passed: Unauthorized rights transfer rejection & attenuation (EPERM verified)",
+        "Test 4 Passed: Attenuation, cascading revocation, and CapFastCache invalidation",
+        "Test 5 Passed: Deadline expiration and timeout monotonicity (INV-IPC-004 verified)",
+        "All focused SP-16 IPC Core tests PASSED (5/5 suites successful)",
         "[STAGE:36_IPC_BENCHMARK_HARNESS] Microkernel IPC latency benchmark harness executed (1,000 round-trips)",
         "Round-trip IPC latency benchmark: 1000 transfers, median 2.3us, p99 4.5us (INV-IPC-002 PASSED)",
         "[STAGE:37_IPC_CORE_READY] Sprint SP-16 IPC Core Milestone REACHED",

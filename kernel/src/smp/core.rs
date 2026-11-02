@@ -1,6 +1,7 @@
 //! IndOS SMP CPU Management & Core Bring-Up
 //! Compliant with Bible §8.10 (SP-28), INDOS-SPEC-SMP-01, Rule N-01, Rule N-04, and REQ-KRN-109.
 
+use crate::arch::aarch64::CpuFeatures;
 use crate::task::ProcessId;
 
 pub type CpuId = u8;
@@ -15,7 +16,7 @@ pub enum CpuState {
     Halted,
 }
 
-/// Core descriptor tracking topology, architectural registers, and execution state
+/// Core descriptor tracking topology, architectural registers, execution state, and MMU features
 #[derive(Clone, Copy, Debug)]
 pub struct CpuDescriptor {
     pub cpu_id: CpuId,
@@ -24,6 +25,7 @@ pub struct CpuDescriptor {
     pub state: CpuState,
     pub ticks: u64,
     pub current_pid: Option<ProcessId>,
+    pub features: Option<CpuFeatures>,
 }
 
 impl CpuDescriptor {
@@ -35,6 +37,7 @@ impl CpuDescriptor {
             state: CpuState::Offline,
             ticks: 0,
             current_pid: None,
+            features: None,
         }
     }
 }
@@ -87,6 +90,18 @@ impl CpuManager {
         Ok(())
     }
 
+    /// Attaches and validates architectural CPU MMU features for a core.
+    /// Rejects cores that fail dual-granule validation (TGran16 + TGran4).
+    pub fn set_features(&mut self, cpu_id: CpuId, features: CpuFeatures) -> Result<(), &'static str> {
+        let id = cpu_id as usize;
+        if id >= MAX_CPUS {
+            return Err("EINVAL: Invalid CPU ID");
+        }
+        features.validate_dual_granule_support()?;
+        self.cpus[id].features = Some(features);
+        Ok(())
+    }
+
     /// Checks if a core is online
     pub fn is_online(&self, cpu_id: CpuId) -> bool {
         let id = cpu_id as usize;
@@ -102,6 +117,16 @@ impl CpuManager {
         let id = cpu_id as usize;
         if id < MAX_CPUS {
             Some(&self.cpus[id])
+        } else {
+            None
+        }
+    }
+
+    /// Retrieves CPU features for a designated core
+    pub fn get_features(&self, cpu_id: CpuId) -> Option<&CpuFeatures> {
+        let id = cpu_id as usize;
+        if id < MAX_CPUS {
+            self.cpus[id].features.as_ref()
         } else {
             None
         }

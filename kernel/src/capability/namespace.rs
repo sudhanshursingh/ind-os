@@ -6,15 +6,18 @@
 //! - INV-CAP-004: Strict Namespace Isolation (Handles are process-local indices)
 
 use crate::capability::rights::CapRights;
-use crate::capability::table::{CapHandle, CapTable, CapType, Capability, MAX_CAPABILITIES};
+use crate::capability::table::{
+    cap_handle_generation, cap_handle_index, CapHandle, CapTable, CapType, Capability,
+    MAX_CAPABILITIES,
+};
 use crate::object::{KObjectId, KObjectTable};
-use crate::syscall::{EBADF, EEXIST, ENOMEM, EPERM};
+use crate::syscall::{EBADF, EEXIST, EINVAL, ENOMEM, EPERM};
 use crate::task::ProcessId;
 
 pub const MAX_NAMESPACES: usize = 16;
 
 /// A per-process Capability Namespace (CSpace)
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CapNamespace {
     pub process_id: ProcessId,
     pub table: CapTable,
@@ -44,6 +47,29 @@ impl CapNamespace {
     /// Looks up a capability in this namespace by process-local handle (INV-CAP-004)
     pub fn lookup(&self, handle: CapHandle) -> Result<&Capability, i64> {
         self.table.get(handle)
+    }
+
+    /// Looks up an object capability and resolves the underlying KObject,
+    /// verifying process ownership, capability handle generation, and KObject generation (INV-CAP-003, INV-CAP-004, INV-OBJ-001).
+    pub fn lookup_object<'a>(
+        &self,
+        handle: CapHandle,
+        expected_type: Option<crate::object::types::KObjectType>,
+        obj_table: &'a KObjectTable,
+    ) -> Result<(&Capability, &'a crate::object::types::KObject), i64> {
+        let cap = self.lookup(handle)?;
+        match cap.cap_type {
+            CapType::Object(kobj_id) => {
+                let obj = obj_table.get(kobj_id)?;
+                if let Some(exp) = expected_type {
+                    if obj.obj_type() != exp {
+                        return Err(EINVAL);
+                    }
+                }
+                Ok((cap, obj))
+            }
+            _ => Err(EINVAL),
+        }
     }
 
     /// Looks up a capability mutably
@@ -250,8 +276,12 @@ impl NamespaceRegistry {
         mut obj_table: Option<&mut KObjectTable>,
     ) -> Result<usize, i64> {
         let root_ns_idx = self.find_namespace_idx(root_pid).ok_or(EBADF)?;
-        let r_idx = root_handle as usize;
+        let r_idx = cap_handle_index(root_handle);
+        let r_gen = cap_handle_generation(root_handle);
         if r_idx >= MAX_CAPABILITIES || !self.namespaces[root_ns_idx].table.slots[r_idx].is_valid {
+            return Err(EBADF);
+        }
+        if r_gen != 0 && self.namespaces[root_ns_idx].table.generations[r_idx] != r_gen {
             return Err(EBADF);
         }
 
@@ -277,7 +307,7 @@ impl NamespaceRegistry {
 
                     // Check local lineage within same namespace
                     if let Some(p_slot) = slot.parent_slot {
-                        let p_idx = p_slot as usize;
+                        let p_idx = cap_handle_index(p_slot);
                         if p_idx < MAX_CAPABILITIES && (to_revoke[ns_idx] & (1u64 << p_idx)) != 0 {
                             to_revoke[ns_idx] |= 1u64 << h;
                             cascade = true;
@@ -287,7 +317,7 @@ impl NamespaceRegistry {
 
                     // Check cross-namespace lineage
                     if let (Some(parent_pid), Some(parent_h)) = (slot.parent_pid, slot.parent_handle) {
-                        let p_h_idx = parent_h as usize;
+                        let p_h_idx = cap_handle_index(parent_h);
                         if p_h_idx < MAX_CAPABILITIES {
                             if let Some(parent_ns_idx) = self.find_namespace_idx(parent_pid) {
                                 if (to_revoke[parent_ns_idx] & (1u64 << p_h_idx)) != 0 {
@@ -317,6 +347,11 @@ impl NamespaceRegistry {
                         slot.parent_slot = None;
                         slot.parent_pid = None;
                         slot.parent_handle = None;
+                        self.namespaces[ns_idx].table.generations[h] =
+                            self.namespaces[ns_idx].table.generations[h].wrapping_add(1);
+                        if self.namespaces[ns_idx].table.generations[h] == 0 {
+                            self.namespaces[ns_idx].table.generations[h] = 1;
+                        }
                         total_revoked += 1;
 
                         if let CapType::Object(kobj_id) = old_type {
@@ -330,6 +365,68 @@ impl NamespaceRegistry {
         }
 
         Ok(total_revoked)
+    }
+
+    /// Global lookup verifying process namespace isolation and KObject resolution (INV-CAP-003, INV-CAP-004)
+    pub fn lookup_process_object<'a>(
+        &self,
+        pid: ProcessId,
+        handle: CapHandle,
+        expected_type: Option<crate::object::types::KObjectType>,
+        obj_table: &'a KObjectTable,
+    ) -> Result<(&Capability, &'a crate::object::types::KObject), i64> {
+        let ns = self.get(pid)?;
+        ns.lookup_object(handle, expected_type, obj_table)
+    }
+
+    /// Consolidates capability transfer with IPC rendezvous across process namespaces (SP-16 + SP-17 consolidation)
+    pub fn ipc_transfer_capability(
+        &mut self,
+        sender_pid: ProcessId,
+        sender_handle: CapHandle,
+        receiver_pid: ProcessId,
+        target_rights: Option<CapRights>,
+        mut obj_table: Option<&mut KObjectTable>,
+    ) -> Result<CapHandle, i64> {
+        let (src_cap, src_rights, src_badge) = {
+            let sender_ns = self.get(sender_pid)?;
+            let cap = sender_ns.lookup(sender_handle)?;
+            if !cap.rights.contains(CapRights::GRANT) {
+                return Err(EPERM);
+            }
+            let rights = if let Some(att) = target_rights {
+                if !cap.rights.can_attenuate_to(att) {
+                    return Err(EPERM);
+                }
+                att
+            } else {
+                cap.rights
+            };
+            (cap.cap_type, rights, cap.badge)
+        };
+
+        if let CapType::Object(kobj_id) = src_cap {
+            if let Some(ref mut objs) = obj_table {
+                objs.retain(kobj_id)?;
+            }
+        }
+
+        let mut delegated = Capability::new(src_cap, src_rights, src_badge);
+        delegated.parent_pid = Some(sender_pid);
+        delegated.parent_handle = Some(sender_handle);
+
+        let receiver_ns = self.get_mut(receiver_pid)?;
+        match receiver_ns.install(delegated) {
+            Ok(h) => Ok(h),
+            Err(e) => {
+                if let CapType::Object(kobj_id) = src_cap {
+                    if let Some(ref mut objs) = obj_table {
+                        let _ = objs.release(kobj_id);
+                    }
+                }
+                Err(e)
+            }
+        }
     }
 
     /// Destroys a process namespace, revoking all capabilities globally and releasing KObjects (INV-CAP-002, INV-CAP-003)

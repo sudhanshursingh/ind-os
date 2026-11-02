@@ -11,6 +11,7 @@ set -euo pipefail
 KERNEL_PATH=""
 LOG_PATH=""
 TIMEOUT_SECS=15
+SMP_CORES=1
 EXTRA_ARGS=()
 
 while [[ $# -gt 0 ]]; do
@@ -25,6 +26,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         -t|--timeout)
             TIMEOUT_SECS="$2"
+            shift 2
+            ;;
+        -s|--smp)
+            SMP_CORES="$2"
             shift 2
             ;;
         *)
@@ -77,8 +82,8 @@ fi
 QEMU_CMD=(
     "${QEMU_PREFIX[@]}"
     -machine virt,gic-version=2
-    -cpu cortex-a57
-    -smp 1
+    -cpu cortex-a76
+    -smp "$SMP_CORES"
     -m 512M
     -nographic
     -monitor none

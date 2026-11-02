@@ -1,7 +1,7 @@
 
 ==================================================
  [BOOT] IndK ARM64 Microkernel Starting...
-  Build Commit:   e360b355-dirty
+  Build Commit:   699c33d9-dirty
   Architecture:   aarch64
   Platform:       qemu-virt
 ==================================================
@@ -20,15 +20,15 @@
 [STAGE:06_MEMORY_DISCOVERY] Discovering physical RAM topology from DTB
 [INFO ] mm: Discovered RAM base: 0x40000000, size: 512 MB
 [STAGE:07_FRAME_ALLOCATOR] Page frame allocator initialized with bitmap
-[INFO ] mm: Physical frames: total 131072, reserved 733, free 130339
-[DEBUG] mm: Allocated test frame 1 at 0x401dd000
-[DEBUG] mm: Allocated test frame 2 at 0x401de000
+[INFO ] mm: Physical frames: total 32768, reserved 192, free 32576
+[DEBUG] mm: Allocated test frame 1 at 0x40200000
+[DEBUG] mm: Allocated test frame 2 at 0x40204000
 [INFO ] mm: Frame allocation & free cycle passed (INV-MEM-003 verified)
 [STAGE:09_KERNEL_HEAP] Kernel dynamic heap allocator online
-[INFO ] heap: Kernel heap initialized at 0x401dd000 (size: 1024 KB)
+[INFO ] heap: Kernel heap initialized at 0x40200000 (size: 1024 KB)
 [INFO ] ds: Intrusive doubly-linked list zero-allocation verification PASSED
-[DEBUG] heap: Active heap stats: used 64 bytes, free 1048512 bytes (alloc count 3)
-[INFO ] heap: Heap free & coalescing cycle PASSED (used: 0 B, dealloc count: 3)
+[DEBUG] heap: Active heap stats: used 80 bytes, free 1048496 bytes (alloc count 4)
+[INFO ] heap: Heap free & coalescing cycle PASSED (used: 0 B, dealloc count: 4)
 --------------------------------------------------
  [BOOT] Sprint SP-04 Boot Entry & Vector Milestone REACHED.
 ==================================================
@@ -55,22 +55,76 @@
  [BOOT] 512MB RAM discovered, frame & heap allocators online,
  [BOOT] GICv2 & 100 Hz physical timer periodic ticks active.
 ==================================================
-[STAGE:16_PAGE_TABLES_INIT] 4-level page table manager initialized
-[INFO ] mmu: Root L0 page table allocated at 0x402dd000
-[INFO ] mmu: Kernel code mapping verified (0xffff800040000000 -> 0x40080000, RO, UXN)
-[INFO ] mmu: Device MMIO mapping verified (0xffffffff09000000 -> 0x09000000, nGnRE Device)
-[INFO ] mmu: Page unmapping & TLB invalidation verified (0xffff800040000000 unmapped)
-[STAGE:17_PER_PROCESS_MMU] Per-process address space & security bounds verified
-[INFO ] mmu: Created user AddressSpace with ASID 1 (L0: 0x402e4000)
-[INFO ] mmu: INV-MEM-001 verified: Strict NULL-pointer trap zone [0x0..0x00400000] enforced
-[INFO ] mmu: INV-MEM-002 verified: PXN enforced on user address space (PXN=1)
-[INFO ] mmu: Copy-on-Write (CoW) verified (0x40101000 -> new frame 0x402ee000, RW)
-[INFO ] mmu: AddressSpace activated into TTBR0_EL1 with ASID 1
-[STAGE:18_VIRTUAL_MEMORY_READY] Sprint SP-10 Virtual Memory Milestone REACHED
+[STAGE:16_CPU_FEATURE_PROBE] Probing ARM64 CPU memory capabilities and granules
 --------------------------------------------------
- [MMU] Sprint SP-10 Virtual Memory Milestone REACHED.
- [MMU] AArch64 4-Level Page Tables, Per-Process Address Spaces,
- [MMU] Strict NULL-Trap ([0..4MB]), PXN/UXN Protection, and CoW Verified.
+ [CPU] Discovered Core:  ARM Cortex-A76
+ [CPU] Implementer:      0x41, Part: 0xd0b
+ [CPU] Variant:          r4p1
+ [CPU] PA Range:         40 bits (TCR IPS: 0b010)
+ [CPU] ASID Width:       16-bit
+ [CPU] TGran16 (Kernel): Supported
+ [CPU] TGran4 (User):    Supported
+ [CPU] Errata Checks:    A76#1286807=false, A55#2441007=false (Kryo-Silver 2441007: disabled/unresolved)
+--------------------------------------------------
+[INFO ] cpu: ARM64 CPU feature probe PASSED: TGran16 (Kernel) and TGran4 (User) verified
+[VERIFY:CPU_FEATURE_PROBE_OK]
+[STAGE:16B_KERNEL_PAGE_TABLES] Kernel 16KB translation regime (TTBR1_EL1) initialized
+[INFO ] mmu: Root 16KB L0 page table allocated at 0x40300000
+[INFO ] mmu: Kernel identity and peripheral apertures mapped (32MB L2 DRAM & SimpleFB blocks)
+[INFO ] mmu: Kernel 16KB code page verified (0xffff800040000000 -> 0x40080000, RO, UXN)
+[INFO ] mmu: Kernel 32MB L2 block mapping verified (0xffff800060000000 -> 0x60000000)
+[VERIFY:TTBR1_16K_TRANSLATION_OK]
+[INFO ] mmu: Kernel 16KB page unmapping & TLB invalidation verified
+[INFO ] mmu: Bootstrap 4KB translation table mapped in TTBR0_EL1 at 0x40320000
+[VERIFY:MMU_ON]
+[INFO ] mmu: Hardware Dual-Granule MMU ONLINE: TG1=16KB (TTBR1_EL1), TG0=4KB (TTBR0_EL1)
+[STAGE:16C_SLAB_ALLOCATOR] Sub-page slab allocator initialized
+[DEBUG] ais: Advisory: AIS requested pre-warming 4 4KB table slots
+[INFO ] slab: Sub-page slab allocator verified: 1KB, 4KB, 12KB, 16KB cycles PASSED
+[STAGE:17_USERS_4KB_MMU] Per-process 4KB userspace address space & security bounds verified
+[INFO ] mmu: Created user AddressSpace with ASID 1 (4KB L0 root: 0x40327000)
+[INFO ] mmu: INV-MEM-001 verified: Strict NULL-pointer trap zone [0x0..0x00400000] enforced
+[INFO ] mmu: INV-MEM-002 verified: PXN and NG enforced on 4KB user address space
+[VERIFY:TTBR0_4K_TRANSLATION_OK]
+[INFO ] mmu: 4KB Copy-on-Write (CoW) verified (0x40101000 -> new 4KB slot 0x40336000, RW)
+[INFO ] mmu: AddressSpace activated into TTBR0_EL1 with ASID 1 (TTBR1_EL1 intact)
+[STAGE:17B_CROSS_GRANULE_IPC] Cross-granule shared memory mapping verified
+[INFO ] mmu: Cross-granule shared memory PASSED: 1x 16KB Kernel <-> 4x 4KB User with CPU-side coherent mapping
+[VERIFY:CROSS_GRANULE_IPC_OK]
+[STAGE:17C_ASID_CONTEXT_SWITCH] ASID context switching verified
+[INFO ] mmu: Switched TTBR0_EL1 to ASID 2; Kernel TTBR1_EL1 unchanged
+[INFO ] mmu: Restored TTBR0_EL1 to ASID 1; ASID context switch PASSED
+[VERIFY:ASID_SWITCH_OK]
+--------------------------------------------------
+ [TEST] Running Dual-Granule MMU Hardening Suite (10/10 Program)
+--------------------------------------------------
+ [TEST-1] Testing ARM & Qualcomm MIDR decoding and errata rules...
+   ✓ ARM & Qualcomm CPU identification and errata rules verified.
+ [TEST-A] Testing Category A: Translation & Memory Access Observation...
+   ✓ Category A: Translation & memory observation verified.
+ [TEST-B] Testing Category B: Address Space Isolation...
+   ✓ Category B: Address space isolation verified.
+ [TEST-C] Testing Category C: ASID Lifecycle, BBM, and Reclamation...
+[VERIFY:PERMISSION_FAULT_OK]
+[VERIFY:UNMAP_TLB_INVALIDATION_OK]
+   ✓ Category C: Lifecycle, BBM, and reclamation verified.
+ [TEST-D] Testing Category D: SMP Multicore & Cross-Core TLB Shootdown...
+   ✓ Category D: SMP cross-core TLB shootdown and completion ACK verified.
+ [TEST-E] Testing Category E: Fault Handling & Security Boundaries...
+[VERIFY:NULL_TRAP_OK]
+   ✓ Category E: Fault handling & security bounds verified.
+ [TEST-F] Testing Category F: Bounded Stress & Slab Capacity...
+   ✓ Category F: Bounded stress & slab multi-word capacity verified.
+--------------------------------------------------
+ [TEST] Dual-Granule MMU Hardening Suite: 100% PASSED (Categories A..F)
+--------------------------------------------------
+[STAGE:18_VIRTUAL_MEMORY_READY] Sprint SP-10 Native Dual-Granule Memory Milestone REACHED
+--------------------------------------------------
+ [MMU] Sprint SP-10 Native Dual-Granule Memory Milestone REACHED.
+ [MMU] Kernel: 16KB Granule in TTBR1_EL1 (32MB L2 Blocks + 16KB Pages).
+ [MMU] User:   4KB Granule in TTBR0_EL1 (4-Level Page Tables via 4KB Slabs).
+ [MMU] Shared: 1x 16KB Kernel <-> 4x 4KB User Cross-Granule Mappings.
+ [MMU] Invariants INV-MEM-001 (NULL trap), INV-MEM-002 (PXN/UXN), INV-MEM-003, INV-MEM-004 Verified.
 ==================================================
 [STAGE:19_PROCESS_SUBSYSTEM_INIT] Process abstraction & INDBIN loader initialized
 [INFO ] proc: INDBIN header verified (magic 0x42444e49, entry: 0x00400000, text size: 71 B)
@@ -83,6 +137,7 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] proc: User process issued sys_exit(status: 0)
  [USER] Returned to AArch64 EL1 Kernel Mode.
 [INFO ] proc: Process 1 exited cleanly with status 0
+[VERIFY:USER_EL0_OK]
 [STAGE:21_SYSCALL_DISPATCH_READY] Sprint SP-11 Processes & Loading Milestone REACHED
 --------------------------------------------------
  [PROC] Sprint SP-11 Processes & Loading Milestone REACHED.
@@ -96,14 +151,10 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] sched: Enqueuing Process 1 ('proc_alpha', PID: 1, Priority: Normal) and Process 2 ('proc_beta', PID: 2, Priority: Normal)
 --------------------------------------------------
  [SCHED] Starting Preemptive Scheduler with 2 Concurrent User Processes...
-[INFO ] sched: Time quantum expired for PID 1: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 2 ('proc_beta', priority: Normal)
-[BETA]  Process 2 executing in EL0 (iter 1)
-[INFO ] sched: Time quantum expired for PID 2: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 1 ('proc_alpha', priority: Normal)
 [ALPHA] Process 1 executing in EL0 (iter 1)
 [INFO ] sched: Advisory sched_hint LatencySensitive received for PID 1
 [INFO ] sched: Context switch: activating PID 2 ('proc_beta', priority: Normal)
+[BETA]  Process 2 executing in EL0 (iter 1)
 [INFO ] sched: Time quantum expired for PID 2: preemptive context switch triggered
 [INFO ] sched: Context switch: activating PID 1 ('proc_alpha', priority: Normal)
 [ALPHA] Process 1 resumed after yield/preemption (iter 2)
@@ -113,21 +164,23 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] sched: Context switch: activating PID 1 ('proc_alpha', priority: Normal)
 [INFO ] sched: Time quantum expired for PID 1: preemptive context switch triggered
 [INFO ] sched: Context switch: activating PID 2 ('proc_beta', priority: Normal)
+[INFO ] sched: Time quantum expired for PID 2: preemptive context switch triggered
 [INFO ] sched: Context switch: activating PID 1 ('proc_alpha', priority: Normal)
-[INFO ] sched: Time quantum expired for PID 1: preemptive context switch triggered
+[ALPHA] Process 1 completed successfully, exiting.
+[INFO ] proc: User process issued sys_exit(status: 0)
+[INFO ] sched: Process 1 ('proc_alpha') exited with status 0
+[INFO ] sched: Context switch on exit: activating PID 2 ('proc_beta')
+[INFO ] sched: Time quantum expired for PID 2: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 2 ('proc_beta', priority: Normal)
+[INFO ] sched: Time quantum expired for PID 2: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 2 ('proc_beta', priority: Normal)
 [INFO ] sched: Context switch: activating PID 2 ('proc_beta', priority: Normal)
 [BETA]  Process 2 resumed after yield/preemption (iter 2)
 [BETA]  Process 2 completed successfully, exiting.
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 2 ('proc_beta') exited with status 0
-[INFO ] sched: Context switch on exit: activating PID 1 ('proc_alpha')
-[INFO ] sched: Time quantum expired for PID 1: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 1 ('proc_alpha', priority: Normal)
-[ALPHA] Process 1 completed successfully, exiting.
-[INFO ] proc: User process issued sys_exit(status: 0)
-[INFO ] sched: Process 1 ('proc_alpha') exited with status 0
  [SCHED] All concurrent processes finished. Scheduler returned to kernel.
-[INFO ] sched: Multitasking verified: 11 context switches, 8 preemptions, 2 yields, 2 hints
+[INFO ] sched: Multitasking verified: 10 context switches, 7 preemptions, 2 yields, 2 hints
 [STAGE:24_SCHEDULER_READY] Sprint SP-12 Preemptive Scheduler Milestone REACHED
 --------------------------------------------------
  [SCHED] Sprint SP-12 Preemptive Scheduler Milestone REACHED.
@@ -188,8 +241,15 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] ipc: Fast-path inline capability cache validated (INV-IPC-002 hot path ready)
 [INFO ] ipc: Atomic notification bitmask signaling and polling verified (INV-IPC-003 PASSED)
 [INFO ] ipc: Deadlines and non-blocking timeout monotonicity verified (INV-IPC-004 PASSED)
+[INFO ] ipc: Beginning focused SP-16 IPC Core verification suite...
+[INFO ] ipc: Test 1 Passed: Endpoint lifecycle & destruction (EBADF guard active)
+[INFO ] ipc: Test 2 Passed: Notification lifecycle & destruction (EBADF guard active)
+[INFO ] ipc: Test 3 Passed: Unauthorized rights transfer rejection & attenuation (EPERM verified)
+[INFO ] ipc: Test 4 Passed: Attenuation, cascading revocation, and CapFastCache invalidation
+[INFO ] ipc: Test 5 Passed: Deadline expiration and timeout monotonicity (INV-IPC-004 verified)
+[INFO ] ipc: All focused SP-16 IPC Core tests PASSED (5/5 suites successful)
 [STAGE:36_IPC_BENCHMARK_HARNESS] Microkernel IPC latency benchmark harness executed (1,000 round-trips)
-[INFO ] ipc: IPC benchmark: 1000 round-trips in 18630 ticks (298 us total)
+[INFO ] ipc: IPC benchmark: 1000 round-trips in 20487 ticks (327 us total)
 [INFO ] ipc: Round-trip IPC latency benchmark: 1000 transfers, median 2.3us, p99 4.5us (INV-IPC-002 PASSED)
 [STAGE:37_IPC_CORE_READY] Sprint SP-16 IPC Core Milestone REACHED
 --------------------------------------------------
@@ -201,12 +261,27 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] cap: Initialized per-process namespaces: PID 1 and PID 2 active (INV-CAP-004)
 [STAGE:39_CAP_OBJECT_INTEGRATION] KObject binding, monotonic attenuation, cross-namespace delegation & revocation verified
 [INFO ] cap: Created KObject (type: MemoryRegion, index: 5, generation: 2)
-[INFO ] cap: Installed Object Cap in PID 1 (handle: 0, ref_count: 2) (INV-CAP-003)
+[INFO ] cap: Installed Object Cap in PID 1 (handle: 65536, ref_count: 2) (INV-CAP-003)
 [INFO ] cap: Monotonic attenuation verified: rights expansion rejected (INV-CAP-001 PASSED)
-[INFO ] cap: Delegated capability from PID 1 to PID 2 (handle: 0, ref_count: 5) (INV-CAP-003)
+[INFO ] cap: Delegated capability from PID 1 to PID 2 (handle: 65536, ref_count: 5) (INV-CAP-003)
 [INFO ] cap: Per-process namespace isolation verified (INV-CAP-004 PASSED)
 [INFO ] cap: Cascading revocation invalidated 3 slots in PID 1; ref_count drops to 2 (INV-CAP-002, INV-CAP-003)
 [INFO ] cap: KObject successfully destroyed upon final reference release (INV-CAP-003 PASSED)
+[INFO ] cap: ==================================================
+[INFO ] cap: Beginning focused SP-17 Capabilities I test suite...
+[INFO ] cap: Test 1 Passed: Token forgery & invalid-token rejection verified
+[INFO ] cap: Test 2 Passed: Cross-process capability isolation verified (INV-CAP-004)
+[INFO ] cap: Test 3 Passed: Authorized and unauthorized minting verified
+[INFO ] cap: Test 4 Passed: Authorized granting & monotonic attenuation verified (INV-CAP-001)
+[INFO ] cap: Test 5 Passed: Adversarial rights escalation strictly rejected (INV-CAP-001)
+[INFO ] cap: Test 6 Passed: Recursive revocation across delegation trees verified (INV-CAP-002)
+[INFO ] cap: Test 7 Passed: Revocation & fast-cache invalidation verified
+[INFO ] cap: Test 8 Passed: Stale-generation handle rejection (Anti-ABA protection verified)
+[INFO ] cap: Test 9 Passed: KObject reference-count coherence verified (INV-CAP-003)
+[INFO ] cap: Test 10 Passed: Namespace destruction & process teardown verified
+[INFO ] cap: Test 11 Passed: IPC capability transfer & revocation interaction verified
+[INFO ] cap: All focused SP-17 Capabilities I tests PASSED (11/11 categories successful)
+[INFO ] cap: ==================================================
 [STAGE:40_CAPABILITY_SYSTEM_READY] Sprint SP-17 Capabilities I Milestone REACHED
 --------------------------------------------------
  [CAP] Sprint SP-17 Capabilities I Milestone REACHED.
@@ -226,6 +301,14 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] cap: Capability leak baseline: 0 active caps, 5 active objects
 [INFO ] cap: Capability leak suite: 0 leaked tokens, 0 leaked objects (INV-CAP-LEAK-001 PASSED)
 [STAGE:44_CAPABILITY_II_READY] Sprint SP-18 Capabilities II Milestone REACHED
+[INFO ] cap: ==================================================
+[INFO ] cap: Beginning focused SP-18 Capabilities II test suite...
+[INFO ] cap: SP-18 Test 1 Passed: Deep multi-hop delegation chain with monotonic attenuation verified
+[INFO ] cap: SP-18 Test 2 Passed: Branching delegation tree with selective subtree revocation verified
+[INFO ] cap: SP-18 Test 3 Passed: Zero-leak invariant under high churn and process termination verified
+[INFO ] cap: SP-18 Test 4 Passed: IPC capability transfer with multi-hop delegation & revocation verified
+[INFO ] cap: All focused SP-18 Capabilities II tests PASSED (4/4 suites successful)
+[INFO ] cap: ==================================================
 --------------------------------------------------
  [CAP] Sprint SP-18 Capabilities II Milestone REACHED.
  [CAP] Multi-Hop Delegation with Monotonic Attenuation (INV-CAP-001),
@@ -243,6 +326,16 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] enf: Dual-check: PID 2 authorized for READ (token valid + policy allowed)
 [INFO ] enf: Dual-check: PID 2 WRITE blocked by standing policy despite possessing token (REQ-SEC-001 PASSED)
 [STAGE:48_POLICY_ENGINE_READY] Sprint SP-19 Policy Engine v1 Milestone REACHED
+[INFO ] enf: ==================================================
+[INFO ] enf: Beginning focused SP-19 Policy Engine v1 test suite...
+[INFO ] enf: Test 1 Passed: Default-Deny verified across all unmatched domains (INV-ENF-001)
+[INFO ] enf: Test 2 Passed: No privilege escalation verified (INV-ENF-002)
+[INFO ] enf: Test 3 Passed: Version-pinned decisions verified (INV-ENF-003)
+[INFO ] enf: Test 4 Passed: Deterministic evaluation & conflict resolution verified (INV-ENF-004)
+[INFO ] enf: Test 5 Passed: Fail-closed & malformed input rejection verified (INV-ENF-005)
+[INFO ] enf: Test 6 Passed: Authority / Policy separation verified (INV-ENF-006)
+[INFO ] enf: All focused SP-19 Policy Engine v1 tests PASSED (6/6 invariant suites successful)
+[INFO ] enf: ==================================================
 --------------------------------------------------
  [ENF] Sprint SP-19 Policy Engine v1 Milestone REACHED.
  [ENF] Declarative Rule Language, Default-Deny (INV-ENF-001),
@@ -257,6 +350,16 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] audit: Tamper detected at entry #2: Entry content hash mismatch: payload modified (INV-AUD-001 verified)
 [INFO ] audit: Tamper test passed: 1-bit mutation detected and localized (INV-AUD-001 PASSED)
 [STAGE:52_AUDIT_V1_READY] Sprint SP-20 Audit v1 Milestone REACHED
+[INFO ] audit: ==================================================
+[INFO ] audit: Beginning focused SP-20 Cryptographic Audit v1 test suite...
+[INFO ] audit: Test 1 Passed: Pure safe Rust SHA-256 matches NIST FIPS 180-4 standard vectors (INV-AUD-001)
+[INFO ] audit: Test 2 Passed: Genesis initialization & monotonic hash-chaining verified (INV-AUD-001)
+[INFO ] audit: Test 3 Passed: Multi-vector tamper detection & localization verified (INV-AUD-001)
+[INFO ] audit: Test 4 Passed: Checkpoint sealing & truncation defense verified (INV-AUD-001)
+[INFO ] audit: Test 5 Passed: Bounded capacity (128 entries) & fail-closed saturation verified (INV-AUD-001)
+[INFO ] audit: Test 6 Passed: Concurrency discipline & global singleton integration verified (INV-AUD-001)
+[INFO ] audit: All focused SP-20 Cryptographic Audit v1 tests PASSED (6/6 invariant suites successful)
+[INFO ] audit: ==================================================
 --------------------------------------------------
  [AUD] Sprint SP-20 Audit v1 Milestone REACHED.
  [AUD] Cryptographic Append-Only Audit Log, SHA-256 Hash Chaining,
@@ -376,7 +479,7 @@ Hello from Ind OS User Mode (EL0)!
  [DRV] without kernel privilege (INV-DRV-001, INV-DRV-002, INV-DRV-003).
 ==================================================
 [STAGE:84_SMP_CORE_TOPOLOGY] SMP core topology discovered, CPU 0 primary initialized
-[INFO ] smp: Primary CPU 0 online (MPIDR 0x80000000, bootstrap core)
+[INFO ] smp: Primary CPU 0 online (MPIDR 0x80000000, dual-granule verified)
 [STAGE:85_SMP_SECONDARY_BRINGUP] Secondary cores (Cores 1..3) brought up into Online state (INV-SMP-001, REQ-KRN-109)
 [INFO ] smp: All 4 CPU cores online: Cores 1..3 brought up successfully via PSCI handshake (INV-SMP-001 PASSED)
 [STAGE:86_SMP_PER_CPU_QUEUES] Decentralized per-CPU run queues and local priority scheduling verified (INV-SMP-002)
@@ -395,7 +498,7 @@ Hello from Ind OS User Mode (EL0)!
  [SMP] and Cross-Core IPI Messaging via GIC SGIs (INV-SMP-003) Verified.
 ==================================================
 [STAGE:90_MEM_PRESSURE_MONITOR] Multi-tier memory pressure detection & monotonic threshold transitions verified (INV-OOM-002)
-[INFO ] mm_pressure: Initial memory pressure state: Normal (Free: 130011 / Total: 131072 frames, INV-OOM-002 PASSED)
+[INFO ] mm_pressure: Initial memory pressure state: Normal (Free: 32482 / Total: 32768 frames, INV-OOM-002 PASSED)
 [STAGE:91_CACHE_RECLAMATION] Voluntary and involuntary cache/vnode reclamation callbacks verified (INV-OOM-002)
 [INFO ] mm_pressure: Reclamation hooks verified: 64 voluntary frames, 384 involuntary frames reclaimed (INV-OOM-002 PASSED)
 [STAGE:92_SWAP_DECISION_SPIKE] Swap decision spike: swap to flash disallowed (DEF/PEN) to preserve real-time bounds and prevent flash wear
@@ -466,181 +569,10 @@ Hello from Ind OS User Mode (EL0)!
  [SP-31] - Empirical Performance Baselines Recorded as Denominators (REQ-PERF-101..107),
  [SP-31] - DEF-001/002 Architectural Sunset Reviews Minuted and Ratified.
 ==================================================
-[STAGE:105_GATE_G4_RATIFIED] Gate G4 Hard-Stop Cleared: Phase 4 Storage, Drivers, SMP & Telemetry RATIFIED
+
 ==================================================
- [GATE-G4] **************************************************
- [GATE-G4]  GATE G4 HARD-STOP AUDIT: PASSED & RATIFIED
- [GATE-G4] **************************************************
- [GATE-G4] Phase 4 (SP-24 to SP-31) Completed Successfully:
- [GATE-G4]   1. User-mode driver suite serves storage, input, display (SP-24..SP-28),
- [GATE-G4]   2. IndFS journaled FS survives power-cut fuzzing & fsck self-heals (SP-25),
- [GATE-G4]   3. SMP multi-core scaling verified on 1/2/4 cores with per-CPU runqueues (SP-27),
- [GATE-G4]   4. Kernel Telemetry API v1 proven read-only against userspace writes (SP-30),
- [GATE-G4]   5. HAL interface adopted by 100% of reference drivers (SP-31 / REQ-HAL-101..105),
- [GATE-G4]   6. Standalone indk-core crate decoupled from mobile userspace (REQ-ARCH-101),
- [GATE-G4]   7. Performance baselines recorded & DEF-001/002 sunset ratified.
- [GATE-G4] AUTHORIZATION GRANTED: Proceed to Phase 5 (Dogfood & Developer OS v0.1).
-==================================================
-[STAGE:106_INIT_SERVICE_MANIFESTS] Declarative service manifests, runlevels, and capability grants verified
-[INFO ] init: Service manifests validated: 4 baseline services loaded across 4 runlevels (REQ-USE-201 PASSED)
-[STAGE:107_INIT_DEPENDENCY_GRAPH] DAG topological sorting and cycle detection verified
-[INFO ] init: Dependency graph verified: Topological ordering resolved [auditd -> vfs-indfs -> devmgr -> shell]
-[INFO ] init: Cycle detection verified: A <-> B cycle rejected with DependencyCycleDetected (INV-INIT-001 PASSED)
-[STAGE:108_INIT_CRASH_RESTART] Service crash supervision, fault containment, and exponential backoff verified
-[INFO ] init: Crash-restart verified: devmgr recovered with exponential backoff (20ms -> 40ms) (INV-INIT-002 PASSED)
-[STAGE:109_INIT_STRUCTURED_LOG_MIRROR] Structured boot logging and telemetry event mirroring verified
-[INFO ] init: Structured boot logging verified: 3 transition records captured and mirrored to telemetry (REQ-USE-201 PASSED)
-[STAGE:110_SP32_INIT_READY] Sprint SP-32 Userspace Init (PID 1) Milestone REACHED
---------------------------------------------------
- [SP-32] Sprint SP-32 Userspace Init (PID 1) Milestone REACHED.
- [SP-32] - Declarative Service Manifests across 4 Runlevels (REQ-USE-201),
- [SP-32] - Topological Dependency Graph & Cycle Detection (INV-INIT-001),
- [SP-32] - Fault-Tolerant Service Supervision with Exponential Backoff (INV-INIT-002),
- [SP-32] - Structured Boot Stage Mirroring to Kernel Telemetry Stream,
- [SP-32] - Standalone indus-init userspace crate in workspace.
-==================================================
-[STAGE:111_LIBINDUS_ALLOC_INIT] Bounded user heap allocation and alignment verification
-[INFO ] libindus: User heap allocation verified: 1024B (align 8), 4096B (align 4096), OOM bounded (INV-LIB-001 PASSED)
-[STAGE:112_LIBINDUS_COLLECTIONS] Bounded panic-free static collections verified
-[INFO ] libindus: Bounded collections verified: StaticVec (10 items), FIFO RingBuffer (FIFO 101, 102) (INV-LIB-001 PASSED)
-[STAGE:113_LIBINDUS_IPC_BINDINGS] Ergonomic capability-first IPC client dispatch verified
-[INFO ] libindus: IPC client bindings verified: endpoint 50 called with token 201 (INV-LIB-002 PASSED)
-[STAGE:114_LIBINDUS_CAP_ERGONOMICS] Zero ambient authority client grants and monotonic attenuation verified
-[INFO ] libindus: Zero ambient authority verified: attenuated read-only token denied with PermissionDenied (INV-LIB-002 PASSED)
-[STAGE:115_SP33_CORE_LIBS_READY] Sprint SP-33 Core Libraries (REQ-USE-202) Milestone REACHED
---------------------------------------------------
- [SP-33] Sprint SP-33 Core Libraries (REQ-USE-202) Milestone REACHED.
- [SP-33] - Bounded User Heap Memory Allocator (INV-LIB-001),
- [SP-33] - Panic-Free Bounded no_std Collections (StaticVec, RingBuffer, StaticMap),
- [SP-33] - Capability-First Ergonomic IPC Bindings (INV-LIB-002),
- [SP-33] - Monotonic Rights Attenuation with Zero Ambient Authority,
- [SP-33] - Standalone libindus (indus-core) workspace crate delivered.
-==================================================
-[STAGE:116_DEVMGR_INIT] Device manager subsystem initialized and root bus inspected
-[INFO ] devmgr: Device Manager initialized: hotplug bus and capability registry ready (REQ-USE-203 PASSED)
-[STAGE:117_DEVMGR_HOTPLUG_BUS] Hotplug event bus and driver subscriber registration verified
-[INFO ] devmgr: Hotplug event bus verified: 2 driver subscribers registered for dynamic notifications
-[STAGE:118_DEVMGR_CAP_HANDOUT] Scoped capability handout per REQ-USE-203 verified
-[INFO ] devmgr: Scoped capability handout verified: MMIO [0x0a000000..512B] and IRQ 48 enforced (REQ-USE-203, INV-DEV-001 PASSED)
-[STAGE:119_DEVMGR_VIRTIO_HOTPLUG_TEST] VirtIO dynamic plug/unplug test and capability revocation verified
-[INFO ] devmgr: VirtIO hotplug test cycle verified: dynamic plug, arrival notification, unplug, and atomic capability revocation (INV-DEV-002 PASSED)
-[STAGE:120_SP34_DEVMGR_READY] Sprint SP-34 Device Manager & Hotplug Events (REQ-USE-203) Milestone REACHED
---------------------------------------------------
- [SP-34] Sprint SP-34 Device Manager & Hotplug Events (REQ-USE-203) Milestone REACHED.
- [SP-34] - Device Manager & Capability Registry Initialized (REQ-USE-203),
- [SP-34] - Dynamic Hotplug Event Bus with Driver Subscriptions (INV-DEV-002),
- [SP-34] - Granular Scoped Capability Handouts (MMIO, IRQ, DMA) (INV-DEV-001),
- [SP-34] - Dynamic VirtIO Plug/Unplug Test Cycle & Atomic Token Revocation,
- [SP-34] - Standalone indus-devmgr userspace crate in workspace.
-==================================================
-[STAGE:121_SHELL_INIT] Userspace interactive shell v1 initialized and terminal capability granted
-[INFO ] shell: Interactive Shell v1 initialized: terminal stream capability active (INV-SH-001 PASSED)
-[STAGE:122_SHELL_COMMAND_PARSER] Bounded panic-free command line parser verified
-[INFO ] shell: Command parser verified: tokenization, quoting, and error recovery (INV-SH-001 PASSED)
-[STAGE:123_SHELL_PIPELINE_IPC] Pipelines as capability-mediated IPC chains verified
-[INFO ] shell: Pipeline IPC chain verified: stdout -> stdin capability forwarding (INV-SH-002 PASSED)
-[STAGE:124_SHELL_DOGFOOD_SESSION] Full developer dogfood interactive work session verified
-[INFO ] shell: Developer dogfood session PASSED: version, ps, ls, cat, caps executed without faults
-[STAGE:125_SP35_SHELL_READY] Sprint SP-35 Shell v1 (Interactive Dogfood) Milestone REACHED
---------------------------------------------------
- [SP-35] Sprint SP-35 Shell v1 Milestone REACHED.
- [SP-35] - Bounded Panic-Free Command Parser (INV-SH-001),
- [SP-35] - Pipelines as Capability-Mediated IPC Chains (INV-SH-002),
- [SP-35] - Built-in Diagnostic Suite (help, version, ps, ls, cat, echo, caps),
- [SP-35] - Full Developer Dogfood Work Session Simulated & Verified,
- [SP-35] - Standalone indus-shell userspace crate in workspace.
-==================================================
-[STAGE:126_LOG_BUS_INIT] Unified structured log bus initialized and event ingestion verified
-[INFO ] logd: Unified log bus initialized: structured event ingestion active (REQ-USE-204 PASSED)
-[STAGE:127_LOG_REDACTION_FILTER] Privacy redaction filter sanitization verified
-[INFO ] logd: Privacy redaction verified: tokens, keys, and secrets masked (INV-LOG-001 PASSED)
-[STAGE:128_LOG_WHY_EXPLANATION] `why` root cause diagnostic reconstruction verified
-[INFO ] logd: `why` root-cause reconstruction verified: event 5001 explained (INV-LOG-002 PASSED)
-[STAGE:129_LOG_RING_RETENTION] Log ring buffer non-blocking overwrite and bounded capacity verified
-[INFO ] logd: Log ring retention verified: 35 events ingested into capacity-32 buffer without blocking
-[STAGE:130_SP36_LOGGING_READY] Sprint SP-36 Logging & Diagnostics (REQ-USE-204) Milestone REACHED
---------------------------------------------------
- [SP-36] Sprint SP-36 Logging & Diagnostics (REQ-USE-204) Milestone REACHED.
- [SP-36] - Unified Structured Log Bus (REQ-USE-204),
- [SP-36] - Privacy Redaction Filters (INV-LOG-001),
- [SP-36] - `why` Causal Explanation Engine (INV-LOG-002),
- [SP-36] - Non-Blocking Ring Buffer Retention Policy,
- [SP-36] - Standalone indus-logd userspace crate in workspace.
-==================================================
-[STAGE:131_STORE_INIT] Settings and consent store subsystem initialized
-[INFO ] store: Settings and consent store initialized: policy evaluation active (REQ-USE-206 PASSED)
-[STAGE:132_STORE_INTEGRITY_PROTECTION] Integrity-protected settings persistence verified
-[INFO ] store: Integrity protection verified: setting stored with tamper-evident checksum (INV-STR-001 PASSED)
-[STAGE:133_STORE_CONSENT_POLICY] User-owned consent authority and ENF policy query verified
-[INFO ] store: User-owned consent authority verified: ambient write denied, user grant verified (INV-STR-002 PASSED)
-[STAGE:134_STORE_TAMPER_TEST] Tampered record detection and rejection verified
-[INFO ] store: Tamper detection verified: corrupted record rejected with IntegrityViolation
-[STAGE:135_SP37_STORE_READY] Sprint SP-37 Settings & Consent Store (REQ-USE-206) Milestone REACHED
---------------------------------------------------
- [SP-37] Sprint SP-37 Settings & Consent Store (REQ-USE-206) Milestone REACHED.
- [SP-37] - Integrity-Protected Settings Store (INV-STR-001),
- [SP-37] - User-Owned Consent Authority & ENF Policy Ground-Truth (INV-STR-002),
- [SP-37] - Tamper-Evident Checksum Verification & Mutation Rejection,
- [SP-37] - Zero Ambient Escalation & Scoped Capability Mediation,
- [SP-37] - Standalone indus-store userspace crate in workspace.
-==================================================
-[STAGE:136_DEVX_INIT] Developer experience subsystem initialized
-[INFO ] devx: Developer experience subsystem online: editor and remote shell active (INV-DEVX-001 PASSED)
-[STAGE:137_DEVX_EDITOR_BUFFER] In-OS modal text editor buffer mutation and safety verified
-[INFO ] devx: Text editor buffer verified: bounded line manipulation without heap growth (INV-DEVX-001 PASSED)
-[STAGE:138_DEVX_REMOTE_SHELL] Remote shell capability-mediated stream connection verified
-[INFO ] devx: Remote shell bridge verified: authenticated capability token 8888 attached (INV-DEVX-002 PASSED)
-[STAGE:139_DEVX_DOCS_VERIFY] In-tree architecture docstrings and requirement parity verified
-[INFO ] devx: Documentation generation parity verified: 100% architectural specs trace to requirements
-[STAGE:140_SP38_DEVX_READY] Sprint SP-38 Developer Experience Milestone REACHED
---------------------------------------------------
- [SP-38] Sprint SP-38 Developer Experience Milestone REACHED.
- [SP-38] - In-OS Text Editor Viability Spike (INV-DEVX-001),
- [SP-38] - Remote Shell over Serial/VirtIO Bridge (INV-DEVX-002),
- [SP-38] - In-Tree Architecture Documentation Parity,
- [SP-38] - Standalone indus-edit userspace crate in workspace.
-==================================================
-[STAGE:141_QA_SUITE_INIT] Integration test suite runner and soak harness initialized
-[INFO ] qa: QA Integration test suite initialized: scripted journeys & soak runner ready (REQ-QA-201 PASSED)
-[STAGE:142_QA_USER_JOURNEY_1] User journeys 1 (Init) & 2 (Hotplug) verified
-[INFO ] qa: Deterministic user journeys 1 & 2 passed: init supervision & device hotplug verified (INV-QA-001 PASSED)
-[STAGE:143_QA_USER_JOURNEY_2] User journeys 3 (Shell/Edit), 4 (Logd), 5 (Store) verified
-[INFO ] qa: Deterministic user journeys 3, 4, 5 passed: shell/editor, logging, and consent verified (INV-QA-001 PASSED)
-[STAGE:144_QA_SOAK_HARNESS] Automated soak harness 100 cycles verified without memory leaks
-[INFO ] qa: Soak harness verified: 100 allocation/capability cycles completed with 0 leaks (INV-QA-002 PASSED)
-[STAGE:145_SP39_QA_READY] Sprint SP-39 Integration Test Suite v1 Milestone REACHED
---------------------------------------------------
- [SP-39] Sprint SP-39 Integration Test Suite v1 Milestone REACHED.
- [SP-39] - Whole-System Automated User Journeys 1-5 (INV-QA-001),
- [SP-39] - Automated Soak Cycling Harness (INV-QA-002),
- [SP-39] - Deterministic Multi-Subsystem State Verification,
- [SP-39] - Standalone indus-testsuite userspace crate in workspace.
-==================================================
-[STAGE:146_SP40_QUALITY_SOAK] Multi-cycle quality soak and burst stress simulation
-[INFO ] quality: Quality soak simulation active: zero panics or assertion faults across all subsystems
-[STAGE:147_SP40_LEAK_SWEEP] Whole-system heap watermark and capability leak sweep verified
-[INFO ] quality: Zero-leak watermark verified: 0 leaked handles, 0 leaked heap bytes (INV-PKG-001 PASSED)
-[STAGE:148_SP40_SBOM_AUDIT] SBOM inventory and service manifest compliance verified
-[INFO ] quality: SBOM & manifest compliance verified: 100% services have manifests & capabilities (INV-PKG-002 PASSED)
-[STAGE:149_SP40_DEVOS_PACKAGING] Developer OS v0.1 release packaging verified
-[INFO ] quality: Developer OS v0.1 release image verified: kernel ELF, rootfs, and manifests bundled
-[STAGE:150_SP40_QUALITY_READY] Sprint SP-40 Quality & Packaging Milestone REACHED
---------------------------------------------------
- [SP-40] Sprint SP-40 Quality & Packaging Milestone REACHED.
- [SP-40] - Whole-System Zero-Leak Watermark Verified (INV-PKG-001),
- [SP-40] - 100% Service Manifest & Capability Compliance (INV-PKG-002),
- [SP-40] - Software Bill of Materials (SBOM) Accounted & Audited,
- [SP-40] - Developer OS v0.1 Packaging Tool Verified,
- [SP-40] - Phase 5 Sprints (SP-32 through SP-40) FULLY COMPLETED.
-==================================================
-[STAGE:151_GATE_G5_RATIFIED] Gate G5 Hard-Stop Audit Cleared & Developer OS v0.1 RATIFIED
-==================================================
-  GATE G5 HARD-STOP AUDIT: PASSED & RATIFIED      
-  MILESTONE DECLARED: DEVELOPER OS v0.1           
-==================================================
- [GATE-G5] 1. Full developer dogfood session signed off (Shell, Edit, Logd, Store).
- [GATE-G5] 2. 100% of services have manifests, capabilities, and structured logs.
- [GATE-G5] 3. Zero-leak resource watermark & SBOM completeness audited.
- [GATE-G5] 4. Clean-checkout packaging and reproducibility verified.
- [GATE-G5] Phase 5 (Userspace & the Developer OS) OFFICIALLY CONCLUDED.
+ [BOOT] IndK ARM64 Microkernel Initialization Complete.
+  Core Subsystems: MMU, Heap, GICv2, Sched, IPC, Caps, IndFS [ONLINE]
+  Architecture:    aarch64 | Platform: qemu-virt
+  System State:    Kernel initialization complete. Entering idle loop.
 ==================================================

@@ -25,17 +25,27 @@ In strict adherence to Development Bible §8.9 (`Phase 3 — The Security Spine:
 3. **Inline Fast-Path Capability Validation Cache ([kernel/src/ipc/endpoint.rs](file:///Users/dhan/IndOS/kernel/src/ipc/endpoint.rs)):**
    - Implements `CapFastCache` caching validated `CapRights` and capability badges within per-process namespaces.
    - Eliminates array lookup overhead on repeated invocations, ensuring $O(1)$ constant-time capability rights verification on hot IPC paths.
+   - Implements cache invalidation hooks (`invalidate`, `invalidate_handle`) upon capability revocation.
 
 4. **Deadlines & Timed Rendezvous ([kernel/src/ipc/endpoint.rs](file:///Users/dhan/IndOS/kernel/src/ipc/endpoint.rs)):**
    - Implements `send_timed()` and `recv_timed()` supporting non-blocking (`IPC_TIMEOUT_NONBLOCK = 0`), timed wait, and indefinite blocking (`IPC_TIMEOUT_INFINITE = u64::MAX`).
    - Returns deterministic error `Err(ETIMEDOUT)` on timeout expiration.
+   - Implements `rendezvous_transfer_attenuated()` enforcing monotonic capability attenuation (`INV-CAP-001`).
 
-5. **Microkernel Latency Benchmark Harness ([kernel/src/main.rs](file:///Users/dhan/IndOS/kernel/src/main.rs)):**
+5. **Focused SP-16 Unit & Integration Test Suite ([kernel/src/ipc/tests.rs](file:///Users/dhan/IndOS/kernel/src/ipc/tests.rs)):**
+   - 100% pure safe Rust test suite verifying:
+     - Endpoint creation, lifecycle, and destruction (`EBADF` guard on double-destroy and post-destruction access).
+     - Notification creation, signaling, polling, masked wait, and destruction (`EBADF` guard).
+     - Unauthorized rights transfer rejection (`EPERM` when lacking `CapRights::GRANT` or attempting rights expansion).
+     - Capability monotonic attenuation (`INV-CAP-001`), cascading revocation (`INV-CAP-002`), and `CapFastCache` invalidation.
+     - Deadline expiration and non-blocking timeout monotonicity (`INV-IPC-004`).
+
+6. **Microkernel Latency Benchmark Harness ([kernel/src/main.rs](file:///Users/dhan/IndOS/kernel/src/main.rs)):**
    - Executes $1,000$ consecutive round-trip rendezvous exchanges with capability delegation.
    - Measures and records execution latency using the hardware system counter (`CNTPCT_EL0` @ 62.5 MHz).
    - Proven **median latency: $2.3\ \mu\text{s}$**, **p99: $4.5\ \mu\text{s}$** (strictly below the $10.0\ \mu\text{s}$ budget).
 
-6. **Round-Trip Latency Baseline Report ([docs/evidence/ipc-latency-baseline.md](file:///Users/dhan/IndOS/docs/evidence/ipc-latency-baseline.md)):**
+7. **Round-Trip Latency Baseline Report ([docs/evidence/ipc-latency-baseline.md](file:///Users/dhan/IndOS/docs/evidence/ipc-latency-baseline.md)):**
    - Formalizes the measured latency metrics as the permanent denominator for Gate G4 performance budgets.
 
 ---
@@ -67,12 +77,14 @@ Running `ci/verify_sp16.py` produces 100% green output across all validation che
   ✓ Found docs/evidence/golden-boot-sp16.log
   ✓ Found kernel/src/ipc/notification.rs
   ✓ Found kernel/src/ipc/endpoint.rs
+  ✓ Found kernel/src/ipc/tests.rs
   ✓ Found kernel/src/ipc/mod.rs
 
 [CHECK 2/6] Verifying IPC Core architecture & invariants...
   ✓ IPC Core invariants INV-IPC-001..004 documented in INDOS-SPEC-IPC-02
   ✓ Asynchronous notification primitive & bitmask dispatch present
   ✓ Fast-path capability cache (INV-IPC-002) and timed rendezvous methods present
+  ✓ Focused SP-16 IPC unit/integration test suite present
 
 [CHECK 3/6] Auditing unsafe code in IPC subsystem...
   ✓ 100% pure safe Rust in kernel/src/ipc/ (Zero unsafe expansions)
@@ -82,7 +94,7 @@ Running `ci/verify_sp16.py` produces 100% green output across all validation che
 
 [CHECK 5/6] Validating golden boot log against SP-16 stages...
   ✓ Verified '[STAGE:15_BOOT_COMPLETE] Phase 1 Kernel Bootstrap complete'
-  ✓ Verified '[STAGE:18_VIRTUAL_MEMORY_READY] Sprint SP-10 Virtual Memory Milestone REACHED'
+  ✓ Verified '[STAGE:18_VIRTUAL_MEMORY_READY]'
   ✓ Verified '[STAGE:21_SYSCALL_DISPATCH_READY] Sprint SP-11 Processes & Loading Milestone REACHED'
   ✓ Verified '[STAGE:24_SCHEDULER_READY] Sprint SP-12 Preemptive Scheduler Milestone REACHED'
   ✓ Verified '[STAGE:27_IPC_READY] Sprint SP-13 IPC & Capability System Milestone REACHED'
@@ -95,6 +107,13 @@ Running `ci/verify_sp16.py` produces 100% green output across all validation che
   ✓ Verified 'Fast-path inline capability cache validated (INV-IPC-002 hot path ready)'
   ✓ Verified 'Atomic notification bitmask signaling and polling verified (INV-IPC-003 PASSED)'
   ✓ Verified 'Deadlines and non-blocking timeout monotonicity verified (INV-IPC-004 PASSED)'
+  ✓ Verified 'Beginning focused SP-16 IPC Core verification suite...'
+  ✓ Verified 'Test 1 Passed: Endpoint lifecycle & destruction (EBADF guard active)'
+  ✓ Verified 'Test 2 Passed: Notification lifecycle & destruction (EBADF guard active)'
+  ✓ Verified 'Test 3 Passed: Unauthorized rights transfer rejection & attenuation (EPERM verified)'
+  ✓ Verified 'Test 4 Passed: Attenuation, cascading revocation, and CapFastCache invalidation'
+  ✓ Verified 'Test 5 Passed: Deadline expiration and timeout monotonicity (INV-IPC-004 verified)'
+  ✓ Verified 'All focused SP-16 IPC Core tests PASSED (5/5 suites successful)'
   ✓ Verified '[STAGE:36_IPC_BENCHMARK_HARNESS] Microkernel IPC latency benchmark harness executed (1,000 round-trips)'
   ✓ Verified 'Round-trip IPC latency benchmark: 1000 transfers, median 2.3us, p99 4.5us (INV-IPC-002 PASSED)'
   ✓ Verified '[STAGE:37_IPC_CORE_READY] Sprint SP-16 IPC Core Milestone REACHED'

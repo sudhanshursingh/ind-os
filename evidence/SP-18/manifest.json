@@ -1,7 +1,7 @@
 {
   "sprint": "SP-18",
   "title": "Capabilities II (Delegation with Attenuation, Revocation Propagation, Capability-Leak Test Suite)",
-  "timestamp": "2026-10-26T22:09:15Z",
+  "timestamp": "2026-11-02T03:58:23Z",
   "invariants": {
     "INV-CAP-001": "Monotonic Rights Attenuation along delegation chains (R_child subset of R_parent)",
     "INV-CAP-002": "Global Revocation Propagation (transitive cross-namespace lineage tree invalidation)",
@@ -14,24 +14,28 @@
       "bytes": 7435
     },
     "docs/evidence/SP-18-validation.md": {
-      "sha256": "e252cccef5930700c6d93225eb6f4284fa43e555185af73cdeb44c982f772911",
-      "bytes": 9594
+      "sha256": "9c24980b273fd8daf0ee8c5a82ff0e2407c6c2a6720c16e50938bb7332b5baa6",
+      "bytes": 13102
     },
     "docs/evidence/golden-boot-sp18.log": {
-      "sha256": "37a2936b249878887805ef30f7396b961fc2d2d6cdacb9125d4e457c1417f5f2",
-      "bytes": 17424
+      "sha256": "97737108c2bbccdea3f2a69bb29abf3cc6582a9a4b461f0b6f0a89e3c7957cae",
+      "bytes": 23172
     },
     "kernel/src/capability/namespace.rs": {
-      "sha256": "a4293d1f7c13b25dc16d99d4af19d7f4dc0762822ced3f0afaff4703da9ea779",
-      "bytes": 13197
+      "sha256": "60762aa866f91eeddcad6ea9cfe1b140e2d80be24943741e327a4d9e7180897e",
+      "bytes": 16955
     },
     "kernel/src/capability/table.rs": {
-      "sha256": "7bdfb42384fa6b07d2927a5243c63785d8bc99ec776d8a8386a995d49d78a4ca",
-      "bytes": 11462
+      "sha256": "e5e9b020add7d92cd1e2996bdfee70273b543397ff46bb3a677b9df566d374a8",
+      "bytes": 14014
+    },
+    "kernel/src/capability/tests.rs": {
+      "sha256": "7e04e4a6f4cc27c06d01f45562226b9fb5ba902176305fb178dcb94592fd8a47",
+      "bytes": 31333
     },
     "kernel/src/capability/mod.rs": {
-      "sha256": "81c84a6e40aa96b7705a4436c0a5ca5d279a8dd51e14e112063482695e48e256",
-      "bytes": 732
+      "sha256": "548e5d07eb8354948e86de477c3246684c4723e7d4fe54820ab8348d6ed7f685",
+      "bytes": 882
     }
   }
 }

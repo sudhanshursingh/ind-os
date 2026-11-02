@@ -1,12 +1,12 @@
 {
   "sprint": "SP-03",
   "title": "Evidence & Test Harness",
-  "timestamp_utc": "2026-10-26T22:08:56Z",
+  "timestamp_utc": "2026-11-01T11:51:55Z",
   "status": "PASS",
   "harness_self_test": "PASSED",
   "file_hashes": {
     "ci/golden_log_comparator.py": "337224fdb9542476cf548f1e4a83137619bd610ce8958d024023a46ab710d7fe",
-    "ci/run_qemu_test.py": "a88cff13c12782ba37d8bf643dfe7b186c4bbe3ec9c8ac4f33ba808fd357a76f",
-    "tools/run_qemu.sh": "f46e68df0ebdd90fe9960788d153c108e0dd1434d8f0b7d7e75543499cd3bff7"
+    "ci/run_qemu_test.py": "d133a49489e55658906049c76e84aa0d591f13f64e26af8d4d7eb0b8e8600488",
+    "tools/run_qemu.sh": "891126c7d4358e233e3f6cd71e6e765b64f71f70007f31a806cc18cb7ce1c257"
   }
 }

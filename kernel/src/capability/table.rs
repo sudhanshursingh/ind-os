@@ -9,6 +9,21 @@ use crate::task::ProcessId;
 pub type CapHandle = u32;
 pub const MAX_CAPABILITIES: usize = 64;
 
+/// Unpacks the 16-bit slot index from a capability handle
+pub const fn cap_handle_index(handle: CapHandle) -> usize {
+    (handle & 0xFFFF) as usize
+}
+
+/// Unpacks the 16-bit generation from a capability handle (0 if unversioned)
+pub const fn cap_handle_generation(handle: CapHandle) -> u16 {
+    ((handle >> 16) & 0xFFFF) as u16
+}
+
+/// Constructs an unforgeable capability handle encoding slot index and generation
+pub const fn make_cap_handle(index: usize, generation: u16) -> CapHandle {
+    ((generation as u32) << 16) | (index as u32 & 0xFFFF)
+}
+
 /// Typed kernel object references guarded by capabilities
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CapType {
@@ -61,26 +76,42 @@ impl Capability {
             parent_handle: None,
         }
     }
+
+    /// Checks if this capability wraps a first-class KObject
+    pub fn is_object(&self) -> bool {
+        matches!(self.cap_type, CapType::Object(_))
+    }
+
+    /// Returns the underlying KObjectId if this is an object capability
+    pub fn kobject_id(&self) -> Option<KObjectId> {
+        match self.cap_type {
+            CapType::Object(id) => Some(id),
+            _ => None,
+        }
+    }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CapTable {
     pub slots: [Capability; MAX_CAPABILITIES],
+    pub generations: [u16; MAX_CAPABILITIES],
 }
 
 impl CapTable {
     pub const fn new() -> Self {
         Self {
             slots: [Capability::empty(); MAX_CAPABILITIES],
+            generations: [1; MAX_CAPABILITIES],
         }
     }
 
-    /// Allocates the first available empty slot and stores the capability
+    /// Allocates the first available empty slot and stores the capability, returning an unforgeable handle
     pub fn insert(&mut self, cap: Capability) -> Result<CapHandle, i64> {
         for i in 0..MAX_CAPABILITIES {
             if !self.slots[i].is_valid {
                 self.slots[i] = cap;
-                return Ok(i as CapHandle);
+                let gen = self.generations[i];
+                return Ok(make_cap_handle(i, gen));
             }
         }
         Err(ENOMEM)
@@ -92,13 +123,18 @@ impl CapTable {
             return Err(EINVAL);
         }
         self.slots[slot_idx] = cap;
-        Ok(slot_idx as CapHandle)
+        let gen = self.generations[slot_idx];
+        Ok(make_cap_handle(slot_idx, gen))
     }
 
-    /// Looks up a capability by handle, returning an immutable reference
+    /// Looks up a capability by handle, verifying slot bounds and generation match (anti-forgery & anti-ABA)
     pub fn get(&self, handle: CapHandle) -> Result<&Capability, i64> {
-        let idx = handle as usize;
+        let idx = cap_handle_index(handle);
+        let gen = cap_handle_generation(handle);
         if idx >= MAX_CAPABILITIES {
+            return Err(EBADF);
+        }
+        if gen != 0 && self.generations[idx] != gen {
             return Err(EBADF);
         }
         let cap = &self.slots[idx];
@@ -108,10 +144,14 @@ impl CapTable {
         Ok(cap)
     }
 
-    /// Looks up a capability by handle, returning a mutable reference
+    /// Looks up a capability by handle mutably, verifying slot bounds and generation match
     pub fn get_mut(&mut self, handle: CapHandle) -> Result<&mut Capability, i64> {
-        let idx = handle as usize;
+        let idx = cap_handle_index(handle);
+        let gen = cap_handle_generation(handle);
         if idx >= MAX_CAPABILITIES {
+            return Err(EBADF);
+        }
+        if gen != 0 && self.generations[idx] != gen {
             return Err(EBADF);
         }
         let cap = &mut self.slots[idx];
@@ -144,7 +184,7 @@ impl CapTable {
         };
 
         let mut derived_cap = Capability::new(cap_type, target_rights, badge);
-        derived_cap.parent_slot = Some(src_handle);
+        derived_cap.parent_slot = Some(cap_handle_index(src_handle) as u32);
 
         self.insert(derived_cap)
     }
@@ -173,7 +213,7 @@ impl CapTable {
         }
 
         let mut derived_cap = Capability::new(cap_type, target_rights, badge);
-        derived_cap.parent_slot = Some(src_handle);
+        derived_cap.parent_slot = Some(cap_handle_index(src_handle) as u32);
 
         match self.insert(derived_cap) {
             Ok(h) => Ok(h),
@@ -189,15 +229,23 @@ impl CapTable {
     /// Revokes a capability and recursively invalidates all derived child capabilities (INV-CAP-002)
     /// Returns the total number of capability slots invalidated.
     pub fn revoke(&mut self, handle: CapHandle) -> Result<usize, i64> {
-        let idx = handle as usize;
+        let idx = cap_handle_index(handle);
+        let gen = cap_handle_generation(handle);
         if idx >= MAX_CAPABILITIES || !self.slots[idx].is_valid {
             return Err(EBADF);
         }
+        if gen != 0 && self.generations[idx] != gen {
+            return Err(EBADF);
+        }
 
-        // Invalidate root slot
+        // Invalidate root slot and advance generation counter
         self.slots[idx].is_valid = false;
         self.slots[idx].cap_type = CapType::Empty;
         self.slots[idx].rights = CapRights::NONE;
+        self.generations[idx] = self.generations[idx].wrapping_add(1);
+        if self.generations[idx] == 0 {
+            self.generations[idx] = 1;
+        }
         let mut revoked_count = 1;
 
         // Cascade revocation to all child slots (INV-CAP-002 Revocation Soundness)
@@ -207,11 +255,15 @@ impl CapTable {
             for i in 0..MAX_CAPABILITIES {
                 if self.slots[i].is_valid {
                     if let Some(parent) = self.slots[i].parent_slot {
-                        let parent_idx = parent as usize;
+                        let parent_idx = cap_handle_index(parent);
                         if parent_idx < MAX_CAPABILITIES && !self.slots[parent_idx].is_valid {
                             self.slots[i].is_valid = false;
                             self.slots[i].cap_type = CapType::Empty;
                             self.slots[i].rights = CapRights::NONE;
+                            self.generations[i] = self.generations[i].wrapping_add(1);
+                            if self.generations[i] == 0 {
+                                self.generations[i] = 1;
+                            }
                             revoked_count += 1;
                             cascade = true; // continue checking downstream dependencies
                         }
@@ -231,8 +283,12 @@ impl CapTable {
         handle: CapHandle,
         obj_table: &mut KObjectTable,
     ) -> Result<usize, i64> {
-        let idx = handle as usize;
+        let idx = cap_handle_index(handle);
+        let gen = cap_handle_generation(handle);
         if idx >= MAX_CAPABILITIES || !self.slots[idx].is_valid {
+            return Err(EBADF);
+        }
+        if gen != 0 && self.generations[idx] != gen {
             return Err(EBADF);
         }
 
@@ -245,7 +301,7 @@ impl CapTable {
             for i in 0..MAX_CAPABILITIES {
                 if !to_revoke[i] && self.slots[i].is_valid {
                     if let Some(parent) = self.slots[i].parent_slot {
-                        let parent_idx = parent as usize;
+                        let parent_idx = cap_handle_index(parent);
                         if parent_idx < MAX_CAPABILITIES && to_revoke[parent_idx] {
                             to_revoke[i] = true;
                             cascade = true;
@@ -265,6 +321,10 @@ impl CapTable {
                 self.slots[i].parent_slot = None;
                 self.slots[i].parent_pid = None;
                 self.slots[i].parent_handle = None;
+                self.generations[i] = self.generations[i].wrapping_add(1);
+                if self.generations[i] == 0 {
+                    self.generations[i] = 1;
+                }
                 revoked_count += 1;
 
                 if let CapType::Object(kobj_id) = old_type {

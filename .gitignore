@@ -2,6 +2,7 @@
 target/
 **/target/
 **/target_hanoip/
+**/target_hanoip_upload/
 build/
 *.bin
 
@@ -11,6 +12,10 @@ build/
 evidence/test_boot.log
 evidence/test/
 
+# Dumps and hardware logs
+stock_dump/
+
 # OS artifacts
 .DS_Store
 Thumbs.db
+

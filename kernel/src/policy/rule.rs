@@ -37,9 +37,35 @@ pub enum PolicyAction {
 /// Decision returned by policy evaluation
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PolicyDecision {
-    Allowed { rule_id: u32 },
-    Denied { rule_id: Option<u32>, reason: &'static str },
-    NeedsConsent { rule_id: u32 },
+    Allowed { rule_id: u32, version: u32 },
+    Denied { rule_id: Option<u32>, version: u32, reason: &'static str },
+    NeedsConsent { rule_id: u32, version: u32 },
+}
+
+impl PolicyDecision {
+    pub fn is_allowed(&self) -> bool {
+        matches!(self, PolicyDecision::Allowed { .. })
+    }
+
+    pub fn is_denied(&self) -> bool {
+        matches!(self, PolicyDecision::Denied { .. })
+    }
+
+    pub fn version(&self) -> u32 {
+        match *self {
+            PolicyDecision::Allowed { version, .. }
+            | PolicyDecision::Denied { version, .. }
+            | PolicyDecision::NeedsConsent { version, .. } => version,
+        }
+    }
+
+    pub fn rule_id(&self) -> Option<u32> {
+        match *self {
+            PolicyDecision::Allowed { rule_id, .. } => Some(rule_id),
+            PolicyDecision::Denied { rule_id, .. } => rule_id,
+            PolicyDecision::NeedsConsent { rule_id, .. } => Some(rule_id),
+        }
+    }
 }
 
 /// Declarative, versioned policy rule
@@ -203,6 +229,8 @@ impl PolicyRule {
                 } else if let Some(role_str) = s.strip_prefix("role:") {
                     let role: u64 = parse_u64(role_str)?;
                     subject = Subject::Role(role as u32);
+                } else {
+                    return Err(EINVAL);
                 }
             } else if let Some(r) = token.strip_prefix("res:") {
                 if r == "any" {
@@ -213,6 +241,8 @@ impl PolicyRule {
                 } else if let Some(sys_str) = r.strip_prefix("sys:") {
                     let sys: u64 = parse_u64(sys_str)?;
                     resource = Resource::Syscall(sys as u32);
+                } else {
+                    return Err(EINVAL);
                 }
             } else if let Some(rt) = token.strip_prefix("rights:") {
                 rights = parse_rights(rt)?;
@@ -222,6 +252,8 @@ impl PolicyRule {
                 id = parse_u64(id_str)? as u32;
             } else if let Some(v_str) = token.strip_prefix("v:") {
                 version = parse_u64(v_str)? as u32;
+            } else {
+                return Err(EINVAL);
             }
         }
 

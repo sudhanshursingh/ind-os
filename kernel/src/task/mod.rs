@@ -42,7 +42,9 @@ pub fn run_user_process(mut process: Process) -> i32 {
     process.state = ProcessState::Running;
     process.address_space.activate();
 
-    let kctx_ptr = core::ptr::addr_of_mut!(KERNEL_SAVED_CONTEXT);
+    let kctx_ptr = crate::mm::page_table::phys_to_kernel_ptr::<KernelContext>(
+        core::ptr::addr_of_mut!(KERNEL_SAVED_CONTEXT) as usize
+    );
 
     // Save active process in CURRENT_PROCESS
     *CURRENT_PROCESS.lock() = Some(process);
@@ -77,7 +79,9 @@ pub fn run_scheduler() -> (u64, u64, u64, u64) {
     first_proc.state = ProcessState::Running;
     first_proc.address_space.activate();
 
-    let kctx_ptr = core::ptr::addr_of_mut!(KERNEL_SAVED_CONTEXT);
+    let kctx_ptr = crate::mm::page_table::phys_to_kernel_ptr::<KernelContext>(
+        core::ptr::addr_of_mut!(KERNEL_SAVED_CONTEXT) as usize
+    );
 
     SCHEDULER.lock().set_current(Some(first_proc));
 
@@ -99,7 +103,9 @@ pub fn run_scheduler() -> (u64, u64, u64, u64) {
 pub fn terminate_current_process(exit_code: i32) -> ! {
     // SAFETY: KERNEL_SAVED_CONTEXT contains verified callee-saved registers and stack from kernel_call_user.
     unsafe {
-        let kctx_ptr = core::ptr::addr_of!(KERNEL_SAVED_CONTEXT);
+        let kctx_ptr = crate::mm::page_table::phys_to_kernel_ptr::<KernelContext>(
+            core::ptr::addr_of!(KERNEL_SAVED_CONTEXT) as usize
+        );
         kernel_return_from_user(kctx_ptr, exit_code);
     }
 }

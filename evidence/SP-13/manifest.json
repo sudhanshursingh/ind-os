@@ -1,17 +1,17 @@
 {
   "sprint": "SP-13",
   "title": "IPC & Capability System",
-  "timestamp": 1793052554,
+  "timestamp": 1793591903,
   "status": "PASS",
   "deliverables": {
     "docs/architecture/capability-ipc-spec.md": "b1c4ca293f4361e02f6a64ec89070f5b9c5a66c9f3f47952011508d2414a294f",
-    "kernel/src/capability/mod.rs": "81c84a6e40aa96b7705a4436c0a5ca5d279a8dd51e14e112063482695e48e256",
+    "kernel/src/capability/mod.rs": "548e5d07eb8354948e86de477c3246684c4723e7d4fe54820ab8348d6ed7f685",
     "kernel/src/capability/rights.rs": "18a51b1eda12b88a32414e1aa7049e693ddf413c8f18c5e418811f5bd738e1b3",
-    "kernel/src/capability/table.rs": "7bdfb42384fa6b07d2927a5243c63785d8bc99ec776d8a8386a995d49d78a4ca",
-    "kernel/src/ipc/mod.rs": "53fb9e5db7560535a79b2ee2eeaa77392df5bddd49130c5dc9408f6f9114366a",
-    "kernel/src/ipc/endpoint.rs": "75e456dae95c3ad7e97b34b2e60d50e8a7415b8babb982a85d6f52b10a3708bd",
+    "kernel/src/capability/table.rs": "e5e9b020add7d92cd1e2996bdfee70273b543397ff46bb3a677b9df566d374a8",
+    "kernel/src/ipc/mod.rs": "32d24ec14aa1a65a6236b258fc4a10c363f26edc9f65b95ac005b2485aa482f0",
+    "kernel/src/ipc/endpoint.rs": "1c6bba2a3184315d91fa40b2998abe498552bd0832d9e8fe06a1ae60bafcd72a",
     "kernel/src/syscall/mod.rs": "b4eb00b9fbd5b061550a586c74796823c09a28e2165b7343f6f34ec5c8c2b9f0",
-    "docs/evidence/golden-boot-sp13.log": "b9e9ed32cbb39343a347cf414433a4fe8f25bfd290b172511764b9fafbb407d2"
+    "docs/evidence/golden-boot-sp13.log": "1835c24b69142e372a0adfb4e213794bcc12c9841105712026522597e3f5c377"
   },
   "invariants": {
     "INV-CAP-001": "Monotonic attenuation enforced (unauthorized authority expansion rejected with EPERM)",

@@ -5,6 +5,7 @@ use core::panic::PanicInfo;
 use crate::arch::ExceptionContext;
 
 const UART0_BASE: usize = 0x09000000;
+const PLATFORM: &str = env!("INDK_PLATFORM");
 
 /// Direct raw UART byte writer for early panic reporting before console driver
 pub struct EarlyUart;
@@ -12,8 +13,14 @@ pub struct EarlyUart;
 impl EarlyUart {
     #[inline(always)]
     pub fn write_byte(b: u8) {
+        if PLATFORM == "hanoip" {
+            // Physical Qualcomm SM7150 has no PL011 UART at 0x09000000.
+            // Writing to unmapped address would cause recursive hardware exception trap.
+            return;
+        }
         unsafe {
-            core::ptr::write_volatile(UART0_BASE as *mut u8, b);
+            let ptr = crate::mm::page_table::phys_to_kernel_ptr::<u8>(UART0_BASE);
+            core::ptr::write_volatile(ptr, b);
         }
     }
 
@@ -76,9 +83,16 @@ pub fn panic_exception(ctx: &ExceptionContext) -> ! {
     }
 }
 
+static mut IN_PANIC_REPORT: bool = false;
+
 /// Standard Rust panic handler
+#[cfg(not(test))]
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
+    unsafe {
+        crate::hal::platform::touch_controller_core::FAULT_COUNT =
+            crate::hal::platform::touch_controller_core::FAULT_COUNT.wrapping_add(1);
+    }
     EarlyUart::write_str("\n==================================================\n");
     EarlyUart::write_str(" [PANIC] IndK Kernel Panic!\n");
     EarlyUart::write_str("==================================================\n");
@@ -100,11 +114,24 @@ fn panic(info: &PanicInfo) -> ! {
     EarlyUart::write_str("==================================================\n");
 
     // Visual hardware panic alert on physical screen (0x9c000000 / 0x9d000000)
-    unsafe {
-        for &fb_addr in &[0x9c00_0000usize, 0x9d00_0000usize] {
-            let fb = fb_addr as *mut u32;
-            for i in 0..(1080 * 120) {
-                core::ptr::write_volatile(fb.add(i), 0xFFFF_0055); // Crimson panic banner
+    if PLATFORM == "hanoip" {
+        unsafe {
+            for &fb_addr in &[0x9c00_0000usize, 0x9d00_0000usize] {
+                let fb = fb_addr as *mut u32;
+                for i in 0..(1080 * 120) {
+                    core::ptr::write_volatile(fb.add(i), 0xFFFF_0055); // Crimson panic banner
+                }
+            }
+
+            if !IN_PANIC_REPORT {
+                IN_PANIC_REPORT = true;
+                for &fb_addr in &[
+                    crate::hal::platform::hanoip_display::HANOIP_SPLASH_FB_PRIMARY,
+                    crate::hal::platform::hanoip_display::HANOIP_SPLASH_FB_SECONDARY,
+                ] {
+                    let mut painter = crate::hal::platform::hanoip_display::HardwareScreenPainter::new(fb_addr);
+                    crate::hal::platform::hanoip_display::paint_diagnostic_hud(&mut painter);
+                }
             }
         }
     }

@@ -53,47 +53,90 @@ impl PolicyEngine {
         Err(EBADF)
     }
 
-    /// Loads a declarative ruleset string, wiping existing active rules and setting version
+    /// Loads a declarative ruleset string, wiping existing active rules and setting version.
+    /// Atomic & Fail-Closed (INV-ENF-005): If any declaration is invalid or capacity is exceeded,
+    /// the operation fails without committing partial rules.
     pub fn load_declarations(&mut self, version: u32, declarations: &[&str]) -> Result<usize, i64> {
-        self.rules = [PolicyRule::empty(); MAX_POLICY_RULES];
-        self.rule_count = 0;
-        self.active_version = version;
+        if declarations.len() > MAX_POLICY_RULES {
+            return Err(ENOMEM);
+        }
 
+        // Temporary parse buffer for atomic commit
+        let mut parsed_rules = [PolicyRule::empty(); MAX_POLICY_RULES];
         let mut loaded = 0;
+
         for decl in declarations {
-            let rule = PolicyRule::parse_declaration(decl)?;
-            self.add_rule(rule)?;
+            let mut rule = PolicyRule::parse_declaration(decl)?;
+            rule.version = version; // Pin rule strictly to this ruleset version (INV-ENF-003)
+            parsed_rules[loaded] = rule;
             loaded += 1;
         }
+
+        // Commit atomically
+        self.rules = parsed_rules;
+        self.rule_count = loaded;
+        self.active_version = version;
+
         Ok(loaded)
     }
 
-    /// Evaluates policy for a subject, resource, and requested rights (INV-ENF-001, INV-ENF-002)
+    /// Evaluates policy for a subject, resource, and requested rights at the active version (INV-ENF-001..004)
     pub fn evaluate(
         &self,
         subject: &Subject,
         resource: &Resource,
         requested_rights: CapRights,
     ) -> PolicyDecision {
-        let mut highest_deny: Option<(u16, u32)> = None;
+        self.evaluate_at_version(self.active_version, subject, resource, requested_rights)
+    }
+
+    /// Evaluates policy for a subject, resource, and requested rights pinned to an explicit version (INV-ENF-003, INV-ENF-004)
+    pub fn evaluate_at_version(
+        &self,
+        target_version: u32,
+        subject: &Subject,
+        resource: &Resource,
+        requested_rights: CapRights,
+    ) -> PolicyDecision {
+        // If target version does not match active version, fail closed to default-deny (INV-ENF-003, INV-ENF-005)
+        if target_version != self.active_version {
+            return PolicyDecision::Denied {
+                rule_id: None,
+                version: target_version,
+                reason: "Version Mismatch: Policy version is inactive or unavailable (INV-ENF-003)",
+            };
+        }
+
+        let mut highest_deny: Option<(u16, u32)> = None;   // (priority, rule_id)
         let mut highest_allow: Option<(u16, u32)> = None;
         let mut highest_consent: Option<(u16, u32)> = None;
 
         for rule in self.rules.iter() {
-            if rule.is_active && rule.matches(subject, resource, requested_rights) {
+            // Version Pinning (INV-ENF-003): Only evaluate active rules belonging strictly to target_version
+            if rule.is_active && rule.version == target_version && rule.matches(subject, resource, requested_rights) {
                 match rule.action {
                     PolicyAction::Deny => {
-                        if highest_deny.is_none() || rule.priority > highest_deny.unwrap().0 {
+                        // Deterministic tie-breaking (INV-ENF-004): higher prio wins; if equal, lower rule_id wins
+                        if match highest_deny {
+                            None => true,
+                            Some((p, id)) => rule.priority > p || (rule.priority == p && rule.id < id),
+                        } {
                             highest_deny = Some((rule.priority, rule.id));
                         }
                     }
                     PolicyAction::Allow => {
-                        if highest_allow.is_none() || rule.priority > highest_allow.unwrap().0 {
+                        if match highest_allow {
+                            None => true,
+                            Some((p, id)) => rule.priority > p || (rule.priority == p && rule.id < id),
+                        } {
                             highest_allow = Some((rule.priority, rule.id));
                         }
                     }
                     PolicyAction::RequireConsent => {
-                        if highest_consent.is_none() || rule.priority > highest_consent.unwrap().0 {
+                        if match highest_consent {
+                            None => true,
+                            Some((p, id)) => rule.priority > p || (rule.priority == p && rule.id < id),
+                        } {
                             highest_consent = Some((rule.priority, rule.id));
                         }
                     }
@@ -101,7 +144,7 @@ impl PolicyEngine {
             }
         }
 
-        // Deterministic Precedence Resolution (INV-ENF-002):
+        // Deterministic Precedence Resolution (INV-ENF-002, INV-ENF-004):
         // 1. Explicit Deny overrides Allow and Consent if Deny priority >= Allow/Consent priority
         if let Some((deny_prio, deny_id)) = highest_deny {
             let allow_prio = highest_allow.map(|(p, _)| p).unwrap_or(0);
@@ -109,6 +152,7 @@ impl PolicyEngine {
             if deny_prio >= allow_prio && deny_prio >= consent_prio {
                 return PolicyDecision::Denied {
                     rule_id: Some(deny_id),
+                    version: target_version,
                     reason: "Explicit Deny Rule Precedence (INV-ENF-002)",
                 };
             }
@@ -117,39 +161,48 @@ impl PolicyEngine {
         // 2. Consent takes precedence if higher than Allow
         if let Some((consent_prio, consent_id)) = highest_consent {
             let allow_prio = highest_allow.map(|(p, _)| p).unwrap_or(0);
-            if consent_prio > allow_prio {
-                return PolicyDecision::NeedsConsent { rule_id: consent_id };
+            if consent_prio >= allow_prio {
+                return PolicyDecision::NeedsConsent {
+                    rule_id: consent_id,
+                    version: target_version,
+                };
             }
         }
 
         // 3. Allow rule
         if let Some((_, allow_id)) = highest_allow {
-            return PolicyDecision::Allowed { rule_id: allow_id };
+            return PolicyDecision::Allowed {
+                rule_id: allow_id,
+                version: target_version,
+            };
         }
 
         // 4. Default-Deny Fallback (INV-ENF-001)
         PolicyDecision::Denied {
             rule_id: None,
+            version: target_version,
             reason: "Default-Deny: No matching allow rule (INV-ENF-001)",
         }
     }
 
-    /// Dual-check verification: validates both capability token possession AND standing ENF policy authorization
-    pub fn check_capability_access(
+    /// Computes effective capability rights combining token rights with policy enforcement (INV-ENF-002).
+    /// Enforces: effective_permission = capability_authority AND policy_permission.
+    /// A policy ALLOW can NEVER grant rights not present in the capability.
+    pub fn effective_rights(
         &self,
         pid: ProcessId,
         cap: &Capability,
         requested_rights: CapRights,
-    ) -> Result<(), i64> {
-        // Step 1: Token Possession Check
+    ) -> Result<CapRights, i64> {
         if !cap.is_valid {
             return Err(EBADF);
         }
+
+        // Capability token check: capability must possess requested rights
         if !cap.rights.contains(requested_rights) {
             return Err(EPERM);
         }
 
-        // Step 2: Policy Engine Enforcement Check (Standing Policy)
         let resource = match cap.cap_type {
             CapType::Object(kobj_id) => Resource::Object(kobj_id),
             CapType::Endpoint(ep) => Resource::Endpoint(ep),
@@ -158,10 +211,22 @@ impl PolicyEngine {
         };
 
         match self.evaluate(&Subject::Process(pid), &resource, requested_rights) {
-            PolicyDecision::Allowed { .. } => Ok(()),
-            PolicyDecision::Denied { .. } => Err(EPERM),
-            PolicyDecision::NeedsConsent { .. } => Err(EPERM),
+            PolicyDecision::Allowed { .. } => {
+                // Effective permission is the intersection of capability rights and requested rights
+                Ok(cap.rights.intersection(requested_rights))
+            }
+            PolicyDecision::Denied { .. } | PolicyDecision::NeedsConsent { .. } => Err(EPERM),
         }
+    }
+
+    /// Dual-check verification: validates both capability token possession AND standing ENF policy authorization (INV-ENF-002, REQ-SEC-001)
+    pub fn check_capability_access(
+        &self,
+        pid: ProcessId,
+        cap: &Capability,
+        requested_rights: CapRights,
+    ) -> Result<(), i64> {
+        self.effective_rights(pid, cap, requested_rights).map(|_| ())
     }
 
     /// Returns the number of currently active rules
