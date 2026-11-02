@@ -3645,4 +3645,9 @@ pub fn run_verification_stages(kernel_root: usize) {
     // SPRINT SP-44: CONSENT FLOW V2 & INTERACTIVE PROMPTS
     // ==================================================
     crate::userspace::consent_v2::run_consent_v2_verification();
+
+    // ==================================================
+    // SPRINT SP-45: PERSONAL MEMORY STORE (ENCRYPTED, SCOPED, USER-EDITABLE)
+    // ==================================================
+    crate::userspace::memory_store::run_memory_store_verification();
 }

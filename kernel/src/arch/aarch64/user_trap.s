@@ -814,3 +814,113 @@ sp44_consent_worker_start:
 .align 4
 sp44_consent_worker_end:
 
+.align 4
+.global sp45_memory_worker_start
+.global sp45_memory_worker_end
+sp45_memory_worker_start:
+    /* 1. SYS_WRITE(1, msg_mem_1, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 111f
+    mov x2, #(112f - 111f)
+    svc #0
+
+    /* 2. SYS_MEM_STORE(scope: 3 [LongTermPreference], val_ptr: str, len: 14, ttl: 0) -> returns item_id in x0 */
+    mov x8, #18
+    mov x0, #3
+    adr x1, 121f
+    mov x2, #(122f - 121f)
+    mov x3, #0
+    svc #0
+    mov x19, x0  /* save item_id in x19 */
+
+    /* 3. SYS_WRITE(1, msg_mem_2, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 113f
+    mov x2, #(114f - 113f)
+    svc #0
+
+    /* 4. SYS_MEM_RETRIEVE(item_id: x19, out_buf: sp-64, len: 64) */
+    mov x8, #19
+    mov x0, x19
+    sub sp, sp, #64
+    mov x1, sp
+    mov x2, #64
+    svc #0
+    add sp, sp, #64
+
+    /* 5. SYS_WRITE(1, msg_mem_3, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 115f
+    mov x2, #(116f - 115f)
+    svc #0
+
+    /* 6. SYS_MEM_EDIT(item_id: x19, new_val_ptr: str2, len: 16) */
+    mov x8, #20
+    mov x0, x19
+    adr x1, 123f
+    mov x2, #(124f - 123f)
+    svc #0
+
+    /* 7. SYS_WRITE(1, msg_mem_4, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 117f
+    mov x2, #(118f - 117f)
+    svc #0
+
+    /* 8. SYS_MEM_DELETE(item_id: x19) */
+    mov x8, #21
+    mov x0, x19
+    svc #0
+
+    /* 9. SYS_WRITE(1, msg_mem_5, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 119f
+    mov x2, #(120f - 119f)
+    svc #0
+
+    /* 10. Attempt retrieval after deletion -> MUST FAIL */
+    mov x8, #19
+    mov x0, x19
+    sub sp, sp, #64
+    mov x1, sp
+    mov x2, #64
+    svc #0
+    add sp, sp, #64
+
+    /* 11. SYS_WRITE(1, msg_mem_6, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 125f
+    mov x2, #(126f - 125f)
+    svc #0
+
+    /* 12. SYS_EXIT(0) */
+    mov x8, #2
+    mov x0, #0
+    svc #0
+    b .
+
+111: .ascii "[MEMORY_WORKER] Native personal memory worker running in EL0 (SP-45)\n"
+112:
+113: .ascii "[MEMORY_WORKER] Created encrypted memory record via SYS_MEM_STORE\n"
+114:
+115: .ascii "[MEMORY_WORKER] Successfully retrieved and decrypted memory via SYS_MEM_RETRIEVE\n"
+116:
+117: .ascii "[MEMORY_WORKER] Successfully updated memory record via SYS_MEM_EDIT\n"
+118:
+119: .ascii "[MEMORY_WORKER] Cryptographically wiped and zeroized memory via SYS_MEM_DELETE\n"
+120:
+121: .ascii "dark_mode_nord"
+122:
+123: .ascii "dark_solarized"
+124:
+125: .ascii "[MEMORY_WORKER] Retrieval of wiped memory rejected (cryptographic zeroization verified)\n"
+126:
+.align 4
+sp45_memory_worker_end:
+

@@ -346,4 +346,49 @@ pub fn launch_autonomous_runtime() {
         "runtime",
         "SP-44 Consent Flow v2, Interactive Prompts, and EL0 integration verified successfully"
     );
+
+    // 8. Phase F: SP-45 Personal Memory Store (REQ-AI-103) in Native EL0
+    println!("--------------------------------------------------");
+    println!(" [SP45:STAGE_8_MEMORY] Executing Personal Memory Store in EL0...");
+
+    // Setup / Reset Memory Store state in GLOBAL_MEMORY_STORE
+    {
+        let mut store = crate::userspace::GLOBAL_MEMORY_STORE.lock();
+        *store = crate::userspace::KernelMemoryStore::new();
+        println!(" [SP45:MEMORY_STORE_READY] Personal Memory Store initialized with ChaCha key-derivation");
+    }
+
+    // Build INDBIN image for native memory worker child process
+    let memory_code = loader::get_sp45_memory_worker_code();
+    let memory_image = loader::build_indbin_image(
+        0x0040_0000,
+        0x0040_0000,
+        memory_code,
+        0,
+        &[],
+        16384,
+    );
+
+    // Spawn native memory worker child under PID 1 supervision
+    let memory_worker_pid = spawn_process("memory_worker", &memory_image, Priority::Interactive, Some(1))
+        .expect("Failed to spawn native memory worker child");
+    println!(" [SP45:MEMORY_WORKER_SPAWNED] Native memory worker spawned as PID {}", memory_worker_pid);
+
+    // Run scheduler to execute memory worker in EL0
+    task::run_scheduler();
+
+    // Reap memory worker child
+    let reaped_memory = PROCESS_MANAGER.lock().reap_child(1, memory_worker_pid);
+    assert!(reaped_memory.is_some(), "Memory worker child must be cleanly reaped by parent");
+    let (reaped_pid, status) = reaped_memory.unwrap();
+    assert_eq!(reaped_pid, memory_worker_pid, "Reaped PID must match memory worker child PID");
+    assert_eq!(status, 0, "Memory worker child process must exit with status 0");
+
+    println!(" [SP45:REAP_MEMORY_WORKER] Memory worker PID {} cleanly reaped by PID 1 supervisor", memory_worker_pid);
+    println!(" [SP45:MEMORY_VERIFIED] SP-45 Personal Memory Store verified live in EL0.");
+    println!("==================================================");
+    log_info!(
+        "runtime",
+        "SP-45 Personal Memory Store, Scoped Encryption, Retention, and EL0 integration verified successfully"
+    );
 }

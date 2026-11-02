@@ -27,6 +27,10 @@ pub const SYS_CONSENT_REQUEST: u64 = 14;
 pub const SYS_CONSENT_RESPOND: u64 = 15;
 pub const SYS_CONSENT_EXECUTE: u64 = 16;
 pub const SYS_CONSENT_REVOKE: u64 = 17;
+pub const SYS_MEM_STORE: u64 = 18;
+pub const SYS_MEM_RETRIEVE: u64 = 19;
+pub const SYS_MEM_EDIT: u64 = 20;
+pub const SYS_MEM_DELETE: u64 = 21;
 
 // Error codes
 pub const EPERM: i64 = -1;
@@ -444,6 +448,101 @@ pub fn handle_syscall(context: &mut UserContext) {
             match broker.revoke_consent(card_id, current_tick, &mut log_bus) {
                 Ok(()) => 0,
                 Err(crate::userspace::KernelConsentError::InvalidReference) => ENOENT,
+                Err(_) => EINVAL,
+            }
+        }
+
+        SYS_MEM_STORE => {
+            // arg0: scope (u32), arg1: val_ptr (usize), arg2: val_len (usize), arg3: ttl_ms (u64)
+            let scope_u32 = arg0 as u32;
+            let val_ptr = arg1 as usize;
+            let val_len = arg2 as usize;
+            let ttl_ms = arg3;
+
+            if let Some(scope) = crate::userspace::KernelMemoryScope::from_u32(scope_u32) {
+                if let Err(err) = validate_user_buffer(val_ptr, val_len) {
+                    err
+                } else {
+                    let caller_pid = SCHEDULER.lock().current_process().map(|p| p.pid).unwrap_or(0);
+                    let current_tick = crate::interrupts::get_ticks();
+                    let slice = unsafe { core::slice::from_raw_parts(val_ptr as *const u8, val_len) };
+                    let mut store = crate::userspace::GLOBAL_MEMORY_STORE.lock();
+                    match store.insert_with_owner(caller_pid, scope, "userspace_mem", slice, current_tick, ttl_ms) {
+                        Ok(id) => id as i64,
+                        Err(crate::userspace::KernelMemoryError::PolicyDenied) => EACCES,
+                        Err(crate::userspace::KernelMemoryError::CapacityExceeded) => ENOMEM,
+                        Err(_) => EINVAL,
+                    }
+                }
+            } else {
+                EINVAL
+            }
+        }
+
+        SYS_MEM_RETRIEVE => {
+            // arg0: item_id (u32), arg1: out_buf_ptr (usize), arg2: out_buf_len (usize)
+            let item_id = arg0 as u32;
+            let out_buf_ptr = arg1 as usize;
+            let out_buf_len = arg2 as usize;
+
+            if let Err(err) = validate_user_buffer(out_buf_ptr, out_buf_len) {
+                err
+            } else {
+                let caller_pid = SCHEDULER.lock().current_process().map(|p| p.pid).unwrap_or(0);
+                let current_tick = crate::interrupts::get_ticks();
+                let store = crate::userspace::GLOBAL_MEMORY_STORE.lock();
+                let mut plaintext_buf = [0u8; crate::userspace::KERNEL_MAX_MEMORY_VAL_LEN];
+                match store.get_decrypted(item_id, caller_pid, current_tick, &mut plaintext_buf) {
+                    Ok(dec_len) => {
+                        let copy_len = if dec_len < out_buf_len { dec_len } else { out_buf_len };
+                        let dest_slice = unsafe { core::slice::from_raw_parts_mut(out_buf_ptr as *mut u8, copy_len) };
+                        dest_slice.copy_from_slice(&plaintext_buf[..copy_len]);
+                        copy_len as i64
+                    }
+                    Err(crate::userspace::KernelMemoryError::NotFound) => ENOENT,
+                    Err(crate::userspace::KernelMemoryError::Tombstoned) => ENOENT,
+                    Err(crate::userspace::KernelMemoryError::Expired) => ETIMEDOUT,
+                    Err(crate::userspace::KernelMemoryError::Unauthorized) => EACCES,
+                    Err(crate::userspace::KernelMemoryError::PolicyDenied) => EACCES,
+                    Err(crate::userspace::KernelMemoryError::CorruptedRecord) => EFAULT,
+                    Err(_) => EINVAL,
+                }
+            }
+        }
+
+        SYS_MEM_EDIT => {
+            // arg0: item_id (u32), arg1: new_val_ptr (usize), arg2: new_val_len (usize)
+            let item_id = arg0 as u32;
+            let new_val_ptr = arg1 as usize;
+            let new_val_len = arg2 as usize;
+
+            if let Err(err) = validate_user_buffer(new_val_ptr, new_val_len) {
+                err
+            } else {
+                let caller_pid = SCHEDULER.lock().current_process().map(|p| p.pid).unwrap_or(0);
+                let current_tick = crate::interrupts::get_ticks();
+                let slice = unsafe { core::slice::from_raw_parts(new_val_ptr as *const u8, new_val_len) };
+                let mut store = crate::userspace::GLOBAL_MEMORY_STORE.lock();
+                match store.edit_with_owner(item_id, caller_pid, slice, current_tick) {
+                    Ok(()) => 0,
+                    Err(crate::userspace::KernelMemoryError::NotFound) => ENOENT,
+                    Err(crate::userspace::KernelMemoryError::Tombstoned) => ENOENT,
+                    Err(crate::userspace::KernelMemoryError::Expired) => ETIMEDOUT,
+                    Err(crate::userspace::KernelMemoryError::Unauthorized) => EACCES,
+                    Err(_) => EINVAL,
+                }
+            }
+        }
+
+        SYS_MEM_DELETE => {
+            // arg0: item_id (u32)
+            let item_id = arg0 as u32;
+            let caller_pid = SCHEDULER.lock().current_process().map(|p| p.pid).unwrap_or(0);
+            let mut store = crate::userspace::GLOBAL_MEMORY_STORE.lock();
+            match store.delete_tombstone_with_owner(item_id, caller_pid) {
+                Ok(()) => 0,
+                Err(crate::userspace::KernelMemoryError::NotFound) => ENOENT,
+                Err(crate::userspace::KernelMemoryError::Unauthorized) => EACCES,
                 Err(_) => EINVAL,
             }
         }

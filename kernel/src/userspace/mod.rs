@@ -79,8 +79,9 @@ pub use consent_v2::{
 };
 pub mod memory_store;
 pub use memory_store::{
-    KernelMemoryItem, KernelMemoryScope, KernelMemoryStatus, KernelMemoryStore,
-    KERNEL_MAX_MEMORY_ITEMS,
+    KernelMemoryError, KernelMemoryItem, KernelMemoryScope, KernelMemoryStatus, KernelMemoryStore,
+    GLOBAL_MEMORY_STORE, KERNEL_MAX_MEMORY_ITEMS, KERNEL_MAX_MEMORY_VAL_LEN,
+    run_memory_store_verification,
 };
 pub mod explain_v1;
 pub use explain_v1::{

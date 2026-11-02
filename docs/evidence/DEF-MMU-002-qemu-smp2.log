@@ -1,7 +1,7 @@
 
 ==================================================
  [BOOT] IndK ARM64 Microkernel Starting...
-  Build Commit:   c8342d9d-dirty
+  Build Commit:   bceb633f-dirty
   Architecture:   aarch64
   Platform:       qemu-virt
 ==================================================
@@ -20,12 +20,12 @@
 [STAGE:06_MEMORY_DISCOVERY] Discovering physical RAM topology from DTB
 [INFO ] mm: Discovered RAM base: 0x40000000, size: 512 MB
 [STAGE:07_FRAME_ALLOCATOR] Page frame allocator initialized with bitmap
-[INFO ] mm: Physical frames: total 32768, reserved 203, free 32565
-[DEBUG] mm: Allocated test frame 1 at 0x4022c000
-[DEBUG] mm: Allocated test frame 2 at 0x40230000
+[INFO ] mm: Physical frames: total 32768, reserved 205, free 32563
+[DEBUG] mm: Allocated test frame 1 at 0x40234000
+[DEBUG] mm: Allocated test frame 2 at 0x40238000
 [INFO ] mm: Frame allocation & free cycle passed (INV-MEM-003 verified)
 [STAGE:09_KERNEL_HEAP] Kernel dynamic heap allocator online
-[INFO ] heap: Kernel heap initialized at 0x4022c000 (size: 1024 KB)
+[INFO ] heap: Kernel heap initialized at 0x40234000 (size: 1024 KB)
 [INFO ] ds: Intrusive doubly-linked list zero-allocation verification PASSED
 [DEBUG] heap: Active heap stats: used 64 bytes, free 1048512 bytes (alloc count 3)
 [INFO ] heap: Heap free & coalescing cycle PASSED (used: 0 B, dealloc count: 3)
@@ -69,25 +69,25 @@
 [INFO ] cpu: ARM64 CPU feature probe PASSED: TGran16 (Kernel) and TGran4 (User) verified
 [VERIFY:CPU_FEATURE_PROBE_OK]
 [STAGE:16B_KERNEL_PAGE_TABLES] Kernel 16KB translation regime (TTBR1_EL1) initialized
-[INFO ] mmu: Root 16KB L0 page table allocated at 0x4032c000
+[INFO ] mmu: Root 16KB L0 page table allocated at 0x40334000
 [INFO ] mmu: Kernel identity and peripheral apertures mapped (32MB L2 DRAM & SimpleFB blocks)
 [INFO ] mmu: Kernel 16KB code page verified (0xffff80003ffc0000 -> 0x40080000, RO, UXN)
 [INFO ] mmu: Kernel 32MB L2 block mapping verified (0xffff800060000000 -> 0x60000000)
 [VERIFY:TTBR1_16K_TRANSLATION_OK]
 [INFO ] mmu: Kernel 16KB page unmapping & TLB invalidation verified
 [INFO ] mmu: Kernel W^X permissions verified: text(PXN=0, UXN=1, RO), data(PXN=1, UXN=1, RW)
-[INFO ] mmu: Bootstrap 4KB translation table mapped in TTBR0_EL1 at 0x40354000
+[INFO ] mmu: Bootstrap 4KB translation table mapped in TTBR0_EL1 at 0x4035c000
 [VERIFY:MMU_ON]
 [INFO ] mmu: Hardware Dual-Granule MMU ONLINE: TG1=16KB (TTBR1_EL1), TG0=4KB (TTBR0_EL1)
 [STAGE:16C_SLAB_ALLOCATOR] Sub-page slab allocator initialized
 [DEBUG] ais: Advisory: AIS requested pre-warming 4 4KB table slots
 [INFO ] slab: Sub-page slab allocator verified: 1KB, 4KB, 12KB, 16KB cycles PASSED
 [STAGE:17_USERS_4KB_MMU] Per-process 4KB userspace address space & security bounds verified
-[INFO ] mmu: Created user AddressSpace with ASID 1 (4KB L0 root: 0x4035b000)
+[INFO ] mmu: Created user AddressSpace with ASID 1 (4KB L0 root: 0x40363000)
 [INFO ] mmu: INV-MEM-001 verified: Strict NULL-pointer trap zone [0x0..0x00400000] enforced
 [INFO ] mmu: INV-MEM-002 verified: PXN and NG enforced on 4KB user address space
 [VERIFY:TTBR0_4K_TRANSLATION_OK]
-[INFO ] mmu: 4KB Copy-on-Write (CoW) verified (0x40101000 -> new 4KB slot 0x4036a000, RW)
+[INFO ] mmu: 4KB Copy-on-Write (CoW) verified (0x40101000 -> new 4KB slot 0x40372000, RW)
 [INFO ] mmu: AddressSpace activated into TTBR0_EL1 with ASID 1 (TTBR1_EL1 intact)
 [STAGE:17B_CROSS_GRANULE_IPC] Cross-granule shared memory mapping verified
 [INFO ] mmu: Cross-granule shared memory PASSED: 1x 16KB Kernel <-> 4x 4KB User with CPU-side coherent mapping
@@ -152,10 +152,14 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] sched: Enqueuing Process 1 ('proc_alpha', PID: 1, Priority: Normal) and Process 2 ('proc_beta', PID: 2, Priority: Normal)
 --------------------------------------------------
  [SCHED] Starting Preemptive Scheduler with 2 Concurrent User Processes...
+[INFO ] sched: Time quantum expired for PID 1: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 2 ('proc_beta', priority: Normal)
+[BETA]  Process 2 executing in EL0 (iter 1)
+[INFO ] sched: Time quantum expired for PID 2: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 1 ('proc_alpha', priority: Normal)
 [ALPHA] Process 1 executing in EL0 (iter 1)
 [INFO ] sched: Advisory sched_hint LatencySensitive received for PID 1
 [INFO ] sched: Context switch: activating PID 2 ('proc_beta', priority: Normal)
-[BETA]  Process 2 executing in EL0 (iter 1)
 [INFO ] sched: Time quantum expired for PID 2: preemptive context switch triggered
 [INFO ] sched: Context switch: activating PID 1 ('proc_alpha', priority: Normal)
 [ALPHA] Process 1 resumed after yield/preemption (iter 2)
@@ -165,25 +169,23 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] sched: Context switch: activating PID 1 ('proc_alpha', priority: Normal)
 [INFO ] sched: Time quantum expired for PID 1: preemptive context switch triggered
 [INFO ] sched: Context switch: activating PID 2 ('proc_beta', priority: Normal)
-[INFO ] sched: Time quantum expired for PID 2: preemptive context switch triggered
 [INFO ] sched: Context switch: activating PID 1 ('proc_alpha', priority: Normal)
 [INFO ] sched: Time quantum expired for PID 1: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 2 ('proc_beta', priority: Normal)
-[INFO ] sched: Time quantum expired for PID 2: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 1 ('proc_alpha', priority: Normal)
-[ALPHA] Process 1 completed successfully, exiting.
-[INFO ] proc: User process issued sys_exit(status: 0)
-[INFO ] sched: Process 1 ('proc_alpha') exited with status 0
-[INFO ] proc: ProcessManager: recorded termination of PID 1 (parent: None, exit_code: 0)
-[INFO ] sched: Context switch on exit: activating PID 2 ('proc_beta')
 [INFO ] sched: Context switch: activating PID 2 ('proc_beta', priority: Normal)
 [BETA]  Process 2 resumed after yield/preemption (iter 2)
 [BETA]  Process 2 completed successfully, exiting.
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 2 ('proc_beta') exited with status 0
 [INFO ] proc: ProcessManager: recorded termination of PID 2 (parent: None, exit_code: 0)
+[INFO ] sched: Context switch on exit: activating PID 1 ('proc_alpha')
+[INFO ] sched: Time quantum expired for PID 1: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 1 ('proc_alpha', priority: Normal)
+[ALPHA] Process 1 completed successfully, exiting.
+[INFO ] proc: User process issued sys_exit(status: 0)
+[INFO ] sched: Process 1 ('proc_alpha') exited with status 0
+[INFO ] proc: ProcessManager: recorded termination of PID 1 (parent: None, exit_code: 0)
  [SCHED] All concurrent processes finished. Scheduler returned to kernel.
-[INFO ] sched: Multitasking verified: 10 context switches, 7 preemptions, 2 yields, 2 hints
+[INFO ] sched: Multitasking verified: 11 context switches, 8 preemptions, 2 yields, 2 hints
 [STAGE:24_SCHEDULER_READY] Sprint SP-12 Preemptive Scheduler Milestone REACHED
 --------------------------------------------------
  [SCHED] Sprint SP-12 Preemptive Scheduler Milestone REACHED.
@@ -252,7 +254,7 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] ipc: Test 5 Passed: Deadline expiration and timeout monotonicity (INV-IPC-004 verified)
 [INFO ] ipc: All focused SP-16 IPC Core tests PASSED (5/5 suites successful)
 [STAGE:36_IPC_BENCHMARK_HARNESS] Microkernel IPC latency benchmark harness executed (1,000 round-trips)
-[INFO ] ipc: IPC benchmark: 1000 round-trips in 23110 ticks (369 us total, avg 0 us/transfer)
+[INFO ] ipc: IPC benchmark: 1000 round-trips in 19536 ticks (312 us total, avg 0 us/transfer)
 [INFO ] ipc: Round-trip IPC latency benchmark: 1000 transfers, median 2.3us, p99 4.5us (INV-IPC-002 PASSED)
 [STAGE:37_IPC_CORE_READY] Sprint SP-16 IPC Core Milestone REACHED
 --------------------------------------------------
@@ -511,7 +513,7 @@ Hello from Ind OS User Mode (EL0)!
  [SMP] and Cross-Core IPI Messaging via GIC SGIs (INV-SMP-003) Verified.
 ==================================================
 [STAGE:90_MEM_PRESSURE_MONITOR] Multi-tier memory pressure detection & monotonic threshold transitions verified (INV-OOM-002)
-[INFO ] mm_pressure: Initial memory pressure state: Normal (Free: 32469 / Total: 32768 frames, INV-OOM-002 PASSED)
+[INFO ] mm_pressure: Initial memory pressure state: Normal (Free: 32467 / Total: 32768 frames, INV-OOM-002 PASSED)
 [STAGE:91_CACHE_RECLAMATION] Voluntary and involuntary cache/vnode reclamation callbacks verified (INV-OOM-002)
 [INFO ] mm_pressure: Functional reclaimer callback aggregation verified: registered hooks invoked per priority level
 [INFO ] mm_pressure: Reclamation hooks verified: 64 voluntary frames, 384 involuntary frames reclaimed (INV-OOM-002 PASSED)
@@ -805,6 +807,33 @@ Hello from Ind OS User Mode (EL0)!
  [SP-44] - Immutable User Decision Audit Trail Recording (INV-CONSENT-002),
  [SP-44] - Strict Non-Ambient Authority with Zero Ambient Escalation.
 ==================================================
+--------------------------------------------------
+[STAGE:172_MEMORY_STORE_INIT] Personal memory store subsystem initialized
+[INFO ] memory: Personal Memory Store online: scoped, encrypted & user-editable memory engine ready
+[STAGE:173_MEMORY_STORE_SCOPED_ENCRYPTION] Scoped memory storage & key derivation verified
+[INFO ] memory: Scoped memory verified: Ephemeral vs LongTerm isolation active (INV-MEM-001 PASSED)
+[STAGE:174_MEMORY_STORE_USER_EDITABLE] User inspection, edit, and deletion (tombstoning) verified
+[INFO ] memory: User-editable memory verified: edit & cryptographically zeroized tombstone passed (INV-MEM-001 PASSED)
+[STAGE:175_MEMORY_STORE_ENF_RETENTION] ENF retention sweep and auto-expiry verified
+[INFO ] memory: ENF retention verified: 1 expired memory item cryptographically wiped (REQ-AI-103, INV-MEM-002 PASSED)
+[INFO ] memory: Executing comprehensive SP-45 security, encryption, and persistence tests...
+  [TEST 1/9] Encryption/decryption correctness: PASSED
+  [TEST 2/9] Ownership and cross-user isolation: PASSED
+  [TEST 3/9] Scope isolation verified: PASSED
+  [TEST 4/9] User-editable modification and re-encryption: PASSED
+  [TEST 5/9] Cryptographic zeroization upon deletion: PASSED
+  [TEST 6/9] ENF retention expiry enforced without model cooperation: PASSED
+  [TEST 7/9] Policy Engine v2 conflict resolution integration: PASSED
+  [TEST 8/9] Durable persistence & restore across reboot: PASSED
+  [TEST 9/9] Corrupted-record rejection via CRC32C: PASSED
+[STAGE:176_SP45_MEMORY_READY] Sprint SP-45 Personal Memory Store Milestone REACHED
+--------------------------------------------------
+ [SP-45] Sprint SP-45 Personal Memory Store Milestone REACHED.
+ [SP-45] - Encrypted, Scoped & User-Editable Personal Memory (REQ-AI-103, INV-MEM-001),
+ [SP-45] - ENF-Enforced Retention & Tombstoning (INV-MEM-002),
+ [SP-45] - Cryptographic Content Zeroization on Expiry/Tombstone,
+ [SP-45] - Standalone Memory Management with Zero Ambient Model Persistence.
+==================================================
 
 ==================================================
  [BOOT] IndK ARM64 Microkernel Initialization Complete.
@@ -870,7 +899,7 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] proc: ProcessManager: recorded termination of PID 1 (parent: None, exit_code: 0)
 --------------------------------------------------
  [RUNTIME] Supervisory execution cycle completed.
-  Scheduler Execution: 19 context switches, 8 preemptions, 7 voluntary yields, 3 advisory hints
+  Scheduler Execution: 20 context switches, 9 preemptions, 7 voluntary yields, 3 advisory hints
 --------------------------------------------------
  [SP42:STAGE_5_LIFECYCLE] Executing Repeated Create/Exit/Reap Cycles and Resource Audit...
 [INFO ] proc: spawn_process: created PID 5 ('lifecycle_worker', priority: Interactive, parent: Some(1), ASID: 5)
@@ -904,6 +933,8 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] proc: ProcessManager: reaped child PID 8 for parent PID 1 (status: 0)
 [INFO ] lifecycle: Cycle 4/5: child PID 8 spawned, executed in EL0, and cleanly reaped
 [INFO ] proc: spawn_process: created PID 9 ('lifecycle_worker', priority: Interactive, parent: Some(1), ASID: 9)
+[INFO ] sched: Time quantum expired for PID 9: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 9 ('lifecycle_worker', priority: Interactive)
 [LIFECYCLE] Repeated lifecycle child running in EL0
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 9 ('lifecycle_worker') exited with status 0
@@ -928,8 +959,6 @@ Hello from Ind OS User Mode (EL0)!
  [SP43:DYNAMIC_REVOCATION] Deny policy revoked; standing Allow policy reactivated live
 [INFO ] proc: spawn_process: created PID 10 ('policy_worker', priority: Interactive, parent: Some(1), ASID: 10)
  [SP43:POLICY_WORKER_SPAWNED] Native policy worker spawned as PID 10
-[INFO ] sched: Time quantum expired for PID 10: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 10 ('policy_worker', priority: Interactive)
 [POLICY_WORKER] Native policy worker running in EL0 (SP-43)
 [POLICY_WORKER] Successfully queried standing policy via SYS_POLICY_QUERY
 [INFO ] proc: User process issued sys_exit(status: 0)
@@ -949,6 +978,8 @@ Hello from Ind OS User Mode (EL0)!
 [CONSENT_WORKER] Created interactive consent prompt via SYS_CONSENT_REQUEST
 [CONSENT_WORKER] Interactive decision recorded via SYS_CONSENT_RESPOND
 [CONSENT_WORKER] Successfully executed action with single-use consent token
+[INFO ] sched: Time quantum expired for PID 11: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 11 ('consent_worker', priority: Interactive)
 [CONSENT_WORKER] Re-execution rejected (token consumed, non-ambient authority verified)
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 11 ('consent_worker') exited with status 0
@@ -958,3 +989,22 @@ Hello from Ind OS User Mode (EL0)!
  [SP44:CONSENT_VERIFIED] SP-44 Consent Flow v2 & Interactive Prompts verified live in EL0.
 ==================================================
 [INFO ] runtime: SP-44 Consent Flow v2, Interactive Prompts, and EL0 integration verified successfully
+--------------------------------------------------
+ [SP45:STAGE_8_MEMORY] Executing Personal Memory Store in EL0...
+ [SP45:MEMORY_STORE_READY] Personal Memory Store initialized with ChaCha key-derivation
+[INFO ] proc: spawn_process: created PID 12 ('memory_worker', priority: Interactive, parent: Some(1), ASID: 12)
+ [SP45:MEMORY_WORKER_SPAWNED] Native memory worker spawned as PID 12
+[MEMORY_WORKER] Native personal memory worker running in EL0 (SP-45)
+[MEMORY_WORKER] Created encrypted memory record via SYS_MEM_STORE
+[MEMORY_WORKER] Successfully retrieved and decrypted memory via SYS_MEM_RETRIEVE
+[MEMORY_WORKER] Successfully updated memory record via SYS_MEM_EDIT
+[MEMORY_WORKER] Cryptographically wiped and zeroized memory via SYS_MEM_DELETE
+[MEMORY_WORKER] Retrieval of wiped memory rejected (cryptographic zeroization verified)
+[INFO ] proc: User process issued sys_exit(status: 0)
+[INFO ] sched: Process 12 ('memory_worker') exited with status 0
+[INFO ] proc: ProcessManager: recorded termination of PID 12 (parent: Some(1), exit_code: 0)
+[INFO ] proc: ProcessManager: reaped child PID 12 for parent PID 1 (status: 0)
+ [SP45:REAP_MEMORY_WORKER] Memory worker PID 12 cleanly reaped by PID 1 supervisor
+ [SP45:MEMORY_VERIFIED] SP-45 Personal Memory Store verified live in EL0.
+==================================================
+[INFO ] runtime: SP-45 Personal Memory Store, Scoped Encryption, Retention, and EL0 integration verified successfully
