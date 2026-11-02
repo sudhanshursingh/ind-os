@@ -1,15 +1,15 @@
 {
   "gate": "DEF-MMU-002",
   "description": "Reproducible Dual-Granule MMU QEMU Verification Gate",
-  "timestamp_utc": "2026-11-02T03:53:35Z",
-  "git_commit": "699c33d9c5ab660462fb2fbf63c6106d913b7dd7",
+  "timestamp_utc": "2026-11-02T04:36:28Z",
+  "git_commit": "63ab892974da36d421d6cd82a70cc2497c118463",
   "overall_status": "PASSED",
   "qemu_session": {
     "kernel_elf": "kernel/target/aarch64-unknown-none/debug/indk",
-    "kernel_sha256": "ae28311939392b2176fa78fbda64e0986070222829e67c52e8dd482042c367a5",
+    "kernel_sha256": "88c399040a37c6e29ddb37d4d43a2e507e5336a19b2d491f4bdccddb117ac468",
     "log_file": "docs/evidence/DEF-MMU-002-qemu-reproducible.log",
-    "log_sha256": "c9996a0dbfb95315b30a3011e1134199d3665b957ad9d0f314cba55ea8b6d919",
-    "execution_time_seconds": 16.0,
+    "log_sha256": "c7a822b3b5a99f6b781f7f8291361df56d326c91eb3bfd3930eeb9d5fd717507",
+    "execution_time_seconds": 15.9,
     "stages_verified": 104,
     "stage_104_reached": true,
     "kernel_init_complete": true
@@ -17,7 +17,7 @@
   "smp_session": {
     "cores": 2,
     "smp_log_file": "docs/evidence/DEF-MMU-002-qemu-smp2.log",
-    "smp_log_sha256": "2f5b2c431f3687e17b36dce69c541b0cc48f167fabe4e1e303a85756f4f1bbbf",
+    "smp_log_sha256": "ec14215732201c0e2720247a1804267609684be9dfd35b5191383ad94a4e6a57",
     "smp_stage_104_reached": true,
     "cross_core_tlb_invalidation": true
   },
@@ -25,7 +25,7 @@
     "moto_g60_boot_img": "/Users/dhan/IndOS/target/indos-hanoip-boot.img",
     "moto_g60_boot_img_sha256": "ffbac6a61a8957e80f2f6f0598e68ae6071c58c681cf4636bc58ce174f810b34",
     "moto_g60_mmudiag_img": "/Users/dhan/IndOS/target/indos-hanoip-mmudiag.img",
-    "moto_g60_mmudiag_img_sha256": "2b5a0b8e727d720d749b459a10a9c57d541aab07590b5071f5ed568b48f5f95a"
+    "moto_g60_mmudiag_img_sha256": "1f8817cecb01f1ccdc7169b4988f4de1f36abf519ac3a09c27d9c9b6b80a07cf"
   },
   "verified_markers": {
     "[VERIFY:CPU_FEATURE_PROBE_OK]": "PASSED",

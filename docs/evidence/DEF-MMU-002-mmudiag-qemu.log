@@ -1,7 +1,7 @@
 ==================================================
  Ind OS Moto G60 MMU Hardware Diagnostic         
  Binary: indk-mmudiag | Architecture: aarch64
- Platform: qemu-virt | Git Commit: 699c33d9-dirty
+ Platform: qemu-virt | Git Commit: 63ab8929-dirty
 ==================================================
 [HW] CurrentEL:          EL1 (raw: 0x04)
 [HW] MIDR_EL1:           0x00000000414FD0B1

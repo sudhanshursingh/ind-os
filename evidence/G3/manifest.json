@@ -11,7 +11,7 @@
     "SP-22",
     "SP-23"
   ],
-  "timestamp": "2026-11-02T04:17:30Z",
+  "timestamp": "2026-11-02T04:40:00Z",
   "status": "RATIFIED_AND_PASSED",
   "invariants": {
     "INV-CAP-001": "Monotonic Rights Attenuation (proven by test and formal spec)",

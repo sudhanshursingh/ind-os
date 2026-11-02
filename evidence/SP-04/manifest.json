@@ -2,26 +2,26 @@
   "sprint": "SP-04",
   "phase": "Phase 1: Kernel Bootstrap",
   "milestone": "Boot Entry & Exception Vectors",
-  "timestamp_utc": "2026-11-02T03:57:15Z",
+  "timestamp_utc": "2026-11-02T04:38:51Z",
   "invariants_verified": [
     "INV-BOOT-001",
     "INV-BOOT-002",
     "INV-BOOT-003",
     "INV-BOOT-004"
   ],
-  "vector_table_address": "0x400e1800",
+  "vector_table_address": "0x400f3000",
   "artifacts": {
     "docs/evidence/golden-boot-sp04.log": "07235b99ba940db989442f210da7cf20fcb1144c06fbb272c09998235b9acfe2",
-    "evidence/SP-04/serial.log": "8c49d47400951c51b4f4b847b580ae4271d70b500fae8addfcf2c59b82ed9b9b",
+    "evidence/SP-04/serial.log": "f5b3f2a4711fa001311be695bed2e9df1e4bec52370e8fc83a8e1f60e601c20a",
     "kernel/Cargo.toml": "c811eed6a4019091b859c5b7ed897d91a1b2048972172b2406cd2d2dfe0459e4",
     "kernel/linker.ld": "8b835b3eaa3a9116538f09ffe4995f5882d5259c7b1160020dde8020eb04da11",
     "kernel/src/arch/aarch64/boot.s": "b1a743d57eeed2255785698dbd6f7e6ba93be9dd5a2de8a590494a7cacec1026",
     "kernel/src/arch/aarch64/exceptions.s": "20315700bf24b76e17efb1265588dba5be614996447af3eb1e5a252a702f05f5",
     "kernel/src/arch/aarch64/mod.rs": "dc403e9cb03b316b3c2ed7e11f0aa279b999acc3efe2a2cace1ff94fb39a8c25",
     "kernel/src/arch/mod.rs": "1b4746b74f2d8d8b0dd404c6c105d782976b6d62b6226628854de007844213d6",
-    "kernel/src/main.rs": "b895032fb8466163ec554ee8dded1ca24e3e94ec72be18478e2377e7f8378b5e",
+    "kernel/src/main.rs": "09c67df1e3eb3fe740b64295cfc920429fa33c219098852ef968de606d3b7af0",
     "kernel/src/panic.rs": "74b6ee113b1e59884b1d602a2e9063ecdf89ac122a44d0359d7cd4bbcb28d28f",
-    "kernel/target/aarch64-unknown-none/debug/indk": "ae28311939392b2176fa78fbda64e0986070222829e67c52e8dd482042c367a5",
-    "kernel/target/aarch64-unknown-none/debug/indk.bin": "2b3973532c961fdd9e60d008cd98882026e8dd703441b172539c6d9ec78bb9ed"
+    "kernel/target/aarch64-unknown-none/debug/indk": "88c399040a37c6e29ddb37d4d43a2e507e5336a19b2d491f4bdccddb117ac468",
+    "kernel/target/aarch64-unknown-none/debug/indk.bin": "e6b0424f255d01fbce259ed02d774b3f69f06235810603134792da0a11736c19"
   }
 }

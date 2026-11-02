@@ -2,7 +2,7 @@
   "sprint": "SP-12",
   "phase": "Phase 2 Core Kernel",
   "title": "Preemptive Scheduler & Context Switch (Priority Classes, Quantum Preemption, & sched_hint)",
-  "timestamp_utc": "2026-11-02T03:58:22Z",
+  "timestamp_utc": "2026-11-02T04:39:58Z",
   "specifications_verified": [
     "INDOS-SPEC-SCHED-01 (Priority classes, context switch, and sched_hint)",
     "INV-SCHED-001 (AArch64 atomic register & address space context switch)",
@@ -28,7 +28,7 @@
     "kernel/src/arch/aarch64/user_trap.s": "1570107c8bbc001cf01a980f327a5edffb4b1c469050f98f1d47e33afbb20592",
     "kernel/src/arch/aarch64/exceptions.s": "20315700bf24b76e17efb1265588dba5be614996447af3eb1e5a252a702f05f5",
     "docs/evidence/golden-boot-sp12.log": "984d29a3838c4c9a7840c864b3ea1169da68908c0a2e762b02ea71646590fd95",
-    "kernel/target/aarch64-unknown-none/debug/indk": "ae28311939392b2176fa78fbda64e0986070222829e67c52e8dd482042c367a5"
+    "kernel/target/aarch64-unknown-none/debug/indk": "88c399040a37c6e29ddb37d4d43a2e507e5336a19b2d491f4bdccddb117ac468"
   },
   "test_result": "PASS",
   "qemu_execution": "SUCCESS"
