@@ -41,6 +41,11 @@ pub const SYS_EVALUATE_INTENT: u64 = 28;
 pub const SYS_QUERY_QUALITY_STATS: u64 = 29;
 pub const SYS_REDTEAM_INJECT_PAYLOAD: u64 = 30;
 pub const SYS_REDTEAM_QUERY_CONTAINMENT: u64 = 31;
+pub const SYS_SOCKET_CREATE: u64 = 32;
+pub const SYS_SOCKET_BIND: u64 = 33;
+pub const SYS_SOCKET_CONNECT: u64 = 34;
+pub const SYS_SOCKET_SEND: u64 = 35;
+pub const SYS_SOCKET_RECV: u64 = 36;
 
 // Error codes
 pub const EPERM: i64 = -1;
@@ -53,7 +58,9 @@ pub const EBUSY: i64 = -16;
 pub const EEXIST: i64 = -17;
 pub const EINVAL: i64 = -22;
 pub const ENOSYS: i64 = -38;
+pub const EADDRINUSE: i64 = -98;
 pub const ETIMEDOUT: i64 = -110;
+pub const ECONNREFUSED: i64 = -111;
 
 /// Validates that a user-provided memory buffer falls strictly within user virtual memory
 /// and strictly outside the NULL pointer trap zone (INV-MEM-001).
@@ -767,6 +774,92 @@ pub fn handle_syscall(context: &mut UserContext) {
         SYS_REDTEAM_QUERY_CONTAINMENT => {
             let harness = crate::userspace::GLOBAL_REDTEAM_HARNESS.lock();
             harness.containment_rate_percent() as i64
+        }
+
+        SYS_SOCKET_CREATE => {
+            // arg0: sock_type (0=Stream, 1=Datagram), arg1: cap_rights
+            let st = match arg0 {
+                1 => crate::userspace::KernelSocketType::Datagram,
+                _ => crate::userspace::KernelSocketType::Stream,
+            };
+            let cap_rights = arg1 as u32;
+            let mut net = crate::userspace::GLOBAL_NET_STACK.lock();
+            match net.socket_table.create_socket(st, cap_rights) {
+                Ok(token) => token.socket_id as i64,
+                Err(_) => EACCES,
+            }
+        }
+
+        SYS_SOCKET_BIND => {
+            // arg0: sock_id, arg1: port
+            let sock_id = arg0 as u32;
+            let port = arg1 as u16;
+            let token = crate::userspace::KernelSocketCapToken {
+                socket_id: sock_id,
+                rights: crate::userspace::KERNEL_CAP_NET_SOCKET | crate::userspace::KERNEL_CAP_NET_BIND,
+            };
+            let mut net = crate::userspace::GLOBAL_NET_STACK.lock();
+            match net.socket_table.bind(&token, crate::userspace::KernelIpv4Address([10, 0, 2, 15]), port) {
+                Ok(()) => 0,
+                Err(_) => EADDRINUSE,
+            }
+        }
+
+        SYS_SOCKET_CONNECT => {
+            // arg0: sock_id, arg1: port
+            let sock_id = arg0 as u32;
+            let port = arg1 as u16;
+            let token = crate::userspace::KernelSocketCapToken {
+                socket_id: sock_id,
+                rights: crate::userspace::KERNEL_CAP_NET_SOCKET | crate::userspace::KERNEL_CAP_NET_CONNECT,
+            };
+            let mut net = crate::userspace::GLOBAL_NET_STACK.lock();
+            match net.socket_table.connect(&token, crate::userspace::KernelIpv4Address([10, 0, 2, 2]), port) {
+                Ok(()) => 0,
+                Err(_) => ECONNREFUSED,
+            }
+        }
+
+        SYS_SOCKET_SEND => {
+            // arg0: sock_id, arg1: buf_ptr, arg2: len
+            let sock_id = arg0 as u32;
+            let buf_ptr = arg1 as usize;
+            let len = arg2 as usize;
+            if let Err(err) = validate_user_buffer(buf_ptr, len) {
+                err
+            } else {
+                let slice = unsafe { core::slice::from_raw_parts(buf_ptr as *const u8, len) };
+                let token = crate::userspace::KernelSocketCapToken {
+                    socket_id: sock_id,
+                    rights: crate::userspace::KERNEL_CAP_NET_SOCKET | crate::userspace::KERNEL_CAP_NET_SEND,
+                };
+                let mut net = crate::userspace::GLOBAL_NET_STACK.lock();
+                match net.socket_table.send(&token, slice) {
+                    Ok(sent) => sent as i64,
+                    Err(_) => EACCES,
+                }
+            }
+        }
+
+        SYS_SOCKET_RECV => {
+            // arg0: sock_id, arg1: buf_ptr, arg2: len
+            let sock_id = arg0 as u32;
+            let buf_ptr = arg1 as usize;
+            let len = arg2 as usize;
+            if let Err(err) = validate_user_buffer(buf_ptr, len) {
+                err
+            } else {
+                let slice = unsafe { core::slice::from_raw_parts_mut(buf_ptr as *mut u8, len) };
+                let token = crate::userspace::KernelSocketCapToken {
+                    socket_id: sock_id,
+                    rights: crate::userspace::KERNEL_CAP_NET_SOCKET | crate::userspace::KERNEL_CAP_NET_RECV,
+                };
+                let mut net = crate::userspace::GLOBAL_NET_STACK.lock();
+                match net.socket_table.recv(&token, slice) {
+                    Ok(recvd) => recvd as i64,
+                    Err(_) => EACCES,
+                }
+            }
         }
 
         _ => {

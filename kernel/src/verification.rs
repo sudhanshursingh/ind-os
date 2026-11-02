@@ -3676,4 +3676,9 @@ pub fn run_verification_stages(kernel_root: usize) {
     // ==================================================
     crate::userspace::ais_redteam::run_ais_redteam_verification();
     crate::userspace::ais_redteam::ratify_gate_g6();
+
+    // ==================================================
+    // SPRINT SP-51: NETWORK STACK CORE (REQ-KRN-110)
+    // ==================================================
+    crate::userspace::net_core::run_net_core_verification();
 }

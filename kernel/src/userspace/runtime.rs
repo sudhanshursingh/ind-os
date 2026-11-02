@@ -602,4 +602,42 @@ pub fn launch_autonomous_runtime() {
         "runtime",
         "SP-50 AIS Red-Team Sprint, Prompt/Memory/Deputy Containment, and Gate G6 pass verified successfully"
     );
+
+    // 14. Phase L: SP-51 Network Stack Core (REQ-KRN-110) in Native EL0
+    println!("--------------------------------------------------");
+    println!(" [SP51:STAGE_14_NET] Executing Network Stack Core in EL0...");
+
+    // Build INDBIN image for native network worker child process
+    let net_code = loader::get_sp51_net_worker_code();
+    let net_image = loader::build_indbin_image(
+        0x0040_0000,
+        0x0040_0000,
+        net_code,
+        0,
+        &[],
+        16384,
+    );
+
+    // Spawn native network worker child under PID 1 supervision
+    let net_worker_pid = spawn_process("net_worker", &net_image, Priority::Interactive, Some(1))
+        .expect("Failed to spawn native network worker child");
+    println!(" [SP51:NET_WORKER_SPAWNED] Native network worker spawned as PID {}", net_worker_pid);
+
+    // Run scheduler to execute network worker in EL0
+    task::run_scheduler();
+
+    // Reap network worker child
+    let reaped_net = PROCESS_MANAGER.lock().reap_child(1, net_worker_pid);
+    assert!(reaped_net.is_some(), "Network worker child must be cleanly reaped by parent");
+    let (reaped_pid, status) = reaped_net.unwrap();
+    assert_eq!(reaped_pid, net_worker_pid, "Reaped PID must match network worker child PID");
+    assert_eq!(status, 0, "Network worker child process must exit with status 0");
+
+    println!(" [SP51:REAP_NET_WORKER] Network worker PID {} cleanly reaped by PID 1 supervisor", net_worker_pid);
+    println!(" [SP51:NET_VERIFIED] SP-51 Network Stack Core verified live in EL0.");
+    println!("==================================================");
+    log_info!(
+        "runtime",
+        "SP-51 Network Stack Core, Ethernet/IP/TCP/UDP Subset, Socket Capabilities, and EL0 integration verified successfully"
+    );
 }

@@ -11,8 +11,8 @@
   ],
   "checksums": {
     "docs/architecture/network-stack-core-spec.md": "1a1fdabba9e95e942206a5cacdb8338b8235347bf4fcf29f888be86743dcf2f0",
-    "docs/evidence/SP-51-validation.md": "25e7f56525f458cfe9028c97794906518ce067bcde9612efd6aefc0ac60b0d64",
-    "docs/evidence/golden-boot-sp51.log": "b31e0412b07af1142bcdd4ced4abe15338b2983dfd53dc56faa4ff207a3b2336",
+    "docs/evidence/SP-51-validation.md": "a99df089c84134e969217fc04b75c225401b26805ea8f28a2e6577f3802888eb",
+    "docs/evidence/golden-boot-sp51.log": "2399f92b1b7b0f2277fc35603876af3ac83aea4285659f4020e8e9e7e3703d48",
     "userspace/net/Cargo.toml": "d9cfcd3a60941a9031fbeeae2a168586d8735dafe73b349f5ce3d9f6f5ce66a6",
     "userspace/net/src/lib.rs": "e5e1ce8da3593dc0aa2af455eb42c3490f619baddd7c2da95799aaebef7fa901",
     "userspace/net/src/main.rs": "15015cc377f422f221a51258b6e0e4e715bd0c92c4fbb56a9091cfbab9801a5c",
@@ -22,6 +22,6 @@
     "userspace/net/src/udp.rs": "48f86aced0d3a7ad2cfa0e0fb64fb176c5c8946c793a93d01c18adaa5e11fa72",
     "userspace/net/src/tcp.rs": "73c624e5e59ac3fc5fa23450e258f7914ecbe209723c6859e9816fd11ff53e50",
     "userspace/net/src/socket.rs": "70300e8ddc78ecabfc2d2ef1d049888457f6ee5de602a26e96ccfe40c60068cb",
-    "kernel/src/userspace/net_core.rs": "5ec73f09f240c232c94201e2bf65c2158abaffc8100027baa922279d05a1d095"
+    "kernel/src/userspace/net_core.rs": "a7cd64fbcae3fa8f4f7ca0f000ea340c3fb4351915a13d0cfc86f297544bfc9f"
   }
 }
