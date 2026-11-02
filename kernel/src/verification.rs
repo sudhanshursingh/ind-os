@@ -3681,4 +3681,9 @@ pub fn run_verification_stages(kernel_root: usize) {
     // SPRINT SP-51: NETWORK STACK CORE (REQ-KRN-110)
     // ==================================================
     crate::userspace::net_core::run_net_core_verification();
+
+    // ==================================================
+    // SPRINT SP-52: TLS INTEGRATION (DEF-004, DEC-004)
+    // ==================================================
+    crate::userspace::tls_core::run_tls_core_verification();
 }

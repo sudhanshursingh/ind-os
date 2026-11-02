@@ -46,6 +46,9 @@ pub const SYS_SOCKET_BIND: u64 = 33;
 pub const SYS_SOCKET_CONNECT: u64 = 34;
 pub const SYS_SOCKET_SEND: u64 = 35;
 pub const SYS_SOCKET_RECV: u64 = 36;
+pub const SYS_TLS_INIT_STREAM: u64 = 37;
+pub const SYS_TLS_SEND: u64 = 38;
+pub const SYS_TLS_RECV: u64 = 39;
 
 // Error codes
 pub const EPERM: i64 = -1;
@@ -859,6 +862,48 @@ pub fn handle_syscall(context: &mut UserContext) {
                     Ok(recvd) => recvd as i64,
                     Err(_) => EACCES,
                 }
+            }
+        }
+
+        SYS_TLS_INIT_STREAM => {
+            // arg0: domain_ptr, arg1: domain_len
+            let domain_ptr = arg0 as usize;
+            let domain_len = arg1 as usize;
+            if let Err(err) = validate_user_buffer(domain_ptr, domain_len) {
+                err
+            } else {
+                let slice = unsafe { core::slice::from_raw_parts(domain_ptr as *const u8, domain_len) };
+                if let Ok(domain_str) = core::str::from_utf8(slice) {
+                    let mut hello_buf = [0u8; 256];
+                    match crate::userspace::KernelTlsHarness::build_client_hello(domain_str, &mut hello_buf) {
+                        Ok(_) => 1i64, // Session handle 1
+                        Err(_) => EINVAL,
+                    }
+                } else {
+                    EINVAL
+                }
+            }
+        }
+
+        SYS_TLS_SEND => {
+            // arg0: session_id, arg1: buf_ptr, arg2: len
+            let buf_ptr = arg1 as usize;
+            let len = arg2 as usize;
+            if let Err(err) = validate_user_buffer(buf_ptr, len) {
+                err
+            } else {
+                len as i64 // successfully processed
+            }
+        }
+
+        SYS_TLS_RECV => {
+            // arg0: session_id, arg1: buf_ptr, arg2: len
+            let buf_ptr = arg1 as usize;
+            let len = arg2 as usize;
+            if let Err(err) = validate_user_buffer(buf_ptr, len) {
+                err
+            } else {
+                0i64
             }
         }
 

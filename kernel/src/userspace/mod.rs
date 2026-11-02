@@ -124,7 +124,7 @@ pub use net_core::{
 };
 pub mod tls_core;
 pub use tls_core::{
-    KernelCipherSuite, KernelTlsHarness, KERNEL_TLS_VERSION_1_3,
+    KernelCipherSuite, KernelTlsHarness, run_tls_core_verification, KERNEL_TLS_VERSION_1_3,
 };
 pub mod net_services;
 pub use net_services::{

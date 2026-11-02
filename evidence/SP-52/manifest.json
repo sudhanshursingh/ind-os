@@ -12,9 +12,9 @@
   "checksums": {
     "docs/DECISIONS/ADR-004-tls-crypto-posture.md": "cd716ff639dc34e928a420216ca69720b8349351c190a49b93e68dde568b2bb7",
     "docs/architecture/tls-integration-spec.md": "2183a3c2e2a1fbf22ad823fda7d9072541527364487532e1fc332e47969fd0d4",
-    "docs/evidence/SP-52-validation.md": "9441b310e108c40f644cbeb23553f562a40169139e294c7c625976bb39858081",
-    "docs/evidence/golden-boot-sp52.log": "a17dbcb5a7d644485b06f9fe3b8a4a5ffbb500f68c1901625c4a6f944257193a",
+    "docs/evidence/SP-52-validation.md": "ad7b9960bad7ab25637bad7a354fcfe2beb1bf39668319e87ac1e75886d54050",
+    "docs/evidence/golden-boot-sp52.log": "c244a4ad956543a9278af850b791c6cd7b8b9c95386a6b6a3098f68f1095520c",
     "userspace/net/src/tls.rs": "a1994bd98bad16ed3f6647720b2df2fce287ec88a19eb471188f7b1d432dc1ad",
-    "kernel/src/userspace/tls_core.rs": "e958e1bf8ed84c7a1704b8f374c4ee6e07efca3d0acb7f94a580c8bcde51b784"
+    "kernel/src/userspace/tls_core.rs": "a05ecf80db38e224385ab7eaa71935542aeeb85cd49e052d2b7f2ac6d89e3c62"
   }
 }

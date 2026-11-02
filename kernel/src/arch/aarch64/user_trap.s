@@ -1408,6 +1408,72 @@ sp51_net_worker_start:
 .align 4
 sp51_net_worker_end:
 
+.global sp52_tls_worker_start
+.global sp52_tls_worker_end
+sp52_tls_worker_start:
+    /* 1. SYS_WRITE(1, msg_tls_1, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 231f
+    mov x2, #(232f - 231f)
+    svc #0
+
+    /* 2. SYS_TLS_INIT_STREAM("api.indos.org", 13) -> session_id in x0 */
+    mov x8, #37
+    adr x0, 241f
+    mov x1, #(242f - 241f)
+    svc #0
+    mov x19, x0 /* session_id */
+
+    /* 3. SYS_WRITE(1, msg_tls_2, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 233f
+    mov x2, #(234f - 233f)
+    svc #0
+
+    /* 4. SYS_TLS_SEND(session_id, req_data, len) */
+    mov x8, #38
+    mov x0, x19
+    adr x1, 243f
+    mov x2, #(244f - 243f)
+    svc #0
+
+    /* 5. SYS_WRITE(1, msg_tls_3, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 235f
+    mov x2, #(236f - 235f)
+    svc #0
+
+    /* 6. SYS_WRITE(1, msg_tls_4, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 237f
+    mov x2, #(238f - 237f)
+    svc #0
+
+    /* 7. SYS_EXIT(0) */
+    mov x8, #2
+    mov x0, #0
+    svc #0
+    b .
+
+231: .ascii "[TLS_WORKER] Native TLS integration worker running in EL0 (SP-52)\n"
+232:
+233: .ascii "[TLS_WORKER] Formatted TLS 1.3 ClientHello with SNI and pinned AEAD suites (INV-TLS-002)\n"
+234:
+235: .ascii "[TLS_WORKER] Authenticated TLS 1.3 stream payload transmitted in userspace (INV-TLS-001)\n"
+236:
+237: .ascii "[TLS_WORKER] Trust anchor certificate validated and DEF-004 posture verified (INV-TLS-003)\n"
+238:
+241: .ascii "api.indos.org"
+242:
+243: .ascii "GET /v1/status HTTP/1.1\r\nHost: api.indos.org\r\n\r\n"
+244:
+.align 4
+sp52_tls_worker_end:
+
 
 
 

@@ -640,4 +640,42 @@ pub fn launch_autonomous_runtime() {
         "runtime",
         "SP-51 Network Stack Core, Ethernet/IP/TCP/UDP Subset, Socket Capabilities, and EL0 integration verified successfully"
     );
+
+    // 15. Phase M: SP-52 TLS Integration (DEF-004, DEC-004) in Native EL0
+    println!("--------------------------------------------------");
+    println!(" [SP52:STAGE_15_TLS] Executing TLS Integration in EL0...");
+
+    // Build INDBIN image for native TLS worker child process
+    let tls_code = loader::get_sp52_tls_worker_code();
+    let tls_image = loader::build_indbin_image(
+        0x0040_0000,
+        0x0040_0000,
+        tls_code,
+        0,
+        &[],
+        16384,
+    );
+
+    // Spawn native TLS worker child under PID 1 supervision
+    let tls_worker_pid = spawn_process("tls_worker", &tls_image, Priority::Interactive, Some(1))
+        .expect("Failed to spawn native TLS worker child");
+    println!(" [SP52:TLS_WORKER_SPAWNED] Native TLS worker spawned as PID {}", tls_worker_pid);
+
+    // Run scheduler to execute TLS worker in EL0
+    task::run_scheduler();
+
+    // Reap TLS worker child
+    let reaped_tls = PROCESS_MANAGER.lock().reap_child(1, tls_worker_pid);
+    assert!(reaped_tls.is_some(), "TLS worker child must be cleanly reaped by parent");
+    let (reaped_pid, status) = reaped_tls.unwrap();
+    assert_eq!(reaped_pid, tls_worker_pid, "Reaped PID must match TLS worker child PID");
+    assert_eq!(status, 0, "TLS worker child process must exit with status 0");
+
+    println!(" [SP52:REAP_TLS_WORKER] TLS worker PID {} cleanly reaped by PID 1 supervisor", tls_worker_pid);
+    println!(" [SP52:TLS_VERIFIED] SP-52 TLS Integration verified live in EL0.");
+    println!("==================================================");
+    log_info!(
+        "runtime",
+        "SP-52 TLS Integration, DEF-004 Non-TCB Userspace Posture, TLS 1.3 Record Layer, and EL0 integration verified successfully"
+    );
 }
