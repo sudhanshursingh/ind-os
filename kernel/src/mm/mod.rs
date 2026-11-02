@@ -22,7 +22,7 @@ pub use page_table::{
     PageTable, PageTable16K, PageTable4K, PageTableEntry, PageTableFlags,
     PageTableManager, PageTableManager16K, PageTableManager4K,
     map_cross_granule_shared, teardown_cross_granule_shared, enable_dual_granule_mmu, enable_mmu,
-    PAGE_SIZE_16K, PAGE_SIZE_4K, BLOCK_SIZE_32M,
+    PAGE_SIZE_16K, PAGE_SIZE_4K, BLOCK_SIZE_32M, PTE_PXN, PTE_UXN,
 };
 pub use pressure::{MemoryPressureLevel, MemoryPressureManager, ReclamationType};
 pub use slab::{SubPageAllocator, SLAB_ALLOCATOR, AisMemoryHint, ais_mem_hint, AllocContext};

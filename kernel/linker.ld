@@ -16,6 +16,7 @@ SECTIONS
 {
     . = ORIGIN(RAM);
 
+    __text_start = .;
     /* Early boot entry point */
     .text.boot : {
         KEEP(*(.text.boot))
@@ -30,16 +31,24 @@ SECTIONS
     .vectors : ALIGN(2048) {
         __vector_table = .;
         KEEP(*(.vectors))
+        . = ALIGN(16K);
+        __text_end = .;
     } > RAM
 
     /* Read-only data */
     .rodata : ALIGN(16K) {
+        __rodata_start = .;
         *(.rodata .rodata.*)
+        . = ALIGN(16K);
+        __rodata_end = .;
     } > RAM
 
     /* Initialized writable data */
     .data : ALIGN(16K) {
+        __data_start = .;
         *(.data .data.*)
+        . = ALIGN(16K);
+        __data_end = .;
     } > RAM
 
     /* Uninitialized zeroed data */

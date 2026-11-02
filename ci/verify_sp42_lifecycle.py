@@ -110,3 +110,4 @@ def verify_sp42_lifecycle():
 
 if __name__ == "__main__":
     verify_sp42_lifecycle()
+

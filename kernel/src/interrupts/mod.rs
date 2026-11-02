@@ -6,6 +6,8 @@ use core::arch::asm;
 use core::sync::atomic::{AtomicU64, Ordering};
 use crate::drivers::{gicv2::{GIC, SPURIOUS_IRQ}, timer::{self, TIMER_IRQ, DEFAULT_TICK_HZ}};
 
+const PLATFORM: &str = env!("INDK_PLATFORM");
+
 /// Global monotonic timer tick counter (100 Hz / 10ms per tick)
 static SYSTEM_TICKS: AtomicU64 = AtomicU64::new(0);
 
@@ -27,6 +29,9 @@ pub fn are_interrupts_enabled() -> bool {
 /// Unmasks IRQ interrupts on current core (msr daifclr, #2)
 #[inline]
 pub fn enable_interrupts() {
+    if PLATFORM == "hanoip" {
+        return;
+    }
     // SAFETY: Modifying DAIF to clear IRQ mask enables hardware interrupt delivery.
     unsafe {
         asm!("msr daifclr, #2", options(nomem, nostack));
@@ -57,6 +62,9 @@ pub fn disable_interrupts_save() -> u64 {
 /// Restores interrupts to the previous state specified by `daif`
 #[inline]
 pub fn restore_interrupts(prev_daif: u64) {
+    if PLATFORM == "hanoip" {
+        return;
+    }
     // If the IRQ mask bit (bit 7) was 0 previously, re-enable interrupts
     if (prev_daif & (1 << 7)) == 0 {
         enable_interrupts();

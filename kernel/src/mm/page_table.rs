@@ -83,6 +83,7 @@ impl PageTableFlags {
     pub const KERNEL_DATA: Self = Self(PTE_VALID | PTE_PAGE | PTE_ATTR_NORMAL | PTE_AP_RW_KERNEL | PTE_SH_INNER | PTE_AF | PTE_PXN | PTE_UXN);
     pub const KERNEL_RODATA: Self = Self(PTE_VALID | PTE_PAGE | PTE_ATTR_NORMAL | PTE_AP_RO_KERNEL | PTE_SH_INNER | PTE_AF | PTE_PXN | PTE_UXN);
     pub const KERNEL_BLOCK_32M: Self = Self(PTE_VALID | PTE_BLOCK | PTE_ATTR_NORMAL | PTE_AP_RW_KERNEL | PTE_SH_INNER | PTE_AF | PTE_PXN | PTE_UXN);
+    pub const KERNEL_EXEC_BLOCK_32M: Self = Self(PTE_VALID | PTE_BLOCK | PTE_ATTR_NORMAL | PTE_AP_RO_KERNEL | PTE_SH_INNER | PTE_AF | PTE_UXN);
     pub const DEVICE_MMIO: Self = Self(PTE_VALID | PTE_PAGE | PTE_ATTR_DEVICE | PTE_AP_RW_KERNEL | PTE_AF | PTE_PXN | PTE_UXN);
     pub const DEVICE_BLOCK_32M: Self = Self(PTE_VALID | PTE_BLOCK | PTE_ATTR_DEVICE | PTE_AP_RW_KERNEL | PTE_AF | PTE_PXN | PTE_UXN);
     pub const FRAMEBUFFER_BLOCK_32M: Self = Self(PTE_VALID | PTE_BLOCK | PTE_ATTR_NORMAL_NC | PTE_AP_RW_KERNEL | PTE_SH_INNER | PTE_AF | PTE_PXN | PTE_UXN);
@@ -385,17 +386,39 @@ impl PageTableManager16K {
     /// Strictly populates the canonical higher-half (PHYS_DIRECT_MAP: 0xFFFF_8000_0000_0000..).
     /// Does not insert lower-half identity addresses into TTBR1_EL1, preventing L0 entry 0 alias pollution.
     pub fn map_kernel_identity(&mut self) -> Result<(), MemoryError> {
-        // 1. Lower RAM: 0x4000_0000 .. 0x4200_0000 (32 MB)
+        extern "C" {
+            static __text_start: u8;
+            static __text_end: u8;
+            static __rodata_start: u8;
+            static __rodata_end: u8;
+        }
+
+        let text_start = core::ptr::addr_of!(__text_start) as usize;
+        let text_end = core::ptr::addr_of!(__text_end) as usize;
+        let rodata_start = core::ptr::addr_of!(__rodata_start) as usize;
+        let rodata_end = core::ptr::addr_of!(__rodata_end) as usize;
+
+        let get_flags = |addr: usize| -> PageTableFlags {
+            if addr >= text_start && addr < text_end {
+                PageTableFlags::KERNEL_CODE
+            } else if addr >= rodata_start && addr < rodata_end {
+                PageTableFlags::KERNEL_RODATA
+            } else {
+                PageTableFlags::KERNEL_DATA
+            }
+        };
+
+        // 1. Lower RAM / QEMU Virt DRAM: 0x4000_0000 .. 0x4200_0000 (32 MB)
         let mut addr = 0x4000_0000;
         while addr < 0x4200_0000 {
-            self.map_page(PHYS_DIRECT_MAP + addr, addr, PageTableFlags::KERNEL_BOOT)?;
+            self.map_page(PHYS_DIRECT_MAP + addr, addr, get_flags(addr))?;
             addr += PAGE_SIZE_16K;
         }
 
         // 2. DTB: 0x4800_0000 .. 0x4810_0000 (1 MB)
         addr = 0x4800_0000;
         while addr < 0x4810_0000 {
-            self.map_page(PHYS_DIRECT_MAP + addr, addr, PageTableFlags::KERNEL_BOOT)?;
+            self.map_page(PHYS_DIRECT_MAP + addr, addr, PageTableFlags::KERNEL_DATA)?;
             addr += PAGE_SIZE_16K;
         }
 
@@ -406,8 +429,17 @@ impl PageTableManager16K {
         self.map_page(PHYS_DIRECT_MAP + 0x0800_0000, 0x0800_0000, PageTableFlags::DEVICE_MMIO)?;
         self.map_page(PHYS_DIRECT_MAP + 0x0801_0000, 0x0801_0000, PageTableFlags::DEVICE_MMIO)?;
 
-        // 5. Qualcomm SM7150 DRAM (0x8000_0000 .. 0x8800_0000: 128 MB via 4x 32MB L2 Blocks!)
-        let mut dram_block = 0x8000_0000;
+        // 5. Qualcomm SM7150 DRAM (0x8000_0000 .. 0x8800_0000: 128 MB)
+        // Block 0 (0x8000_0000 .. 0x8200_0000: 32MB): Mapped via 16KB pages with strict W^X
+        // (.text has PXN=0/UXN=1/RO, .rodata has PXN=1/UXN=1/RO, data/stack/heap has PXN=1/UXN=1/RW)
+        let mut dram_p0 = 0x8000_0000;
+        while dram_p0 < 0x8200_0000 {
+            self.map_page(PHYS_DIRECT_MAP + dram_p0, dram_p0, get_flags(dram_p0))?;
+            dram_p0 += PAGE_SIZE_16K;
+        }
+
+        // Blocks 1..3 (0x8200_0000 .. 0x8800_0000: 96MB): Mapped via 32MB L2 Blocks (PXN=1, UXN=1, RW)
+        let mut dram_block = 0x8200_0000;
         while dram_block < 0x8800_0000 {
             self.map_block_32m(PHYS_DIRECT_MAP + dram_block, dram_block, PageTableFlags::KERNEL_BLOCK_32M)?;
             dram_block += BLOCK_SIZE_32M;

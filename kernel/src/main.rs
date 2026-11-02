@@ -46,6 +46,10 @@ fn platform_early_init() {
     if PLATFORM == "hanoip" {
         console::set_console_base(0); // Safely disable QEMU PL011 MMIO access
         drivers::gicv2::GIC.lock().set_bases(0, 0); // Safely disable QEMU GIC MMIO access
+        // Immediate hardware boot heartbeat: replace bootloader logo with Ind OS visual state
+        unsafe {
+            hal::platform::hanoip_display::paint_indos_hardware_splash();
+        }
     } else {
         console::init_console();
     }

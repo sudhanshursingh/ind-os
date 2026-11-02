@@ -123,9 +123,9 @@ pub struct HardwareScreenPainter {
 }
 
 impl HardwareScreenPainter {
-    pub const fn new(fb_base: usize) -> Self {
+    pub fn new(fb_base: usize) -> Self {
         Self {
-            fb_base: fb_base as *mut u32,
+            fb_base: crate::mm::page_table::phys_to_kernel_ptr::<u32>(fb_base),
             width: HANOIP_PANEL_WIDTH,
             height: HANOIP_PANEL_HEIGHT,
         }
