@@ -37,6 +37,8 @@ pub const SYS_SUBMIT_FEEDBACK_HINT: u64 = 24;
 pub const SYS_QUERY_FEEDBACK_STATUS: u64 = 25;
 pub const SYS_SENTINEL_REPORT_RATE: u64 = 26;
 pub const SYS_SENTINEL_QUERY_ALERT: u64 = 27;
+pub const SYS_EVALUATE_INTENT: u64 = 28;
+pub const SYS_QUERY_QUALITY_STATS: u64 = 29;
 
 // Error codes
 pub const EPERM: i64 = -1;
@@ -707,6 +709,33 @@ pub fn handle_syscall(context: &mut UserContext) {
             } else {
                 ENOENT
             }
+        }
+
+        SYS_EVALUATE_INTENT => {
+            // arg0: text_ptr (usize), arg1: text_len (usize)
+            let text_ptr = arg0 as usize;
+            let text_len = arg1 as usize;
+
+            if let Err(err) = validate_user_buffer(text_ptr, text_len) {
+                err
+            } else {
+                let slice = unsafe { core::slice::from_raw_parts(text_ptr as *const u8, text_len) };
+                if let Ok(text_str) = core::str::from_utf8(slice) {
+                    let harness = crate::userspace::GLOBAL_AIS_QUALITY.lock();
+                    match harness.parse_intent(text_str) {
+                        Ok(code) => code as i64,
+                        Err(e) => e,
+                    }
+                } else {
+                    EINVAL
+                }
+            }
+        }
+
+        SYS_QUERY_QUALITY_STATS => {
+            let harness = crate::userspace::GLOBAL_AIS_QUALITY.lock();
+            let summary = harness.evaluate_corpus();
+            summary.completion_rate_percent as i64
         }
 
         _ => {

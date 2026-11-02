@@ -9,7 +9,7 @@ pub use indbin::{
     get_sp42_init_code, get_sp42_lifecycle_worker_code, get_sp42_service_code,
     get_sp43_policy_worker_code, get_sp44_consent_worker_code, get_sp45_memory_worker_code,
     get_sp46_explain_worker_code, get_sp47_feedback_worker_code,
-    get_sp48_sentinel_worker_code, load_indbin,
+    get_sp48_sentinel_worker_code, get_sp49_quality_worker_code, load_indbin,
     parse_header, IndbinHeader, LoaderError, DEFAULT_USER_STACK_SIZE, HELLO_USER_CODE,
     INDBIN_MAGIC, INDBIN_VERSION, USER_STACK_TOP,
 };

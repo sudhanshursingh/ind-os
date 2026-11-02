@@ -104,6 +104,7 @@ pub use sentinel_v1::{
 };
 pub mod ais_quality;
 pub use ais_quality::{
+    GLOBAL_AIS_QUALITY, run_ais_quality_verification, IntentComplexity,
     KernelEvaluationSummary, KernelIntentQualityHarness, KernelIntentTestCase,
     KERNEL_EVAL_CORPUS_SIZE, KERNEL_MIN_COMPLETION_RATE_PERCENT,
 };

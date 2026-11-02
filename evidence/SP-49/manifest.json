@@ -16,8 +16,8 @@
   "checksums": {
     "docs/architecture/ais-intent-quality-spec.md": "c620881739986418bd8792d615195a9252dc4645b0d17a428c7165a9496a3fbf",
     "docs/evidence/SP-49-validation.md": "fb5ea516655dd92294dd426911fc31001f1b6935b61de306e29e45fe1ba44075",
-    "docs/evidence/golden-boot-sp49.log": "7ea37b255703975cdabbe4b1800778a702ae1512444f610752cb5d66a72f5e19",
+    "docs/evidence/golden-boot-sp49.log": "a1a7f94ee6f77e5b7697784bdbe66c00626d46e2e59b37f34c83fc39649b618a",
     "userspace/ais/src/quality.rs": "d61ef50449105b14bc343a8a07281c6f648c12518b5cc3862563fe86bf591f84",
-    "kernel/src/userspace/ais_quality.rs": "068c31527679a4c1df9db7475c4d8482e5f7b977c4d4dd03ebfe4180304f6f85"
+    "kernel/src/userspace/ais_quality.rs": "efac6510f7af36f2ed9a80904fda51380de94a8a2be23b011392bb91db7da302"
   }
 }
