@@ -3640,4 +3640,9 @@ pub fn run_verification_stages(kernel_root: usize) {
     // SPRINT SP-43: POLICY ENGINE V2 (STANDING POLICIES, CONFLICTS, DRY-RUN)
     // ==================================================
     crate::userspace::policy_v2::run_policy_v2_verification();
+
+    // ==================================================
+    // SPRINT SP-44: CONSENT FLOW V2 & INTERACTIVE PROMPTS
+    // ==================================================
+    crate::userspace::consent_v2::run_consent_v2_verification();
 }

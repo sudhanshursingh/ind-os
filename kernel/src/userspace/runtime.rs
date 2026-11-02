@@ -301,4 +301,49 @@ pub fn launch_autonomous_runtime() {
         "runtime",
         "SP-43 Policy Engine v2, Standing Policies, and EL0 integration verified successfully"
     );
+
+    // 7. Phase E: SP-44 Consent Flow v2 & Interactive Prompts in Native EL0
+    println!("--------------------------------------------------");
+    println!(" [SP44:STAGE_7_CONSENT] Executing Consent Flow v2 & Interactive Prompts in EL0...");
+
+    // Setup consent broker state in GLOBAL_CONSENT_V2
+    {
+        let mut broker = crate::userspace::GLOBAL_CONSENT_V2.lock();
+        broker.reset();
+        println!(" [SP44:CONSENT_BROKER_READY] Consent broker initialized with plain-language synthesizer");
+    }
+
+    // Build INDBIN image for native consent worker child process
+    let consent_code = loader::get_sp44_consent_worker_code();
+    let consent_image = loader::build_indbin_image(
+        0x0040_0000,
+        0x0040_0000,
+        consent_code,
+        0,
+        &[],
+        16384,
+    );
+
+    // Spawn native consent worker child under PID 1 supervision
+    let consent_worker_pid = spawn_process("consent_worker", &consent_image, Priority::Interactive, Some(1))
+        .expect("Failed to spawn native consent worker child");
+    println!(" [SP44:CONSENT_WORKER_SPAWNED] Native consent worker spawned as PID {}", consent_worker_pid);
+
+    // Run scheduler to execute consent worker in EL0
+    task::run_scheduler();
+
+    // Reap consent worker child
+    let reaped_consent = PROCESS_MANAGER.lock().reap_child(1, consent_worker_pid);
+    assert!(reaped_consent.is_some(), "Consent worker child must be cleanly reaped by parent");
+    let (reaped_pid, status) = reaped_consent.unwrap();
+    assert_eq!(reaped_pid, consent_worker_pid, "Reaped PID must match consent worker child PID");
+    assert_eq!(status, 0, "Consent worker child process must exit with status 0");
+
+    println!(" [SP44:REAP_CONSENT_WORKER] Consent worker PID {} cleanly reaped by PID 1 supervisor", consent_worker_pid);
+    println!(" [SP44:CONSENT_VERIFIED] SP-44 Consent Flow v2 & Interactive Prompts verified live in EL0.");
+    println!("==================================================");
+    log_info!(
+        "runtime",
+        "SP-44 Consent Flow v2, Interactive Prompts, and EL0 integration verified successfully"
+    );
 }

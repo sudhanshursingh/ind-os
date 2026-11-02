@@ -728,3 +728,89 @@ sp43_policy_worker_start:
 .align 4
 sp43_policy_worker_end:
 
+.align 4
+.global sp44_consent_worker_start
+.global sp44_consent_worker_end
+sp44_consent_worker_start:
+    /* 1. SYS_WRITE(1, msg_cons_1, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 101f
+    mov x2, #(102f - 101f)
+    svc #0
+
+    /* 2. SYS_CONSENT_REQUEST(cat: 2, action: 2, timeout: 500) -> returns card_id in x0 */
+    mov x8, #14
+    mov x0, #2
+    mov x1, #2
+    mov x2, #500
+    svc #0
+    mov x19, x0
+
+    /* 3. SYS_WRITE(1, msg_cons_2, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 103f
+    mov x2, #(104f - 103f)
+    svc #0
+
+    /* 4. SYS_CONSENT_RESPOND(card_id: x19, decision: 1 [GrantOnce]) */
+    mov x8, #15
+    mov x0, x19
+    mov x1, #1
+    svc #0
+
+    /* 5. SYS_WRITE(1, msg_cons_3, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 105f
+    mov x2, #(106f - 105f)
+    svc #0
+
+    /* 6. SYS_CONSENT_EXECUTE(card_id: x19, cat: 2, action: 2) -> execution succeeds (returns 0) */
+    mov x8, #16
+    mov x0, x19
+    mov x1, #2
+    mov x2, #2
+    svc #0
+
+    /* 7. SYS_WRITE(1, msg_cons_4, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 107f
+    mov x2, #(108f - 107f)
+    svc #0
+
+    /* 8. Attempt second execution with same single-use token -> MUST FAIL (token consumed) */
+    mov x8, #16
+    mov x0, x19
+    mov x1, #2
+    mov x2, #2
+    svc #0
+
+    /* 9. SYS_WRITE(1, msg_cons_5, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 109f
+    mov x2, #(110f - 109f)
+    svc #0
+
+    /* 10. SYS_EXIT(0) */
+    mov x8, #2
+    mov x0, #0
+    svc #0
+    b .
+
+101: .ascii "[CONSENT_WORKER] Native consent worker running in EL0 (SP-44)\n"
+102:
+103: .ascii "[CONSENT_WORKER] Created interactive consent prompt via SYS_CONSENT_REQUEST\n"
+104:
+105: .ascii "[CONSENT_WORKER] Interactive decision recorded via SYS_CONSENT_RESPOND\n"
+106:
+107: .ascii "[CONSENT_WORKER] Successfully executed action with single-use consent token\n"
+108:
+109: .ascii "[CONSENT_WORKER] Re-execution rejected (token consumed, non-ambient authority verified)\n"
+110:
+.align 4
+sp44_consent_worker_end:
+

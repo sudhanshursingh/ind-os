@@ -73,8 +73,9 @@ pub use policy_v2::{
 };
 pub mod consent_v2;
 pub use consent_v2::{
-    KernelConsentBrokerV2, KernelConsentCard, KernelConsentRiskTier, KernelUserConsentDecision,
-    MAX_PENDING_CONSENT_CARDS,
+    KernelConsentBrokerV2, KernelConsentCard, KernelConsentDryRunReport, KernelConsentError,
+    KernelConsentRiskTier, KernelConsentTokenState, KernelUserConsentDecision, GLOBAL_CONSENT_V2,
+    MAX_PENDING_CONSENT_CARDS, run_consent_v2_verification,
 };
 pub mod memory_store;
 pub use memory_store::{

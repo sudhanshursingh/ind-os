@@ -23,12 +23,17 @@ pub const SYS_WAITPID: u64 = 10;
 pub const SYS_SPAWN: u64 = 11;
 pub const SYS_POLICY_QUERY: u64 = 12;
 pub const SYS_POLICY_REVOKE: u64 = 13;
+pub const SYS_CONSENT_REQUEST: u64 = 14;
+pub const SYS_CONSENT_RESPOND: u64 = 15;
+pub const SYS_CONSENT_EXECUTE: u64 = 16;
+pub const SYS_CONSENT_REVOKE: u64 = 17;
 
 // Error codes
 pub const EPERM: i64 = -1;
 pub const ENOENT: i64 = -2;
 pub const EBADF: i64 = -9;
 pub const ENOMEM: i64 = -12;
+pub const EACCES: i64 = -13;
 pub const EFAULT: i64 = -14;
 pub const EBUSY: i64 = -16;
 pub const EEXIST: i64 = -17;
@@ -346,6 +351,100 @@ pub fn handle_syscall(context: &mut UserContext) {
             match policy.revoke_policy(policy_id) {
                 Ok(()) => 0,
                 Err(()) => ENOENT,
+            }
+        }
+
+        SYS_CONSENT_REQUEST => {
+            // arg0: category (u32), arg1: action_code (u32), arg2: timeout_ticks (u64)
+            let cat_u32 = arg0 as u32;
+            let action_code = arg1 as u32;
+            let timeout_ticks = arg2;
+
+            if let Some(cat) = crate::userspace::KernelActionCategory::from_u32(cat_u32) {
+                let caller_pid = SCHEDULER.lock().current_process().map(|p| p.pid).unwrap_or(0);
+                let current_tick = crate::interrupts::get_ticks();
+                let prop = crate::userspace::KernelTypedProposal {
+                    proposal_id: 8900 + (action_code % 1000),
+                    category: cat,
+                    action_code,
+                    target_id: 1,
+                    confidence_score: 95,
+                    required_rights: 0x01,
+                    pre_logged: true,
+                };
+                let mut broker = crate::userspace::GLOBAL_CONSENT_V2.lock();
+                match broker.request_consent(caller_pid, &prop, "Userspace action request", timeout_ticks, current_tick) {
+                    Ok(card_id) => card_id as i64,
+                    Err(crate::userspace::KernelConsentError::PolicyDenied) => EACCES,
+                    Err(crate::userspace::KernelConsentError::CapacityExceeded) => ENOMEM,
+                    Err(_) => EINVAL,
+                }
+            } else {
+                EINVAL
+            }
+        }
+
+        SYS_CONSENT_RESPOND => {
+            // arg0: card_id (u32), arg1: decision_val (u32)
+            let card_id = arg0 as u32;
+            let decision_val = arg1 as u32;
+            let decision = match decision_val {
+                1 => crate::userspace::KernelUserConsentDecision::GrantOnce,
+                2 => crate::userspace::KernelUserConsentDecision::GrantAlways,
+                3 => crate::userspace::KernelUserConsentDecision::DenyOnce,
+                4 => crate::userspace::KernelUserConsentDecision::DenyAlways,
+                _ => return,
+            };
+            let current_tick = crate::interrupts::get_ticks();
+            let mut broker = crate::userspace::GLOBAL_CONSENT_V2.lock();
+            let mut log_bus = crate::userspace::KernelLogBus::new();
+            match broker.respond_consent(card_id, decision, current_tick, &mut log_bus) {
+                Ok(_) => 0,
+                Err(crate::userspace::KernelConsentError::Expired) => ETIMEDOUT,
+                Err(crate::userspace::KernelConsentError::InvalidReference) => ENOENT,
+                Err(crate::userspace::KernelConsentError::InvalidState) => EBUSY,
+                Err(_) => EINVAL,
+            }
+        }
+
+        SYS_CONSENT_EXECUTE => {
+            // arg0: card_id (u32), arg1: category (u32), arg2: action_code (u32)
+            let card_id = arg0 as u32;
+            let cat_u32 = arg1 as u32;
+            let action_code = arg2 as u32;
+
+            if let Some(cat) = crate::userspace::KernelActionCategory::from_u32(cat_u32) {
+                let caller_pid = SCHEDULER.lock().current_process().map(|p| p.pid).unwrap_or(0);
+                let current_tick = crate::interrupts::get_ticks();
+                let mut broker = crate::userspace::GLOBAL_CONSENT_V2.lock();
+                let mut log_bus = crate::userspace::KernelLogBus::new();
+                match broker.execute_with_consent(card_id, caller_pid, cat, action_code, current_tick, &mut log_bus) {
+                    Ok(()) => 0,
+                    Err(crate::userspace::KernelConsentError::AlreadyConsumed) => EBUSY,
+                    Err(crate::userspace::KernelConsentError::ExplicitlyDenied) => EACCES,
+                    Err(crate::userspace::KernelConsentError::PolicyDenied) => EACCES,
+                    Err(crate::userspace::KernelConsentError::UnauthorizedCaller) => EPERM,
+                    Err(crate::userspace::KernelConsentError::Expired) => ETIMEDOUT,
+                    Err(crate::userspace::KernelConsentError::Revoked) => EACCES,
+                    Err(crate::userspace::KernelConsentError::PendingDecision) => EBUSY,
+                    Err(crate::userspace::KernelConsentError::InvalidReference) => ENOENT,
+                    Err(_) => EINVAL,
+                }
+            } else {
+                EINVAL
+            }
+        }
+
+        SYS_CONSENT_REVOKE => {
+            // arg0: card_id (u32)
+            let card_id = arg0 as u32;
+            let current_tick = crate::interrupts::get_ticks();
+            let mut broker = crate::userspace::GLOBAL_CONSENT_V2.lock();
+            let mut log_bus = crate::userspace::KernelLogBus::new();
+            match broker.revoke_consent(card_id, current_tick, &mut log_bus) {
+                Ok(()) => 0,
+                Err(crate::userspace::KernelConsentError::InvalidReference) => ENOENT,
+                Err(_) => EINVAL,
             }
         }
 
