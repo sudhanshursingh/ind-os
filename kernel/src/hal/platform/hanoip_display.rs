@@ -1027,3 +1027,127 @@ pub unsafe fn update_hardware_heartbeat(uptime_sec: u32, blink: bool) {
         paint_diagnostic_hud(&mut painter);
     }
 }
+
+/// Runs the Moto G60 physical display & touch event loop on top of the initialized kernel.
+pub fn run_interactive_display_loop() -> ! {
+    let mut touch_harness = crate::hal::KernelTouchControllerHarness::new();
+    if let Err(_e) = touch_harness.map_bus(crate::hal::KERNEL_HANOIP_GENI_I2C1_BASE, crate::hal::KERNEL_TOUCH_I2C_SLAVE_ADDR) {
+        crate::log_warn!("hal", "Touch I2C bus mapping failed");
+    }
+    touch_harness.init_hardware_pins();
+
+    unsafe {
+        play_cold_boot_animation();
+        render_interactive_view(KernelActiveCard::Telemetry, 0, false);
+    }
+
+    let mut shell_engine = crate::hal::KernelInteractiveShellEngine::new();
+
+    let mut last_second = 0u64;
+    let mut was_touching = false;
+    let mut last_k58 = 1u32;
+    let mut last_ev = 0u32;
+    let mut first_frame = true;
+    let mut current_card = KernelActiveCard::Telemetry;
+
+    // Read architectural counter frequency directly from CNTFRQ_EL0 (no hardcoded assumption)
+    let timer_freq: u64 = {
+        let freq: u64;
+        unsafe {
+            core::arch::asm!("mrs {}, cntfrq_el0", out(reg) freq, options(nomem, nostack));
+        }
+        if freq > 0 { freq } else { 19_200_000 }
+    };
+
+    loop {
+        let mut cntpct: u64;
+        unsafe {
+            core::arch::asm!("mrs {}, cntpct_el0", out(reg) cntpct, options(nomem, nostack));
+        }
+        let current_second = cntpct / timer_freq;
+
+        // Poll digitizer INT & hardware buttons
+        let is_touching = touch_harness.poll_hardware(true, cntpct, current_card);
+
+        // Live hardware telemetry check: trigger immediate HUD repaint on any pin or event change
+        let (k58, ev) = unsafe { crate::hal::platform::touch_controller_core::get_telemetry() };
+        let raw_k58 = k58 & 1;
+
+        if first_frame || is_touching != was_touching || raw_k58 != last_k58 || ev != last_ev {
+            first_frame = false;
+            was_touching = is_touching;
+            last_k58 = raw_k58;
+            last_ev = ev;
+            unsafe {
+                crate::hal::platform::touch_controller_core::flush_stage(6);
+                set_hardware_touch_indicator(is_touching);
+                update_hardware_heartbeat(current_second as u32, false);
+            }
+        }
+
+        // Process all queued touch and hardware button events
+        while let Some(touch_pt) = touch_harness.pop_event() {
+            if touch_pt.action == crate::hal::KernelTouchAction::Down {
+                if touch_pt.id == 0x58 {
+                    // Short press Assistant Key: Next Card
+                    let new_card = shell_engine.next_card();
+                    if new_card != current_card {
+                        current_card = new_card;
+                        unsafe {
+                            render_interactive_view(current_card, current_second as u32, false);
+                        }
+                    }
+                } else if touch_pt.id == 0x59 || touch_pt.id == 0x89 {
+                    // Double-click Assistant Key (0x59) or Volume Up (0x89): Previous Card
+                    let new_card = shell_engine.prev_card();
+                    if new_card != current_card {
+                        current_card = new_card;
+                        unsafe {
+                            render_interactive_view(current_card, current_second as u32, false);
+                        }
+                    }
+                } else if touch_pt.id == 0x5A {
+                    // Long press Assistant Key: Select Action / Return Home
+                    let _action = shell_engine.select_card();
+                    let new_card = shell_engine.active_card();
+                    if new_card != current_card {
+                        current_card = new_card;
+                        unsafe {
+                            render_interactive_view(current_card, current_second as u32, false);
+                        }
+                    }
+                } else if touch_pt.id == crate::hal::platform::touch_controller_core::TOUCH_ID_SYNTHETIC_FALLBACK {
+                    // Synthetic fallback pulse from uncalibrated GPIO 9 interrupt.
+                    // Keep distinct from genuine touch: TELEM_TOUCH_DISPATCHED remains 0.
+                    let _ = shell_engine.handle_tap(touch_pt.x, touch_pt.y, crate::hal::KERNEL_CAP_INTERACTIVE_SHELL);
+                } else {
+                    // Genuine touchscreen contact (slot 0..9) delivered to shell
+                    unsafe {
+                        crate::hal::platform::touch_controller_core::TELEM_TOUCH_DISPATCHED = 1;
+                    }
+                    if let Ok(Some(_action)) = shell_engine.handle_tap(touch_pt.x, touch_pt.y, crate::hal::KERNEL_CAP_INTERACTIVE_SHELL) {
+                        let new_card = shell_engine.active_card();
+                        if new_card != current_card {
+                            current_card = new_card;
+                            unsafe {
+                                render_interactive_view(current_card, current_second as u32, false);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if current_second != last_second {
+            last_second = current_second;
+            shell_engine.tick_heartbeat(current_second as u32);
+            unsafe {
+                update_hardware_heartbeat(current_second as u32, false);
+            }
+        }
+
+        unsafe {
+            core::arch::asm!("wfe", options(nomem, nostack));
+        }
+    }
+}

@@ -52,30 +52,45 @@ impl GicV2 {
 
     #[inline]
     fn dist_read32(&self, offset: usize) -> u32 {
+        if self.dist_base == 0 {
+            return 0;
+        }
         // SAFETY: dist_base is verified MMIO page mapped for GICD.
         unsafe { read_volatile((self.dist_base + offset) as *const u32) }
     }
 
     #[inline]
     fn dist_write32(&self, offset: usize, val: u32) {
+        if self.dist_base == 0 {
+            return;
+        }
         // SAFETY: dist_base is verified MMIO page mapped for GICD.
         unsafe { write_volatile((self.dist_base + offset) as *mut u32, val) }
     }
 
     #[inline]
     fn dist_write8(&self, offset: usize, val: u8) {
+        if self.dist_base == 0 {
+            return;
+        }
         // SAFETY: dist_base is verified MMIO page mapped for GICD.
         unsafe { write_volatile((self.dist_base + offset) as *mut u8, val) }
     }
 
     #[inline]
     fn cpu_read32(&self, offset: usize) -> u32 {
+        if self.cpu_base == 0 {
+            return SPURIOUS_IRQ;
+        }
         // SAFETY: cpu_base is verified MMIO page mapped for GICC.
         unsafe { read_volatile((self.cpu_base + offset) as *const u32) }
     }
 
     #[inline]
     fn cpu_write32(&self, offset: usize, val: u32) {
+        if self.cpu_base == 0 {
+            return;
+        }
         // SAFETY: cpu_base is verified MMIO page mapped for GICC.
         unsafe { write_volatile((self.cpu_base + offset) as *mut u32, val) }
     }

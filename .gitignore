@@ -3,6 +3,7 @@ target/
 **/target/
 **/target_hanoip/
 **/target_hanoip_upload/
+**/target_hanoip_diag/
 build/
 *.bin
 
