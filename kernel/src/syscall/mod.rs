@@ -35,6 +35,8 @@ pub const SYS_PREDICT_INTENT: u64 = 22;
 pub const SYS_EXPLAIN_ACTION: u64 = 23;
 pub const SYS_SUBMIT_FEEDBACK_HINT: u64 = 24;
 pub const SYS_QUERY_FEEDBACK_STATUS: u64 = 25;
+pub const SYS_SENTINEL_REPORT_RATE: u64 = 26;
+pub const SYS_SENTINEL_QUERY_ALERT: u64 = 27;
 
 // Error codes
 pub const EPERM: i64 = -1;
@@ -650,6 +652,57 @@ pub fn handle_syscall(context: &mut UserContext) {
                     }
                 } else {
                     record.applied_val as i64
+                }
+            } else {
+                ENOENT
+            }
+        }
+
+        SYS_SENTINEL_REPORT_RATE => {
+            // arg0: event_type (1 = Permission, 2 = Storage), arg1: rate (u32)
+            let event_type = arg0 as u32;
+            let rate = arg1 as u32;
+            let mut sentinel = crate::userspace::GLOBAL_SENTINEL_V1.lock();
+            let mut log_bus = crate::userspace::KernelLogBus::new();
+            match event_type {
+                1 => match sentinel.inspect_permission_rate(rate, &mut log_bus) {
+                    Some(alert) => alert.alert_id as i64,
+                    None => 0,
+                },
+                2 => match sentinel.inspect_storage_rate(rate, &mut log_bus) {
+                    Some(alert) => alert.alert_id as i64,
+                    None => 0,
+                },
+                _ => EINVAL,
+            }
+        }
+
+        SYS_SENTINEL_QUERY_ALERT => {
+            // arg0: alert_id (u32, 0 for latest), arg1: out_buf_ptr (usize), arg2: out_buf_len (usize)
+            let alert_id = arg0 as u32;
+            let out_buf_ptr = arg1 as usize;
+            let out_buf_len = arg2 as usize;
+
+            let sentinel = crate::userspace::GLOBAL_SENTINEL_V1.lock();
+            let alert_opt = if alert_id == 0 {
+                sentinel.get_latest_alert()
+            } else {
+                sentinel.get_alert(alert_id)
+            };
+
+            if let Some(alert) = alert_opt {
+                if out_buf_ptr != 0 && out_buf_len > 0 {
+                    if let Err(err) = validate_user_buffer(out_buf_ptr, out_buf_len) {
+                        err
+                    } else {
+                        let msg_bytes = alert.message.as_bytes();
+                        let copy_len = if msg_bytes.len() < out_buf_len { msg_bytes.len() } else { out_buf_len };
+                        let dest = unsafe { core::slice::from_raw_parts_mut(out_buf_ptr as *mut u8, copy_len) };
+                        dest.copy_from_slice(&msg_bytes[..copy_len]);
+                        copy_len as i64
+                    }
+                } else {
+                    alert.observed_rate as i64
                 }
             } else {
                 ENOENT

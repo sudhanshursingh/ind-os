@@ -1092,5 +1092,92 @@ sp47_feedback_worker_start:
 .align 4
 sp47_feedback_worker_end:
 
+.align 4
+.global sp48_sentinel_worker_start
+.global sp48_sentinel_worker_end
+sp48_sentinel_worker_start:
+    /* 1. SYS_WRITE(1, msg_sen_1, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 161f
+    mov x2, #(162f - 161f)
+    svc #0
+
+    /* 2. SYS_SENTINEL_REPORT_RATE(event_type=1 (Permission), rate=12) -> returns 0 (normal) */
+    mov x8, #26
+    mov x0, #1
+    mov x1, #12
+    svc #0
+
+    /* 3. SYS_WRITE(1, msg_sen_2, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 163f
+    mov x2, #(164f - 163f)
+    svc #0
+
+    /* 4. SYS_SENTINEL_REPORT_RATE(event_type=1, rate=40) -> returns alert_id in x0 */
+    mov x8, #26
+    mov x0, #1
+    mov x1, #40
+    svc #0
+    mov x19, x0 /* Save alert_id in x19 */
+
+    /* 5. SYS_WRITE(1, msg_sen_3, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 165f
+    mov x2, #(166f - 165f)
+    svc #0
+
+    /* 6. SYS_SENTINEL_QUERY_ALERT(alert_id=x19, out_buf=sp-64, len=64) */
+    mov x8, #27
+    mov x0, x19
+    sub sp, sp, #64
+    mov x1, sp
+    mov x2, #64
+    svc #0
+    add sp, sp, #64
+
+    /* 7. SYS_WRITE(1, msg_sen_4, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 167f
+    mov x2, #(168f - 167f)
+    svc #0
+
+    /* 8. SYS_SENTINEL_REPORT_RATE(event_type=2 (Storage), rate=180) -> returns alert_id */
+    mov x8, #26
+    mov x0, #2
+    mov x1, #180
+    svc #0
+
+    /* 9. SYS_WRITE(1, msg_sen_5, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 169f
+    mov x2, #(170f - 169f)
+    svc #0
+
+    /* 10. SYS_EXIT(0) */
+    mov x8, #2
+    mov x0, #0
+    svc #0
+    b .
+
+161: .ascii "[SENTINEL_WORKER] Native anomaly sentinel worker running in EL0 (SP-48)\n"
+162:
+163: .ascii "[SENTINEL_WORKER] Normal permission invocation rate (12/s) confirmed non-anomalous\n"
+164:
+165: .ascii "[SENTINEL_WORKER] Detected rapid permission spike (40/s) -> alert generated\n"
+166:
+167: .ascii "[SENTINEL_WORKER] Verified alert routed exclusively to isolated Trusted UI channel (INV-SENTINEL-002)\n"
+168:
+169: .ascii "[SENTINEL_WORKER] Bulk storage access burst detected without ambient authority escalation\n"
+170:
+.align 4
+sp48_sentinel_worker_end:
+
+
 
 

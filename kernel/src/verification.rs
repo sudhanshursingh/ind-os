@@ -3660,4 +3660,9 @@ pub fn run_verification_stages(kernel_root: usize) {
     // SPRINT SP-47: KERNEL-AI FEEDBACK LOOP
     // ==================================================
     crate::userspace::feedback_loop::run_feedback_loop_verification();
+
+    // ==================================================
+    // SPRINT SP-48: ANOMALY SENTINELS V1 (REQ-AI-107)
+    // ==================================================
+    crate::userspace::sentinel_v1::run_sentinel_v1_verification();
 }

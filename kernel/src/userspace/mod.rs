@@ -98,8 +98,9 @@ pub use feedback_loop::{
 };
 pub mod sentinel_v1;
 pub use sentinel_v1::{
-    KernelAnomalyAlert, KernelAnomalySentinelV1, KernelAnomalyType,
-    KERNEL_DEFAULT_BASELINE_THRESHOLD_FACTOR, KERNEL_MAX_SENTINEL_ALERTS,
+    GLOBAL_SENTINEL_V1, run_sentinel_v1_verification, KernelAnomalyAlert,
+    KernelAnomalySentinelV1, KernelAnomalyType, KERNEL_DEFAULT_BASELINE_THRESHOLD_FACTOR,
+    KERNEL_MAX_SENTINEL_ALERTS,
 };
 pub mod ais_quality;
 pub use ais_quality::{

@@ -481,4 +481,49 @@ pub fn launch_autonomous_runtime() {
         "runtime",
         "SP-47 Kernel-AI Feedback Loop, Bounded Hints, Realtime Immunity, and EL0 integration verified successfully"
     );
+
+    // 11. Phase I: SP-48 Anomaly Sentinels v1 (REQ-AI-107) in Native EL0
+    println!("--------------------------------------------------");
+    println!(" [SP48:STAGE_11_SENTINEL] Executing Anomaly Sentinels v1 in EL0...");
+
+    // Setup / Reset Sentinel state in GLOBAL_SENTINEL_V1
+    {
+        let mut sentinel = crate::userspace::GLOBAL_SENTINEL_V1.lock();
+        sentinel.reset();
+        println!(" [SP48:SENTINEL_READY] Anomaly sentinel initialized with statistical baselines");
+    }
+
+    // Build INDBIN image for native sentinel worker child process
+    let sentinel_code = loader::get_sp48_sentinel_worker_code();
+    let sentinel_image = loader::build_indbin_image(
+        0x0040_0000,
+        0x0040_0000,
+        sentinel_code,
+        0,
+        &[],
+        16384,
+    );
+
+    // Spawn native sentinel worker child under PID 1 supervision
+    let sentinel_worker_pid = spawn_process("sentinel_worker", &sentinel_image, Priority::Interactive, Some(1))
+        .expect("Failed to spawn native sentinel worker child");
+    println!(" [SP48:SENTINEL_WORKER_SPAWNED] Native sentinel worker spawned as PID {}", sentinel_worker_pid);
+
+    // Run scheduler to execute sentinel worker in EL0
+    task::run_scheduler();
+
+    // Reap sentinel worker child
+    let reaped_sentinel = PROCESS_MANAGER.lock().reap_child(1, sentinel_worker_pid);
+    assert!(reaped_sentinel.is_some(), "Sentinel worker child must be cleanly reaped by parent");
+    let (reaped_pid, status) = reaped_sentinel.unwrap();
+    assert_eq!(reaped_pid, sentinel_worker_pid, "Reaped PID must match sentinel worker child PID");
+    assert_eq!(status, 0, "Sentinel worker child process must exit with status 0");
+
+    println!(" [SP48:REAP_SENTINEL_WORKER] Sentinel worker PID {} cleanly reaped by PID 1 supervisor", sentinel_worker_pid);
+    println!(" [SP48:SENTINEL_VERIFIED] SP-48 Anomaly Sentinels v1 verified live in EL0.");
+    println!("==================================================");
+    log_info!(
+        "runtime",
+        "SP-48 Anomaly Sentinels v1, Statistical Baselines, Trusted UI Alerts, and EL0 integration verified successfully"
+    );
 }

@@ -1,0 +1,18 @@
+{
+  "sprint": "SP-48",
+  "title": "Anomaly Sentinels v1",
+  "status": "PASSED",
+  "log_path": "docs/evidence/sp48-runtime.log",
+  "log_sha256": "73c7924f3b421bf1af20b4f7d4ef698eaa8144f99aa9a2c93fdf1f7268d8d4da",
+  "markers_verified": 26,
+  "invariants": {
+    "INV-SENTINEL-001": "PASSED: Statistical Permission & Storage Baselines (REQ-AI-107)",
+    "INV-SENTINEL-002": "PASSED: Out-of-Band Alerts Routed to Trusted UI Only"
+  },
+  "el0_process": {
+    "worker": "sentinel_worker",
+    "pid": 15,
+    "supervisor": 1,
+    "exit_status": 0
+  }
+}
