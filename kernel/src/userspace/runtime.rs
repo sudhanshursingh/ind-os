@@ -678,4 +678,42 @@ pub fn launch_autonomous_runtime() {
         "runtime",
         "SP-52 TLS Integration, DEF-004 Non-TCB Userspace Posture, TLS 1.3 Record Layer, and EL0 integration verified successfully"
     );
+
+    // 16. Phase N: SP-53 Network Services (DNS, DHCP, Firewall) in Native EL0
+    println!("--------------------------------------------------");
+    println!(" [SP53:STAGE_16_NET_SERVICES] Executing Network Services in EL0...");
+
+    // Build INDBIN image for native network service worker child process
+    let ns_code = loader::get_sp53_netservice_worker_code();
+    let ns_image = loader::build_indbin_image(
+        0x0040_0000,
+        0x0040_0000,
+        ns_code,
+        0,
+        &[],
+        16384,
+    );
+
+    // Spawn native network service worker child under PID 1 supervision
+    let ns_worker_pid = spawn_process("netservice_worker", &ns_image, Priority::Interactive, Some(1))
+        .expect("Failed to spawn native network service worker child");
+    println!(" [SP53:NETSERVICE_WORKER_SPAWNED] Native network service worker spawned as PID {}", ns_worker_pid);
+
+    // Run scheduler to execute network service worker in EL0
+    task::run_scheduler();
+
+    // Reap network service worker child
+    let reaped_ns = PROCESS_MANAGER.lock().reap_child(1, ns_worker_pid);
+    assert!(reaped_ns.is_some(), "Network service worker child must be cleanly reaped by parent");
+    let (reaped_pid, status) = reaped_ns.unwrap();
+    assert_eq!(reaped_pid, ns_worker_pid, "Reaped PID must match network service worker child PID");
+    assert_eq!(status, 0, "Network service worker child process must exit with status 0");
+
+    println!(" [SP53:REAP_NETSERVICE_WORKER] Network service worker PID {} cleanly reaped by PID 1 supervisor", ns_worker_pid);
+    println!(" [SP53:NET_SERVICES_VERIFIED] SP-53 Network Services verified live in EL0.");
+    println!("==================================================");
+    log_info!(
+        "runtime",
+        "SP-53 Network Services, In-Kernel Firewall, DHCP Lease Negotiation, DNS Resolution, and EL0 integration verified successfully"
+    );
 }

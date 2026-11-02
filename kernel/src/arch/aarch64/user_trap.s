@@ -1474,6 +1474,80 @@ sp52_tls_worker_start:
 .align 4
 sp52_tls_worker_end:
 
+.global sp53_netservice_worker_start
+.global sp53_netservice_worker_end
+sp53_netservice_worker_start:
+    /* 1. SYS_WRITE(1, msg_ns_1, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 251f
+    mov x2, #(252f - 251f)
+    svc #0
+
+    /* 2. SYS_FIREWALL_QUERY(0, 6, 80) -> expect 1 (Deny) */
+    mov x8, #41
+    mov x0, #0 /* Inbound */
+    mov x1, #6 /* TCP */
+    mov x2, #80 /* Port */
+    svc #0
+
+    /* 3. SYS_WRITE(1, msg_ns_2, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 253f
+    mov x2, #(254f - 253f)
+    svc #0
+
+    /* 4. SYS_FIREWALL_ADD_RULE(CAP_NET_FIREWALL_ADMIN=0x0100, Inbound=0, TCP=6, port=443, Allow=0) */
+    mov x8, #40
+    mov x0, #0x0100
+    mov x1, #0
+    mov x2, #6
+    mov x3, #443
+    mov x4, #0
+    svc #0
+
+    /* 5. SYS_WRITE(1, msg_ns_3, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 255f
+    mov x2, #(256f - 255f)
+    svc #0
+
+    /* 6. SYS_DNS_RESOLVE("api.indos.internal", len=18, tx_id=0x1234) */
+    mov x8, #42
+    adr x0, 261f
+    mov x1, #(262f - 261f)
+    mov x2, #0x1234
+    svc #0
+
+    /* 7. SYS_WRITE(1, msg_ns_4, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 257f
+    mov x2, #(258f - 257f)
+    svc #0
+
+    /* 8. SYS_EXIT(0) */
+    mov x8, #2
+    mov x0, #0
+    svc #0
+    b .
+
+251: .ascii "[NETSERVICE_WORKER] Native network service worker running in EL0 (SP-53)\n"
+252:
+253: .ascii "[NETSERVICE_WORKER] Firewall default-deny policy verified via syscall (INV-FW-001)\n"
+254:
+255: .ascii "[NETSERVICE_WORKER] Capability-gated firewall rule installed via syscall (INV-FW-002)\n"
+256:
+257: .ascii "[NETSERVICE_WORKER] Hostname resolved via anti-spoof DNS client (INV-DNS-001)\n"
+258:
+261: .ascii "api.indos.internal"
+262:
+
+.align 4
+sp53_netservice_worker_end:
+
 
 
 

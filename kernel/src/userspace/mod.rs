@@ -130,7 +130,7 @@ pub mod net_services;
 pub use net_services::{
     KernelDhcpHarness, KernelDnsHarness, KernelFilterAction, KernelFirewallEngine,
     KernelFirewallRule, KernelPacketDirection, KERNEL_CAP_NET_FIREWALL_ADMIN,
-    KERNEL_MAX_FIREWALL_RULES,
+    KERNEL_MAX_FIREWALL_RULES, GLOBAL_FIREWALL, run_net_services_verification,
 };
 pub mod update_service;
 pub use update_service::{

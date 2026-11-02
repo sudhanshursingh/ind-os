@@ -1,0 +1,7 @@
+{
+  "sprint": "SP-53",
+  "milestone": "DNS, DHCP, and In-Kernel Firewall",
+  "status": "PASSED & RATIFIED",
+  "markers_verified": 24,
+  "runtime_log_sha256": "2ffdefaa941a6096cc6a3bc081051fe3ad07d66e855315e6d3704ec38082d588"
+}

@@ -49,6 +49,9 @@ pub const SYS_SOCKET_RECV: u64 = 36;
 pub const SYS_TLS_INIT_STREAM: u64 = 37;
 pub const SYS_TLS_SEND: u64 = 38;
 pub const SYS_TLS_RECV: u64 = 39;
+pub const SYS_FIREWALL_ADD_RULE: u64 = 40;
+pub const SYS_FIREWALL_QUERY: u64 = 41;
+pub const SYS_DNS_RESOLVE: u64 = 42;
 
 // Error codes
 pub const EPERM: i64 = -1;
@@ -904,6 +907,79 @@ pub fn handle_syscall(context: &mut UserContext) {
                 err
             } else {
                 0i64
+            }
+        }
+
+        SYS_FIREWALL_ADD_RULE => {
+            // arg0: admin_cap, arg1: direction (0=In, 1=Out), arg2: proto (6=TCP, 17=UDP), arg3: port, arg4: action (0=Allow, 1=Deny)
+            let admin_cap = arg0 as u32;
+            let dir = if arg1 == 1 {
+                crate::userspace::KernelPacketDirection::Outbound
+            } else {
+                crate::userspace::KernelPacketDirection::Inbound
+            };
+            let proto = match arg2 {
+                6 => crate::userspace::KernelIpProtocol::Tcp,
+                17 => crate::userspace::KernelIpProtocol::Udp,
+                _ => crate::userspace::KernelIpProtocol::Unknown,
+            };
+            let port = arg3 as u16;
+            let action = if arg4 == 0 {
+                crate::userspace::KernelFilterAction::Allow
+            } else {
+                crate::userspace::KernelFilterAction::Deny
+            };
+
+            let mut fw = crate::userspace::GLOBAL_FIREWALL.lock();
+            match fw.add_rule(admin_cap, dir, proto, None, port, port, action) {
+                Ok(rule_id) => rule_id as i64,
+                Err(_) => EPERM,
+            }
+        }
+
+        SYS_FIREWALL_QUERY => {
+            // arg0: direction (0=In, 1=Out), arg1: proto (6=TCP, 17=UDP), arg2: port
+            let dir = if arg0 == 1 {
+                crate::userspace::KernelPacketDirection::Outbound
+            } else {
+                crate::userspace::KernelPacketDirection::Inbound
+            };
+            let proto = match arg1 {
+                6 => crate::userspace::KernelIpProtocol::Tcp,
+                17 => crate::userspace::KernelIpProtocol::Udp,
+                _ => crate::userspace::KernelIpProtocol::Unknown,
+            };
+            let port = arg2 as u16;
+
+            let fw = crate::userspace::GLOBAL_FIREWALL.lock();
+            let action = fw.filter_packet(dir, proto, crate::userspace::KernelIpv4Address([127, 0, 0, 1]), port);
+            match action {
+                crate::userspace::KernelFilterAction::Allow => 0i64,
+                crate::userspace::KernelFilterAction::Deny => 1i64,
+            }
+        }
+
+        SYS_DNS_RESOLVE => {
+            // arg0: domain_ptr, arg1: domain_len, arg2: tx_id
+            let domain_ptr = arg0 as usize;
+            let domain_len = arg1 as usize;
+            let tx_id = arg2 as u16;
+            if let Err(err) = validate_user_buffer(domain_ptr, domain_len) {
+                err
+            } else {
+                let slice = unsafe { core::slice::from_raw_parts(domain_ptr as *const u8, domain_len) };
+                if let Ok(domain_str) = core::str::from_utf8(slice) {
+                    match crate::userspace::KernelDnsHarness::resolve(domain_str, tx_id, tx_id) {
+                        Ok(ip) => {
+                            let bytes = ip.0;
+                            let val = ((bytes[0] as u32) << 24) | ((bytes[1] as u32) << 16) | ((bytes[2] as u32) << 8) | (bytes[3] as u32);
+                            val as i64
+                        }
+                        Err(_) => ENOENT,
+                    }
+                } else {
+                    EINVAL
+                }
             }
         }
 

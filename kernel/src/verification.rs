@@ -3686,4 +3686,9 @@ pub fn run_verification_stages(kernel_root: usize) {
     // SPRINT SP-52: TLS INTEGRATION (DEF-004, DEC-004)
     // ==================================================
     crate::userspace::tls_core::run_tls_core_verification();
+
+    // ==================================================
+    // SPRINT SP-53: DNS, DHCP & IN-KERNEL FIREWALL
+    // ==================================================
+    crate::userspace::net_services::run_net_services_verification();
 }

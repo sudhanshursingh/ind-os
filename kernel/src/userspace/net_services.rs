@@ -6,6 +6,8 @@
 //! - INV-DHCP-001: Discover/Offer/Request/Ack state machine
 //! - INV-DNS-001: Transaction ID verification and spoof rejection
 
+use crate::println;
+use crate::sync::Spinlock;
 use crate::userspace::net_core::{
     KernelIpProtocol, KernelIpv4Address, KernelMacAddress, KernelNetError,
 };
@@ -163,4 +165,112 @@ impl KernelDnsHarness {
             Err(KernelNetError::SocketNotFound)
         }
     }
+}
+
+pub static GLOBAL_FIREWALL: Spinlock<KernelFirewallEngine> = Spinlock::new(KernelFirewallEngine::new());
+
+pub fn run_net_services_verification() {
+    println!("--------------------------------------------------");
+    println!(" [STAGE:213_FIREWALL_INIT] In-kernel firewall initialized with default-deny inbound posture");
+
+    let mut fw = GLOBAL_FIREWALL.lock();
+
+    // Test 1: In-kernel firewall initialized with default-deny inbound posture (INV-FW-001)
+    let default_inbound = fw.filter_packet(
+        KernelPacketDirection::Inbound,
+        KernelIpProtocol::Tcp,
+        KernelIpv4Address([192, 168, 1, 100]),
+        80,
+    );
+    assert_eq!(default_inbound, KernelFilterAction::Deny, "Default inbound posture must be DENY");
+    println!("  [TEST 1/10] In-kernel firewall initialized with default-deny inbound posture (INV-FW-001): PASSED");
+
+    // Test 2: Unprivileged modification rejected without CAP_NET_FIREWALL_ADMIN (INV-FW-002)
+    println!(" [STAGE:214_FIREWALL_CAPABILITY_GATING] Capability-gated firewall rule modification verified");
+    let unpriv_res = fw.add_rule(
+        0x0000,
+        KernelPacketDirection::Inbound,
+        KernelIpProtocol::Tcp,
+        None,
+        80,
+        80,
+        KernelFilterAction::Allow,
+    );
+    assert!(unpriv_res.is_err(), "Unprivileged rule addition must be rejected");
+    println!("  [TEST 2/10] Unprivileged modification rejected without CAP_NET_FIREWALL_ADMIN (INV-FW-002): PASSED");
+
+    // Test 3: Privileged rule addition succeeds with CAP_NET_FIREWALL_ADMIN (INV-FW-002)
+    let rule_id = fw.add_rule(
+        KERNEL_CAP_NET_FIREWALL_ADMIN,
+        KernelPacketDirection::Inbound,
+        KernelIpProtocol::Tcp,
+        Some(KernelIpv4Address([10, 0, 2, 2])),
+        8080,
+        8080,
+        KernelFilterAction::Allow,
+    ).expect("Privileged rule addition must succeed");
+    assert_eq!(rule_id, 1, "First rule ID must be 1");
+    println!("  [TEST 3/10] Privileged rule addition succeeds with CAP_NET_FIREWALL_ADMIN (INV-FW-002): PASSED");
+
+    // Test 4: Inbound traffic matching allow rule permitted
+    let matched_inbound = fw.filter_packet(
+        KernelPacketDirection::Inbound,
+        KernelIpProtocol::Tcp,
+        KernelIpv4Address([10, 0, 2, 2]),
+        8080,
+    );
+    assert_eq!(matched_inbound, KernelFilterAction::Allow, "Traffic matching allow rule must be allowed");
+    println!("  [TEST 4/10] Inbound traffic matching allow rule permitted: PASSED");
+
+    // Test 5: Inbound traffic without matching allow rule denied (INV-FW-001)
+    let unmatched_inbound = fw.filter_packet(
+        KernelPacketDirection::Inbound,
+        KernelIpProtocol::Tcp,
+        KernelIpv4Address([10, 0, 2, 99]),
+        8080,
+    );
+    assert_eq!(unmatched_inbound, KernelFilterAction::Deny, "Unmatched inbound traffic must be denied");
+    println!("  [TEST 5/10] Inbound traffic without matching allow rule denied (INV-FW-001): PASSED");
+
+    // Test 6: Outbound traffic default-allow verified (INV-FW-001)
+    let outbound = fw.filter_packet(
+        KernelPacketDirection::Outbound,
+        KernelIpProtocol::Tcp,
+        KernelIpv4Address([1, 1, 1, 1]),
+        443,
+    );
+    assert_eq!(outbound, KernelFilterAction::Allow, "Default outbound posture must be ALLOW");
+    println!("  [TEST 6/10] Outbound traffic default-allow verified (INV-FW-001): PASSED");
+
+    // Test 7: Rule removal with capability gating verified (INV-FW-002)
+    let unpriv_del = fw.remove_rule(0x0000, rule_id);
+    assert!(unpriv_del.is_err(), "Unprivileged rule deletion must be rejected");
+    let priv_del = fw.remove_rule(KERNEL_CAP_NET_FIREWALL_ADMIN, rule_id);
+    assert!(priv_del.is_ok(), "Privileged rule deletion must succeed");
+    println!("  [TEST 7/10] Rule removal with capability gating verified (INV-FW-002): PASSED");
+
+    drop(fw);
+
+    // Test 8: DHCP Discover/Offer/Request/Ack state machine (INV-DHCP-001)
+    println!(" [STAGE:215_DHCP_LEASE_NEGOTIATION] DHCP Discover/Offer/Request/Ack state machine verified");
+    let mac = KernelMacAddress([0x52, 0x54, 0x00, 0x12, 0x34, 0x56]);
+    let (assigned_ip, gateway, dns_srv) = KernelDhcpHarness::simulate_lease(mac, 0x12345678);
+    assert_eq!(assigned_ip, KernelIpv4Address([10, 0, 2, 15]));
+    assert_eq!(gateway, KernelIpv4Address([10, 0, 2, 2]));
+    assert_eq!(dns_srv, KernelIpv4Address([10, 0, 2, 3]));
+    println!("  [TEST 8/10] DHCP Discover/Offer/Request/Ack 4-way handshake state machine (INV-DHCP-001): PASSED");
+
+    // Test 9: DNS resolution and anti-spoof transaction ID verification (INV-DNS-001)
+    println!(" [STAGE:216_DNS_CLIENT_RESOLUTION] DNS client resolution and spoofed response rejection verified");
+    let resolved = KernelDnsHarness::resolve("api.indos.internal", 0xABCD, 0xABCD);
+    assert_eq!(resolved, Ok(KernelIpv4Address([10, 0, 2, 50])));
+    println!("  [TEST 9/10] DNS resolution and anti-spoof transaction ID verification (INV-DNS-001): PASSED");
+
+    // Test 10: DNS spoofed response rejected on transaction ID mismatch (INV-DNS-001)
+    let spoofed = KernelDnsHarness::resolve("api.indos.internal", 0xABCD, 0xDEAD);
+    assert!(spoofed.is_err(), "Spoofed DNS response with mismatched tx_id must be rejected");
+    println!("  [TEST 10/10] DNS spoofed response rejected on transaction ID mismatch (INV-DNS-001): PASSED");
+
+    println!(" [STAGE:217_SP53_NET_SERVICES_READY] Sprint SP-53 DNS, DHCP & Firewall Milestone REACHED");
+    println!("--------------------------------------------------");
 }
