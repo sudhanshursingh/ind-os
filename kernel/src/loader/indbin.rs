@@ -293,6 +293,8 @@ extern "C" {
     static sp44_consent_worker_end: u8;
     static sp45_memory_worker_start: u8;
     static sp45_memory_worker_end: u8;
+    static sp46_explain_worker_start: u8;
+    static sp46_explain_worker_end: u8;
 }
 
 /// Returns the embedded machine code slice for test user process Alpha
@@ -400,6 +402,15 @@ pub fn get_sp45_memory_worker_code() -> &'static [u8] {
     let end = core::ptr::addr_of!(sp45_memory_worker_end) as usize;
     let len = end.saturating_sub(start);
     // SAFETY: sp45_memory_worker is placed in .rodata by user_trap.s with valid start/end bounds.
+    unsafe { core::slice::from_raw_parts(start as *const u8, len) }
+}
+
+/// Returns the embedded machine code slice for native explanation & intent worker (SP-46)
+pub fn get_sp46_explain_worker_code() -> &'static [u8] {
+    let start = core::ptr::addr_of!(sp46_explain_worker_start) as usize;
+    let end = core::ptr::addr_of!(sp46_explain_worker_end) as usize;
+    let len = end.saturating_sub(start);
+    // SAFETY: sp46_explain_worker is placed in .rodata by user_trap.s with valid start/end bounds.
     unsafe { core::slice::from_raw_parts(start as *const u8, len) }
 }
 

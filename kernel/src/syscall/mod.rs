@@ -31,6 +31,8 @@ pub const SYS_MEM_STORE: u64 = 18;
 pub const SYS_MEM_RETRIEVE: u64 = 19;
 pub const SYS_MEM_EDIT: u64 = 20;
 pub const SYS_MEM_DELETE: u64 = 21;
+pub const SYS_PREDICT_INTENT: u64 = 22;
+pub const SYS_EXPLAIN_ACTION: u64 = 23;
 
 // Error codes
 pub const EPERM: i64 = -1;
@@ -544,6 +546,52 @@ pub fn handle_syscall(context: &mut UserContext) {
                 Err(crate::userspace::KernelMemoryError::NotFound) => ENOENT,
                 Err(crate::userspace::KernelMemoryError::Unauthorized) => EACCES,
                 Err(_) => EINVAL,
+            }
+        }
+
+        SYS_PREDICT_INTENT => {
+            // arg0: input_text_ptr (usize), arg1: text_len (usize), arg2: min_confidence (u64)
+            let text_ptr = arg0 as usize;
+            let text_len = arg1 as usize;
+            let min_conf = if arg2 > 100 { 100 } else { arg2 as u8 };
+
+            if let Err(err) = validate_user_buffer(text_ptr, text_len) {
+                err
+            } else {
+                let slice = unsafe { core::slice::from_raw_parts(text_ptr as *const u8, text_len) };
+                if let Ok(text_str) = core::str::from_utf8(slice) {
+                    let mut engine = crate::userspace::GLOBAL_EXPLAIN_V1.lock();
+                    match engine.predict_intent(text_str, min_conf) {
+                        Ok(pred) => pred.intent_id as i64,
+                        Err(crate::userspace::IntentPredictError::EmptyInput) => EINVAL,
+                        Err(crate::userspace::IntentPredictError::Unrecognized) => ENOENT,
+                        Err(crate::userspace::IntentPredictError::ConfidenceTooLow { .. }) => EACCES,
+                    }
+                } else {
+                    EINVAL
+                }
+            }
+        }
+
+        SYS_EXPLAIN_ACTION => {
+            // arg0: action_id (u32), arg1: out_buf_ptr (usize), arg2: out_buf_len (usize)
+            let action_id = arg0 as u32;
+            let out_buf_ptr = arg1 as usize;
+            let out_buf_len = arg2 as usize;
+
+            if let Err(err) = validate_user_buffer(out_buf_ptr, out_buf_len) {
+                err
+            } else {
+                let engine = crate::userspace::GLOBAL_EXPLAIN_V1.lock();
+                if let Some(report) = engine.explain(action_id) {
+                    let summary_bytes = report.summary.as_bytes();
+                    let copy_len = if summary_bytes.len() < out_buf_len { summary_bytes.len() } else { out_buf_len };
+                    let dest = unsafe { core::slice::from_raw_parts_mut(out_buf_ptr as *mut u8, copy_len) };
+                    dest.copy_from_slice(&summary_bytes[..copy_len]);
+                    copy_len as i64
+                } else {
+                    ENOENT
+                }
             }
         }
 

@@ -72,3 +72,21 @@ pub struct MemoryItem {
 - `174_MEMORY_STORE_USER_EDITABLE`: User inspection, editing, and tombstoning verified.
 - `175_MEMORY_STORE_ENF_RETENTION`: ENF retention sweep zeroization verified.
 - `176_SP45_MEMORY_READY`: Sprint SP-45 Milestone reached.
+
+---
+
+## 4. Technical Qualifications & Explicit Limitations (Technical Debt)
+
+Per architecture review following SP-45, the following two qualifications are formally recorded as explicit technical debt:
+
+1. **Cryptographic Integrity & AEAD Construction (DEBT-CRYPTO-001)**:
+   - The current cryptographic implementation utilizes ChaCha-inspired quarter-round non-linear keystream mixing with a 256-bit sovereign key and CRC32C authentication tags.
+   - **Limitation**: ChaCha-style mixing is not the standardized ChaCha20 (RFC 8439) stream cipher, and CRC32C is an error-detecting checksum, not a cryptographically secure message authentication code (MAC). It does not prevent active chosen-ciphertext or bit-flipping attacks.
+   - **Remediation Requirement**: A standardized authenticated encryption construction (e.g., ChaCha20-Poly1305 AEAD), strict monotonic nonce management, and hardware-backed key derivation must be implemented before claiming production-grade cryptographic security.
+
+2. **Durable Physical Storage Qualification (DEBT-PERSIST-001)**:
+   - The memory store serializes to `MemBlockDevice` at Block 30 and demonstrates recovery across soft/simulated reboots.
+   - **Limitation**: `MemBlockDevice` is backed by system RAM in BSS; its contents do not persist across physical power loss or hardware resets.
+   - **Remediation Requirement**: True hardware-durable persistence requires integrating with nonvolatile block storage (e.g. UFS / eMMC flash controller) with wear leveling and power-fail atomic commit semantics.
+
+Subsequent sprints (including SP-46) must treat personal memory as prototype-isolated without assuming production-grade AEAD cryptography or physical nonvolatile persistence.

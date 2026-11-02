@@ -85,8 +85,9 @@ pub use memory_store::{
 };
 pub mod explain_v1;
 pub use explain_v1::{
-    KernelExplanationEngineV1, KernelExplanationReport, KernelProvenanceRecord,
-    KERNEL_MAX_PROVENANCE_RECORDS,
+    IntentPredictError, KernelExplanationEngineV1, KernelExplanationReport, KernelPredictedIntent,
+    KernelProvenanceRecord, GLOBAL_EXPLAIN_V1, KERNEL_MAX_PROVENANCE_RECORDS,
+    run_explain_v1_verification,
 };
 pub mod feedback_loop;
 pub use feedback_loop::{

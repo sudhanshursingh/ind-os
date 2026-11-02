@@ -3650,4 +3650,9 @@ pub fn run_verification_stages(kernel_root: usize) {
     // SPRINT SP-45: PERSONAL MEMORY STORE (ENCRYPTED, SCOPED, USER-EDITABLE)
     // ==================================================
     crate::userspace::memory_store::run_memory_store_verification();
+
+    // ==================================================
+    // SPRINT SP-46: EXPLANATION ENGINE V1 & ADAPTIVE INTENT
+    // ==================================================
+    crate::userspace::explain_v1::run_explain_v1_verification();
 }

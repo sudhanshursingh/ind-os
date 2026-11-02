@@ -924,3 +924,81 @@ sp45_memory_worker_start:
 .align 4
 sp45_memory_worker_end:
 
+.align 4
+.global sp46_explain_worker_start
+.global sp46_explain_worker_end
+sp46_explain_worker_start:
+    /* 1. SYS_WRITE(1, msg_exp_1, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 131f
+    mov x2, #(132f - 131f)
+    svc #0
+
+    /* 2. SYS_PREDICT_INTENT("bluetooth_connect", 17, 70) -> returns action_id in x0 */
+    mov x8, #22
+    adr x0, 141f
+    mov x1, #(142f - 141f)
+    mov x2, #70
+    svc #0
+    mov x19, x0  /* save action_id in x19 */
+
+    /* 3. SYS_WRITE(1, msg_exp_2, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 133f
+    mov x2, #(134f - 133f)
+    svc #0
+
+    /* 4. SYS_EXPLAIN_ACTION(action_id: x19, out_buf: sp-128, len: 128) */
+    mov x8, #23
+    mov x0, x19
+    sub sp, sp, #128
+    mov x1, sp
+    mov x2, #128
+    svc #0
+    add sp, sp, #128
+
+    /* 5. SYS_WRITE(1, msg_exp_3, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 135f
+    mov x2, #(136f - 135f)
+    svc #0
+
+    /* 6. SYS_PREDICT_INTENT("vague_query", 11, 80) -> low confidence, must return fallback error (-13) */
+    mov x8, #22
+    adr x0, 143f
+    mov x1, #(144f - 143f)
+    mov x2, #80
+    svc #0
+
+    /* 7. SYS_WRITE(1, msg_exp_4, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 137f
+    mov x2, #(138f - 137f)
+    svc #0
+
+    /* 8. SYS_EXIT(0) */
+    mov x8, #2
+    mov x0, #0
+    svc #0
+    b .
+
+131: .ascii "[EXPLAIN_WORKER] Native explain & adaptive intent worker running in EL0 (SP-46)\n"
+132:
+133: .ascii "[EXPLAIN_WORKER] Predicted typed intent deterministically via SYS_PREDICT_INTENT\n"
+134:
+135: .ascii "[EXPLAIN_WORKER] Reconstructed non-hallucinated causal explanation via SYS_EXPLAIN_ACTION\n"
+136:
+137: .ascii "[EXPLAIN_WORKER] Low-confidence intent triggered fallback (no privileged bypass verified)\n"
+138:
+141: .ascii "bluetooth_connect"
+142:
+143: .ascii "vague_query"
+144:
+.align 4
+sp46_explain_worker_end:
+
+

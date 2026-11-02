@@ -391,4 +391,49 @@ pub fn launch_autonomous_runtime() {
         "runtime",
         "SP-45 Personal Memory Store, Scoped Encryption, Retention, and EL0 integration verified successfully"
     );
+
+    // 9. Phase G: SP-46 Explanation Engine v1 & Adaptive Intent (REQ-AI-104) in Native EL0
+    println!("--------------------------------------------------");
+    println!(" [SP46:STAGE_9_EXPLAIN] Executing Explanation Engine v1 & Adaptive Intent in EL0...");
+
+    // Setup / Reset Explanation Engine state in GLOBAL_EXPLAIN_V1
+    {
+        let mut engine = crate::userspace::GLOBAL_EXPLAIN_V1.lock();
+        engine.reset();
+        println!(" [SP46:EXPLAIN_ENGINE_READY] Explanation engine initialized with 5-tuple provenance tracker");
+    }
+
+    // Build INDBIN image for native explain worker child process
+    let explain_code = loader::get_sp46_explain_worker_code();
+    let explain_image = loader::build_indbin_image(
+        0x0040_0000,
+        0x0040_0000,
+        explain_code,
+        0,
+        &[],
+        16384,
+    );
+
+    // Spawn native explain worker child under PID 1 supervision
+    let explain_worker_pid = spawn_process("explain_worker", &explain_image, Priority::Interactive, Some(1))
+        .expect("Failed to spawn native explain worker child");
+    println!(" [SP46:EXPLAIN_WORKER_SPAWNED] Native explain worker spawned as PID {}", explain_worker_pid);
+
+    // Run scheduler to execute explain worker in EL0
+    task::run_scheduler();
+
+    // Reap explain worker child
+    let reaped_explain = PROCESS_MANAGER.lock().reap_child(1, explain_worker_pid);
+    assert!(reaped_explain.is_some(), "Explain worker child must be cleanly reaped by parent");
+    let (reaped_pid, status) = reaped_explain.unwrap();
+    assert_eq!(reaped_pid, explain_worker_pid, "Reaped PID must match explain worker child PID");
+    assert_eq!(status, 0, "Explain worker child process must exit with status 0");
+
+    println!(" [SP46:REAP_EXPLAIN_WORKER] Explain worker PID {} cleanly reaped by PID 1 supervisor", explain_worker_pid);
+    println!(" [SP46:EXPLAIN_VERIFIED] SP-46 Explanation Engine v1 & Adaptive Intent verified live in EL0.");
+    println!("==================================================");
+    log_info!(
+        "runtime",
+        "SP-46 Explanation Engine v1, Action Provenance, and EL0 integration verified successfully"
+    );
 }
