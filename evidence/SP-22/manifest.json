@@ -1,7 +1,7 @@
 {
   "sprint": "SP-22",
   "title": "Adversarial Self-Review (Internal Red-Team Exploitation Probes: Escalation, UAF, Ambient Authority, Policy Bypass, Audit Tampering, Consent Spoofing)",
-  "timestamp": "2026-11-02T03:58:24Z",
+  "timestamp": "2026-11-02T04:15:31Z",
   "invariants": {
     "INV-CAP-001": "Monotonic Rights Attenuation (repelling privilege escalation)",
     "INV-CAP-002": "Revocation Soundness (repelling dangling handles and use-after-free)",
@@ -21,8 +21,8 @@
       "bytes": 6192
     },
     "docs/evidence/golden-boot-sp22.log": {
-      "sha256": "9b0883e56605d1260ddc7051d40c3c221354edcc4047539c5a998ac75abe4608",
-      "bytes": 22806
+      "sha256": "5d67e569a47438f95fc20d2575c57beeba85fe4d8ce243b3c3b900082d8c9c56",
+      "bytes": 47655
     },
     "kernel/src/redteam/attacks.rs": {
       "sha256": "5389b07ae9d1556e61c70661eb93af89bd394d872fb18b4e07bf786817572f37",
