@@ -12,7 +12,7 @@ pub use indbin::{
     get_sp48_sentinel_worker_code, get_sp49_quality_worker_code, get_sp50_redteam_worker_code,
     get_sp51_net_worker_code, get_sp52_tls_worker_code, get_sp53_netservice_worker_code,
     get_sp54_update_worker_code, get_sp55_ceremony_worker_code, get_sp56_leak_worker_code,
-    load_indbin,
+    get_sp57_interop_worker_code, load_indbin,
     parse_header, IndbinHeader, LoaderError, DEFAULT_USER_STACK_SIZE, HELLO_USER_CODE,
     INDBIN_MAGIC, INDBIN_VERSION, USER_STACK_TOP,
 };

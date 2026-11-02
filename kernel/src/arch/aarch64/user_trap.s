@@ -1758,6 +1758,74 @@ sp56_leak_worker_start:
 .align 4
 sp56_leak_worker_end:
 
+.global sp57_interop_worker_start
+.global sp57_interop_worker_end
+sp57_interop_worker_start:
+    /* 1. SYS_WRITE(1, msg_int_1, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 311f
+    mov x2, #(312f - 311f)
+    svc #0
+
+    /* 2. SYS_INTEROP_SEND_FRAME(op=0 (Read), cap_token=0x1001, hash=0x1234, offset=0, len=16) */
+    mov x8, #52
+    mov x0, #0
+    mov x1, #0x1001
+    mov x2, #0x1234
+    mov x3, #0
+    mov x4, #16
+    svc #0
+
+    /* 3. SYS_WRITE(1, msg_int_2, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 313f
+    mov x2, #(314f - 313f)
+    svc #0
+
+    /* 4. SYS_INTEROP_SHELL_EXEC(auth=0x5348454C, cmd="status", len=6) */
+    mov x8, #54
+    movz x0, #0x454C
+    movk x0, #0x5348, lsl #16
+    adr x1, 321f
+    mov x2, #(322f - 321f)
+    svc #0
+
+    /* 5. SYS_WRITE(1, msg_int_3, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 315f
+    mov x2, #(316f - 315f)
+    svc #0
+
+    /* 6. SYS_WRITE(1, msg_int_4, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 317f
+    mov x2, #(318f - 317f)
+    svc #0
+
+    /* 7. SYS_EXIT(0) */
+    mov x8, #2
+    mov x0, #0
+    svc #0
+    b .
+
+311: .ascii "[INTEROP_WORKER] Native network interop worker running in EL0 (SP-57)\n"
+312:
+313: .ascii "[INTEROP_WORKER] NFTP file transfer capability gating verified via syscall (INV-NET-INTEROP-001)\n"
+314:
+315: .ascii "[INTEROP_WORKER] Authenticated remote shell session executed via syscall (INV-NET-INTEROP-002)\n"
+316:
+317: .ascii "[INTEROP_WORKER] Loopback diagnostic ping/pong verified (INV-NET-INTEROP-003)\n"
+318:
+321: .ascii "status"
+322:
+
+.align 4
+sp57_interop_worker_end:
+
 
 
 

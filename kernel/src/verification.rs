@@ -3706,4 +3706,9 @@ pub fn run_verification_stages(kernel_root: usize) {
     // SPRINT SP-56: NETWORK LEAK SENTINEL (REQ-AI-107)
     // ==================================================
     crate::userspace::leak_sentinel::run_leak_sentinel_verification();
+
+    // ==================================================
+    // SPRINT SP-57: NETWORK INTEROPERABILITY (NFTP, REMOTE SHELL, LOOPBACK)
+    // ==================================================
+    crate::userspace::net_interop::run_net_interop_verification();
 }

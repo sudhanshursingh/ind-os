@@ -830,4 +830,42 @@ pub fn launch_autonomous_runtime() {
         "runtime",
         "SP-56 Network Leak Sentinel, Egress Classification, Volume Burst Alerting, and EL0 integration verified successfully"
     );
+
+    // 20. Phase R: SP-57 Network Interop (NFTP, Remote Shell, Loopback) in Native EL0
+    println!("--------------------------------------------------");
+    println!(" [SP57:STAGE_20_INTEROP] Executing Network Interop in EL0...");
+
+    // Build INDBIN image for native interop worker child process
+    let int_code = loader::get_sp57_interop_worker_code();
+    let int_image = loader::build_indbin_image(
+        0x0040_0000,
+        0x0040_0000,
+        int_code,
+        0,
+        &[],
+        16384,
+    );
+
+    // Spawn native interop worker child under PID 1 supervision
+    let int_worker_pid = spawn_process("interop_worker", &int_image, Priority::Interactive, Some(1))
+        .expect("Failed to spawn native interop worker child");
+    println!(" [SP57:INTEROP_WORKER_SPAWNED] Native interop worker spawned as PID {}", int_worker_pid);
+
+    // Run scheduler to execute interop worker in EL0
+    task::run_scheduler();
+
+    // Reap interop worker child
+    let reaped_int = PROCESS_MANAGER.lock().reap_child(1, int_worker_pid);
+    assert!(reaped_int.is_some(), "Interop worker child must be cleanly reaped by parent");
+    let (reaped_pid, status) = reaped_int.unwrap();
+    assert_eq!(reaped_pid, int_worker_pid, "Reaped PID must match interop worker child PID");
+    assert_eq!(status, 0, "Interop worker child process must exit with status 0");
+
+    println!(" [SP57:REAP_INTEROP_WORKER] Interop worker PID {} cleanly reaped by PID 1 supervisor", int_worker_pid);
+    println!(" [SP57:INTEROP_VERIFIED] SP-57 Network Interop verified live in EL0.");
+    println!("==================================================");
+    log_info!(
+        "runtime",
+        "SP-57 Network Interop, File Transfer Capability Gating, Remote Shell Auth, Loopback Diagnostics, and EL0 integration verified successfully"
+    );
 }

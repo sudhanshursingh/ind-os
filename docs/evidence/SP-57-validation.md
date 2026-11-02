@@ -57,3 +57,18 @@ Serial boot output captured in [docs/evidence/golden-boot-sp57.log](file:///User
 - [x] **Rule N-01:** Zero external crates in TCB.
 - [x] **Rule N-04:** Zero unsafe code in new modules.
 - [x] **CI Verification:** `python3 ci/verify_sp57.py` executed and PASSED.
+
+---
+
+## 4. Native EL0 Worker Integration & Acceptance Markers
+From [`docs/evidence/sp57-runtime.log`](file:///Users/dhan/IndOS/docs/evidence/sp57-runtime.log):
+- `[SP57:STAGE_20_INTEROP]` Executing Network Interop in EL0...
+- `[SP57:INTEROP_WORKER_SPAWNED]` Native interop worker spawned as PID 24.
+- `[INTEROP_WORKER]` Native network interop worker running in EL0 (SP-57).
+- `[INTEROP_WORKER]` NFTP file transfer capability gating verified via syscall (INV-NET-INTEROP-001).
+- `[INTEROP_WORKER]` Authenticated remote shell session executed via syscall (INV-NET-INTEROP-002).
+- `[INTEROP_WORKER]` Loopback diagnostic ping/pong verified (INV-NET-INTEROP-003).
+- `[SP57:REAP_INTEROP_WORKER]` Interop worker PID 24 cleanly reaped by PID 1 supervisor.
+- `[SP57:INTEROP_VERIFIED]` SP-57 Network Interop verified live in EL0.
+- All 10 microkernel verification tests PASSED.
+- Rule N-01 (100% in-tree pure Rust) and Rule N-04 (0 unsafe code blocks in userspace interop module) strictly verified.

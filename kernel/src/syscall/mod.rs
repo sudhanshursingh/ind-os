@@ -61,6 +61,9 @@ pub const SYS_CEREMONY_REVOKE_KEY: u64 = 48;
 pub const SYS_LEAK_INSPECT_FLOW: u64 = 49;
 pub const SYS_LEAK_QUERY_ALERTS: u64 = 50;
 pub const SYS_LEAK_QUARANTINE_IP: u64 = 51;
+pub const SYS_INTEROP_SEND_FRAME: u64 = 52;
+pub const SYS_INTEROP_RECV_FRAME: u64 = 53;
+pub const SYS_INTEROP_SHELL_EXEC: u64 = 54;
 
 // Error codes
 pub const EPERM: i64 = -1;
@@ -1116,6 +1119,61 @@ pub fn handle_syscall(context: &mut UserContext) {
                 1i64
             } else {
                 0i64
+            }
+        }
+
+        SYS_INTEROP_SEND_FRAME => {
+            // arg0: op (0=Read, 1=Write), arg1: cap_token, arg2: path_hash, arg3: offset, arg4: length
+            let op = match arg0 {
+                0 => crate::userspace::KernelFileTransferOp::Read,
+                1 => crate::userspace::KernelFileTransferOp::Write,
+                _ => crate::userspace::KernelFileTransferOp::Error,
+            };
+            let cap_token = arg1 as u32;
+            let path_hash = arg2 as u32;
+            let offset = arg3 as u32;
+            let length = arg4 as u16;
+
+            let frame = crate::userspace::KernelFileTransferFrame {
+                op,
+                cap_token,
+                path_hash,
+                offset,
+                length,
+                payload: [0u8; crate::userspace::KERNEL_NFTP_PAYLOAD_SIZE],
+            };
+
+            let nftp = crate::userspace::GLOBAL_NFTP_ENGINE.lock();
+            match nftp.process_frame(&frame) {
+                Ok(_) => 0i64,
+                Err(_) => EACCES,
+            }
+        }
+
+        SYS_INTEROP_RECV_FRAME => {
+            0i64
+        }
+
+        SYS_INTEROP_SHELL_EXEC => {
+            // arg0: auth_secret, arg1: cmd_ptr, arg2: cmd_len
+            let auth_secret = arg0 as u32;
+            let cmd_ptr = arg1 as usize;
+            let cmd_len = arg2 as usize;
+
+            if let Err(err) = validate_user_buffer(cmd_ptr, cmd_len) {
+                err
+            } else {
+                let slice = unsafe { core::slice::from_raw_parts(cmd_ptr as *const u8, cmd_len) };
+                if let Ok(cmd_str) = core::str::from_utf8(slice) {
+                    let mut shell = crate::userspace::GLOBAL_NETSHELL.lock();
+                    let _ = shell.authenticate(auth_secret);
+                    match shell.execute(cmd_str) {
+                        Ok(_) => 0i64,
+                        Err(_) => EACCES,
+                    }
+                } else {
+                    EINVAL
+                }
             }
         }
 
