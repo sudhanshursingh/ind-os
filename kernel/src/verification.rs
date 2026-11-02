@@ -3691,4 +3691,9 @@ pub fn run_verification_stages(kernel_root: usize) {
     // SPRINT SP-53: DNS, DHCP & IN-KERNEL FIREWALL
     // ==================================================
     crate::userspace::net_services::run_net_services_verification();
+
+    // ==================================================
+    // SPRINT SP-54: A/B UPDATE SERVICE (REQ-USE-205)
+    // ==================================================
+    crate::userspace::update_service::run_update_service_verification();
 }

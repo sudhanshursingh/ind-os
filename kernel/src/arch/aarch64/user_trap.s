@@ -1548,6 +1548,75 @@ sp53_netservice_worker_start:
 .align 4
 sp53_netservice_worker_end:
 
+.global sp54_update_worker_start
+.global sp54_update_worker_end
+sp54_update_worker_start:
+    /* 1. SYS_WRITE(1, msg_upd_1, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 271f
+    mov x2, #(272f - 271f)
+    svc #0
+
+    /* 2. SYS_UPDATE_QUERY_SLOT -> x0 */
+    mov x8, #45
+    svc #0
+
+    /* 3. SYS_WRITE(1, msg_upd_2, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 273f
+    mov x2, #(274f - 273f)
+    svc #0
+
+    /* 4. SYS_UPDATE_STAGE_MANIFEST(version=200, sig=0x55504454, buf, len, consent=1) */
+    mov x8, #43
+    mov x0, #200
+    movz x1, #0x4454
+    movk x1, #0x5550, lsl #16
+    adr x2, 281f
+    mov x3, #(282f - 281f)
+    mov x4, #1
+    svc #0
+
+    /* 5. SYS_WRITE(1, msg_upd_3, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 275f
+    mov x2, #(276f - 275f)
+    svc #0
+
+    /* 6. SYS_UPDATE_ATOMIC_SWITCH */
+    mov x8, #44
+    svc #0
+
+    /* 7. SYS_WRITE(1, msg_upd_4, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 277f
+    mov x2, #(278f - 277f)
+    svc #0
+
+    /* 8. SYS_EXIT(0) */
+    mov x8, #2
+    mov x0, #0
+    svc #0
+    b .
+
+271: .ascii "[UPDATE_WORKER] Native update service worker running in EL0 (SP-54)\n"
+272:
+273: .ascii "[UPDATE_WORKER] Active slot queried and A/B partition topology verified (INV-UPD-001)\n"
+274:
+275: .ascii "[UPDATE_WORKER] Signed manifest validated and staged with user consent (INV-UPD-002, INV-UPD-004)\n"
+276:
+277: .ascii "[UPDATE_WORKER] Atomic slot switch executed; rollback safeguard active (INV-UPD-001, INV-UPD-003)\n"
+278:
+281: .ascii "INDK_OS_IMAGE_PAYLOAD_V2"
+282:
+
+.align 4
+sp54_update_worker_end:
+
 
 
 

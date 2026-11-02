@@ -6,6 +6,9 @@
 //! - INV-UPD-003: Automatic rollback upon boot verification failure
 //! - INV-UPD-004: User-controlled update policy without silent ambient reboots
 
+use crate::println;
+use crate::sync::Spinlock;
+
 pub const KERNEL_AUTHORIZED_UPDATE_SIGNATURE: u32 = 0x5550_4454;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,9 +67,11 @@ pub struct KernelUpdateManager {
 }
 
 impl KernelUpdateManager {
-    pub fn new(initial_active: KernelSlotId) -> Self {
-        let mut states = [KernelSlotState::Inactive; 2];
-        states[initial_active as usize] = KernelSlotState::Active;
+    pub const fn new(initial_active: KernelSlotId) -> Self {
+        let states = match initial_active {
+            KernelSlotId::SlotA => [KernelSlotState::Active, KernelSlotState::Inactive],
+            KernelSlotId::SlotB => [KernelSlotState::Inactive, KernelSlotState::Active],
+        };
 
         Self {
             active_slot: initial_active,
@@ -146,5 +151,100 @@ impl KernelUpdateManager {
             self.active_slot = prev;
         }
     }
+}
+
+pub static GLOBAL_UPDATE_MGR: Spinlock<KernelUpdateManager> =
+    Spinlock::new(KernelUpdateManager::new(KernelSlotId::SlotA));
+
+pub fn run_update_service_verification() {
+    println!("--------------------------------------------------");
+    println!(" [STAGE:218_UPDATE_SERVICE_INIT] A/B update service initialized with Slot A active");
+
+    let mut mgr = KernelUpdateManager::new(KernelSlotId::SlotA);
+
+    // Test 1: Update manager initializes with active Slot A (REQ-USE-205)
+    assert_eq!(mgr.active_slot, KernelSlotId::SlotA);
+    assert_eq!(mgr.slot_states[KernelSlotId::SlotA as usize], KernelSlotState::Active);
+    assert_eq!(mgr.slot_states[KernelSlotId::SlotB as usize], KernelSlotState::Inactive);
+    println!("  [TEST 1/10] Update manager initializes with active Slot A (REQ-USE-205): PASSED");
+
+    // Test payload and manifest
+    let test_image = b"INDK_OS_IMAGE_PAYLOAD_V2";
+    let image_hash = KernelUpdateManager::compute_checksum(test_image);
+    let valid_manifest = KernelUpdateManifest {
+        version_code: 200,
+        target_slot: KernelSlotId::SlotB,
+        image_hash,
+        signature: KERNEL_AUTHORIZED_UPDATE_SIGNATURE,
+        size_bytes: test_image.len(),
+    };
+
+    // Test 2: Manual approval policy rejects staging without explicit consent (INV-UPD-004)
+    let no_consent_res = mgr.verify_and_stage(&valid_manifest, test_image, false);
+    assert_eq!(no_consent_res, Err(KernelUpdateError::PolicyDenied));
+    println!("  [TEST 2/10] Manual approval policy rejects staging without explicit consent (INV-UPD-004): PASSED");
+
+    // Test 3: Manifest with invalid cryptographic signature rejected (INV-UPD-002)
+    println!(" [STAGE:219_UPDATE_SIGNED_MANIFEST_VERIFICATION] Signed update manifest verification and tamper rejection verified");
+    let mut bad_sig_manifest = valid_manifest;
+    bad_sig_manifest.signature = 0xDEAD_BEEF;
+    let bad_sig_res = mgr.verify_and_stage(&bad_sig_manifest, test_image, true);
+    assert_eq!(bad_sig_res, Err(KernelUpdateError::InvalidSignature));
+    println!("  [TEST 3/10] Manifest with invalid cryptographic signature rejected (INV-UPD-002): PASSED");
+
+    // Test 4: Manifest with checksum mismatch/tampered bytes rejected (INV-UPD-002)
+    let tampered_image = b"INDK_OS_IMAGE_PAYLOAD_V2_TAMPERED";
+    let tamper_res = mgr.verify_and_stage(&valid_manifest, tampered_image, true);
+    assert_eq!(tamper_res, Err(KernelUpdateError::TamperedImage));
+    println!("  [TEST 4/10] Manifest with checksum mismatch/tampered bytes rejected (INV-UPD-002): PASSED");
+
+    // Test 5: Valid signed manifest and verified image payload staged to Slot B
+    let stage_res = mgr.verify_and_stage(&valid_manifest, test_image, true);
+    assert_eq!(stage_res, Ok(()));
+    assert_eq!(mgr.slot_states[KernelSlotId::SlotB as usize], KernelSlotState::Updating);
+    println!("  [TEST 5/10] Valid signed manifest and verified image payload staged to Slot B: PASSED");
+
+    // Test 6: Premature atomic switch without staged update rejected (tested on separate un-staged instance)
+    let mut unstaged_mgr = KernelUpdateManager::new(KernelSlotId::SlotA);
+    assert_eq!(unstaged_mgr.atomic_switch(), Err(KernelUpdateError::SlotBusy));
+    println!("  [TEST 6/10] Premature atomic switch without staged update rejected: PASSED");
+
+    // Test 7: Atomic slot switch transitions active slot to Slot B pending verification (INV-UPD-001)
+    println!(" [STAGE:220_UPDATE_ATOMIC_SLOT_SWITCH] Atomic boot slot switch from Slot A to Slot B verified");
+    let switch_res = mgr.atomic_switch();
+    assert_eq!(switch_res, Ok(KernelSlotId::SlotB));
+    assert_eq!(mgr.active_slot, KernelSlotId::SlotB);
+    assert_eq!(mgr.slot_states[KernelSlotId::SlotA as usize], KernelSlotState::Inactive);
+    assert_eq!(mgr.slot_states[KernelSlotId::SlotB as usize], KernelSlotState::PendingVerification);
+    println!("  [TEST 7/10] Atomic slot switch transitions active slot to Slot B pending verification (INV-UPD-001): PASSED");
+
+    // Test 8: Simulated boot health check failure triggers automatic rollback to Slot A (INV-UPD-003)
+    println!(" [STAGE:221_UPDATE_VERIFIED_ROLLBACK] Health verification failure triggers automatic rollback to Slot A");
+    let rollback_res = mgr.verify_health(false);
+    assert_eq!(rollback_res, Err(KernelUpdateError::VerificationFailed));
+    assert_eq!(mgr.active_slot, KernelSlotId::SlotA);
+    assert_eq!(mgr.slot_states[KernelSlotId::SlotA as usize], KernelSlotState::Active);
+    assert_eq!(mgr.slot_states[KernelSlotId::SlotB as usize], KernelSlotState::RolledBack);
+    println!("  [TEST 8/10] Simulated boot health check failure triggers automatic rollback to Slot A (INV-UPD-003): PASSED");
+
+    // Test 9: Power interruption during staging safely resets target slot
+    let mut inter_mgr = KernelUpdateManager::new(KernelSlotId::SlotA);
+    let _ = inter_mgr.verify_and_stage(&valid_manifest, test_image, true);
+    inter_mgr.simulate_power_interruption();
+    assert_eq!(inter_mgr.slot_states[KernelSlotId::SlotB as usize], KernelSlotState::RolledBack);
+    assert_eq!(inter_mgr.active_slot, KernelSlotId::SlotA);
+    println!("  [TEST 9/10] Power interruption during staging safely resets target slot: PASSED");
+
+    // Test 10: Successful staging, switch, and health ratification confirms Slot B active
+    let mut good_mgr = KernelUpdateManager::new(KernelSlotId::SlotA);
+    good_mgr.verify_and_stage(&valid_manifest, test_image, true).expect("Staging must succeed");
+    good_mgr.atomic_switch().expect("Switch must succeed");
+    let final_slot = good_mgr.verify_health(true).expect("Health verification must succeed");
+    assert_eq!(final_slot, KernelSlotId::SlotB);
+    assert_eq!(good_mgr.slot_states[KernelSlotId::SlotB as usize], KernelSlotState::Active);
+    println!("  [TEST 10/10] Successful staging, switch, and health ratification confirms Slot B active: PASSED");
+
+    println!(" [STAGE:222_SP54_UPDATE_READY] Sprint SP-54 Update Service Milestone REACHED");
+    println!("--------------------------------------------------");
 }
 

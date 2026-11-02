@@ -11,9 +11,9 @@
   ],
   "checksums": {
     "docs/architecture/update-service-spec.md": "209e142abfe06eb4527b6043921ae743347909618f2fccff674180d885035630",
-    "docs/evidence/SP-54-validation.md": "e6f0c9b581ca21efcb90c1e780567ed8933c5b97a3b692a4ad82a53390e85807",
-    "docs/evidence/golden-boot-sp54.log": "d220660e72d809fe8f553e0fcb89f8beeb0ff776bfe27b974de5a3ec35c7239b",
+    "docs/evidence/SP-54-validation.md": "8fa91b416d1db2273e63cfc4d2931e7497f1391ce4a4d2d4f44cde18f11264be",
+    "docs/evidence/golden-boot-sp54.log": "c374406d72760ccb37a9ffde751e879d96eedf721a9a4414a1f69c3d1ddbe29c",
     "userspace/net/src/update.rs": "2954ec9d5a1715147e3be9f3c444a34df118f511539b7d15f745176ad8a70b84",
-    "kernel/src/userspace/update_service.rs": "441b229f8750ae8c67df859c7a465b739c7b6725aa515078e719016194685f65"
+    "kernel/src/userspace/update_service.rs": "a5a425ca68eb96542707336e128c5e3933b70a10057048fa0eacdd92c848dac0"
   }
 }

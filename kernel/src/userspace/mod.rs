@@ -135,7 +135,8 @@ pub use net_services::{
 pub mod update_service;
 pub use update_service::{
     KernelSlotId, KernelSlotState, KernelUpdateError, KernelUpdateManager, KernelUpdateManifest,
-    KernelUpdatePolicy, KERNEL_AUTHORIZED_UPDATE_SIGNATURE,
+    KernelUpdatePolicy, KERNEL_AUTHORIZED_UPDATE_SIGNATURE, GLOBAL_UPDATE_MGR,
+    run_update_service_verification,
 };
 pub mod ceremony_core;
 pub use ceremony_core::{

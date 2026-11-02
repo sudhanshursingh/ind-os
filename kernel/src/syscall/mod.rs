@@ -52,6 +52,9 @@ pub const SYS_TLS_RECV: u64 = 39;
 pub const SYS_FIREWALL_ADD_RULE: u64 = 40;
 pub const SYS_FIREWALL_QUERY: u64 = 41;
 pub const SYS_DNS_RESOLVE: u64 = 42;
+pub const SYS_UPDATE_STAGE_MANIFEST: u64 = 43;
+pub const SYS_UPDATE_ATOMIC_SWITCH: u64 = 44;
+pub const SYS_UPDATE_QUERY_SLOT: u64 = 45;
 
 // Error codes
 pub const EPERM: i64 = -1;
@@ -981,6 +984,48 @@ pub fn handle_syscall(context: &mut UserContext) {
                     EINVAL
                 }
             }
+        }
+
+        SYS_UPDATE_STAGE_MANIFEST => {
+            // arg0: version_code, arg1: signature, arg2: image_buf_ptr, arg3: image_len, arg4: consent
+            let version_code = arg0 as u32;
+            let signature = arg1 as u32;
+            let image_buf_ptr = arg2 as usize;
+            let image_len = arg3 as usize;
+            let consent = arg4 != 0;
+
+            if let Err(err) = validate_user_buffer(image_buf_ptr, image_len) {
+                err
+            } else {
+                let slice = unsafe { core::slice::from_raw_parts(image_buf_ptr as *const u8, image_len) };
+                let hash = crate::userspace::KernelUpdateManager::compute_checksum(slice);
+                let manifest = crate::userspace::KernelUpdateManifest {
+                    version_code,
+                    target_slot: crate::userspace::KernelSlotId::SlotB,
+                    image_hash: hash,
+                    signature,
+                    size_bytes: image_len,
+                };
+
+                let mut mgr = crate::userspace::GLOBAL_UPDATE_MGR.lock();
+                match mgr.verify_and_stage(&manifest, slice, consent) {
+                    Ok(_) => 0i64,
+                    Err(_) => EACCES,
+                }
+            }
+        }
+
+        SYS_UPDATE_ATOMIC_SWITCH => {
+            let mut mgr = crate::userspace::GLOBAL_UPDATE_MGR.lock();
+            match mgr.atomic_switch() {
+                Ok(slot) => slot as i64,
+                Err(_) => EBUSY,
+            }
+        }
+
+        SYS_UPDATE_QUERY_SLOT => {
+            let mgr = crate::userspace::GLOBAL_UPDATE_MGR.lock();
+            mgr.active_slot as i64
         }
 
         _ => {

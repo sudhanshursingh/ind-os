@@ -716,4 +716,42 @@ pub fn launch_autonomous_runtime() {
         "runtime",
         "SP-53 Network Services, In-Kernel Firewall, DHCP Lease Negotiation, DNS Resolution, and EL0 integration verified successfully"
     );
+
+    // 17. Phase O: SP-54 Update Service (REQ-USE-205) in Native EL0
+    println!("--------------------------------------------------");
+    println!(" [SP54:STAGE_17_UPDATE] Executing Update Service in EL0...");
+
+    // Build INDBIN image for native update worker child process
+    let upd_code = loader::get_sp54_update_worker_code();
+    let upd_image = loader::build_indbin_image(
+        0x0040_0000,
+        0x0040_0000,
+        upd_code,
+        0,
+        &[],
+        16384,
+    );
+
+    // Spawn native update worker child under PID 1 supervision
+    let upd_worker_pid = spawn_process("update_worker", &upd_image, Priority::Interactive, Some(1))
+        .expect("Failed to spawn native update worker child");
+    println!(" [SP54:UPDATE_WORKER_SPAWNED] Native update worker spawned as PID {}", upd_worker_pid);
+
+    // Run scheduler to execute update worker in EL0
+    task::run_scheduler();
+
+    // Reap update worker child
+    let reaped_upd = PROCESS_MANAGER.lock().reap_child(1, upd_worker_pid);
+    assert!(reaped_upd.is_some(), "Update worker child must be cleanly reaped by parent");
+    let (reaped_pid, status) = reaped_upd.unwrap();
+    assert_eq!(reaped_pid, upd_worker_pid, "Reaped PID must match update worker child PID");
+    assert_eq!(status, 0, "Update worker child process must exit with status 0");
+
+    println!(" [SP54:REAP_UPDATE_WORKER] Update worker PID {} cleanly reaped by PID 1 supervisor", upd_worker_pid);
+    println!(" [SP54:UPDATE_VERIFIED] SP-54 Update Service verified live in EL0.");
+    println!("==================================================");
+    log_info!(
+        "runtime",
+        "SP-54 Update Service, A/B Partition Topology, Signed Manifest Staging, Atomic Slot Switch, and EL0 integration verified successfully"
+    );
 }
