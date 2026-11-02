@@ -1,0 +1,25 @@
+{
+  "milestone": "Developer OS v0.1 Runtime Acceptance",
+  "timestamp_utc": "2026-11-02T05:23:11Z",
+  "git_commit": "d080a62b126efc2f30307bc85aa46d6201d8c1f6",
+  "descendant_of": "8ffc0af",
+  "clean_tree": true,
+  "build_command": "cd kernel && cargo build --target aarch64-unknown-none --bin indk",
+  "artifacts": {
+    "kernel_elf": {
+      "path": "kernel/target/aarch64-unknown-none/debug/indk",
+      "sha256": "c537fb30769afede00d1f1b5adaab0d70aa7ffb564c614324ab17fd8171d7d3c",
+      "size_bytes": 8574928
+    },
+    "moto_g60_boot_img": {
+      "path": "target/indos-hanoip-boot.img",
+      "sha256": "97ab6f5972d3cd1fd0c50ab60ce7a002faf57a499841e234c8cb0af9183cfa6a",
+      "size_bytes": 18411520
+    },
+    "moto_g60_mmudiag_img": {
+      "path": "target/indos-hanoip-mmudiag.img",
+      "sha256": "f419d5129165b77be9f4484238598938b43a370f4bbcfcce5d76436719741e63",
+      "size_bytes": 17539072
+    }
+  }
+}

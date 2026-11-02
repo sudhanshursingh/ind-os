@@ -1,0 +1,42 @@
+[STAGE:17_USERS_4KB_MMU] Per-process 4KB userspace address space & security bounds verified
+[INFO ] mmu: Created user AddressSpace with ASID 1 (4KB L0 root: 0x40343000)
+[INFO ] mmu: INV-MEM-001 verified: Strict NULL-pointer trap zone [0x0..0x00400000] enforced
+[INFO ] mmu: INV-MEM-002 verified: PXN and NG enforced on 4KB user address space
+[VERIFY:TTBR0_4K_TRANSLATION_OK]
+[INFO ] mmu: 4KB Copy-on-Write (CoW) verified (0x40101000 -> new 4KB slot 0x40352000, RW)
+[INFO ] mmu: AddressSpace activated into TTBR0_EL1 with ASID 1 (TTBR1_EL1 intact)
+[STAGE:17B_CROSS_GRANULE_IPC] Cross-granule shared memory mapping verified
+[INFO ] mmu: Cross-granule shared memory PASSED: 1x 16KB Kernel <-> 4x 4KB User with CPU-side coherent mapping
+[VERIFY:CROSS_GRANULE_IPC_OK]
+[STAGE:17C_ASID_CONTEXT_SWITCH] ASID context switching verified
+[INFO ] mmu: Switched TTBR0_EL1 to ASID 2; Kernel TTBR1_EL1 unchanged
+[INFO ] mmu: Restored TTBR0_EL1 to ASID 1; ASID context switch PASSED
+[VERIFY:ASID_SWITCH_OK]
+--------------------------------------------------
+ [TEST] Running Dual-Granule MMU Hardening Suite (10/10 Program)
+--------------------------------------------------
+ [TEST-1] Testing ARM & Qualcomm MIDR decoding and errata rules...
+   ✓ ARM & Qualcomm CPU identification and errata rules verified.
+ [TEST-A] Testing Category A: Translation & Memory Access Observation...
+   ✓ Category A: Translation & memory observation verified.
+ [TEST-B] Testing Category B: Address Space Isolation...
+   ✓ Category B: Address space isolation verified.
+ [TEST-C] Testing Category C: ASID Lifecycle, BBM, and Reclamation...
+[VERIFY:PERMISSION_FAULT_OK]
+[VERIFY:UNMAP_TLB_INVALIDATION_OK]
+   ✓ Category C: Lifecycle, BBM, and reclamation verified.
+ [TEST-D] Testing Category D: SMP Multicore & Cross-Core TLB Shootdown...
+   ✓ Category D: SMP cross-core TLB shootdown and completion ACK verified.
+ [TEST-E] Testing Category E: Fault Handling & Security Boundaries...
+[VERIFY:NULL_TRAP_OK]
+   ✓ Category E: Fault handling & security bounds verified.
+ [TEST-F] Testing Category F: Bounded Stress & Slab Capacity...
+   ✓ Category F: Bounded stress & slab multi-word capacity verified.
+--------------------------------------------------
+ [TEST] Dual-Granule MMU Hardening Suite: 100% PASSED (Categories A..F)
+--------------------------------------------------
+[STAGE:18_VIRTUAL_MEMORY_READY] Sprint SP-10 Native Dual-Granule Memory Milestone REACHED
+
+[STAGE:108_INIT_CRASH_RESTART] Service crash supervision, fault containment, and exponential backoff verified
+[INFO ] init: Crash-restart verified: devmgr recovered with exponential backoff (20ms -> 40ms) (INV-INIT-002 PASSED)
+[STAGE:109_INIT_STRUCTURED_LOG_MIRROR] Structured boot logging and telemetry event mirroring verified
