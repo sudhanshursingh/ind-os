@@ -119,6 +119,7 @@ pub use touch_controller_core::{
 pub use input_pipeline_core::{
     KernelGesture, KernelInputPipelineError, KernelInputPipelineHarness,
     KERNEL_CAP_INPUT_SHELL,
+    GLOBAL_INPUT_PIPELINE, run_input_pipeline_verification,
 };
 pub use pmic_spmi_core::{
     KernelPmicError, KernelPmicSpmiHarness, KERNEL_CAP_POWER_MGMT,

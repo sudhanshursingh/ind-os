@@ -3816,4 +3816,9 @@ pub fn run_verification_stages(kernel_root: usize) {
     // SPRINT SP-78: TOUCH CONTROLLER DRIVER (REQ-HW-107, REQ-UX-102, INV-TOUCH-001..003)
     // ==================================================
     crate::hal::platform::touch_controller_core::run_touch_controller_verification();
+
+    // ==================================================
+    // SPRINT SP-79: INPUT PIPELINE TO SHELL MILESTONE (REQ-HW-107, REQ-UX-102, REQ-SEC-104, INV-INP-001..003)
+    // ==================================================
+    crate::hal::platform::input_pipeline_core::run_input_pipeline_verification();
 }
