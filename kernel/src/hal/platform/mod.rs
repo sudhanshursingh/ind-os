@@ -114,6 +114,7 @@ pub use cpu_compositor_core::{
 pub use touch_controller_core::{
     KernelTouchAction, KernelTouchControllerHarness, KernelTouchError, KernelTouchPoint,
     KERNEL_HANOIP_GENI_I2C1_BASE, KERNEL_TOUCH_I2C_SLAVE_ADDR, KERNEL_TOUCH_QUEUE_CAPACITY,
+    GLOBAL_TOUCH_CONTROLLER, run_touch_controller_verification,
 };
 pub use input_pipeline_core::{
     KernelGesture, KernelInputPipelineError, KernelInputPipelineHarness,

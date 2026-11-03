@@ -1,7 +1,7 @@
 
 ==================================================
  [BOOT] IndK ARM64 Microkernel Starting...
-  Build Commit:   5f62dd4c-dirty
+  Build Commit:   5edf276f-dirty
   Architecture:   aarch64
   Platform:       qemu-virt
 ==================================================
@@ -20,12 +20,12 @@
 [STAGE:06_MEMORY_DISCOVERY] Discovering physical RAM topology from DTB
 [INFO ] mm: Discovered RAM base: 0x40000000, size: 512 MB
 [STAGE:07_FRAME_ALLOCATOR] Page frame allocator initialized with bitmap
-[INFO ] mm: Physical frames: total 32768, reserved 227, free 32541
-[DEBUG] mm: Allocated test frame 1 at 0x4028c000
-[DEBUG] mm: Allocated test frame 2 at 0x40290000
+[INFO ] mm: Physical frames: total 32768, reserved 228, free 32540
+[DEBUG] mm: Allocated test frame 1 at 0x40290000
+[DEBUG] mm: Allocated test frame 2 at 0x40294000
 [INFO ] mm: Frame allocation & free cycle passed (INV-MEM-003 verified)
 [STAGE:09_KERNEL_HEAP] Kernel dynamic heap allocator online
-[INFO ] heap: Kernel heap initialized at 0x4028c000 (size: 1024 KB)
+[INFO ] heap: Kernel heap initialized at 0x40290000 (size: 1024 KB)
 [INFO ] ds: Intrusive doubly-linked list zero-allocation verification PASSED
 [DEBUG] heap: Active heap stats: used 64 bytes, free 1048512 bytes (alloc count 3)
 [INFO ] heap: Heap free & coalescing cycle PASSED (used: 0 B, dealloc count: 3)
@@ -69,25 +69,25 @@
 [INFO ] cpu: ARM64 CPU feature probe PASSED: TGran16 (Kernel) and TGran4 (User) verified
 [VERIFY:CPU_FEATURE_PROBE_OK]
 [STAGE:16B_KERNEL_PAGE_TABLES] Kernel 16KB translation regime (TTBR1_EL1) initialized
-[INFO ] mmu: Root 16KB L0 page table allocated at 0x4038c000
+[INFO ] mmu: Root 16KB L0 page table allocated at 0x40390000
 [INFO ] mmu: Kernel identity and peripheral apertures mapped (32MB L2 DRAM & SimpleFB blocks)
 [INFO ] mmu: Kernel 16KB code page verified (0xffff80003ffc0000 -> 0x40080000, RO, UXN)
 [INFO ] mmu: Kernel 32MB L2 block mapping verified (0xffff800060000000 -> 0x60000000)
 [VERIFY:TTBR1_16K_TRANSLATION_OK]
 [INFO ] mmu: Kernel 16KB page unmapping & TLB invalidation verified
 [INFO ] mmu: Kernel W^X permissions verified: text(PXN=0, UXN=1, RO), data(PXN=1, UXN=1, RW)
-[INFO ] mmu: Bootstrap 4KB translation table mapped in TTBR0_EL1 at 0x403b4000
+[INFO ] mmu: Bootstrap 4KB translation table mapped in TTBR0_EL1 at 0x403b8000
 [VERIFY:MMU_ON]
 [INFO ] mmu: Hardware Dual-Granule MMU ONLINE: TG1=16KB (TTBR1_EL1), TG0=4KB (TTBR0_EL1)
 [STAGE:16C_SLAB_ALLOCATOR] Sub-page slab allocator initialized
 [DEBUG] ais: Advisory: AIS requested pre-warming 4 4KB table slots
 [INFO ] slab: Sub-page slab allocator verified: 1KB, 4KB, 12KB, 16KB cycles PASSED
 [STAGE:17_USERS_4KB_MMU] Per-process 4KB userspace address space & security bounds verified
-[INFO ] mmu: Created user AddressSpace with ASID 1 (4KB L0 root: 0x403bb000)
+[INFO ] mmu: Created user AddressSpace with ASID 1 (4KB L0 root: 0x403bf000)
 [INFO ] mmu: INV-MEM-001 verified: Strict NULL-pointer trap zone [0x0..0x00400000] enforced
 [INFO ] mmu: INV-MEM-002 verified: PXN and NG enforced on 4KB user address space
 [VERIFY:TTBR0_4K_TRANSLATION_OK]
-[INFO ] mmu: 4KB Copy-on-Write (CoW) verified (0x40101000 -> new 4KB slot 0x403ca000, RW)
+[INFO ] mmu: 4KB Copy-on-Write (CoW) verified (0x40101000 -> new 4KB slot 0x403ce000, RW)
 [INFO ] mmu: AddressSpace activated into TTBR0_EL1 with ASID 1 (TTBR1_EL1 intact)
 [STAGE:17B_CROSS_GRANULE_IPC] Cross-granule shared memory mapping verified
 [INFO ] mmu: Cross-granule shared memory PASSED: 1x 16KB Kernel <-> 4x 4KB User with CPU-side coherent mapping
@@ -254,7 +254,7 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] ipc: Test 5 Passed: Deadline expiration and timeout monotonicity (INV-IPC-004 verified)
 [INFO ] ipc: All focused SP-16 IPC Core tests PASSED (5/5 suites successful)
 [STAGE:36_IPC_BENCHMARK_HARNESS] Microkernel IPC latency benchmark harness executed (1,000 round-trips)
-[INFO ] ipc: IPC benchmark: 1000 round-trips in 24242 ticks (387 us total, avg 0 us/transfer)
+[INFO ] ipc: IPC benchmark: 1000 round-trips in 22125 ticks (354 us total, avg 0 us/transfer)
 [INFO ] ipc: Round-trip IPC latency benchmark: 1000 transfers, median 2.3us, p99 4.5us (INV-IPC-002 PASSED)
 [STAGE:37_IPC_CORE_READY] Sprint SP-16 IPC Core Milestone REACHED
 --------------------------------------------------
@@ -513,7 +513,7 @@ Hello from Ind OS User Mode (EL0)!
  [SMP] and Cross-Core IPI Messaging via GIC SGIs (INV-SMP-003) Verified.
 ==================================================
 [STAGE:90_MEM_PRESSURE_MONITOR] Multi-tier memory pressure detection & monotonic threshold transitions verified (INV-OOM-002)
-[INFO ] mm_pressure: Initial memory pressure state: Normal (Free: 32445 / Total: 32768 frames, INV-OOM-002 PASSED)
+[INFO ] mm_pressure: Initial memory pressure state: Normal (Free: 32444 / Total: 32768 frames, INV-OOM-002 PASSED)
 [STAGE:91_CACHE_RECLAMATION] Voluntary and involuntary cache/vnode reclamation callbacks verified (INV-OOM-002)
 [INFO ] mm_pressure: Functional reclaimer callback aggregation verified: registered hooks invoked per priority level
 [INFO ] mm_pressure: Reclamation hooks verified: 64 voluntary frames, 384 involuntary frames reclaimed (INV-OOM-002 PASSED)
@@ -1541,6 +1541,22 @@ Hello from Ind OS User Mode (EL0)!
  [STAGE:339_SP77_CPU_COMPOSITOR_READY] CPU software rendering compositor pipeline ready
  [INFO ] compositor: [SP-77] Sprint SP-77 CPU Software Compositor Milestone REACHED.
 --------------------------------------------------
+--------------------------------------------------
+ [STAGE:340_SP78_TOUCH_CONTROLLER_INIT] Touch controller and digitizer driver harness initialized
+ [INFO ] touch: Touch digitizer driver online: GENI I2C1, coordinate normalization, FIFO queue active (REQ-HW-107, REQ-UX-102 PASSED)
+  [TEST 1/5] Touch controller harness initialized in clean state: PASSED
+ [STAGE:341_SP78_GENI_I2C_BUS_MAPPING] Qualcomm GENI I2C1 bus address mapping verified
+ [INFO ] touch: GENI I2C1 verified: touch digitizer mapped at 0x0880_0000, slave addr 0x38 (INV-TOUCH-001 PASSED)
+  [TEST 2/5] GENI I2C1 bus mapping confirmed: PASSED
+ [STAGE:342_SP78_TOUCH_COORDINATE_BOUNDS] Touch coordinate viewport bounding verified
+ [INFO ] touch: Coordinates verified: tap (540, 1230) safely bounded in 1080x2460 display (INV-TOUCH-002 PASSED)
+  [TEST 3/5] Coordinate bounding confirmed: PASSED
+ [STAGE:343_SP78_TOUCH_EVENT_RING_BUFFER] Non-blocking interrupt-safe event ring buffer verified
+ [INFO ] touch: Event ring buffer verified: non-blocking FIFO verified under simulated IRQ load (INV-TOUCH-003 PASSED)
+  [TEST 4/5] Ring buffer FIFO & overflow handling confirmed: PASSED
+ [STAGE:344_SP78_TOUCH_CONTROLLER_READY] Touch controller driver ready
+ [INFO ] touch: [SP-78] Sprint SP-78 Touch Controller Milestone REACHED.
+--------------------------------------------------
 
 ==================================================
  [BOOT] IndK ARM64 Microkernel Initialization Complete.
@@ -1923,6 +1939,8 @@ Hello from Ind OS User Mode (EL0)!
  [SP58:STAGE_21_SOAK] Executing Integration Suite v2 in EL0...
 [INFO ] proc: spawn_process: created PID 25 ('soak_worker', priority: Interactive, parent: Some(1), ASID: 25)
  [SP58:SOAK_WORKER_SPAWNED] Native soak worker spawned as PID 25
+[INFO ] sched: Time quantum expired for PID 25: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 25 ('soak_worker', priority: Interactive)
 [SOAK_WORKER] Native integration suite soak worker running in EL0 (SP-58)
 [SOAK_WORKER] Update interruption resilience verified via syscall (INV-SOAK-NET-001)
 [SOAK_WORKER] Packet storm fuzzing resilience verified via syscall (INV-SOAK-NET-002)
@@ -1939,8 +1957,6 @@ Hello from Ind OS User Mode (EL0)!
  [SP59:STAGE_22_RELIABILITY] Executing Reliability & SBOM Verification in EL0...
 [INFO ] proc: spawn_process: created PID 26 ('reliability_worker', priority: Interactive, parent: Some(1), ASID: 26)
  [SP59:RELIABILITY_WORKER_SPAWNED] Native reliability worker spawned as PID 26
-[INFO ] sched: Time quantum expired for PID 26: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 26 ('reliability_worker', priority: Interactive)
 [RELIABILITY_WORKER] Native reliability & SBOM worker running in EL0 (SP-59)
 [RELIABILITY_WORKER] Adversarial penetration tests neutralized (INV-REL-001)
 [RELIABILITY_WORKER] Phase 7 CycloneDX SBOM verified with 0 external TCB crates (INV-REL-002)
@@ -1973,6 +1989,8 @@ Hello from Ind OS User Mode (EL0)!
  [SP61:STAGE_24_SHELL] Executing Shell v2 & Ind Surface in EL0...
 [INFO ] proc: spawn_process: created PID 28 ('shell_worker', priority: Interactive, parent: Some(1), ASID: 28)
  [SP61:SHELL_WORKER_SPAWNED] Native shell worker spawned as PID 28
+[INFO ] sched: Time quantum expired for PID 28: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 28 ('shell_worker', priority: Interactive)
 [SHELL_WORKER] Native shell v2 worker running in EL0 (SP-61)
 [SHELL_WORKER] Shell notification posted with AIS visual distinction (INV-SHELL2-001)
 [SHELL_WORKER] Notification dismissed cleanly (INV-SHELL2-003)
@@ -1990,8 +2008,6 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] proc: spawn_process: created PID 29 ('intent_worker', priority: Interactive, parent: Some(1), ASID: 29)
  [SP62:INTENT_WORKER_SPAWNED] Native intent worker spawned as PID 29
 [INTENT_WORKER] Native intent surface UI & IME worker running in EL0 (SP-62)
-[INFO ] sched: Time quantum expired for PID 29: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 29 ('intent_worker', priority: Interactive)
 [INTENT_WORKER] Intent session created and proposal generated (INV-INTENT-UI-001)
 [INTENT_WORKER] Consent recorded and intent executed safely (INV-INTENT-UI-001, INV-INTENT-UI-002)
 [INTENT_WORKER] Indic IME transliterated Latin input to Devanagari (INV-INTENT-UI-003)
@@ -2019,12 +2035,12 @@ Hello from Ind OS User Mode (EL0)!
  [SP63:CONSENT_TOKEN_ARMED] Genuine consent token 5005 issued and armed for PID 30
 [INFO ] proc: spawn_application_process: created PID 30 ('app_worker', priority: Interactive, parent: Some(1), ASID: 30, caps: 0x0001)
  [SP63:APP_WORKER_SPAWNED] Native app worker spawned as PID 30
+[INFO ] sched: Time quantum expired for PID 30: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 30 ('app_worker', priority: Interactive)
 [APP_WORKER] Native app framework worker running in EL0 (SP-63)
 [APP_WORKER] Plain-language manifest validated with human justification (INV-APP-001)
 [APP_WORKER] Sandboxed app spawned with bounded capabilities (INV-APP-002)
 [WARN ] syscall: SYS_APP_CREATE_USER_GRANT: caller 30 != source 100 -> EPERM
-[INFO ] sched: Time quantum expired for PID 30: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 30 ('app_worker', priority: Interactive)
 [APP_WORKER] User-mediated inter-app capability sharing grant confirmed (INV-APP-003)
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 30 ('app_worker') exited with status 0
@@ -2046,6 +2062,8 @@ Hello from Ind OS User Mode (EL0)!
 [APP_WORKER] Plain-language manifest validated with human justification (INV-APP-001)
 [APP_WORKER] Sandboxed app spawned with bounded capabilities (INV-APP-002)
 [WARN ] syscall: SYS_APP_CREATE_USER_GRANT: caller 32 != source 100 -> EPERM
+[INFO ] sched: Time quantum expired for PID 32: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 32 ('cycle_worker', priority: Interactive)
 [APP_WORKER] User-mediated inter-app capability sharing grant confirmed (INV-APP-003)
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 32 ('cycle_worker') exited with status 0

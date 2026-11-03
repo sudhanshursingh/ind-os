@@ -3811,4 +3811,9 @@ pub fn run_verification_stages(kernel_root: usize) {
     // SPRINT SP-77: CPU SOFTWARE RENDERING COMPOSITOR (REQ-UX-101, PEN-004, INV-COMP-001..003)
     // ==================================================
     crate::hal::platform::cpu_compositor_core::run_cpu_compositor_verification();
+
+    // ==================================================
+    // SPRINT SP-78: TOUCH CONTROLLER DRIVER (REQ-HW-107, REQ-UX-102, INV-TOUCH-001..003)
+    // ==================================================
+    crate::hal::platform::touch_controller_core::run_touch_controller_verification();
 }
