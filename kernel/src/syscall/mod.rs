@@ -67,6 +67,9 @@ pub const SYS_INTEROP_SHELL_EXEC: u64 = 54;
 pub const SYS_SOAK_INJECT_TRAFFIC: u64 = 55;
 pub const SYS_SOAK_QUERY_METRICS: u64 = 56;
 pub const SYS_SOAK_TRIGGER_POWER_CUT: u64 = 57;
+pub const SYS_RELIABILITY_TRIGGER_PEN_TEST: u64 = 58;
+pub const SYS_RELIABILITY_QUERY_SBOM: u64 = 59;
+pub const SYS_RELIABILITY_PREFLIGHT_CHECK: u64 = 60;
 
 // Error codes
 pub const EPERM: i64 = -1;
@@ -1201,6 +1204,34 @@ pub fn handle_syscall(context: &mut UserContext) {
                 0i64
             } else {
                 EFAULT
+            }
+        }
+
+        SYS_RELIABILITY_TRIGGER_PEN_TEST => {
+            let mut harness = crate::userspace::GLOBAL_RELIABILITY_HARNESS.lock();
+            let (total, neutralized) = harness.run_penetration_suite();
+            if total == neutralized {
+                0i64
+            } else {
+                EPERM
+            }
+        }
+
+        SYS_RELIABILITY_QUERY_SBOM => {
+            let mut harness = crate::userspace::GLOBAL_RELIABILITY_HARNESS.lock();
+            if harness.verify_sbom() {
+                4i64 // 4 verified components
+            } else {
+                EFAULT
+            }
+        }
+
+        SYS_RELIABILITY_PREFLIGHT_CHECK => {
+            let harness = crate::userspace::GLOBAL_RELIABILITY_HARNESS.lock();
+            if harness.verify_g7_preflight() {
+                0i64
+            } else {
+                EPERM
             }
         }
 

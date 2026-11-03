@@ -319,6 +319,8 @@ extern "C" {
     static sp57_interop_worker_end: u8;
     static sp58_soak_worker_start: u8;
     static sp58_soak_worker_end: u8;
+    static sp59_reliability_worker_start: u8;
+    static sp59_reliability_worker_end: u8;
 }
 
 /// Returns the embedded machine code slice for test user process Alpha
@@ -543,6 +545,15 @@ pub fn get_sp58_soak_worker_code() -> &'static [u8] {
     let end = core::ptr::addr_of!(sp58_soak_worker_end) as usize;
     let len = end.saturating_sub(start);
     // SAFETY: sp58_soak_worker is placed in .rodata by user_trap.s with valid start/end bounds.
+    unsafe { core::slice::from_raw_parts(start as *const u8, len) }
+}
+
+/// Returns the embedded machine code slice for native reliability worker (SP-59)
+pub fn get_sp59_reliability_worker_code() -> &'static [u8] {
+    let start = core::ptr::addr_of!(sp59_reliability_worker_start) as usize;
+    let end = core::ptr::addr_of!(sp59_reliability_worker_end) as usize;
+    let len = end.saturating_sub(start);
+    // SAFETY: sp59_reliability_worker is placed in .rodata by user_trap.s with valid start/end bounds.
     unsafe { core::slice::from_raw_parts(start as *const u8, len) }
 }
 

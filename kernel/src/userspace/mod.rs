@@ -166,6 +166,7 @@ pub use net_soak::{
 pub mod net_reliability;
 pub use net_reliability::{
     KernelNetAttackResult, KernelNetAttackType, KernelNetReliabilityHarness,
+    GLOBAL_RELIABILITY_HARNESS, run_net_reliability_verification,
 };
 pub mod compositor_core;
 pub use compositor_core::{

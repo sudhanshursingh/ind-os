@@ -3716,4 +3716,9 @@ pub fn run_verification_stages(kernel_root: usize) {
     // SPRINT SP-58: INTEGRATION SUITE V2 & SOAK (INV-SOAK-NET-001..003)
     // ==================================================
     crate::userspace::net_soak::run_net_soak_verification();
+
+    // ==================================================
+    // SPRINT SP-59: RELIABILITY & SBOM AUDIT (INV-REL-001..003)
+    // ==================================================
+    crate::userspace::net_reliability::run_net_reliability_verification();
 }
