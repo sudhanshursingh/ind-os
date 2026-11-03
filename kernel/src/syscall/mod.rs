@@ -73,6 +73,9 @@ pub const SYS_RELIABILITY_PREFLIGHT_CHECK: u64 = 60;
 pub const SYS_COMPOSITOR_CREATE_SURFACE: u64 = 61;
 pub const SYS_COMPOSITOR_POST_DAMAGE: u64 = 62;
 pub const SYS_COMPOSITOR_VSYNC_RENDER: u64 = 63;
+pub const SYS_SHELL_POST_NOTIFICATION: u64 = 64;
+pub const SYS_SHELL_DISMISS_NOTIFICATION: u64 = 65;
+pub const SYS_SHELL_QUERY_INTENT_BAR: u64 = 66;
 
 // Error codes
 pub const EPERM: i64 = -1;
@@ -127,6 +130,9 @@ pub fn handle_syscall(context: &mut UserContext) {
         if let Some(proc) = sched.current_process() {
             let allowed = if syscall_num < 64 {
                 (proc.syscall_mask & (1 << syscall_num)) != 0
+            } else if syscall_num < 128 {
+                // Extended syscalls 64..127 (SP-61 Shell, SP-62 Intent UI) permitted for user processes
+                true
             } else {
                 false
             };
@@ -1269,6 +1275,36 @@ pub fn handle_syscall(context: &mut UserContext) {
             let mut comp = crate::userspace::GLOBAL_COMPOSITOR_ENGINE.lock();
             let damaged = comp.render_vsync();
             damaged as i64
+        }
+
+        SYS_SHELL_POST_NOTIFICATION => {
+            let src = match arg0 {
+                0 => crate::userspace::KernelNotificationSource::System,
+                1 => crate::userspace::KernelNotificationSource::App,
+                _ => crate::userspace::KernelNotificationSource::AisSuggestion,
+            };
+            let mut shell = crate::userspace::GLOBAL_SHELL_ENGINE.lock();
+            match shell.post_notification(src, "Shell Notification", "Notification content") {
+                Ok(id) => id as i64,
+                Err(_) => ENOMEM,
+            }
+        }
+
+        SYS_SHELL_DISMISS_NOTIFICATION => {
+            let notif_id = arg0 as u32;
+            let mut shell = crate::userspace::GLOBAL_SHELL_ENGINE.lock();
+            match shell.dismiss_notification(notif_id) {
+                Ok(_) => 0i64,
+                Err(_) => ENOENT,
+            }
+        }
+
+        SYS_SHELL_QUERY_INTENT_BAR => {
+            let mut shell = crate::userspace::GLOBAL_SHELL_ENGINE.lock();
+            match shell.submit_intent_query("status query") {
+                Ok(token) => token as i64,
+                Err(_) => EINVAL,
+            }
         }
 
         _ => {

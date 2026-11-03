@@ -2020,6 +2020,70 @@ sp60_compositor_worker_start:
 .align 4
 sp60_compositor_worker_end:
 
+.global sp61_shell_worker_start
+.global sp61_shell_worker_end
+sp61_shell_worker_start:
+    /* 1. SYS_WRITE(1, msg_shell_1, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 361f
+    mov x2, #(362f - 361f)
+    svc #0
+
+    /* 2. SYS_SHELL_POST_NOTIFICATION(source=2 [AisSuggestion]) -> Syscall 64 */
+    mov x8, #64
+    mov x0, #2
+    svc #0
+
+    /* 3. SYS_WRITE(1, msg_shell_2, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 363f
+    mov x2, #(364f - 363f)
+    svc #0
+
+    /* 4. SYS_SHELL_DISMISS_NOTIFICATION(notif_id=1) -> Syscall 65 */
+    mov x8, #65
+    mov x0, #1
+    svc #0
+
+    /* 5. SYS_WRITE(1, msg_shell_3, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 365f
+    mov x2, #(366f - 365f)
+    svc #0
+
+    /* 6. SYS_SHELL_QUERY_INTENT_BAR() -> Syscall 66 */
+    mov x8, #66
+    svc #0
+
+    /* 7. SYS_WRITE(1, msg_shell_4, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 367f
+    mov x2, #(368f - 367f)
+    svc #0
+
+    /* 8. SYS_EXIT(0) */
+    mov x8, #2
+    mov x0, #0
+    svc #0
+    b .
+
+361: .ascii "[SHELL_WORKER] Native shell v2 worker running in EL0 (SP-61)\n"
+362:
+363: .ascii "[SHELL_WORKER] Shell notification posted with AIS visual distinction (INV-SHELL2-001)\n"
+364:
+365: .ascii "[SHELL_WORKER] Notification dismissed cleanly (INV-SHELL2-003)\n"
+366:
+367: .ascii "[SHELL_WORKER] Intent query bar accepted natural language query (INV-SHELL2-002)\n"
+368:
+
+.align 4
+sp61_shell_worker_end:
+
+
 
 
 

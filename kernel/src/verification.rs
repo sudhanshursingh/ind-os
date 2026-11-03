@@ -3726,4 +3726,9 @@ pub fn run_verification_stages(kernel_root: usize) {
     // SPRINT SP-60: COMPOSITOR & DISPLAY SERVER (REQ-UX-301, INV-COMP-001..004)
     // ==================================================
     crate::userspace::compositor_core::run_compositor_core_verification();
+
+    // ==================================================
+    // SPRINT SP-61: SHELL V2 & IND SURFACE (REQ-UX-305, INV-SHELL2-001..003)
+    // ==================================================
+    crate::userspace::shell_v2_core::run_shell_v2_verification();
 }

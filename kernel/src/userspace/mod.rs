@@ -179,6 +179,7 @@ pub mod shell_v2_core;
 pub use shell_v2_core::{
     KernelNotificationAction, KernelNotificationItem, KernelNotificationSource, KernelShellError,
     KernelShellV2Engine, KERNEL_INTENT_BUF_LEN, KERNEL_MAX_LAUNCHER_APPS, KERNEL_MAX_NOTIFICATIONS,
+    GLOBAL_SHELL_ENGINE, run_shell_v2_verification,
 };
 pub mod intent_ui_core;
 pub use intent_ui_core::{

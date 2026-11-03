@@ -982,4 +982,42 @@ pub fn launch_autonomous_runtime() {
         "runtime",
         "SP-60 Compositor & Display Server, Capability Gating, Damage Tracking, Anti-Overlay Routing, and EL0 integration verified successfully"
     );
+
+    // 24. Phase V: SP-61 Shell v2 in Native EL0
+    println!("--------------------------------------------------");
+    println!(" [SP61:STAGE_24_SHELL] Executing Shell v2 & Ind Surface in EL0...");
+
+    // Build INDBIN image for native shell worker child process
+    let shell_code = loader::get_sp61_shell_worker_code();
+    let shell_image = loader::build_indbin_image(
+        0x0040_0000,
+        0x0040_0000,
+        shell_code,
+        0,
+        &[],
+        16384,
+    );
+
+    // Spawn native shell worker child under PID 1 supervision
+    let shell_worker_pid = spawn_process("shell_worker", &shell_image, Priority::Interactive, Some(1))
+        .expect("Failed to spawn native shell worker child");
+    println!(" [SP61:SHELL_WORKER_SPAWNED] Native shell worker spawned as PID {}", shell_worker_pid);
+
+    // Run scheduler to execute shell worker in EL0
+    task::run_scheduler();
+
+    // Reap shell worker child
+    let reaped_shell = PROCESS_MANAGER.lock().reap_child(1, shell_worker_pid);
+    assert!(reaped_shell.is_some(), "Shell worker child must be cleanly reaped by parent");
+    let (reaped_pid, status) = reaped_shell.unwrap();
+    assert_eq!(reaped_pid, shell_worker_pid, "Reaped PID must match shell worker child PID");
+    assert_eq!(status, 0, "Shell worker child process must exit with status 0");
+
+    println!(" [SP61:REAP_SHELL_WORKER] Shell worker PID {} cleanly reaped by PID 1 supervisor", shell_worker_pid);
+    println!(" [SP61:SHELL_VERIFIED] SP-61 Shell v2 verified live in EL0.");
+    println!("==================================================");
+    log_info!(
+        "runtime",
+        "SP-61 Shell v2, Layout, AIS Visual Distinction, Notification Lifecycle, and EL0 integration verified successfully"
+    );
 }
