@@ -3771,4 +3771,9 @@ pub fn run_verification_stages(kernel_root: usize) {
     // SPRINT SP-69: UI POLISH & ADVERSARIAL HARDENING (REQ-SEC-109, REQ-UX-306, INV-POLISH-001..003)
     // ==================================================
     crate::userspace::polish_core::run_polish_verification();
+
+    // ==================================================
+    // SPRINT SP-70: HARDWARE LAB PREP & REFERENCE DEV BOARD (REQ-HW-101, REQ-SEC-111, Rule N-06, INV-LAB-001..003)
+    // ==================================================
+    crate::hal::platform::lab_prep_core::run_lab_prep_verification();
 }
