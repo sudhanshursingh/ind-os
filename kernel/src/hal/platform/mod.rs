@@ -129,6 +129,7 @@ pub use pmic_spmi_core::{
 pub use battery_gauge_core::{
     KernelBatteryError, KernelBatteryGaugeHarness, KernelChargingState,
     KERNEL_BATT_CRITICAL_SOC_PCT, KERNEL_BATT_MAX_VOLTAGE_MV, KERNEL_BATT_MIN_VOLTAGE_MV,
+    GLOBAL_BATTERY_GAUGE, run_battery_gauge_verification,
 };
 pub use thermal_mgmt_core::{
     KernelThermalError, KernelThermalMgmtHarness, KernelThermalZone,

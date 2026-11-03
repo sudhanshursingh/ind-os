@@ -3826,4 +3826,9 @@ pub fn run_verification_stages(kernel_root: usize) {
     // SPRINT SP-80: QUALCOMM PMIC & SPMI BUS (REQ-HW-108, REQ-PWR-101, INV-PMIC-001..003)
     // ==================================================
     crate::hal::platform::pmic_spmi_core::run_pmic_spmi_verification();
+
+    // ==================================================
+    // SPRINT SP-81: BATTERY FUEL GAUGE & CHARGING (REQ-HW-108, REQ-PWR-102, INV-BATT-001..003)
+    // ==================================================
+    crate::hal::platform::battery_gauge_core::run_battery_gauge_verification();
 }
