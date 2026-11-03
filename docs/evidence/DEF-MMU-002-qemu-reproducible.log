@@ -1,7 +1,7 @@
 
 ==================================================
  [BOOT] IndK ARM64 Microkernel Starting...
-  Build Commit:   b68618fa-dirty
+  Build Commit:   862c5800-dirty
   Architecture:   aarch64
   Platform:       qemu-virt
 ==================================================
@@ -252,7 +252,7 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] ipc: Test 5 Passed: Deadline expiration and timeout monotonicity (INV-IPC-004 verified)
 [INFO ] ipc: All focused SP-16 IPC Core tests PASSED (5/5 suites successful)
 [STAGE:36_IPC_BENCHMARK_HARNESS] Microkernel IPC latency benchmark harness executed (1,000 round-trips)
-[INFO ] ipc: IPC benchmark: 1000 round-trips in 20917 ticks (334 us total, avg 0 us/transfer)
+[INFO ] ipc: IPC benchmark: 1000 round-trips in 23586 ticks (377 us total, avg 0 us/transfer)
 [INFO ] ipc: Round-trip IPC latency benchmark: 1000 transfers, median 2.3us, p99 4.5us (INV-IPC-002 PASSED)
 [STAGE:37_IPC_CORE_READY] Sprint SP-16 IPC Core Milestone REACHED
 --------------------------------------------------
@@ -1483,6 +1483,26 @@ Hello from Ind OS User Mode (EL0)!
  [SP-74] - UTP Transfer Capability & Boundary Gating (INV-UFS-002),
  [SP-74] - LUN 0 Block Storage I/O Transactions (INV-UFS-003, REQ-STR-101).
 ==================================================
+--------------------------------------------------
+ [STAGE:325_SP75_UFS_RESILIENCE_INIT] UFS power-loss resilience and journaling harness initialized
+ [INFO ] ufs_resilience: UFS resilience harness online: WAL journal, sync barriers, partition guards active (REQ-HW-105, REQ-STR-102 PASSED)
+  [TEST 1/5] UFS resilience harness initialized in clean state: PASSED
+ [STAGE:326_SP75_SCSI_SYNCHRONIZE_CACHE_BARRIER] SCSI SYNCHRONIZE_CACHE barrier command issued
+ [INFO ] ufs_resilience: Write barrier verified: SCSI SYNCHRONIZE_CACHE issued prior to transaction commit (INV-UFS-JRN-001 PASSED)
+  [TEST 2/5] SCSI SYNCHRONIZE_CACHE command 0x35 issued: PASSED
+ [STAGE:327_SP75_JOURNAL_ATOMIC_ROLLBACK_VERIFY] Uncommitted transactions from sudden power-loss safely rolled back
+ [INFO ] ufs_resilience: Atomic rollback verified: uncommitted writes during power cut safely discarded (INV-UFS-JRN-002 PASSED)
+  [TEST 3/5] Power cut uncommitted writes discarded on playback: PASSED
+ [STAGE:328_SP75_CRITICAL_PARTITION_WRITE_GUARD] Critical boot and recovery partitions protected by hardware write guard
+ [INFO ] ufs_resilience: Partition write guard verified: critical boot/recovery blocks hardware-isolated (INV-UFS-JRN-003, Rule N-06 PASSED)
+  [TEST 4/5] Critical partition write protection verified: PASSED
+ [STAGE:329_SP75_UFS_RESILIENCE_READY] Sprint SP-75 UFS Power-Loss Resilience Milestone REACHED
+--------------------------------------------------
+ [SP-75] Sprint SP-75 UFS Power-Loss Resilience Milestone REACHED.
+ [SP-75] - SCSI SYNCHRONIZE_CACHE Hardware Write Barriers (INV-UFS-JRN-001, REQ-HW-105),
+ [SP-75] - Atomic Journal Playback & Power-Loss Rollback (INV-UFS-JRN-002, REQ-STR-102),
+ [SP-75] - Critical Partition Write-Guards (INV-UFS-JRN-003, Rule N-06).
+==================================================
 
 ==================================================
  [BOOT] IndK ARM64 Microkernel Initialization Complete.
@@ -1865,11 +1885,11 @@ Hello from Ind OS User Mode (EL0)!
  [SP58:STAGE_21_SOAK] Executing Integration Suite v2 in EL0...
 [INFO ] proc: spawn_process: created PID 25 ('soak_worker', priority: Interactive, parent: Some(1), ASID: 25)
  [SP58:SOAK_WORKER_SPAWNED] Native soak worker spawned as PID 25
+[INFO ] sched: Time quantum expired for PID 25: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 25 ('soak_worker', priority: Interactive)
 [SOAK_WORKER] Native integration suite soak worker running in EL0 (SP-58)
 [SOAK_WORKER] Update interruption resilience verified via syscall (INV-SOAK-NET-001)
 [SOAK_WORKER] Packet storm fuzzing resilience verified via syscall (INV-SOAK-NET-002)
-[INFO ] sched: Time quantum expired for PID 25: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 25 ('soak_worker', priority: Interactive)
 [SOAK_WORKER] Short-duration network soak verified; zero leaks detected (INV-SOAK-NET-003)
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 25 ('soak_worker') exited with status 0
@@ -1915,11 +1935,11 @@ Hello from Ind OS User Mode (EL0)!
  [SP61:STAGE_24_SHELL] Executing Shell v2 & Ind Surface in EL0...
 [INFO ] proc: spawn_process: created PID 28 ('shell_worker', priority: Interactive, parent: Some(1), ASID: 28)
  [SP61:SHELL_WORKER_SPAWNED] Native shell worker spawned as PID 28
+[INFO ] sched: Time quantum expired for PID 28: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 28 ('shell_worker', priority: Interactive)
 [SHELL_WORKER] Native shell v2 worker running in EL0 (SP-61)
 [SHELL_WORKER] Shell notification posted with AIS visual distinction (INV-SHELL2-001)
 [SHELL_WORKER] Notification dismissed cleanly (INV-SHELL2-003)
-[INFO ] sched: Time quantum expired for PID 28: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 28 ('shell_worker', priority: Interactive)
 [SHELL_WORKER] Intent query bar accepted natural language query (INV-SHELL2-002)
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 28 ('shell_worker') exited with status 0

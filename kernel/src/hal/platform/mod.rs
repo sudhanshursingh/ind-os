@@ -98,6 +98,7 @@ pub use ufs_core::{
 pub use ufs_resilience_core::{
     KernelUfsJournalEntry, KernelUfsJournalError, KernelUfsJournalHarness,
     KERNEL_CAP_STORAGE_RECOVERY, KERNEL_SCSI_CMD_SYNCHRONIZE_CACHE,
+    GLOBAL_UFS_JOURNAL, run_ufs_resilience_verification,
 };
 pub use display_panel_core::{
     KernelDisplayError, KernelDisplayPanelHarness, KERNEL_DCS_CMD_DISPLAY_ON,

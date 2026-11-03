@@ -1,15 +1,15 @@
 {
   "gate": "DEF-MMU-002",
   "description": "Reproducible Dual-Granule MMU QEMU Verification Gate",
-  "timestamp_utc": "2026-11-03T08:55:46Z",
-  "git_commit": "b68618faab3d7591df27eba0cc78af064bb49e19",
+  "timestamp_utc": "2026-11-03T08:58:51Z",
+  "git_commit": "862c58006790348e963928468a340f6b122bfa0c",
   "overall_status": "PASSED",
   "qemu_session": {
     "kernel_elf": "kernel/target/aarch64-unknown-none/debug/indk",
-    "kernel_sha256": "83ee23788cf264bc679f7c01e916f332f2843047e25620cdcaf77cc6ad18a77f",
+    "kernel_sha256": "da981f8de8b6c69ab19113d0d420bb06a5b6e560c26ceb244d6e53acf8d7b252",
     "log_file": "docs/evidence/DEF-MMU-002-qemu-reproducible.log",
-    "log_sha256": "84909fb25973f91ff3997e74f9ab15eb9df6850de68c637304f57005a42c3636",
-    "execution_time_seconds": 1.69,
+    "log_sha256": "f43c8b70bac027328937b290c6270704336e7986776479909a66506e4f3480e5",
+    "execution_time_seconds": 1.66,
     "stages_verified": 104,
     "stage_104_reached": true,
     "kernel_init_complete": true
@@ -17,15 +17,15 @@
   "smp_session": {
     "cores": 2,
     "smp_log_file": "docs/evidence/DEF-MMU-002-qemu-smp2.log",
-    "smp_log_sha256": "9bd3bcebce70d5605dde092e4b89e4ec693deec6c38a77039b72ac3ad3995e96",
+    "smp_log_sha256": "8e1ed77120fac691a95ce4f6c469d4676ce397da39f9f85601a16c6188c58b14",
     "smp_stage_104_reached": true,
     "cross_core_tlb_invalidation": true
   },
   "target_packages": {
     "moto_g60_boot_img": "/Users/dhan/IndOS/target/indos-hanoip-boot.img",
-    "moto_g60_boot_img_sha256": "e0f2ec6f4b6634be273c2e599c58c5813b411edcc48fa344d21d43f4be8418f8",
+    "moto_g60_boot_img_sha256": "451e8148225d51d10a9e99684b995ed3cde1b4a219741a35f1860ee17c310aec",
     "moto_g60_mmudiag_img": "/Users/dhan/IndOS/target/indos-hanoip-mmudiag.img",
-    "moto_g60_mmudiag_img_sha256": "b8a47c3ece76c2cf519ecfa5c962d3030f99e64a69752578166a83f58d43f6ad"
+    "moto_g60_mmudiag_img_sha256": "b79862419aec188d5b1613378eb2182f5f08de4bfc2e64df6dd3f7b1eb5fceed"
   },
   "verified_markers": {
     "[VERIFY:CPU_FEATURE_PROBE_OK]": "PASSED",
