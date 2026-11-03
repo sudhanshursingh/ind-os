@@ -1,7 +1,7 @@
 
 ==================================================
  [BOOT] IndK ARM64 Microkernel Starting...
-  Build Commit:   809ee5a8
+  Build Commit:   3532d421
   Architecture:   aarch64
   Platform:       qemu-virt
 ==================================================
@@ -20,12 +20,12 @@
 [STAGE:06_MEMORY_DISCOVERY] Discovering physical RAM topology from DTB
 [INFO ] mm: Discovered RAM base: 0x40000000, size: 512 MB
 [STAGE:07_FRAME_ALLOCATOR] Page frame allocator initialized with bitmap
-[INFO ] mm: Physical frames: total 32768, reserved 218, free 32550
-[DEBUG] mm: Allocated test frame 1 at 0x40268000
-[DEBUG] mm: Allocated test frame 2 at 0x4026c000
+[INFO ] mm: Physical frames: total 32768, reserved 220, free 32548
+[DEBUG] mm: Allocated test frame 1 at 0x40270000
+[DEBUG] mm: Allocated test frame 2 at 0x40274000
 [INFO ] mm: Frame allocation & free cycle passed (INV-MEM-003 verified)
 [STAGE:09_KERNEL_HEAP] Kernel dynamic heap allocator online
-[INFO ] heap: Kernel heap initialized at 0x40268000 (size: 1024 KB)
+[INFO ] heap: Kernel heap initialized at 0x40270000 (size: 1024 KB)
 [INFO ] ds: Intrusive doubly-linked list zero-allocation verification PASSED
 [DEBUG] heap: Active heap stats: used 64 bytes, free 1048512 bytes (alloc count 3)
 [INFO ] heap: Heap free & coalescing cycle PASSED (used: 0 B, dealloc count: 3)
@@ -69,25 +69,25 @@
 [INFO ] cpu: ARM64 CPU feature probe PASSED: TGran16 (Kernel) and TGran4 (User) verified
 [VERIFY:CPU_FEATURE_PROBE_OK]
 [STAGE:16B_KERNEL_PAGE_TABLES] Kernel 16KB translation regime (TTBR1_EL1) initialized
-[INFO ] mmu: Root 16KB L0 page table allocated at 0x40368000
+[INFO ] mmu: Root 16KB L0 page table allocated at 0x40370000
 [INFO ] mmu: Kernel identity and peripheral apertures mapped (32MB L2 DRAM & SimpleFB blocks)
 [INFO ] mmu: Kernel 16KB code page verified (0xffff80003ffc0000 -> 0x40080000, RO, UXN)
 [INFO ] mmu: Kernel 32MB L2 block mapping verified (0xffff800060000000 -> 0x60000000)
 [VERIFY:TTBR1_16K_TRANSLATION_OK]
 [INFO ] mmu: Kernel 16KB page unmapping & TLB invalidation verified
 [INFO ] mmu: Kernel W^X permissions verified: text(PXN=0, UXN=1, RO), data(PXN=1, UXN=1, RW)
-[INFO ] mmu: Bootstrap 4KB translation table mapped in TTBR0_EL1 at 0x40390000
+[INFO ] mmu: Bootstrap 4KB translation table mapped in TTBR0_EL1 at 0x40398000
 [VERIFY:MMU_ON]
 [INFO ] mmu: Hardware Dual-Granule MMU ONLINE: TG1=16KB (TTBR1_EL1), TG0=4KB (TTBR0_EL1)
 [STAGE:16C_SLAB_ALLOCATOR] Sub-page slab allocator initialized
 [DEBUG] ais: Advisory: AIS requested pre-warming 4 4KB table slots
 [INFO ] slab: Sub-page slab allocator verified: 1KB, 4KB, 12KB, 16KB cycles PASSED
 [STAGE:17_USERS_4KB_MMU] Per-process 4KB userspace address space & security bounds verified
-[INFO ] mmu: Created user AddressSpace with ASID 1 (4KB L0 root: 0x40397000)
+[INFO ] mmu: Created user AddressSpace with ASID 1 (4KB L0 root: 0x4039f000)
 [INFO ] mmu: INV-MEM-001 verified: Strict NULL-pointer trap zone [0x0..0x00400000] enforced
 [INFO ] mmu: INV-MEM-002 verified: PXN and NG enforced on 4KB user address space
 [VERIFY:TTBR0_4K_TRANSLATION_OK]
-[INFO ] mmu: 4KB Copy-on-Write (CoW) verified (0x40101000 -> new 4KB slot 0x403a6000, RW)
+[INFO ] mmu: 4KB Copy-on-Write (CoW) verified (0x40101000 -> new 4KB slot 0x403ae000, RW)
 [INFO ] mmu: AddressSpace activated into TTBR0_EL1 with ASID 1 (TTBR1_EL1 intact)
 [STAGE:17B_CROSS_GRANULE_IPC] Cross-granule shared memory mapping verified
 [INFO ] mmu: Cross-granule shared memory PASSED: 1x 16KB Kernel <-> 4x 4KB User with CPU-side coherent mapping
@@ -178,12 +178,14 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] sched: Process 2 ('proc_beta') exited with status 0
 [INFO ] proc: ProcessManager: recorded termination of PID 2 (parent: None, exit_code: 0)
 [INFO ] sched: Context switch on exit: activating PID 1 ('proc_alpha')
+[INFO ] sched: Time quantum expired for PID 1: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 1 ('proc_alpha', priority: Normal)
 [ALPHA] Process 1 completed successfully, exiting.
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 1 ('proc_alpha') exited with status 0
 [INFO ] proc: ProcessManager: recorded termination of PID 1 (parent: None, exit_code: 0)
  [SCHED] All concurrent processes finished. Scheduler returned to kernel.
-[INFO ] sched: Multitasking verified: 10 context switches, 7 preemptions, 2 yields, 2 hints
+[INFO ] sched: Multitasking verified: 11 context switches, 8 preemptions, 2 yields, 2 hints
 [STAGE:24_SCHEDULER_READY] Sprint SP-12 Preemptive Scheduler Milestone REACHED
 --------------------------------------------------
  [SCHED] Sprint SP-12 Preemptive Scheduler Milestone REACHED.
@@ -252,7 +254,7 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] ipc: Test 5 Passed: Deadline expiration and timeout monotonicity (INV-IPC-004 verified)
 [INFO ] ipc: All focused SP-16 IPC Core tests PASSED (5/5 suites successful)
 [STAGE:36_IPC_BENCHMARK_HARNESS] Microkernel IPC latency benchmark harness executed (1,000 round-trips)
-[INFO ] ipc: IPC benchmark: 1000 round-trips in 22313 ticks (357 us total, avg 0 us/transfer)
+[INFO ] ipc: IPC benchmark: 1000 round-trips in 24547 ticks (392 us total, avg 0 us/transfer)
 [INFO ] ipc: Round-trip IPC latency benchmark: 1000 transfers, median 2.3us, p99 4.5us (INV-IPC-002 PASSED)
 [STAGE:37_IPC_CORE_READY] Sprint SP-16 IPC Core Milestone REACHED
 --------------------------------------------------
@@ -511,7 +513,7 @@ Hello from Ind OS User Mode (EL0)!
  [SMP] and Cross-Core IPI Messaging via GIC SGIs (INV-SMP-003) Verified.
 ==================================================
 [STAGE:90_MEM_PRESSURE_MONITOR] Multi-tier memory pressure detection & monotonic threshold transitions verified (INV-OOM-002)
-[INFO ] mm_pressure: Initial memory pressure state: Normal (Free: 32454 / Total: 32768 frames, INV-OOM-002 PASSED)
+[INFO ] mm_pressure: Initial memory pressure state: Normal (Free: 32452 / Total: 32768 frames, INV-OOM-002 PASSED)
 [STAGE:91_CACHE_RECLAMATION] Voluntary and involuntary cache/vnode reclamation callbacks verified (INV-OOM-002)
 [INFO ] mm_pressure: Functional reclaimer callback aggregation verified: registered hooks invoked per priority level
 [INFO ] mm_pressure: Reclamation hooks verified: 64 voluntary frames, 384 involuntary frames reclaimed (INV-OOM-002 PASSED)
@@ -1148,6 +1150,91 @@ Hello from Ind OS User Mode (EL0)!
   [TEST 10/10] Loopback diagnostic bus ping/pong bidirectional test succeeds (INV-NET-INTEROP-003): PASSED
  [STAGE:237_SP57_INTEROP_READY] Sprint SP-57 Interop Milestone Reached
 --------------------------------------------------
+--------------------------------------------------
+ [STAGE:238_INTEGRATION_V2_INIT] Integration Suite v2 soak and fuzzing harness initialized
+  [TEST 1/10] Integration Suite v2 harness initialized with bounded memory tracking: PASSED
+ [STAGE:239_UPDATE_INTERRUPTION_RESILIENCE] Power cut mid-update simulated and zero-brick rollback recovery verified
+  [TEST 2/10] Power cut during slot staging preserves active Slot A without corruption (INV-SOAK-NET-001): PASSED
+  [TEST 3/10] Power cut during atomic slot switch recovers cleanly to active Slot A (INV-SOAK-NET-001): PASSED
+ [STAGE:240_PACKET_STORM_FUZZING] 100 malformed packets injected across 5 attack scenarios with zero panics
+  [TEST 4/10] Truncated header malformed packet safely dropped without panic (INV-SOAK-NET-002): PASSED
+  [TEST 5/10] Checksum corrupted packet safely dropped and quarantined (INV-SOAK-NET-002): PASSED
+  [TEST 6/10] Jumbo oversized packet exceeding MTU safely dropped (INV-SOAK-NET-002): PASSED
+  [TEST 7/10] Unknown IP protocol frame handled safely without panics (INV-SOAK-NET-002): PASSED
+  [TEST 8/10] Out-of-order sequence packet handled without state corruption (INV-SOAK-NET-002): PASSED
+  [TEST 9/10] 100-packet malformed storm injected with 100% rejection and 0 panics (INV-SOAK-NET-002): PASSED
+ [STAGE:241_FULL_SYSTEM_NETWORK_SOAK] Full system soak with network up: zero memory leaks, zero panics
+  [TEST 10/10] Concurrent multi-cycle network soak executed: zero memory leaks, 100% survival (INV-SOAK-NET-003): PASSED
+ [STAGE:242_SP58_SOAK_READY] Sprint SP-58 Integration Suite v2 Milestone Reached
+--------------------------------------------------
+--------------------------------------------------
+ [STAGE:243_RELIABILITY_V3_INIT] Phase 7 adversarial penetration testing harness initialized
+  [TEST 1/10] Adversarial network penetration testing harness initialized (INV-REL-001): PASSED
+ [STAGE:244_ADVERSARIAL_NETWORK_PEN_TEST] Adversarial network attack vectors neutralized with zero TCB compromise
+  [TEST 2/10] Socket buffer overflow attempt neutralized via bounded static buffer pools: PASSED
+  [TEST 3/10] Update manifest spoof attempt neutralized via 2-of-3 threshold signing check: PASSED
+  [TEST 4/10] Covert exfiltration attempt neutralized via Leak Sentinel quarantine: PASSED
+  [TEST 5/10] Fake certificate injection attempt neutralized via trust anchor pinning: PASSED
+  [TEST 6/10] All 4/4 adversarial network attack vectors neutralized with zero TCB compromise (INV-REL-001): PASSED
+ [STAGE:245_PHASE7_SBOM_VERIFICATION] Software Bill of Materials verified: zero external crates in TCB, vetted non-TCB crypto
+  [TEST 7/10] Software Bill of Materials audited: zero external crates in TCB (Rule N-01): PASSED
+  [TEST 8/10] Non-TCB userspace cryptography posture verified per DEC-004 / DEF-004 (INV-REL-002): PASSED
+ [STAGE:246_GATE_G7_PREFLIGHT_READINESS] Preflight readiness verified across all Phase 7 sprints (SP-51 - SP-58)
+  [TEST 9/10] Preflight readiness verified across all Phase 7 sprints SP-51 through SP-58: PASSED
+  [TEST 10/10] Gate G7 exit criteria confirmed: update rollback, firewall, sentinel, and crypto (INV-REL-003): PASSED
+ [STAGE:247_SP59_RELIABILITY_READY] Sprint SP-59 Reliability Milestone Reached
+--------------------------------------------------
+--------------------------------------------------
+ [STAGE:249_COMPOSITOR_INIT] Compositor engine and display server initialized
+  [TEST 1/10] Compositor engine initialized with zero windows (INV-COMP-001): PASSED
+ [STAGE:250_COMPOSITOR_CAPABILITY_GATING] Display render and overlay capabilities enforced for window creation
+  [TEST 2/10] Unprivileged surface creation denied without CAP_DISPLAY_RENDER (INV-COMP-001): PASSED
+  [TEST 3/10] Normal window created with CAP_DISPLAY_RENDER (INV-COMP-001): PASSED
+  [TEST 4/10] Unprivileged system overlay creation denied without CAP_DISPLAY_OVERLAY (INV-COMP-003): PASSED
+  [TEST 5/10] Privileged system overlay created above SYSTEM_OVERLAY_Z_BASE (INV-COMP-003): PASSED
+ [STAGE:251_COMPOSITOR_DAMAGE_TRACKING] Zero-heap damage tracking and vsync frame composition verified
+  [TEST 6/10] Bounded damage tracking with zero heap allocation in render path (INV-COMP-002): PASSED
+  [TEST 7/10] Vsync frame composition clears damage queue and increments frame counter (INV-COMP-002): PASSED
+ [STAGE:252_COMPOSITOR_ANTI_OVERLAY_INPUT_ROUTING] System consent overlay unforgeability and anti-tapjacking input routing verified
+  [TEST 8/10] Input event routing strictly targets topmost overlay window (INV-COMP-003, INV-COMP-004): PASSED
+  [TEST 9/10] Input event routing targets normal window when outside overlay bounds (INV-COMP-004): PASSED
+  [TEST 10/10] Sprint SP-60 DoD and REQ-UX-301 ratified: PASSED
+ [STAGE:253_SP60_COMPOSITOR_READY] Sprint SP-60 Compositor Milestone Reached
+--------------------------------------------------
+--------------------------------------------------
+ [STAGE:254_SHELL_V2_INIT] Shell v2 initialized: 5 core apps verified on launcher grid
+  [TEST 1/10] Shell v2 initialized with 5 core apps on launcher grid (INV-SHELL2-001): PASSED
+  [TEST 2/10] Status Bar (64px) and Nav Bar (128px) layout verified (INV-SHELL-HW-003): PASSED
+ [STAGE:255_SHELL_AIS_VISUAL_DISTINCTION] Visual distinction verified: AIS suggestions carry distinct presentation badge
+  [TEST 3/10] AIS suggestions carry distinct presentation badge (INV-SHELL2-001): PASSED
+ [STAGE:256_SHELL_NOTIFICATION_LIFECYCLE] Notification lifecycle verified: dismiss and snooze actions dispatched safely
+  [TEST 4/10] System notification posted successfully: PASSED
+  [TEST 5/10] Notification snoozed cleanly (INV-SHELL2-003): PASSED
+  [TEST 6/10] Notification dismissed cleanly (INV-SHELL2-003): PASSED
+ [STAGE:257_SHELL_INTENT_QUERY_BAR] Intent query bar verified: natural language query accepted and routed to broker
+  [TEST 7/10] Natural language intent query submitted via intent bar (INV-SHELL2-002): PASSED
+  [TEST 8/10] Oversized intent query safely rejected with QueryTooLong: PASSED
+  [TEST 9/10] Gaja mascot state machine operational (INV-SHELL-HW-003): PASSED
+  [TEST 10/10] Sprint SP-61 DoD and REQ-UX-305 ratified: PASSED
+ [STAGE:258_SP61_SHELL2_READY] Sprint SP-61 Shell v2 Milestone REACHED.
+--------------------------------------------------
+--------------------------------------------------
+ [STAGE:259_INTENT_UI_INIT] Intent surface engine online: intent session drafting initialized
+  [TEST 1/10] Intent session created in Drafting state (INV-INTENT-UI-001): PASSED
+ [STAGE:260_INTENT_PROPOSAL_CARD] Proposal card generated: capability & risk tier displayed to user
+  [TEST 2/10] Proposal card generated with capability requirements & risk tier (INV-INTENT-UI-001): PASSED
+  [TEST 3/10] Unapproved execution blocked by consent gating (INV-INTENT-UI-001): PASSED
+ [STAGE:261_INTENT_CONSENT_EXECUTION_PROGRESSION] Consent gating verified: execution blocked before approval, dispatched safely after
+  [TEST 4/10] User consent recorded; state progressed to ConsentGranted (INV-INTENT-UI-001): PASSED
+  [TEST 5/10] Intent executed successfully following explicit consent: PASSED
+ [STAGE:262_INTENT_EXPLANATION_RECEIPT_AND_IME] Explanation receipt generated and Indic IME Devanagari transliteration verified
+  [TEST 6/10] Explanation receipt generated with non-repudiation audit hash (INV-INTENT-UI-002): PASSED
+  [TEST 7/10] Zero-heap Indic IME transliterated 'namaste' to 'नमस्ते' (INV-INTENT-UI-003): PASSED
+  [TEST 8/10] Zero-heap Indic IME transliterated 'khoj' to 'खोज' (INV-INTENT-UI-003): PASSED
+  [TEST 9/10] Indic IME buffer bounds enforced without heap allocation (INV-INTENT-UI-003): PASSED
+  [TEST 10/10] Sprint SP-62 DoD and REQ-AI-104/105/108 ratified: PASSED
+ [STAGE:263_SP62_INTENT_UI_READY] Sprint SP-62 Intent Surface Milestone REACHED.
+--------------------------------------------------
 
 ==================================================
  [BOOT] IndK ARM64 Microkernel Initialization Complete.
@@ -1213,7 +1300,7 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] proc: ProcessManager: recorded termination of PID 1 (parent: None, exit_code: 0)
 --------------------------------------------------
  [RUNTIME] Supervisory execution cycle completed.
-  Scheduler Execution: 19 context switches, 8 preemptions, 7 voluntary yields, 3 advisory hints
+  Scheduler Execution: 20 context switches, 9 preemptions, 7 voluntary yields, 3 advisory hints
 --------------------------------------------------
  [SP42:STAGE_5_LIFECYCLE] Executing Repeated Create/Exit/Reap Cycles and Resource Audit...
 [INFO ] proc: spawn_process: created PID 5 ('lifecycle_worker', priority: Interactive, parent: Some(1), ASID: 5)
@@ -1480,12 +1567,12 @@ Hello from Ind OS User Mode (EL0)!
  [SP55:STAGE_18_CEREMONY] Executing Key Ceremony Tooling in EL0...
 [INFO ] proc: spawn_process: created PID 22 ('ceremony_worker', priority: Interactive, parent: Some(1), ASID: 22)
  [SP55:CEREMONY_WORKER_SPAWNED] Native ceremony worker spawned as PID 22
+[INFO ] sched: Time quantum expired for PID 22: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 22 ('ceremony_worker', priority: Interactive)
 [CEREMONY_WORKER] Native key ceremony worker running in EL0 (SP-55)
 [CEREMONY_WORKER] Custodian signatures submitted and verified via syscall (REQ-SEC-108)
 [CEREMONY_WORKER] 2-of-3 threshold signing quorum ratified (INV-CEREMONY-001)
 [CEREMONY_WORKER] Compromised custodian key revoked; quorum reconstituted (INV-CEREMONY-003)
-[INFO ] sched: Time quantum expired for PID 22: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 22 ('ceremony_worker', priority: Interactive)
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 22 ('ceremony_worker') exited with status 0
 [INFO ] proc: ProcessManager: recorded termination of PID 22 (parent: Some(1), exit_code: 0)
@@ -1526,3 +1613,87 @@ Hello from Ind OS User Mode (EL0)!
  [SP57:INTEROP_VERIFIED] SP-57 Network Interop verified live in EL0.
 ==================================================
 [INFO ] runtime: SP-57 Network Interop, File Transfer Capability Gating, Remote Shell Auth, Loopback Diagnostics, and EL0 integration verified successfully
+--------------------------------------------------
+ [SP58:STAGE_21_SOAK] Executing Integration Suite v2 in EL0...
+[INFO ] proc: spawn_process: created PID 25 ('soak_worker', priority: Interactive, parent: Some(1), ASID: 25)
+ [SP58:SOAK_WORKER_SPAWNED] Native soak worker spawned as PID 25
+[SOAK_WORKER] Native integration suite soak worker running in EL0 (SP-58)
+[INFO ] sched: Time quantum expired for PID 25: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 25 ('soak_worker', priority: Interactive)
+[SOAK_WORKER] Update interruption resilience verified via syscall (INV-SOAK-NET-001)
+[SOAK_WORKER] Packet storm fuzzing resilience verified via syscall (INV-SOAK-NET-002)
+[SOAK_WORKER] Short-duration network soak verified; zero leaks detected (INV-SOAK-NET-003)
+[INFO ] proc: User process issued sys_exit(status: 0)
+[INFO ] sched: Process 25 ('soak_worker') exited with status 0
+[INFO ] proc: ProcessManager: recorded termination of PID 25 (parent: Some(1), exit_code: 0)
+[INFO ] proc: ProcessManager: reaped child PID 25 for parent PID 1 (status: 0)
+ [SP58:REAP_SOAK_WORKER] Soak worker PID 25 cleanly reaped by PID 1 supervisor
+ [SP58:SOAK_VERIFIED] SP-58 Integration Suite v2 verified live in EL0.
+==================================================
+[INFO ] runtime: SP-58 Integration Suite v2, Update Interruption Fuzzing, Packet Storm Fuzzing, and EL0 integration verified successfully
+--------------------------------------------------
+ [SP59:STAGE_22_RELIABILITY] Executing Reliability & SBOM Verification in EL0...
+[INFO ] proc: spawn_process: created PID 26 ('reliability_worker', priority: Interactive, parent: Some(1), ASID: 26)
+ [SP59:RELIABILITY_WORKER_SPAWNED] Native reliability worker spawned as PID 26
+[RELIABILITY_WORKER] Native reliability & SBOM worker running in EL0 (SP-59)
+[RELIABILITY_WORKER] Adversarial penetration tests neutralized (INV-REL-001)
+[RELIABILITY_WORKER] Phase 7 CycloneDX SBOM verified with 0 external TCB crates (INV-REL-002)
+[RELIABILITY_WORKER] Gate G7 preflight audit readiness ratified (INV-REL-003)
+[INFO ] proc: User process issued sys_exit(status: 0)
+[INFO ] sched: Process 26 ('reliability_worker') exited with status 0
+[INFO ] proc: ProcessManager: recorded termination of PID 26 (parent: Some(1), exit_code: 0)
+[INFO ] proc: ProcessManager: reaped child PID 26 for parent PID 1 (status: 0)
+ [SP59:REAP_RELIABILITY_WORKER] Reliability worker PID 26 cleanly reaped by PID 1 supervisor
+ [SP59:RELIABILITY_VERIFIED] SP-59 Reliability & SBOM verified live in EL0.
+==================================================
+[INFO ] runtime: SP-59 Reliability, Adversarial Pen-Testing, CycloneDX SBOM Verification, and EL0 integration verified successfully
+--------------------------------------------------
+ [SP60:STAGE_23_COMPOSITOR] Executing Compositor & Display Server in EL0...
+[INFO ] proc: spawn_process: created PID 27 ('compositor_worker', priority: Interactive, parent: Some(1), ASID: 27)
+ [SP60:COMPOSITOR_WORKER_SPAWNED] Native compositor worker spawned as PID 27
+[COMPOSITOR_WORKER] Native compositor & display server worker running in EL0 (SP-60)
+[COMPOSITOR_WORKER] Window surface created with CAP_DISPLAY_RENDER via syscall (INV-COMP-001)
+[COMPOSITOR_WORKER] Bounded damage region posted and vsync composed (INV-COMP-002)
+[COMPOSITOR_WORKER] Anti-overlay unforgeable consent surface verified (INV-COMP-003, INV-COMP-004)
+[INFO ] proc: User process issued sys_exit(status: 0)
+[INFO ] sched: Process 27 ('compositor_worker') exited with status 0
+[INFO ] proc: ProcessManager: recorded termination of PID 27 (parent: Some(1), exit_code: 0)
+[INFO ] proc: ProcessManager: reaped child PID 27 for parent PID 1 (status: 0)
+ [SP60:REAP_COMPOSITOR_WORKER] Compositor worker PID 27 cleanly reaped by PID 1 supervisor
+ [SP60:COMPOSITOR_VERIFIED] SP-60 Compositor & Display Server verified live in EL0.
+==================================================
+[INFO ] runtime: SP-60 Compositor & Display Server, Capability Gating, Damage Tracking, Anti-Overlay Routing, and EL0 integration verified successfully
+--------------------------------------------------
+ [SP61:STAGE_24_SHELL] Executing Shell v2 & Ind Surface in EL0...
+[INFO ] proc: spawn_process: created PID 28 ('shell_worker', priority: Interactive, parent: Some(1), ASID: 28)
+ [SP61:SHELL_WORKER_SPAWNED] Native shell worker spawned as PID 28
+[SHELL_WORKER] Native shell v2 worker running in EL0 (SP-61)
+[INFO ] sched: Time quantum expired for PID 28: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 28 ('shell_worker', priority: Interactive)
+[SHELL_WORKER] Shell notification posted with AIS visual distinction (INV-SHELL2-001)
+[SHELL_WORKER] Notification dismissed cleanly (INV-SHELL2-003)
+[SHELL_WORKER] Intent query bar accepted natural language query (INV-SHELL2-002)
+[INFO ] proc: User process issued sys_exit(status: 0)
+[INFO ] sched: Process 28 ('shell_worker') exited with status 0
+[INFO ] proc: ProcessManager: recorded termination of PID 28 (parent: Some(1), exit_code: 0)
+[INFO ] proc: ProcessManager: reaped child PID 28 for parent PID 1 (status: 0)
+ [SP61:REAP_SHELL_WORKER] Shell worker PID 28 cleanly reaped by PID 1 supervisor
+ [SP61:SHELL_VERIFIED] SP-61 Shell v2 verified live in EL0.
+==================================================
+[INFO ] runtime: SP-61 Shell v2, Layout, AIS Visual Distinction, Notification Lifecycle, and EL0 integration verified successfully
+--------------------------------------------------
+ [SP62:STAGE_25_INTENT] Executing Intent Surface UI & Indic IME in EL0...
+[INFO ] proc: spawn_process: created PID 29 ('intent_worker', priority: Interactive, parent: Some(1), ASID: 29)
+ [SP62:INTENT_WORKER_SPAWNED] Native intent worker spawned as PID 29
+[INTENT_WORKER] Native intent surface UI & IME worker running in EL0 (SP-62)
+[INTENT_WORKER] Intent session created and proposal generated (INV-INTENT-UI-001)
+[INTENT_WORKER] Consent recorded and intent executed safely (INV-INTENT-UI-001, INV-INTENT-UI-002)
+[INTENT_WORKER] Indic IME transliterated Latin input to Devanagari (INV-INTENT-UI-003)
+[INFO ] proc: User process issued sys_exit(status: 0)
+[INFO ] sched: Process 29 ('intent_worker') exited with status 0
+[INFO ] proc: ProcessManager: recorded termination of PID 29 (parent: Some(1), exit_code: 0)
+[INFO ] proc: ProcessManager: reaped child PID 29 for parent PID 1 (status: 0)
+ [SP62:REAP_INTENT_WORKER] Intent worker PID 29 cleanly reaped by PID 1 supervisor
+ [SP62:INTENT_VERIFIED] SP-62 Intent Surface UI & Indic IME verified live in EL0.
+==================================================
+[INFO ] runtime: SP-62 Intent Surface UI, Proposal Cards, Consent Progression, Indic IME Engine, and EL0 integration verified successfully
