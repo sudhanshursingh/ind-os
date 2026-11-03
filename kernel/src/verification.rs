@@ -3756,4 +3756,9 @@ pub fn run_verification_stages(kernel_root: usize) {
     // SPRINT SP-66: CORE APPS SUITE (REQ-USE-207, REQ-AI-105, INV-COREAPPS-001..003)
     // ==================================================
     crate::userspace::core_apps_core::run_core_apps_verification();
+
+    // ==================================================
+    // SPRINT SP-67: PERFORMANCE BUDGET ENFORCEMENT (REQ-PERF SERIES, INV-PERF-001..003)
+    // ==================================================
+    crate::userspace::perf_budget_core::run_perf_budget_verification();
 }

@@ -215,6 +215,7 @@ pub mod perf_budget_core;
 pub use perf_budget_core::{
     KernelPerfBudgetAuditor, KernelPerfBudgetError, KernelPerfBudgetRecord,
     KERNEL_MAX_APP_MEMORY_KB, KERNEL_MAX_COLD_START_MS, KERNEL_MAX_FRAME_TIME_US,
+    GLOBAL_PERF_BUDGET, run_perf_budget_verification,
 };
 pub mod ux_validation_core;
 pub use ux_validation_core::{

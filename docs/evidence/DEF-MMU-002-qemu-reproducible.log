@@ -1,7 +1,7 @@
 
 ==================================================
  [BOOT] IndK ARM64 Microkernel Starting...
-  Build Commit:   c9e9e5eb-dirty
+  Build Commit:   deba1a33-dirty
   Architecture:   aarch64
   Platform:       qemu-virt
 ==================================================
@@ -169,21 +169,21 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] sched: Context switch: activating PID 1 ('proc_alpha', priority: Normal)
 [INFO ] sched: Time quantum expired for PID 1: preemptive context switch triggered
 [INFO ] sched: Context switch: activating PID 2 ('proc_beta', priority: Normal)
+[INFO ] sched: Time quantum expired for PID 2: preemptive context switch triggered
 [INFO ] sched: Context switch: activating PID 1 ('proc_alpha', priority: Normal)
 [INFO ] sched: Time quantum expired for PID 1: preemptive context switch triggered
 [INFO ] sched: Context switch: activating PID 2 ('proc_beta', priority: Normal)
-[BETA]  Process 2 resumed after yield/preemption (iter 2)
-[BETA]  Process 2 completed successfully, exiting.
-[INFO ] proc: User process issued sys_exit(status: 0)
-[INFO ] sched: Process 2 ('proc_beta') exited with status 0
-[INFO ] proc: ProcessManager: recorded termination of PID 2 (parent: None, exit_code: 0)
-[INFO ] sched: Context switch on exit: activating PID 1 ('proc_alpha')
-[INFO ] sched: Time quantum expired for PID 1: preemptive context switch triggered
 [INFO ] sched: Context switch: activating PID 1 ('proc_alpha', priority: Normal)
 [ALPHA] Process 1 completed successfully, exiting.
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 1 ('proc_alpha') exited with status 0
 [INFO ] proc: ProcessManager: recorded termination of PID 1 (parent: None, exit_code: 0)
+[INFO ] sched: Context switch on exit: activating PID 2 ('proc_beta')
+[BETA]  Process 2 resumed after yield/preemption (iter 2)
+[BETA]  Process 2 completed successfully, exiting.
+[INFO ] proc: User process issued sys_exit(status: 0)
+[INFO ] sched: Process 2 ('proc_beta') exited with status 0
+[INFO ] proc: ProcessManager: recorded termination of PID 2 (parent: None, exit_code: 0)
  [SCHED] All concurrent processes finished. Scheduler returned to kernel.
 [INFO ] sched: Multitasking verified: 11 context switches, 8 preemptions, 2 yields, 2 hints
 [STAGE:24_SCHEDULER_READY] Sprint SP-12 Preemptive Scheduler Milestone REACHED
@@ -254,7 +254,7 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] ipc: Test 5 Passed: Deadline expiration and timeout monotonicity (INV-IPC-004 verified)
 [INFO ] ipc: All focused SP-16 IPC Core tests PASSED (5/5 suites successful)
 [STAGE:36_IPC_BENCHMARK_HARNESS] Microkernel IPC latency benchmark harness executed (1,000 round-trips)
-[INFO ] ipc: IPC benchmark: 1000 round-trips in 21753 ticks (348 us total, avg 0 us/transfer)
+[INFO ] ipc: IPC benchmark: 1000 round-trips in 22125 ticks (354 us total, avg 0 us/transfer)
 [INFO ] ipc: Round-trip IPC latency benchmark: 1000 transfers, median 2.3us, p99 4.5us (INV-IPC-002 PASSED)
 [STAGE:37_IPC_CORE_READY] Sprint SP-16 IPC Core Milestone REACHED
 --------------------------------------------------
@@ -1326,6 +1326,26 @@ Hello from Ind OS User Mode (EL0)!
  [SP-66] - Settings App Live Consent Surface & Revocation (INV-COREAPPS-002),
  [SP-66] - Why-Explorer Causal Timeline Navigation (INV-COREAPPS-003, REQ-AI-105).
 ==================================================
+--------------------------------------------------
+ [STAGE:284_PERF_BUDGET_INIT] Performance budget auditor initialized against G4 baselines
+ [INFO ] perf_budget: Performance budget auditor online: frame-time, cold-start, memory bounds active (REQ-PERF-001..003 PASSED)
+  [TEST 1/5] Performance budget constants and clean state verified: PASSED
+ [STAGE:285_PERF_FRAME_TIME_BUDGET] Compositor frame-time budget (<16.6ms at 60 FPS) enforced
+ [INFO ] perf_budget: Frame-time budget verified: frames > 16.6ms strictly flagged as deadline violations (INV-PERF-001 PASSED)
+  [TEST 2/5] Frame-time budget deadline violations flagged: PASSED
+ [STAGE:286_PERF_COLD_START_LATENCY] App cold-start latency budget (<=250ms) enforced
+ [INFO ] perf_budget: Cold-start budget verified: launch-to-interactive times <= 250ms verified (INV-PERF-002 PASSED)
+  [TEST 3/5] Cold-start latency deadline verification: PASSED
+ [STAGE:287_PERF_APP_MEMORY_QUOTA] Per-app resident memory quota (<=16MB) enforced against G4 baseline
+ [INFO ] perf_budget: Memory budget verified: per-app allocation bounded strictly to G4 baseline (INV-PERF-003 PASSED)
+  [TEST 4/5] Resident memory quotas against G4 baseline verified: PASSED
+ [STAGE:288_SP67_PERF_BUDGET_READY] Sprint SP-67 Performance Budget Milestone REACHED
+--------------------------------------------------
+ [SP-67] Sprint SP-67 Performance Budget Milestone REACHED.
+ [SP-67] - Frame-Time Budget < 16.6ms at 60 FPS (INV-PERF-001, REQ-PERF-001),
+ [SP-67] - App Cold-Start Latency <= 250ms (INV-PERF-002, REQ-PERF-002),
+ [SP-67] - Per-App Memory Quotas against G4 Baseline (INV-PERF-003, REQ-PERF-003).
+==================================================
 
 ==================================================
  [BOOT] IndK ARM64 Microkernel Initialization Complete.
@@ -1608,9 +1628,9 @@ Hello from Ind OS User Mode (EL0)!
  [SP52:STAGE_15_TLS] Executing TLS Integration in EL0...
 [INFO ] proc: spawn_process: created PID 19 ('tls_worker', priority: Interactive, parent: Some(1), ASID: 19)
  [SP52:TLS_WORKER_SPAWNED] Native TLS worker spawned as PID 19
-[TLS_WORKER] Native TLS integration worker running in EL0 (SP-52)
 [INFO ] sched: Time quantum expired for PID 19: preemptive context switch triggered
 [INFO ] sched: Context switch: activating PID 19 ('tls_worker', priority: Interactive)
+[TLS_WORKER] Native TLS integration worker running in EL0 (SP-52)
 [TLS_WORKER] Formatted TLS 1.3 ClientHello with SNI and pinned AEAD suites (INV-TLS-002)
 [TLS_WORKER] Authenticated TLS 1.3 stream payload transmitted in userspace (INV-TLS-001)
 [TLS_WORKER] Trust anchor certificate validated and DEF-004 posture verified (INV-TLS-003)
@@ -1658,9 +1678,9 @@ Hello from Ind OS User Mode (EL0)!
  [SP55:STAGE_18_CEREMONY] Executing Key Ceremony Tooling in EL0...
 [INFO ] proc: spawn_process: created PID 22 ('ceremony_worker', priority: Interactive, parent: Some(1), ASID: 22)
  [SP55:CEREMONY_WORKER_SPAWNED] Native ceremony worker spawned as PID 22
-[CEREMONY_WORKER] Native key ceremony worker running in EL0 (SP-55)
 [INFO ] sched: Time quantum expired for PID 22: preemptive context switch triggered
 [INFO ] sched: Context switch: activating PID 22 ('ceremony_worker', priority: Interactive)
+[CEREMONY_WORKER] Native key ceremony worker running in EL0 (SP-55)
 [CEREMONY_WORKER] Custodian signatures submitted and verified via syscall (REQ-SEC-108)
 [CEREMONY_WORKER] 2-of-3 threshold signing quorum ratified (INV-CEREMONY-001)
 [CEREMONY_WORKER] Compromised custodian key revoked; quorum reconstituted (INV-CEREMONY-003)
@@ -1758,11 +1778,11 @@ Hello from Ind OS User Mode (EL0)!
  [SP61:STAGE_24_SHELL] Executing Shell v2 & Ind Surface in EL0...
 [INFO ] proc: spawn_process: created PID 28 ('shell_worker', priority: Interactive, parent: Some(1), ASID: 28)
  [SP61:SHELL_WORKER_SPAWNED] Native shell worker spawned as PID 28
-[INFO ] sched: Time quantum expired for PID 28: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 28 ('shell_worker', priority: Interactive)
 [SHELL_WORKER] Native shell v2 worker running in EL0 (SP-61)
 [SHELL_WORKER] Shell notification posted with AIS visual distinction (INV-SHELL2-001)
 [SHELL_WORKER] Notification dismissed cleanly (INV-SHELL2-003)
+[INFO ] sched: Time quantum expired for PID 28: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 28 ('shell_worker', priority: Interactive)
 [SHELL_WORKER] Intent query bar accepted natural language query (INV-SHELL2-002)
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 28 ('shell_worker') exited with status 0
