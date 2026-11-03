@@ -14,7 +14,7 @@ pub use indbin::{
     get_sp54_update_worker_code, get_sp55_ceremony_worker_code, get_sp56_leak_worker_code,
     get_sp57_interop_worker_code, get_sp58_soak_worker_code,
     get_sp59_reliability_worker_code, get_sp60_compositor_worker_code,
-    get_sp61_shell_worker_code, load_indbin,
+    get_sp61_shell_worker_code, get_sp62_intent_worker_code, load_indbin,
     parse_header, IndbinHeader, LoaderError, DEFAULT_USER_STACK_SIZE, HELLO_USER_CODE,
     INDBIN_MAGIC, INDBIN_VERSION, USER_STACK_TOP,
 };

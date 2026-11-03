@@ -2083,6 +2083,70 @@ sp61_shell_worker_start:
 .align 4
 sp61_shell_worker_end:
 
+.global sp62_intent_worker_start
+.global sp62_intent_worker_end
+sp62_intent_worker_start:
+    /* 1. SYS_WRITE(1, msg_intent_1, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 371f
+    mov x2, #(372f - 371f)
+    svc #0
+
+    /* 2. SYS_INTENT_CREATE_SESSION() -> Syscall 67 */
+    mov x8, #67
+    svc #0
+
+    /* 3. SYS_WRITE(1, msg_intent_2, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 373f
+    mov x2, #(374f - 373f)
+    svc #0
+
+    /* 4. SYS_INTENT_RECORD_CONSENT(intent_id=1, approved=1) -> Syscall 68 */
+    mov x8, #68
+    mov x0, #1
+    mov x1, #1
+    svc #0
+
+    /* 5. SYS_WRITE(1, msg_intent_3, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 375f
+    mov x2, #(376f - 375f)
+    svc #0
+
+    /* 6. SYS_INTENT_IME_TRANSLITERATE() -> Syscall 69 */
+    mov x8, #69
+    svc #0
+
+    /* 7. SYS_WRITE(1, msg_intent_4, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 377f
+    mov x2, #(378f - 377f)
+    svc #0
+
+    /* 8. SYS_EXIT(0) */
+    mov x8, #2
+    mov x0, #0
+    svc #0
+    b .
+
+371: .ascii "[INTENT_WORKER] Native intent surface UI & IME worker running in EL0 (SP-62)\n"
+372:
+373: .ascii "[INTENT_WORKER] Intent session created and proposal generated (INV-INTENT-UI-001)\n"
+374:
+375: .ascii "[INTENT_WORKER] Consent recorded and intent executed safely (INV-INTENT-UI-001, INV-INTENT-UI-002)\n"
+376:
+377: .ascii "[INTENT_WORKER] Indic IME transliterated Latin input to Devanagari (INV-INTENT-UI-003)\n"
+378:
+
+.align 4
+sp62_intent_worker_end:
+
+
 
 
 

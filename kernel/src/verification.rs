@@ -3731,4 +3731,9 @@ pub fn run_verification_stages(kernel_root: usize) {
     // SPRINT SP-61: SHELL V2 & IND SURFACE (REQ-UX-305, INV-SHELL2-001..003)
     // ==================================================
     crate::userspace::shell_v2_core::run_shell_v2_verification();
+
+    // ==================================================
+    // SPRINT SP-62: INTENT SURFACE UI & INDIC IME ENGINE (REQ-AI-104/105/108, INV-INTENT-UI-001..003)
+    // ==================================================
+    crate::userspace::intent_ui_core::run_intent_ui_verification();
 }

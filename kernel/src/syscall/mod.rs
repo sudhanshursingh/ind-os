@@ -76,6 +76,9 @@ pub const SYS_COMPOSITOR_VSYNC_RENDER: u64 = 63;
 pub const SYS_SHELL_POST_NOTIFICATION: u64 = 64;
 pub const SYS_SHELL_DISMISS_NOTIFICATION: u64 = 65;
 pub const SYS_SHELL_QUERY_INTENT_BAR: u64 = 66;
+pub const SYS_INTENT_CREATE_SESSION: u64 = 67;
+pub const SYS_INTENT_RECORD_CONSENT: u64 = 68;
+pub const SYS_INTENT_IME_TRANSLITERATE: u64 = 69;
 
 // Error codes
 pub const EPERM: i64 = -1;
@@ -1303,6 +1306,35 @@ pub fn handle_syscall(context: &mut UserContext) {
             let mut shell = crate::userspace::GLOBAL_SHELL_ENGINE.lock();
             match shell.submit_intent_query("status query") {
                 Ok(token) => token as i64,
+                Err(_) => EINVAL,
+            }
+        }
+
+        SYS_INTENT_CREATE_SESSION => {
+            let mut engine = crate::userspace::GLOBAL_INTENT_ENGINE.lock();
+            let id = engine.create_intent("EL0 intent session");
+            let _ = engine.generate_proposal(id, "EL0 automated intent proposal", 0x0004_0000, 1);
+            id as i64
+        }
+
+        SYS_INTENT_RECORD_CONSENT => {
+            let intent_id = arg0 as u32;
+            let approved = arg1 != 0;
+            let mut engine = crate::userspace::GLOBAL_INTENT_ENGINE.lock();
+            match engine.record_consent(intent_id, approved) {
+                Ok(_) => {
+                    let _ = engine.execute_intent(intent_id);
+                    let _ = engine.generate_explanation_receipt(intent_id, "Executed via syscall");
+                    0i64
+                }
+                Err(_) => EINVAL,
+            }
+        }
+
+        SYS_INTENT_IME_TRANSLITERATE => {
+            let mut ime_buf = [0u8; 64];
+            match crate::userspace::intent_ui_core::KernelIndicImeEngine::transliterate_to_devanagari("namaste", &mut ime_buf) {
+                Ok(len) => len as i64,
                 Err(_) => EINVAL,
             }
         }

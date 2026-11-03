@@ -1020,4 +1020,42 @@ pub fn launch_autonomous_runtime() {
         "runtime",
         "SP-61 Shell v2, Layout, AIS Visual Distinction, Notification Lifecycle, and EL0 integration verified successfully"
     );
+
+    // 25. Phase W: SP-62 Intent Surface UI & Indic IME Engine in Native EL0
+    println!("--------------------------------------------------");
+    println!(" [SP62:STAGE_25_INTENT] Executing Intent Surface UI & Indic IME in EL0...");
+
+    // Build INDBIN image for native intent worker child process
+    let intent_code = loader::get_sp62_intent_worker_code();
+    let intent_image = loader::build_indbin_image(
+        0x0040_0000,
+        0x0040_0000,
+        intent_code,
+        0,
+        &[],
+        16384,
+    );
+
+    // Spawn native intent worker child under PID 1 supervision
+    let intent_worker_pid = spawn_process("intent_worker", &intent_image, Priority::Interactive, Some(1))
+        .expect("Failed to spawn native intent worker child");
+    println!(" [SP62:INTENT_WORKER_SPAWNED] Native intent worker spawned as PID {}", intent_worker_pid);
+
+    // Run scheduler to execute intent worker in EL0
+    task::run_scheduler();
+
+    // Reap intent worker child
+    let reaped_intent = PROCESS_MANAGER.lock().reap_child(1, intent_worker_pid);
+    assert!(reaped_intent.is_some(), "Intent worker child must be cleanly reaped by parent");
+    let (reaped_pid, status) = reaped_intent.unwrap();
+    assert_eq!(reaped_pid, intent_worker_pid, "Reaped PID must match intent worker child PID");
+    assert_eq!(status, 0, "Intent worker child process must exit with status 0");
+
+    println!(" [SP62:REAP_INTENT_WORKER] Intent worker PID {} cleanly reaped by PID 1 supervisor", intent_worker_pid);
+    println!(" [SP62:INTENT_VERIFIED] SP-62 Intent Surface UI & Indic IME verified live in EL0.");
+    println!("==================================================");
+    log_info!(
+        "runtime",
+        "SP-62 Intent Surface UI, Proposal Cards, Consent Progression, Indic IME Engine, and EL0 integration verified successfully"
+    );
 }

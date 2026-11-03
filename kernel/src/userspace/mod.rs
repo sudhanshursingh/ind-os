@@ -185,6 +185,7 @@ pub mod intent_ui_core;
 pub use intent_ui_core::{
     KernelExplanationReceipt, KernelIndicImeEngine, KernelIntentError, KernelIntentSession,
     KernelIntentState, KernelIntentUiEngine, KernelProposalCard,
+    GLOBAL_INTENT_ENGINE, run_intent_ui_verification,
 };
 pub mod app_framework_core;
 pub use app_framework_core::{
