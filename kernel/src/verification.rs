@@ -3746,4 +3746,9 @@ pub fn run_verification_stages(kernel_root: usize) {
     // SPRINT SP-64: ACCESSIBILITY SERVICES (REQ-UX-304, INV-A11Y-001..003)
     // ==================================================
     crate::userspace::accessibility_core::run_accessibility_verification();
+
+    // ==================================================
+    // SPRINT SP-65: PROACTIVE ENGINE UI & AGGRESSIVENESS DIAL (REQ-AI-106, INV-PROACTIVE-001..003)
+    // ==================================================
+    crate::userspace::proactive_ui_core::run_proactive_ui_verification();
 }

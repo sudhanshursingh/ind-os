@@ -204,6 +204,7 @@ pub mod proactive_ui_core;
 pub use proactive_ui_core::{
     KernelAggressivenessDial, KernelProactiveError, KernelProactiveSuggestion,
     KernelProactiveUiEngine, KERNEL_MAX_SUGGESTIONS,
+    GLOBAL_PROACTIVE_UI, run_proactive_ui_verification,
 };
 pub mod core_apps_core;
 pub use core_apps_core::{
