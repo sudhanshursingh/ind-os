@@ -3766,4 +3766,9 @@ pub fn run_verification_stages(kernel_root: usize) {
     // SPRINT SP-68: UX VALIDATION SPRINT & PERSONAS (REQ-UX-305, INV-UXVAL-001..003)
     // ==================================================
     crate::userspace::ux_validation_core::run_ux_validation_verification();
+
+    // ==================================================
+    // SPRINT SP-69: UI POLISH & ADVERSARIAL HARDENING (REQ-SEC-109, REQ-UX-306, INV-POLISH-001..003)
+    // ==================================================
+    crate::userspace::polish_core::run_polish_verification();
 }

@@ -227,6 +227,7 @@ pub mod polish_core;
 pub use polish_core::{
     KernelAdversarialUiHarness, KernelPolishSecurityError,
     KERNEL_EXPECTED_CONSENT_BROKER_MAGIC,
+    GLOBAL_POLISH_HARNESS, run_polish_verification,
 };
 
 
