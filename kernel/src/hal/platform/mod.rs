@@ -104,6 +104,7 @@ pub use display_panel_core::{
     KernelDisplayError, KernelDisplayPanelHarness, KERNEL_DCS_CMD_DISPLAY_ON,
     KERNEL_DCS_CMD_PIXEL_FORMAT, KERNEL_DCS_CMD_SLEEP_OUT, KERNEL_HANOIP_MDSS_DSI0_BASE,
     KERNEL_PANEL_HEIGHT, KERNEL_PANEL_REFRESH_HZ, KERNEL_PANEL_WIDTH,
+    GLOBAL_DISPLAY_PANEL, run_display_panel_verification,
 };
 pub use cpu_compositor_core::{
     KernelCompositorError, KernelCpuCompositorHarness, KernelDirtyRect,

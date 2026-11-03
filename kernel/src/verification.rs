@@ -3801,4 +3801,9 @@ pub fn run_verification_stages(kernel_root: usize) {
     // SPRINT SP-75: UFS POWER-LOSS RESILIENCE & JOURNALING (REQ-HW-105, REQ-STR-102, INV-UFS-JRN-001..003)
     // ==================================================
     crate::hal::platform::ufs_resilience_core::run_ufs_resilience_verification();
+
+    // ==================================================
+    // SPRINT SP-76: DISPLAY PANEL BRING-UP (PEN-004, REQ-HW-106, INV-DISP-001..003)
+    // ==================================================
+    crate::hal::platform::display_panel_core::run_display_panel_verification();
 }
