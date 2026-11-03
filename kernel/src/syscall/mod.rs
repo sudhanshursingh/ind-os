@@ -70,6 +70,9 @@ pub const SYS_SOAK_TRIGGER_POWER_CUT: u64 = 57;
 pub const SYS_RELIABILITY_TRIGGER_PEN_TEST: u64 = 58;
 pub const SYS_RELIABILITY_QUERY_SBOM: u64 = 59;
 pub const SYS_RELIABILITY_PREFLIGHT_CHECK: u64 = 60;
+pub const SYS_COMPOSITOR_CREATE_SURFACE: u64 = 61;
+pub const SYS_COMPOSITOR_POST_DAMAGE: u64 = 62;
+pub const SYS_COMPOSITOR_VSYNC_RENDER: u64 = 63;
 
 // Error codes
 pub const EPERM: i64 = -1;
@@ -1233,6 +1236,39 @@ pub fn handle_syscall(context: &mut UserContext) {
             } else {
                 EPERM
             }
+        }
+
+        SYS_COMPOSITOR_CREATE_SURFACE => {
+            let cap_tokens = arg0 as u32;
+            let width = arg1 as u32;
+            let height = arg2 as u32;
+            let is_overlay = arg3 != 0;
+            let mut comp = crate::userspace::GLOBAL_COMPOSITOR_ENGINE.lock();
+            let bounds = crate::userspace::KernelRect::new(0, 0, width, height);
+            match comp.create_surface(cap_tokens, 1, bounds, is_overlay) {
+                Ok(id) => id as i64,
+                Err(_) => EPERM,
+            }
+        }
+
+        SYS_COMPOSITOR_POST_DAMAGE => {
+            let window_id = arg0 as u32;
+            let x = arg1 as u32;
+            let y = arg2 as u32;
+            let width = arg3 as u32;
+            let height = arg4 as u32;
+            let mut comp = crate::userspace::GLOBAL_COMPOSITOR_ENGINE.lock();
+            let dirty = crate::userspace::KernelRect::new(x, y, width, height);
+            match comp.post_damage(window_id, dirty) {
+                Ok(_) => 0i64,
+                Err(_) => EINVAL,
+            }
+        }
+
+        SYS_COMPOSITOR_VSYNC_RENDER => {
+            let mut comp = crate::userspace::GLOBAL_COMPOSITOR_ENGINE.lock();
+            let damaged = comp.render_vsync();
+            damaged as i64
         }
 
         _ => {

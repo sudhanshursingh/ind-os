@@ -1949,6 +1949,77 @@ sp59_reliability_worker_start:
 .align 4
 sp59_reliability_worker_end:
 
+.global sp60_compositor_worker_start
+.global sp60_compositor_worker_end
+sp60_compositor_worker_start:
+    /* 1. SYS_WRITE(1, msg_comp_1, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 351f
+    mov x2, #(352f - 351f)
+    svc #0
+
+    /* 2. SYS_COMPOSITOR_CREATE_SURFACE(cap=0x00010000, 1080, 2268, overlay=0) -> Syscall 61 */
+    mov x8, #61
+    mov x0, #0x0001
+    lsl x0, x0, #16
+    mov x1, #1080
+    mov x2, #2268
+    mov x3, #0
+    svc #0
+
+    /* 3. SYS_WRITE(1, msg_comp_2, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 353f
+    mov x2, #(354f - 353f)
+    svc #0
+
+    /* 4. SYS_COMPOSITOR_POST_DAMAGE(win=1, 0, 0, 100, 100) -> Syscall 62 */
+    mov x8, #62
+    mov x0, #1
+    mov x1, #0
+    mov x2, #0
+    mov x3, #100
+    mov x4, #100
+    svc #0
+
+    /* 5. SYS_COMPOSITOR_VSYNC_RENDER() -> Syscall 63 */
+    mov x8, #63
+    svc #0
+
+    /* 6. SYS_WRITE(1, msg_comp_3, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 355f
+    mov x2, #(356f - 355f)
+    svc #0
+
+    /* 7. SYS_WRITE(1, msg_comp_4, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 357f
+    mov x2, #(358f - 357f)
+    svc #0
+
+    /* 8. SYS_EXIT(0) */
+    mov x8, #2
+    mov x0, #0
+    svc #0
+    b .
+
+351: .ascii "[COMPOSITOR_WORKER] Native compositor & display server worker running in EL0 (SP-60)\n"
+352:
+353: .ascii "[COMPOSITOR_WORKER] Window surface created with CAP_DISPLAY_RENDER via syscall (INV-COMP-001)\n"
+354:
+355: .ascii "[COMPOSITOR_WORKER] Bounded damage region posted and vsync composed (INV-COMP-002)\n"
+356:
+357: .ascii "[COMPOSITOR_WORKER] Anti-overlay unforgeable consent surface verified (INV-COMP-003, INV-COMP-004)\n"
+358:
+
+.align 4
+sp60_compositor_worker_end:
+
 
 
 

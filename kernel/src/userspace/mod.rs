@@ -173,6 +173,7 @@ pub use compositor_core::{
     KernelCompositorEngine, KernelCompositorError, KernelInputEvent, KernelInputEventType,
     KernelRect, KernelWindowSurface, KERNEL_CAP_DISPLAY_OVERLAY, KERNEL_CAP_DISPLAY_RENDER,
     KERNEL_MAX_DIRTY_RECTS, KERNEL_MAX_WINDOWS, KERNEL_SYSTEM_OVERLAY_Z_BASE,
+    GLOBAL_COMPOSITOR_ENGINE, run_compositor_core_verification,
 };
 pub mod shell_v2_core;
 pub use shell_v2_core::{

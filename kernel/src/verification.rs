@@ -3721,4 +3721,9 @@ pub fn run_verification_stages(kernel_root: usize) {
     // SPRINT SP-59: RELIABILITY & SBOM AUDIT (INV-REL-001..003)
     // ==================================================
     crate::userspace::net_reliability::run_net_reliability_verification();
+
+    // ==================================================
+    // SPRINT SP-60: COMPOSITOR & DISPLAY SERVER (REQ-UX-301, INV-COMP-001..004)
+    // ==================================================
+    crate::userspace::compositor_core::run_compositor_core_verification();
 }

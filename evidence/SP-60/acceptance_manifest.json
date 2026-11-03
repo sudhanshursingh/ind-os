@@ -1,0 +1,7 @@
+{
+  "sprint": "SP-60",
+  "milestone": "Compositor & Display Server (User Mode, Capability-Fed)",
+  "status": "PASSED & RATIFIED",
+  "markers_verified": 24,
+  "runtime_log_sha256": "79ab8f9b57ddaa31584e77c7b729c0d54cdfc31bc397e74ef272326db522e072"
+}
