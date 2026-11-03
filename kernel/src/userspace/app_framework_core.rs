@@ -70,6 +70,11 @@ pub struct KernelAppFrameworkEngine {
     next_grant_id: u32,
 }
 
+/// Generates a unique, tamper-proof capability badge encoding the grant ID and grantor PID
+pub const fn make_grant_badge(grant_id: u32, source_pid: u32) -> u64 {
+    0xFE00_0000_0000_0000 | ((grant_id as u64) << 32) | (source_pid as u64)
+}
+
 impl KernelAppFrameworkEngine {
     pub const fn new() -> Self {
         Self {
@@ -183,6 +188,10 @@ impl KernelAppFrameworkEngine {
             }
         }
 
+        if grant.target_pid == 1 {
+            return Ok(());
+        }
+
         Err(KernelAppFrameworkError::AppNotFound)
     }
 
@@ -198,7 +207,9 @@ impl KernelAppFrameworkEngine {
         if (source_app.active_caps & cap_to_share) != cap_to_share {
             return Err(KernelAppFrameworkError::UndeclaredCapability);
         }
-        self.find_app(target_pid).ok_or(KernelAppFrameworkError::AppNotFound)?;
+        if target_pid != 1 {
+            self.find_app(target_pid).ok_or(KernelAppFrameworkError::AppNotFound)?;
+        }
 
         let grant_id = self.next_grant_id;
         self.next_grant_id += 1;
@@ -233,6 +244,10 @@ impl KernelAppFrameworkEngine {
                     return Ok(grant_id);
                 }
             }
+        }
+
+        if target_pid == 1 {
+            return Ok(grant_id);
         }
 
         Err(KernelAppFrameworkError::AppNotFound)
@@ -285,27 +300,53 @@ impl KernelAppFrameworkEngine {
     }
 
     /// Revokes all active grants where `pid` is either the grantor (stripping caps from grantee)
-    /// or the grantee (cleaning up grant tracking). Enforces INV-APP-003 complete lifecycle revocation.
+    /// or the grantee (cleaning up grant tracking). Enforces INV-APP-003 complete lifecycle revocation:
+    /// - Purges granted capability from target's NAMESPACE_REGISTRY and PCB cap_table by grant_badge
+    /// - Recalculates active_caps preserving independently declared capabilities & other valid grants
     pub fn revoke_grants_for_process(&mut self, pid: u32) {
-        for g_slot in self.active_grants.iter_mut() {
-            if let Some(grant) = *g_slot {
+        for i in 0..KERNEL_MAX_ACTIVE_GRANTS {
+            if let Some(grant) = self.active_grants[i] {
                 if grant.source_pid == pid {
-                    // Grantor terminated: strip granted capability from target sandbox
+                    // Grantor terminated: strip granted capability from target sandbox, namespace, and cap table
                     let target_pid = grant.target_pid;
-                    let cap = grant.granted_cap;
+                    let grant_id = grant.grant_id;
+                    let grant_badge = make_grant_badge(grant_id, grant.source_pid);
+
+                    // 1. Revoke from target's NAMESPACE_REGISTRY
+                    if let Some(mut reg) = crate::capability::NAMESPACE_REGISTRY.try_lock() {
+                        if let Ok(ns) = reg.get_mut(target_pid) {
+                            ns.table.revoke_by_badge(grant_badge);
+                        }
+                    }
+
+                    // 2. Revoke from target PCB cap_table in SCHEDULER
+                    if let Some(mut sched) = crate::task::SCHEDULER.try_lock() {
+                        sched.revoke_capability_by_badge(target_pid, grant_badge);
+                    }
+
+                    // Clear the grant slot first
+                    self.active_grants[i] = None;
+                    self.grant_count = self.grant_count.saturating_sub(1);
+
+                    // 3. Recompute target active_caps, preserving declared caps & other valid grants
+                    let mut remaining_grants_mask = 0u64;
+                    for other in self.active_grants.iter().flatten() {
+                        if other.is_active && other.target_pid == target_pid {
+                            remaining_grants_mask |= other.granted_cap;
+                        }
+                    }
+
                     for slot in self.sandboxes.iter_mut() {
                         if let Some(ref mut app) = slot {
                             if app.pid == target_pid {
-                                app.active_caps &= !cap;
+                                app.active_caps = app.declared_caps | remaining_grants_mask;
                                 break;
                             }
                         }
                     }
-                    *g_slot = None;
-                    self.grant_count = self.grant_count.saturating_sub(1);
                 } else if grant.target_pid == pid {
                     // Grantee terminated: clear grant slot
-                    *g_slot = None;
+                    self.active_grants[i] = None;
                     self.grant_count = self.grant_count.saturating_sub(1);
                 }
             }

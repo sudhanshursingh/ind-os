@@ -55,6 +55,7 @@ pub struct AddressSpace {
     asid: u16,
     is_bootstrap: bool,
     allocated_frames: Vec<usize>,
+    page_table_overhead_frames: usize,
     quota_frames: Option<usize>,
 }
 
@@ -90,6 +91,7 @@ impl AddressSpace {
             asid,
             is_bootstrap: false,
             allocated_frames: Vec::new(),
+            page_table_overhead_frames: 4, // L0 + L1 + L2 + L3 translation table nodes charged to quota
             quota_frames: None,
         })
     }
@@ -104,6 +106,7 @@ impl AddressSpace {
             asid: 0,
             is_bootstrap: true,
             allocated_frames: Vec::new(),
+            page_table_overhead_frames: 1,
             quota_frames: None,
         })
     }
@@ -113,9 +116,9 @@ impl AddressSpace {
         self.quota_frames = Some(quota_kb / 4);
     }
 
-    /// Returns the allocated user memory in KB.
+    /// Returns the allocated user memory in KB including page-table structure overhead.
     pub fn allocated_kb(&self) -> usize {
-        self.allocated_frames.len() * 4
+        (self.allocated_frames.len() + self.page_table_overhead_frames) * 4
     }
 
     /// Returns the maximum allowed memory quota in KB, if set.
@@ -142,7 +145,7 @@ impl AddressSpace {
 
         // Enforce memory quota accounting: fail closed before mapping if quota exceeded
         if let Some(max_frames) = self.quota_frames {
-            if self.allocated_frames.len() >= max_frames {
+            if self.allocated_frames.len() + self.page_table_overhead_frames >= max_frames {
                 return Err(MemoryError::OutOfMemory);
             }
         }
@@ -155,10 +158,18 @@ impl AddressSpace {
         Ok(())
     }
 
-    /// Unmaps a 4KB user virtual page with ASID-tagged TLB invalidation and canonical barriers
+    /// Unmaps a 4KB user virtual page with ASID-tagged TLB invalidation, canonical barriers,
+    /// deallocation of physical frame back to slab, and quota refund.
     pub fn unmap_user(&mut self, virt: usize) -> Result<(), MemoryError> {
         if !is_valid_user_address(virt) {
             return Err(MemoryError::PermissionDenied);
+        }
+        if let Some((phys, _)) = self.page_table.translate_4k(virt) {
+            if let Some(pos) = self.allocated_frames.iter().position(|&p| p == phys) {
+                self.allocated_frames.swap_remove(pos);
+            }
+            let mut slab = crate::mm::slab::SLAB_ALLOCATOR.lock();
+            let _ = slab.deallocate(phys, PAGE_SIZE_4K);
         }
         self.page_table.unmap_page_4k_asid(virt, self.asid)?;
         Ok(())

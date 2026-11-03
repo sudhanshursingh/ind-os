@@ -152,7 +152,11 @@ pub fn load_indbin(
             }
         }
 
-        address_space.map_user(vaddr, phys, PageTableFlags::USER_CODE)?;
+        if let Err(e) = address_space.map_user(vaddr, phys, PageTableFlags::USER_CODE) {
+            let mut slab = SLAB_ALLOCATOR.lock();
+            let _ = slab.deallocate(phys, PAGE_SIZE_4K);
+            return Err(LoaderError::Memory(e));
+        }
         vaddr += PAGE_SIZE_4K;
     }
 
@@ -182,7 +186,11 @@ pub fn load_indbin(
                 }
             }
 
-            address_space.map_user(data_vaddr, phys, PageTableFlags::USER_DATA)?;
+            if let Err(e) = address_space.map_user(data_vaddr, phys, PageTableFlags::USER_DATA) {
+                let mut slab = SLAB_ALLOCATOR.lock();
+                let _ = slab.deallocate(phys, PAGE_SIZE_4K);
+                return Err(LoaderError::Memory(e));
+            }
             data_vaddr += PAGE_SIZE_4K;
         }
     }
@@ -208,7 +216,11 @@ pub fn load_indbin(
             core::ptr::write_bytes(frame_ptr, 0, PAGE_SIZE_4K);
         }
 
-        address_space.map_user(page_vaddr, phys, PageTableFlags::USER_DATA)?;
+        if let Err(e) = address_space.map_user(page_vaddr, phys, PageTableFlags::USER_DATA) {
+            let mut slab = SLAB_ALLOCATOR.lock();
+            let _ = slab.deallocate(phys, PAGE_SIZE_4K);
+            return Err(LoaderError::Memory(e));
+        }
     }
 
     Ok((header.entry_point as usize, USER_STACK_TOP))

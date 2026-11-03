@@ -77,6 +77,7 @@ pub struct Process {
     pub exit_code: Option<i32>,
     pub cap_table: CapTable,
     pub syscall_mask: u64, // Per-process syscall permission bitmap (Bible §8.8 / SP-13)
+    pub is_sandboxed: bool, // True for manifest-gated untrusted app sandboxes, False for trusted system runtime
 }
 
 impl Process {
@@ -105,6 +106,7 @@ impl Process {
             exit_code: None,
             cap_table: CapTable::new(),
             syscall_mask: DEFAULT_SYSCALL_MASK,
+            is_sandboxed: false,
         })
     }
 

@@ -67,6 +67,11 @@ impl ProcessManager {
         pid
     }
 
+    /// Peeks at the next ProcessId to be allocated
+    pub fn next_pid(&self) -> ProcessId {
+        self.next_pid
+    }
+
     /// Sets the next ProcessId counter
     pub fn set_next_pid(&mut self, next: ProcessId) {
         self.next_pid = next;
@@ -230,6 +235,7 @@ pub(crate) fn spawn_process(
         exit_code: None,
         cap_table: crate::capability::CapTable::new(),
         syscall_mask: DEFAULT_SYSCALL_MASK,
+        is_sandboxed: false,
     };
 
     // 6. Grant default console capability so user process can use SYS_WRITE
@@ -344,6 +350,7 @@ pub fn spawn_application_process(
         exit_code: None,
         cap_table: crate::capability::CapTable::new(),
         syscall_mask,
+        is_sandboxed: true,
     };
 
     // 11. Mint object capabilities corresponding to requested & declared rights

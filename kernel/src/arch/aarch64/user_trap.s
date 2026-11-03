@@ -2159,11 +2159,14 @@ sp63_app_worker_start:
     /* 2. SYS_GETPID() -> Syscall 3 */
     mov x8, #3
     svc #0
+    mov x19, x0    /* Save my verified PID in x19 */
 
     /* 3. SYS_APP_VALIDATE_MANIFEST(manifest_ptr) -> Syscall 70 */
     mov x8, #70
     adr x0, manifest_struct
     svc #0
+    cmp x0, #0
+    b.ne 999f
 
     /* 4. SYS_WRITE(1, msg_app_2, len) */
     mov x8, #1
@@ -2172,40 +2175,103 @@ sp63_app_worker_start:
     mov x2, #(384f - 383f)
     svc #0
 
-    /* 5. Adversarial Test in EL0: Caller attempts to spoof consent via boolean in x3 */
-    /* SYS_APP_CREATE_USER_GRANT(src=100, dst=101, cap=1, token=1) -> Syscall 72 */
-    mov x8, #72
-    mov x0, #100
-    mov x1, #101
-    mov x2, #1
-    mov x3, #1     /* Spoofed boolean rejected by kernel */
-    svc #0
-    /* x0 must be negative (error) because token 1 is an invalid reference */
-    cmp x0, #0
-    b.ge 999f
-
-    /* 6. SYS_WRITE(1, msg_app_3, len) - Bounded capabilities verified */
+    /* 5. SYS_WRITE(1, msg_app_3, len) - Bounded capabilities verified */
     mov x8, #1
     mov x0, #1
     adr x1, 385f
     mov x2, #(386f - 385f)
     svc #0
 
-    /* 7. SYS_WRITE(1, msg_app_4, len) */
+    /* 6. Genuine EL0 Adversarial Test A: Attempt to use invalid/unmediated token ID (999) */
+    mov x8, #72
+    mov x0, x19
+    mov x1, #1
+    mov x2, #1
+    mov x3, #999   /* Spoofed unmediated token */
+    svc #0
+    cmp x0, #0
+    b.ge 991f      /* Must fail closed (< 0) */
+
+    /* 7. Genuine EL0 Adversarial Test B: Attempt cross-PID token substitution (src=100 != my_pid) */
+    mov x8, #72
+    mov x0, #100   /* Fake caller PID */
+    mov x1, #1
+    mov x2, #1
+    adr x4, token_id_val
+    ldr x3, [x4]   /* Real token 5001, but wrong caller PID */
+    svc #0
+    cmp x0, #0
+    b.ge 992f      /* Must fail closed with EPERM */
+
+    /* 8. Genuine EL0 Positive Test C: Authentic user grant with real single-use token */
+    mov x8, #72
+    mov x0, x19    /* My real PID */
+    mov x1, #1     /* Target PID 1 */
+    mov x2, #1     /* Cap 1 (Read) */
+    adr x4, token_id_val
+    ldr x3, [x4]   /* Token 5001 */
+    svc #0
+    cmp x0, #0
+    b.lt 993f      /* Must succeed, returning grant_id >= 0 */
+
+    /* 9. Output grant confirmation ONLY on verified syscall success (INV-APP-003) */
     mov x8, #1
     mov x0, #1
     adr x1, 387f
     mov x2, #(388f - 387f)
     svc #0
 
-    /* 8. SYS_EXIT(0) */
+    /* 10. Genuine EL0 Adversarial Test D: Immediate Replay Attack with consumed token */
+    mov x8, #72
+    mov x0, x19
+    mov x1, #1
+    mov x2, #1
+    adr x4, token_id_val
+    ldr x3, [x4]   /* Replayed consumed token */
+    svc #0
+    cmp x0, #0
+    b.ge 994f      /* Must fail closed with EBUSY (AlreadyConsumed) */
+
+    /* 11. Clean process termination: SYS_EXIT(0) */
     mov x8, #2
     mov x0, #0
     svc #0
+
+991:
+    mov x8, #2
+    mov x0, #11
+    svc #0
+    b 991b
+
+992:
+    mov x8, #2
+    mov x0, #12
+    svc #0
+    b 992b
+
+993:
+    mov x8, #2
+    mov x0, #13
+    svc #0
+    b 993b
+
+994:
+    mov x8, #2
+    mov x0, #14
+    svc #0
+    b 994b
+
 999:
+    /* Fail closed on assertion breach */
+    mov x8, #2
+    mov x0, #1
+    svc #0
     b 999b
 
 .align 3
+token_id_val:
+    .quad 5001
+
 manifest_struct:
     .quad str_app_id
     .quad (str_app_id_end - str_app_id)

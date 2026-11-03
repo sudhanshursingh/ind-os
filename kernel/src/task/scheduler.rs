@@ -114,6 +114,32 @@ impl Scheduler {
         self.current = proc;
     }
 
+    /// Looks up a process mutably by PID across active and ready queues
+    pub fn find_process_mut(&mut self, pid: ProcessId) -> Option<&mut Process> {
+        if let Some(ref mut cur) = self.current {
+            if cur.pid == pid {
+                return Some(cur);
+            }
+        }
+        for q in self.run_queues.iter_mut() {
+            for proc in q.iter_mut() {
+                if proc.pid == pid {
+                    return Some(proc);
+                }
+            }
+        }
+        None
+    }
+
+    /// Revokes any capabilities matching a badge from a specific process's capability table
+    pub fn revoke_capability_by_badge(&mut self, pid: ProcessId, badge: u64) -> usize {
+        if let Some(proc) = self.find_process_mut(pid) {
+            proc.cap_table.revoke_by_badge(badge)
+        } else {
+            0
+        }
+    }
+
     /// Checks if any ready processes are queued
     pub fn has_ready_processes(&self) -> bool {
         self.run_queues.iter().any(|q| !q.is_empty()) || self.current.is_some()

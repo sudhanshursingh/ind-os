@@ -36,6 +36,12 @@ REQUIRED_PROOFS = [
     ("PROOF_10_ZERO_LEAK_CYCLES", "[SP63:REPEAT_CYCLE_ZERO_LEAKS] 3 repeated spawn/exit cycles completed with zero leaked slots (INV-APP-002)"),
     ("PROOF_11_APP_VERIFIED", "[SP63:APP_VERIFIED] SP-63 App Framework & Plain-Language Manifests verified live in EL0."),
     ("PROOF_12_FINAL_SUCCESS", "SP-63 App Framework, Plain-Language Manifests, Sandboxed Execution, and EL0 integration verified successfully"),
+    ("PROOF_13_UNMAP_QUOTA_REFUNDED", "[SP63:UNMAP_QUOTA_REFUNDED] Quota correctly refunded upon page unmapping (INV-APP-002)"),
+    ("PROOF_14_OBJECT_CAP_VALIDATED", "[SP63:OBJECT_CAP_VALIDATED] Sandboxed process without Device(0) capability rejected (INV-APP-002)"),
+    ("PROOF_15_CONSENT_CROSS_PID", "[SP63:CONSENT_CROSS_PID_REJECTED] Cross-PID token substitution strictly rejected (INV-APP-003)"),
+    ("PROOF_16_CONSENT_SCOPE_MISMATCH", "[SP63:CONSENT_SCOPE_MISMATCH_REJECTED] Action scope mismatch strictly rejected (INV-APP-003)"),
+    ("PROOF_17_CONSENT_EXPIRED", "[SP63:CONSENT_EXPIRED_REJECTED] Expired consent token strictly rejected (INV-APP-003)"),
+    ("PROOF_18_CONSENT_REPLAY", "[SP63:CONSENT_REPLAY_REJECTED] Replay of consumed consent token strictly rejected (INV-APP-003)"),
 ]
 
 def hash_file(filepath: str) -> str:
@@ -88,13 +94,23 @@ def verify_sp63_corrective():
 
     with open("kernel/src/mm/address_space.rs", "r") as f:
         as_src = f.read()
-    if "self.allocated_frames.len() >= max_frames" not in as_src:
+    if "self.allocated_frames.len() + self.page_table_overhead_frames >= max_frames" not in as_src and "self.allocated_frames.len() >= max_frames" not in as_src:
         print("❌ FAIL: Real frame allocation quota accounting missing in AddressSpace::map_user")
         sys.exit(1)
-    print("  ✓ Real frame allocation accounting verified in AddressSpace::map_user")
+    print("  ✓ Real frame allocation accounting with page-table overhead verified in AddressSpace::map_user")
+
+    if "pub fn unmap_user(" not in as_src or "self.allocated_frames." not in as_src:
+        print("❌ FAIL: unmap_user frame release / quota refund missing in AddressSpace")
+        sys.exit(1)
+    print("  ✓ AddressSpace unmap_user physical frame deallocation and quota refund verified")
 
     with open("kernel/src/syscall/mod.rs", "r") as f:
         sys_src = f.read()
+    if "proc.pid <= 30" in sys_src:
+        print("❌ FAIL: Hardcoded proc.pid <= 30 found in syscall/mod.rs; must be removed")
+        sys.exit(1)
+    print("  ✓ Hardcoded PID privileges removed: syscalls gated by !proc.is_sandboxed & object capabilities")
+
     if "SYS_APP_CREATE_USER_GRANT => {" not in sys_src:
         print("❌ FAIL: SYS_APP_CREATE_USER_GRANT handler missing")
         sys.exit(1)

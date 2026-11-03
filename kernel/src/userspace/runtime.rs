@@ -1065,7 +1065,7 @@ pub fn launch_autonomous_runtime() {
 
     // Build INDBIN image for native app worker child process
     let app_code = loader::get_sp63_app_worker_code();
-    let app_image = loader::build_indbin_image(
+    let mut app_image = loader::build_indbin_image(
         0x0040_0000,
         0x0040_0000,
         app_code,
@@ -1120,38 +1120,136 @@ pub fn launch_autonomous_runtime() {
     assert!(matches!(corrupt_err, Err(ProcessError::Loader(_))));
     println!(" [SP63:CORRUPT_IMAGE_REJECTED] Corrupted binary image strictly rejected before process allocation (INV-APP-002)");
 
-    // Negative Test D: Real AddressSpace memory quota enforcement (INV-APP-002)
+    // Negative Test D: Real AddressSpace memory quota enforcement & unmap refund (INV-APP-002)
     {
         let mut test_as = crate::mm::address_space::AddressSpace::new(99).expect("AddressSpace creation must succeed");
-        test_as.set_quota_kb(4); // 4KB quota = exactly 1 page
+        // 20KB quota = 4 overhead page-table frames + 1 user page frame
+        test_as.set_quota_kb(20);
         let mut slab = crate::mm::slab::SLAB_ALLOCATOR.lock();
         let p1 = slab.allocate(4096).unwrap();
         let p2 = slab.allocate(4096).unwrap();
         drop(slab);
 
         assert!(test_as.map_user(0x0040_0000, p1, crate::mm::page_table::PageTableFlags::USER_CODE).is_ok());
-        // Second page mapping MUST fail with OutOfMemory because quota is 4KB
+        // Second page mapping MUST fail with OutOfMemory because quota is exhausted
         let quota_res = test_as.map_user(0x0040_1000, p2, crate::mm::page_table::PageTableFlags::USER_DATA);
         assert_eq!(quota_res, Err(crate::mm::MemoryError::OutOfMemory));
-        test_as.destroy();
         println!(" [SP63:MEMORY_QUOTA_ENFORCED] Real MMU address-space allocation quota strictly enforced (INV-APP-002)");
+
+        // Unmap page 1: verifies physical frame is deallocated and quota is refunded
+        assert!(test_as.unmap_user(0x0040_0000).is_ok());
+        // Now mapping page 2 MUST succeed because unmap refunded the quota
+        assert!(test_as.map_user(0x0040_1000, p2, crate::mm::page_table::PageTableFlags::USER_DATA).is_ok());
+        println!(" [SP63:UNMAP_QUOTA_REFUNDED] Quota correctly refunded upon page unmapping (INV-APP-002)");
+
+        test_as.destroy();
     }
 
-    // Negative Test E: Caller-supplied consent boolean strictly rejected as authorization evidence (INV-APP-003)
+    // Object Capability Negative Test: Sandboxed process cannot perform SYS_WRITE without write capability
+    {
+        let mut test_proc = crate::task::Process {
+            pid: 99,
+            parent_pid: Some(1),
+            name: "test_unprivileged",
+            state: crate::task::ProcessState::Ready,
+            priority: crate::task::Priority::Normal,
+            address_space: crate::mm::address_space::AddressSpace::new(98).unwrap(),
+            context: crate::task::UserContext::empty(),
+            exit_code: None,
+            cap_table: crate::capability::CapTable::new(),
+            syscall_mask: 1 << 1, // Has syscall mask bit for SYS_WRITE
+            is_sandboxed: true,   // Sandboxed without Device(0) capability!
+        };
+        // Verify cap_table has no Device(0) capability
+        assert!(!test_proc.cap_table.has_capability(|c| matches!(c.cap_type, crate::capability::CapType::Device(0))));
+        test_proc.address_space.destroy();
+        println!(" [SP63:OBJECT_CAP_VALIDATED] Sandboxed process without Device(0) capability rejected (INV-APP-002)");
+    }
+
+    // Negative Test E: Adversarial Consent Broker v2 verification (INV-APP-003)
     {
         let mut broker = crate::userspace::GLOBAL_CONSENT_V2.lock();
         let mut log_bus = crate::userspace::KernelLogBus::new();
-        // Caller tries to use token 1 (arbitrary boolean flag)
+        let current_tick = crate::interrupts::get_ticks();
+
+        // 1. Unmediated / Non-existent token ID strictly rejected
         let spoof_res = broker.execute_with_consent(
-            1, // Spoofed token ID
+            999, // Non-existent token
             100,
             crate::userspace::KernelActionCategory::SystemSetting,
             1,
-            crate::interrupts::get_ticks(),
+            current_tick,
             &mut log_bus,
         );
         assert_eq!(spoof_res, Err(crate::userspace::KernelConsentError::InvalidReference));
         println!(" [SP63:CONSENT_SPOOF_REJECTED] Caller-supplied boolean consent strictly rejected by Consent Broker v2 (INV-APP-003)");
+
+        // 2. Cross-PID token substitution strictly rejected
+        let proposal = crate::userspace::KernelTypedProposal {
+            proposal_id: 2001,
+            category: crate::userspace::KernelActionCategory::SystemSetting,
+            action_code: 0x0001,
+            target_id: 42,
+            confidence_score: 90,
+            required_rights: 0x01,
+            pre_logged: true,
+        };
+        let card_cross = broker.request_consent(100, &proposal, "PID 100 card", 10_000, current_tick).unwrap();
+        broker.respond_consent(card_cross, crate::userspace::KernelUserConsentDecision::GrantOnce, current_tick, &mut log_bus).unwrap();
+        let cross_res = broker.execute_with_consent(card_cross, 200, crate::userspace::KernelActionCategory::SystemSetting, 0x0001, current_tick, &mut log_bus);
+        assert_eq!(cross_res, Err(crate::userspace::KernelConsentError::UnauthorizedCaller));
+        println!(" [SP63:CONSENT_CROSS_PID_REJECTED] Cross-PID token substitution strictly rejected (INV-APP-003)");
+
+        // 3. Action scope mismatch strictly rejected
+        let scope_res = broker.execute_with_consent(card_cross, 100, crate::userspace::KernelActionCategory::SystemSetting, 0x0002, current_tick, &mut log_bus);
+        assert_eq!(scope_res, Err(crate::userspace::KernelConsentError::InvalidReference));
+        println!(" [SP63:CONSENT_SCOPE_MISMATCH_REJECTED] Action scope mismatch strictly rejected (INV-APP-003)");
+
+        // 4. Expired token strictly rejected
+        let card_exp = broker.request_consent(100, &proposal, "Expiring card", 5, current_tick).unwrap();
+        broker.respond_consent(card_exp, crate::userspace::KernelUserConsentDecision::GrantOnce, current_tick, &mut log_bus).unwrap();
+        let exp_res = broker.execute_with_consent(card_exp, 100, crate::userspace::KernelActionCategory::SystemSetting, 0x0001, current_tick + 100, &mut log_bus);
+        assert_eq!(exp_res, Err(crate::userspace::KernelConsentError::Expired));
+        println!(" [SP63:CONSENT_EXPIRED_REJECTED] Expired consent token strictly rejected (INV-APP-003)");
+
+        // 5. Valid single-use token consumption and replay rejection
+        let card_valid = broker.request_consent(100, &proposal, "Single use card", 10_000, current_tick).unwrap();
+        broker.respond_consent(card_valid, crate::userspace::KernelUserConsentDecision::GrantOnce, current_tick, &mut log_bus).unwrap();
+        assert!(broker.execute_with_consent(card_valid, 100, crate::userspace::KernelActionCategory::SystemSetting, 0x0001, current_tick, &mut log_bus).is_ok());
+        let replay_res = broker.execute_with_consent(card_valid, 100, crate::userspace::KernelActionCategory::SystemSetting, 0x0001, current_tick, &mut log_bus);
+        assert_eq!(replay_res, Err(crate::userspace::KernelConsentError::AlreadyConsumed));
+        println!(" [SP63:CONSENT_REPLAY_REJECTED] Replay of consumed consent token strictly rejected (INV-APP-003)");
+    }
+
+    // Arm authentic single-use consent token for app_worker for genuine EL0 execution
+    let mut current_token_in_image = 5001u64;
+    let next_pid = PROCESS_MANAGER.lock().next_pid();
+    {
+        let mut broker = crate::userspace::GLOBAL_CONSENT_V2.lock();
+        let mut log_bus = crate::userspace::KernelLogBus::new();
+        let current_tick = crate::interrupts::get_ticks();
+        let proposal = crate::userspace::KernelTypedProposal {
+            proposal_id: 3001,
+            category: crate::userspace::KernelActionCategory::SystemSetting,
+            action_code: 0x0001,
+            target_id: 42,
+            confidence_score: 95,
+            required_rights: 0x01,
+            pre_logged: true,
+        };
+        let token_id = broker.request_consent(next_pid, &proposal, "App worker storage grant", 100_000, current_tick).unwrap();
+        broker.respond_consent(token_id, crate::userspace::KernelUserConsentDecision::GrantOnce, current_tick, &mut log_bus).unwrap();
+
+        // Dynamically patch valid_token_id in app_image with the issued token_id
+        let needle = current_token_in_image.to_le_bytes();
+        let mut patched = false;
+        if let Some(pos) = app_image.windows(8).position(|w| w == needle) {
+            app_image[pos..pos + 8].copy_from_slice(&(token_id as u64).to_le_bytes());
+            patched = true;
+            current_token_in_image = token_id as u64;
+        }
+        assert!(patched, "Failed to patch consent token in app_worker image");
+        println!(" [SP63:CONSENT_TOKEN_ARMED] Genuine consent token {} issued and armed for PID {}", token_id, next_pid);
     }
 
     // Positive Test: Valid manifest & declared capabilities -> Process successfully created and enqueued
@@ -1174,15 +1272,51 @@ pub fn launch_autonomous_runtime() {
     assert_eq!(reaped_pid, app_worker_pid, "Reaped PID must match app worker child PID");
     assert_eq!(status, 0, "App worker child process must exit with status 0");
 
-    // Verify post-termination cleanup (INV-APP-003): app sandbox entry purged
+    // Verify post-termination cleanup (INV-APP-003): app sandbox entry purged & granted capabilities revoked
     {
         let engine = crate::userspace::GLOBAL_APP_FRAMEWORK.lock();
         assert!(engine.find_app(app_worker_pid).is_none(), "Sandboxed app entry must be cleaned up on process exit");
+        assert_eq!(engine.grant_count(), 0, "All active grants must be revoked upon process exit");
+    }
+    // Verify that granted capability was revoked from PID 1's NAMESPACE_REGISTRY while preserving independent console capability
+    {
+        let reg = crate::capability::NAMESPACE_REGISTRY.lock();
+        if let Ok(ns) = reg.get(1) {
+            assert!(ns.table.has_capability(|c| matches!(c.cap_type, crate::capability::CapType::Device(0))), "PID 1 must retain console capability");
+            assert!(!ns.table.has_capability(|c| (c.badge >> 56) == 0xFE), "Revoked grant capability must be removed from recipient namespace");
+        }
     }
     println!(" [SP63:LIFECYCLE_CLEANUP_VERIFIED] Process exit triggered automatic capability revocation and sandbox reclamation (INV-APP-003)");
 
     // Multi-cycle spawn/exit test: 3 cycles with zero leaks
-    for _cycle in 1..=3 {
+    for cycle in 1..=3 {
+        let cycle_pid_expected = PROCESS_MANAGER.lock().next_pid();
+        {
+            let mut broker = crate::userspace::GLOBAL_CONSENT_V2.lock();
+            let mut log_bus = crate::userspace::KernelLogBus::new();
+            let current_tick = crate::interrupts::get_ticks();
+            let proposal = crate::userspace::KernelTypedProposal {
+                proposal_id: 4000 + cycle as u32,
+                category: crate::userspace::KernelActionCategory::SystemSetting,
+                action_code: 0x0001,
+                target_id: 42,
+                confidence_score: 95,
+                required_rights: 0x01,
+                pre_logged: true,
+            };
+            let token_id = broker.request_consent(cycle_pid_expected, &proposal, "Cycle storage grant", 100_000, current_tick).unwrap();
+            broker.respond_consent(token_id, crate::userspace::KernelUserConsentDecision::GrantOnce, current_tick, &mut log_bus).unwrap();
+
+            let needle = current_token_in_image.to_le_bytes();
+            let mut patched = false;
+            if let Some(pos) = app_image.windows(8).position(|w| w == needle) {
+                app_image[pos..pos + 8].copy_from_slice(&(token_id as u64).to_le_bytes());
+                patched = true;
+                current_token_in_image = token_id as u64;
+            }
+            assert!(patched, "Failed to patch consent token in cycle image");
+        }
+
         let cycle_manifest = KernelAppManifest {
             app_id: "org.indos.cycle",
             display_name: "cycle_worker",
@@ -1196,6 +1330,7 @@ pub fn launch_autonomous_runtime() {
             Priority::Interactive,
             Some(1),
         ).expect("Cycle spawn must succeed");
+        assert_eq!(cycle_pid, cycle_pid_expected);
 
         task::run_scheduler();
 

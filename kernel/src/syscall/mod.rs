@@ -140,17 +140,17 @@ pub fn handle_syscall(context: &mut UserContext) {
                 // Extended syscalls 64..127 enforce explicit authorization policies per operation
                 match syscall_num {
                     SYS_SHELL_POST_NOTIFICATION | SYS_SHELL_DISMISS_NOTIFICATION => {
-                        proc.pid <= 30 || proc.cap_table.has_capability(|c| matches!(c.cap_type, CapType::Device(_)))
+                        !proc.is_sandboxed || proc.cap_table.has_capability(|c| matches!(c.cap_type, CapType::Device(_)))
                     }
                     SYS_SHELL_QUERY_INTENT_BAR | SYS_INTENT_CREATE_SESSION | SYS_INTENT_RECORD_CONSENT | SYS_INTENT_IME_TRANSLITERATE => {
-                        proc.pid <= 30
+                        !proc.is_sandboxed
                     }
                     SYS_APP_VALIDATE_MANIFEST => true,
                     SYS_APP_SPAWN_SANDBOX => {
-                        proc.pid <= 30 || proc.cap_table.has_capability(|c| c.rights.contains(CapRights::GRANT))
+                        !proc.is_sandboxed || proc.cap_table.has_capability(|c| c.rights.contains(CapRights::GRANT))
                     }
                     SYS_APP_CREATE_USER_GRANT => {
-                        crate::userspace::GLOBAL_APP_FRAMEWORK.lock().find_app(proc.pid).is_some() || proc.pid <= 30
+                        !proc.is_sandboxed || crate::userspace::GLOBAL_APP_FRAMEWORK.lock().find_app(proc.pid).is_some()
                     }
                     _ => false,
                 }
@@ -187,6 +187,24 @@ pub fn handle_syscall(context: &mut UserContext) {
             } else if let Err(err) = validate_user_buffer(buf_ptr, count) {
                 err
             } else {
+                // Object Capability Enforcement: Sandboxed processes must possess Device(0) capability with WRITE rights
+                let has_write_cap = {
+                    let sched = SCHEDULER.lock();
+                    if let Some(proc) = sched.current_process() {
+                        if proc.is_sandboxed {
+                            proc.cap_table.has_capability(|c| matches!(c.cap_type, CapType::Device(0)) && c.rights.contains(CapRights::WRITE))
+                        } else {
+                            true // Trusted system runtime
+                        }
+                    } else {
+                        true
+                    }
+                };
+
+                if !has_write_cap {
+                    return context.x[0] = EPERM as u64;
+                }
+
                 // Print user bytes to serial console
                 // SAFETY: validate_user_buffer verified that [buf_ptr..buf_ptr + count] is within valid user virtual address bounds.
                 let slice = unsafe { core::slice::from_raw_parts(buf_ptr as *const u8, count) };
@@ -534,7 +552,24 @@ pub fn handle_syscall(context: &mut UserContext) {
                 if let Err(err) = validate_user_buffer(val_ptr, val_len) {
                     err
                 } else {
-                    let caller_pid = SCHEDULER.lock().current_process().map(|p| p.pid).unwrap_or(0);
+                    let (caller_pid, is_authorized) = {
+                        let sched = SCHEDULER.lock();
+                        if let Some(proc) = sched.current_process() {
+                            let auth = if proc.is_sandboxed {
+                                proc.cap_table.has_capability(|c| c.rights.contains(CapRights::WRITE))
+                            } else {
+                                true
+                            };
+                            (proc.pid, auth)
+                        } else {
+                            (0, true)
+                        }
+                    };
+
+                    if !is_authorized {
+                        return context.x[0] = EPERM as u64;
+                    }
+
                     let current_tick = crate::interrupts::get_ticks();
                     let slice = unsafe { core::slice::from_raw_parts(val_ptr as *const u8, val_len) };
                     let mut store = crate::userspace::GLOBAL_MEMORY_STORE.lock();
@@ -559,7 +594,24 @@ pub fn handle_syscall(context: &mut UserContext) {
             if let Err(err) = validate_user_buffer(out_buf_ptr, out_buf_len) {
                 err
             } else {
-                let caller_pid = SCHEDULER.lock().current_process().map(|p| p.pid).unwrap_or(0);
+                let (caller_pid, is_authorized) = {
+                    let sched = SCHEDULER.lock();
+                    if let Some(proc) = sched.current_process() {
+                        let auth = if proc.is_sandboxed {
+                            proc.cap_table.has_capability(|c| c.rights.contains(CapRights::READ))
+                        } else {
+                            true
+                        };
+                        (proc.pid, auth)
+                    } else {
+                        (0, true)
+                    }
+                };
+
+                if !is_authorized {
+                    return context.x[0] = EPERM as u64;
+                }
+
                 let current_tick = crate::interrupts::get_ticks();
                 let store = crate::userspace::GLOBAL_MEMORY_STORE.lock();
                 let mut plaintext_buf = [0u8; crate::userspace::KERNEL_MAX_MEMORY_VAL_LEN];
@@ -590,7 +642,24 @@ pub fn handle_syscall(context: &mut UserContext) {
             if let Err(err) = validate_user_buffer(new_val_ptr, new_val_len) {
                 err
             } else {
-                let caller_pid = SCHEDULER.lock().current_process().map(|p| p.pid).unwrap_or(0);
+                let (caller_pid, is_authorized) = {
+                    let sched = SCHEDULER.lock();
+                    if let Some(proc) = sched.current_process() {
+                        let auth = if proc.is_sandboxed {
+                            proc.cap_table.has_capability(|c| c.rights.contains(CapRights::WRITE))
+                        } else {
+                            true
+                        };
+                        (proc.pid, auth)
+                    } else {
+                        (0, true)
+                    }
+                };
+
+                if !is_authorized {
+                    return context.x[0] = EPERM as u64;
+                }
+
                 let current_tick = crate::interrupts::get_ticks();
                 let slice = unsafe { core::slice::from_raw_parts(new_val_ptr as *const u8, new_val_len) };
                 let mut store = crate::userspace::GLOBAL_MEMORY_STORE.lock();
@@ -608,7 +677,24 @@ pub fn handle_syscall(context: &mut UserContext) {
         SYS_MEM_DELETE => {
             // arg0: item_id (u32)
             let item_id = arg0 as u32;
-            let caller_pid = SCHEDULER.lock().current_process().map(|p| p.pid).unwrap_or(0);
+            let (caller_pid, is_authorized) = {
+                let sched = SCHEDULER.lock();
+                if let Some(proc) = sched.current_process() {
+                    let auth = if proc.is_sandboxed {
+                        proc.cap_table.has_capability(|c| c.rights.contains(CapRights::WRITE))
+                    } else {
+                        true
+                    };
+                    (proc.pid, auth)
+                } else {
+                    (0, true)
+                }
+            };
+
+            if !is_authorized {
+                return context.x[0] = EPERM as u64;
+            }
+
             let mut store = crate::userspace::GLOBAL_MEMORY_STORE.lock();
             match store.delete_tombstone_with_owner(item_id, caller_pid) {
                 Ok(()) => 0,
@@ -1266,15 +1352,44 @@ pub fn handle_syscall(context: &mut UserContext) {
         }
 
         SYS_COMPOSITOR_CREATE_SURFACE => {
-            let cap_tokens = arg0 as u32;
+            let cap_handle = arg0 as u32;
             let width = arg1 as u32;
             let height = arg2 as u32;
             let is_overlay = arg3 != 0;
-            let mut comp = crate::userspace::GLOBAL_COMPOSITOR_ENGINE.lock();
-            let bounds = crate::userspace::KernelRect::new(0, 0, width, height);
-            match comp.create_surface(cap_tokens, 1, bounds, is_overlay) {
-                Ok(id) => id as i64,
-                Err(_) => EPERM,
+
+            let (caller_pid, is_authorized) = {
+                let sched = SCHEDULER.lock();
+                if let Some(proc) = sched.current_process() {
+                    let auth = if proc.is_sandboxed {
+                        // Sandboxed processes must present a valid Device(0) or Device(1) capability with WRITE rights
+                        if let Ok(cap) = proc.cap_table.get(cap_handle) {
+                            matches!(cap.cap_type, CapType::Device(0) | CapType::Device(1)) && cap.rights.contains(CapRights::WRITE)
+                        } else {
+                            false
+                        }
+                    } else {
+                        true // Trusted system compositor client
+                    };
+                    (proc.pid, auth)
+                } else {
+                    (0, true)
+                }
+            };
+
+            if !is_authorized {
+                EPERM
+            } else {
+                let mut comp = crate::userspace::GLOBAL_COMPOSITOR_ENGINE.lock();
+                let bounds = crate::userspace::KernelRect::new(0, 0, width, height);
+                let cap_tokens = if is_overlay {
+                    crate::userspace::KERNEL_CAP_DISPLAY_RENDER | crate::userspace::KERNEL_CAP_DISPLAY_OVERLAY
+                } else {
+                    crate::userspace::KERNEL_CAP_DISPLAY_RENDER
+                };
+                match comp.create_surface(cap_tokens, caller_pid, bounds, is_overlay) {
+                    Ok(id) => id as i64,
+                    Err(_) => EPERM,
+                }
             }
         }
 
@@ -1453,6 +1568,7 @@ pub fn handle_syscall(context: &mut UserContext) {
 
             let caller_pid = SCHEDULER.lock().current_process().map(|p| p.pid).unwrap_or(0);
             if caller_pid != 0 && caller_pid != 1 && caller_pid != source_pid {
+                log_warn!("syscall", "SYS_APP_CREATE_USER_GRANT: caller {} != source {} -> EPERM", caller_pid, source_pid);
                 EPERM
             } else {
                 let current_tick = crate::interrupts::get_ticks();
@@ -1470,22 +1586,26 @@ pub fn handle_syscall(context: &mut UserContext) {
                         let mut engine = crate::userspace::GLOBAL_APP_FRAMEWORK.lock();
                         match engine.create_and_apply_grant(source_pid, target_pid, cap_to_share, consent_token_id) {
                             Ok(grant_id) => {
+                                let grant_badge = crate::userspace::make_grant_badge(grant_id, source_pid);
+                                let cap_rights = if (cap_to_share & 0x02) != 0 {
+                                    crate::capability::CapRights::READ.union(crate::capability::CapRights::WRITE)
+                                } else {
+                                    crate::capability::CapRights::READ
+                                };
+                                let granted_cap = crate::capability::Capability::new(
+                                    crate::capability::CapType::File(1),
+                                    cap_rights,
+                                    grant_badge,
+                                );
+
                                 if let Some(mut reg) = crate::capability::NAMESPACE_REGISTRY.try_lock() {
                                     if let Ok(ns) = reg.get_mut(target_pid) {
-                                        if (cap_to_share & 0x01) != 0 {
-                                            let _ = ns.table.insert(crate::capability::Capability::new(
-                                                crate::capability::CapType::File(1),
-                                                crate::capability::CapRights::READ,
-                                                (target_pid as u64) | 0x0100_0000,
-                                            ));
-                                        }
-                                        if (cap_to_share & 0x02) != 0 {
-                                            let _ = ns.table.insert(crate::capability::Capability::new(
-                                                crate::capability::CapType::File(1),
-                                                crate::capability::CapRights::WRITE,
-                                                (target_pid as u64) | 0x0200_0000,
-                                            ));
-                                        }
+                                        let _ = ns.table.insert(granted_cap);
+                                    }
+                                }
+                                if let Some(mut sched) = SCHEDULER.try_lock() {
+                                    if let Some(target_proc) = sched.find_process_mut(target_pid) {
+                                        let _ = target_proc.cap_table.insert(granted_cap);
                                     }
                                 }
                                 grant_id as i64
