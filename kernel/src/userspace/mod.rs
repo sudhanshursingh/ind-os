@@ -161,7 +161,7 @@ pub use net_interop::{
 pub mod net_soak;
 pub use net_soak::{
     KernelNetFuzzScenario, KernelNetSoakHarness, KernelNetSoakReport,
-    KERNEL_DEFAULT_STORM_PACKET_COUNT,
+    KERNEL_DEFAULT_STORM_PACKET_COUNT, GLOBAL_SOAK_HARNESS, run_net_soak_verification,
 };
 pub mod net_reliability;
 pub use net_reliability::{

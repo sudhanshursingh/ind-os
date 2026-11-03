@@ -1,4 +1,4 @@
-# Integration Suite v2 Specification: Update Interruption & Packet Storm Soak (SP-58)
+# Integration Suite v2 Specification: Update Interruption & Network Soak (SP-58)
 
 **Standard:** Ind OS Development Bible §6.3, §8.13, Table 19.2  
 **Status:** **RATIFIED**  
@@ -8,31 +8,39 @@
 
 ## 1. Architectural Purpose & Scope
 
-Sprint SP-58 provides the second major integration test suite, validating resilience against severe real-world operational stressors:
-1. **Power-Cut / Interrupted Update Recovery:** Simulating catastrophic sudden power cuts during A/B partition flashing or slot switching. The bootloader and kernel must automatically detect incomplete slot transitions and fall back to the active known-good slot without bricking.
-2. **Malformed Packet Storm Fuzzing:** Bombarding the network stack with thousands of malformed, oversized, truncated, or corrupted frames to verify zero memory leaks, bounded buffer behavior, and absence of kernel panics.
-3. **Full System Soak:** Exercising concurrent networking, IPC, file transfer, and shell interaction under load.
+Sprint SP-58 establishes the whole-system integration and robustness verification framework for Ind OS Phase 7 networking and system update services:
+1. **Update Interruption Resilience (Power Cut Mid-Update):** Rigorous verification that unexpected power failure or system reset during any point of the A/B update lifecycle (staging, signature verification, or slot transition) never bricks the device and deterministically recovers to the active valid slot.
+2. **Network Protocol Storm & Malformed Packet Fuzzing:** Automated adversarial injection of malformed frames (truncated headers, illegal checksums, jumbo oversize payloads, unknown protocol numbers, and out-of-order packets) to prove zero kernel panics and bounded static drop behavior.
+3. **Full-System Soak Testing Harness:** Continuous multi-cycle network activity monitoring to guarantee zero memory leaks, bounded buffer allocations, and 100% operational survival under concurrent workloads.
 
 ---
 
 ## 2. Architectural Invariants
 
-- **INV-SOAK-NET-001 (Zero-Brick Update Resilience):** Interruption at any millisecond of update flashing or metadata commit must leave the previous active slot undamaged and immediately bootable.
-- **INV-SOAK-NET-002 (Bounded Packet Drop Under Storm):** Malformed, truncated, or corrupt frames must be rejected and recycled in bounded $O(1)$ time with zero heap leaks or kernel panic conditions.
-- **INV-SOAK-NET-003 (System Soak Health):** 100% survival rate across prolonged stress testing with verified zero resource exhaustion.
+- **INV-SOAK-NET-001 (Zero-Brick Power Interruption Resilience):** Any power failure or reset occurring while writing or staging to an inactive slot must leave the active slot pristine. An atomic switch that has not passed health ratification must automatically roll back to the previously verified active slot upon boot.
+- **INV-SOAK-NET-002 (Bounded Packet Drop & Panic Immunity):** Malformed, oversized, or corrupted network frames must be dropped at the earliest parsing phase without memory allocation or panic. The kernel and network stack maintain strict panic immunity across all attack vectors.
+- **INV-SOAK-NET-003 (Concurrent Soak Stability & Zero Leaks):** Sustained concurrent network operations must not increase memory consumption. Buffer pool allocations are statically bounded, and all reaped workers return resource counters to zero.
 
 ---
 
-## 3. Stress & Fuzz Vectors
+## 3. Methodological Distinctions
 
-- **Malformed Frames:**
-  1. Truncated Ethernet header (< 14 bytes)
-  2. Invalid IPv4 version (version != 4)
-  3. Bad IPv4 IHL (IHL < 5)
-  4. Inverted RFC 1071 IP checksum
-  5. Illegal TCP flag combinations (SYN+FIN, NULL flags, excessive flags)
-  6. UDP payload exceeding claimed length
-- **Update Interruption:**
-  1. Mid-write power cut during payload stage
-  2. Mid-commit power cut before atomic metadata mark
-  3. Post-switch boot failure detection triggering automated rollback
+To ensure complete scientific and engineering integrity, Ind OS explicitly separates the three tiers of soak and reliability validation:
+
+1. **Harness Implementation:**
+   The concrete data structures, state machines, and syscalls implemented in `userspace/net/src/soak.rs` and `kernel/src/userspace/net_soak.rs`.
+2. **Short-Duration Functional Validation:**
+   Automated boot-time tests (Stages 238–242) and EL0 worker executions that verify the error handlers, rollback paths, and storm filters function correctly in short-order execution.
+3. **Actual 48-Hour Soak Testing:**
+   Sustained endurance execution for $172,800\text{ seconds}$ on active hardware or continuous virtualization. A short-duration passing test confirms *functional resilience*, but is never conflated with full 48-hour completion.
+
+---
+
+## 4. Attack Scenarios for Malformed Fuzzing
+
+The packet storm engine injects 5 discrete anomaly scenarios across static frame buffers:
+1. `TruncatedEthernet`: Frame smaller than 14 bytes; dropped immediately at L2 header check.
+2. `InvalidIpVersion`: Version nibble $\ne 4$; dropped at IPv4 dispatch.
+3. `BadChecksum`: RFC 1071 ones-complement checksum mismatch; dropped and logged.
+4. `IllegalTcpFlags`: Invalid control flag combinations (e.g. SYN+FIN or zero flags); connection reset/ignored.
+5. `OversizedPayload`: Frame length exceeding MTU (1514 bytes); rejected by bounded buffer gate.

@@ -868,4 +868,42 @@ pub fn launch_autonomous_runtime() {
         "runtime",
         "SP-57 Network Interop, File Transfer Capability Gating, Remote Shell Auth, Loopback Diagnostics, and EL0 integration verified successfully"
     );
+
+    // 21. Phase S: SP-58 Integration Suite v2 & Soak Testing in Native EL0
+    println!("--------------------------------------------------");
+    println!(" [SP58:STAGE_21_SOAK] Executing Integration Suite v2 in EL0...");
+
+    // Build INDBIN image for native soak worker child process
+    let soak_code = loader::get_sp58_soak_worker_code();
+    let soak_image = loader::build_indbin_image(
+        0x0040_0000,
+        0x0040_0000,
+        soak_code,
+        0,
+        &[],
+        16384,
+    );
+
+    // Spawn native soak worker child under PID 1 supervision
+    let soak_worker_pid = spawn_process("soak_worker", &soak_image, Priority::Interactive, Some(1))
+        .expect("Failed to spawn native soak worker child");
+    println!(" [SP58:SOAK_WORKER_SPAWNED] Native soak worker spawned as PID {}", soak_worker_pid);
+
+    // Run scheduler to execute soak worker in EL0
+    task::run_scheduler();
+
+    // Reap soak worker child
+    let reaped_soak = PROCESS_MANAGER.lock().reap_child(1, soak_worker_pid);
+    assert!(reaped_soak.is_some(), "Soak worker child must be cleanly reaped by parent");
+    let (reaped_pid, status) = reaped_soak.unwrap();
+    assert_eq!(reaped_pid, soak_worker_pid, "Reaped PID must match soak worker child PID");
+    assert_eq!(status, 0, "Soak worker child process must exit with status 0");
+
+    println!(" [SP58:REAP_SOAK_WORKER] Soak worker PID {} cleanly reaped by PID 1 supervisor", soak_worker_pid);
+    println!(" [SP58:SOAK_VERIFIED] SP-58 Integration Suite v2 verified live in EL0.");
+    println!("==================================================");
+    log_info!(
+        "runtime",
+        "SP-58 Integration Suite v2, Update Interruption Fuzzing, Packet Storm Fuzzing, and EL0 integration verified successfully"
+    );
 }

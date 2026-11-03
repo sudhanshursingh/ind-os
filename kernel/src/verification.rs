@@ -3711,4 +3711,9 @@ pub fn run_verification_stages(kernel_root: usize) {
     // SPRINT SP-57: NETWORK INTEROPERABILITY (NFTP, REMOTE SHELL, LOOPBACK)
     // ==================================================
     crate::userspace::net_interop::run_net_interop_verification();
+
+    // ==================================================
+    // SPRINT SP-58: INTEGRATION SUITE V2 & SOAK (INV-SOAK-NET-001..003)
+    // ==================================================
+    crate::userspace::net_soak::run_net_soak_verification();
 }

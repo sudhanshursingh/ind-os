@@ -64,6 +64,9 @@ pub const SYS_LEAK_QUARANTINE_IP: u64 = 51;
 pub const SYS_INTEROP_SEND_FRAME: u64 = 52;
 pub const SYS_INTEROP_RECV_FRAME: u64 = 53;
 pub const SYS_INTEROP_SHELL_EXEC: u64 = 54;
+pub const SYS_SOAK_INJECT_TRAFFIC: u64 = 55;
+pub const SYS_SOAK_QUERY_METRICS: u64 = 56;
+pub const SYS_SOAK_TRIGGER_POWER_CUT: u64 = 57;
 
 // Error codes
 pub const EPERM: i64 = -1;
@@ -1174,6 +1177,30 @@ pub fn handle_syscall(context: &mut UserContext) {
                 } else {
                     EINVAL
                 }
+            }
+        }
+
+        SYS_SOAK_INJECT_TRAFFIC => {
+            // arg0: packet_count
+            let count = if arg0 == 0 { crate::userspace::KERNEL_DEFAULT_STORM_PACKET_COUNT } else { arg0 as usize };
+            let mut harness = crate::userspace::GLOBAL_SOAK_HARNESS.lock();
+            let dropped = harness.inject_traffic(count);
+            dropped as i64
+        }
+
+        SYS_SOAK_QUERY_METRICS => {
+            // returns (packets_injected << 32) | packets_dropped
+            let harness = crate::userspace::GLOBAL_SOAK_HARNESS.lock();
+            let packed = ((harness.packets_injected as u64) << 32) | (harness.packets_dropped as u64);
+            packed as i64
+        }
+
+        SYS_SOAK_TRIGGER_POWER_CUT => {
+            let mut harness = crate::userspace::GLOBAL_SOAK_HARNESS.lock();
+            if harness.trigger_power_cut() {
+                0i64
+            } else {
+                EFAULT
             }
         }
 
