@@ -124,6 +124,7 @@ pub use input_pipeline_core::{
 pub use pmic_spmi_core::{
     KernelPmicError, KernelPmicSpmiHarness, KERNEL_CAP_POWER_MGMT,
     KERNEL_HANOIP_SPMI_BASE, KERNEL_PMIC_PM7150L_SID, KERNEL_PMIC_PM7150_SID,
+    GLOBAL_PMIC_SPMI, run_pmic_spmi_verification,
 };
 pub use battery_gauge_core::{
     KernelBatteryError, KernelBatteryGaugeHarness, KernelChargingState,

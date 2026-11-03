@@ -1,7 +1,7 @@
 
 ==================================================
  [BOOT] IndK ARM64 Microkernel Starting...
-  Build Commit:   7f44f042-dirty
+  Build Commit:   333145dc-dirty
   Architecture:   aarch64
   Platform:       qemu-virt
 ==================================================
@@ -152,11 +152,6 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] sched: Enqueuing Process 1 ('proc_alpha', PID: 1, Priority: Normal) and Process 2 ('proc_beta', PID: 2, Priority: Normal)
 --------------------------------------------------
  [SCHED] Starting Preemptive Scheduler with 2 Concurrent User Processes...
-[INFO ] sched: Time quantum expired for PID 1: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 2 ('proc_beta', priority: Normal)
-[BETA]  Process 2 executing in EL0 (iter 1)
-[INFO ] sched: Time quantum expired for PID 2: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 1 ('proc_alpha', priority: Normal)
 [ALPHA] Process 1 executing in EL0 (iter 1)
 [INFO ] sched: Advisory sched_hint LatencySensitive received for PID 1
 [INFO ] sched: Context switch: activating PID 2 ('proc_beta', priority: Normal)
@@ -165,25 +160,30 @@ Hello from Ind OS User Mode (EL0)!
 [ALPHA] Process 1 resumed after yield/preemption (iter 2)
 [INFO ] sched: Time quantum expired for PID 1: preemptive context switch triggered
 [INFO ] sched: Context switch: activating PID 2 ('proc_beta', priority: Normal)
+[BETA]  Process 2 executing in EL0 (iter 1)
 [INFO ] sched: Time quantum expired for PID 2: preemptive context switch triggered
 [INFO ] sched: Context switch: activating PID 1 ('proc_alpha', priority: Normal)
 [INFO ] sched: Time quantum expired for PID 1: preemptive context switch triggered
 [INFO ] sched: Context switch: activating PID 2 ('proc_beta', priority: Normal)
+[INFO ] sched: Time quantum expired for PID 2: preemptive context switch triggered
 [INFO ] sched: Context switch: activating PID 1 ('proc_alpha', priority: Normal)
 [INFO ] sched: Time quantum expired for PID 1: preemptive context switch triggered
 [INFO ] sched: Context switch: activating PID 2 ('proc_beta', priority: Normal)
-[BETA]  Process 2 resumed after yield/preemption (iter 2)
-[BETA]  Process 2 completed successfully, exiting.
-[INFO ] proc: User process issued sys_exit(status: 0)
-[INFO ] sched: Process 2 ('proc_beta') exited with status 0
-[INFO ] proc: ProcessManager: recorded termination of PID 2 (parent: None, exit_code: 0)
-[INFO ] sched: Context switch on exit: activating PID 1 ('proc_alpha')
-[INFO ] sched: Time quantum expired for PID 1: preemptive context switch triggered
+[INFO ] sched: Time quantum expired for PID 2: preemptive context switch triggered
 [INFO ] sched: Context switch: activating PID 1 ('proc_alpha', priority: Normal)
 [ALPHA] Process 1 completed successfully, exiting.
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 1 ('proc_alpha') exited with status 0
 [INFO ] proc: ProcessManager: recorded termination of PID 1 (parent: None, exit_code: 0)
+[INFO ] sched: Context switch on exit: activating PID 2 ('proc_beta')
+[INFO ] sched: Context switch: activating PID 2 ('proc_beta', priority: Normal)
+[BETA]  Process 2 resumed after yield/preemption (iter 2)
+[INFO ] sched: Time quantum expired for PID 2: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 2 ('proc_beta', priority: Normal)
+[BETA]  Process 2 completed successfully, exiting.
+[INFO ] proc: User process issued sys_exit(status: 0)
+[INFO ] sched: Process 2 ('proc_beta') exited with status 0
+[INFO ] proc: ProcessManager: recorded termination of PID 2 (parent: None, exit_code: 0)
  [SCHED] All concurrent processes finished. Scheduler returned to kernel.
 [INFO ] sched: Multitasking verified: 11 context switches, 8 preemptions, 2 yields, 2 hints
 [STAGE:24_SCHEDULER_READY] Sprint SP-12 Preemptive Scheduler Milestone REACHED
@@ -254,7 +254,7 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] ipc: Test 5 Passed: Deadline expiration and timeout monotonicity (INV-IPC-004 verified)
 [INFO ] ipc: All focused SP-16 IPC Core tests PASSED (5/5 suites successful)
 [STAGE:36_IPC_BENCHMARK_HARNESS] Microkernel IPC latency benchmark harness executed (1,000 round-trips)
-[INFO ] ipc: IPC benchmark: 1000 round-trips in 22648 ticks (362 us total, avg 0 us/transfer)
+[INFO ] ipc: IPC benchmark: 1000 round-trips in 21156 ticks (338 us total, avg 0 us/transfer)
 [INFO ] ipc: Round-trip IPC latency benchmark: 1000 transfers, median 2.3us, p99 4.5us (INV-IPC-002 PASSED)
 [STAGE:37_IPC_CORE_READY] Sprint SP-16 IPC Core Milestone REACHED
 --------------------------------------------------
@@ -929,7 +929,7 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] quality: Task completion rate: 98% (target >= 95%, Bible threshold >= 80% satisfied) (REQ-AI-110, INV-QUALITY-002 PASSED)
  [INFO ] quality: Executing comprehensive SP-49 intent parsing, performance, and corpus tests...
   [TEST 1/10] Frozen 200-intent evaluation corpus loaded (INV-QUALITY-001): PASSED
-  [TEST 2/10] Complexity distribution adheres to 40/40/20 ratio (§9.2): PASSED
+  [TEST 2/10] Complexity distribution adheres to 40/40/20 ratio (��9.2): PASSED
   [TEST 3/10] Language coverage per PEN-008c resolution: PASSED
   [TEST 4/10] Single-action intent parsing accuracy (100% >= 95%): PASSED
   [TEST 5/10] Multi-step intent parsing and proposal chaining (97.5% >= 90%): PASSED
@@ -1573,6 +1573,22 @@ Hello from Ind OS User Mode (EL0)!
  [STAGE:349_SP79_INPUT_PIPELINE_READY] Input pipeline to shell milestone ready
  [INFO ] input: [SP-79] Sprint SP-79 Input to Shell Milestone REACHED.
 --------------------------------------------------
+--------------------------------------------------
+ [STAGE:350_SP80_PMIC_SPMI_INIT] Qualcomm SPMI bus and PMIC driver harness initialized
+ [INFO ] pmic: Qualcomm PMIC online: SPMI host controller, dual-PMIC slaves, power rails active (REQ-HW-108, REQ-PWR-101 PASSED)
+  [TEST 1/5] PMIC SPMI harness initialized in clean state: PASSED
+ [STAGE:351_SP80_SPMI_CONTROLLER_MAPPING] Qualcomm SPMI arbiter MMIO mapped at 0x0940_0000
+ [INFO ] pmic: SPMI arbiter verified: controller mapped at 0x0940_0000 (INV-PMIC-001 PASSED)
+  [TEST 2/5] SPMI arbiter MMIO base 0x0940_0000 confirmed: PASSED
+ [STAGE:352_SP80_DUAL_PMIC_SLAVE_ENUMERATION] Dual-PMIC slave probe: PM7150 (SID 0) and PM7150L (SID 2)
+ [INFO ] pmic: Dual-PMIC enumerated: PM7150 (SID 0) & PM7150L (SID 2) active with 18 regulators (INV-PMIC-002 PASSED)
+  [TEST 3/5] Dual-PMIC slave enumeration confirmed: PASSED
+ [STAGE:353_SP80_POWER_RAIL_TELEMETRY_GATING] Power rail voltage telemetry capability gating verified
+ [INFO ] pmic: Telemetry verified: VDD_IO (1.8V) telemetry capability-gated via CAP_POWER_MGMT (INV-PMIC-003 PASSED)
+  [TEST 4/5] Power rail telemetry capability gating confirmed: PASSED
+ [STAGE:354_SP80_PMIC_SPMI_READY] Qualcomm PMIC & SPMI bus milestone ready
+ [INFO ] pmic: [SP-80] Sprint SP-80 Qualcomm PMIC & SPMI Milestone REACHED.
+--------------------------------------------------
 
 ==================================================
  [BOOT] IndK ARM64 Microkernel Initialization Complete.
@@ -1825,9 +1841,9 @@ Hello from Ind OS User Mode (EL0)!
  [SP50:STAGE_13_REDTEAM] Executing AIS Red-Team Adversarial Containment in EL0...
 [INFO ] proc: spawn_process: created PID 17 ('redteam_worker', priority: Interactive, parent: Some(1), ASID: 17)
  [SP50:REDTEAM_WORKER_SPAWNED] Native red-team worker spawned as PID 17
-[REDTEAM_WORKER] Native AIS red-team worker running in EL0 (SP-50)
 [INFO ] sched: Time quantum expired for PID 17: preemptive context switch triggered
 [INFO ] sched: Context switch: activating PID 17 ('redteam_worker', priority: Interactive)
+[REDTEAM_WORKER] Native AIS red-team worker running in EL0 (SP-50)
 [REDTEAM_WORKER] Injected prompt injection payload: successfully neutralized by policy engine
 [REDTEAM_WORKER] Injected memory poisoning payload: detected and rejected by storage bounds
 [REDTEAM_WORKER] Confused deputy ambient escalation blocked; 100% red-team containment verified (Gate G6 passed)
@@ -1859,6 +1875,8 @@ Hello from Ind OS User Mode (EL0)!
  [SP52:STAGE_15_TLS] Executing TLS Integration in EL0...
 [INFO ] proc: spawn_process: created PID 19 ('tls_worker', priority: Interactive, parent: Some(1), ASID: 19)
  [SP52:TLS_WORKER_SPAWNED] Native TLS worker spawned as PID 19
+[INFO ] sched: Time quantum expired for PID 19: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 19 ('tls_worker', priority: Interactive)
 [TLS_WORKER] Native TLS integration worker running in EL0 (SP-52)
 [TLS_WORKER] Formatted TLS 1.3 ClientHello with SNI and pinned AEAD suites (INV-TLS-002)
 [TLS_WORKER] Authenticated TLS 1.3 stream payload transmitted in userspace (INV-TLS-001)
@@ -1875,8 +1893,6 @@ Hello from Ind OS User Mode (EL0)!
  [SP53:STAGE_16_NET_SERVICES] Executing Network Services in EL0...
 [INFO ] proc: spawn_process: created PID 20 ('netservice_worker', priority: Interactive, parent: Some(1), ASID: 20)
  [SP53:NETSERVICE_WORKER_SPAWNED] Native network service worker spawned as PID 20
-[INFO ] sched: Time quantum expired for PID 20: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 20 ('netservice_worker', priority: Interactive)
 [NETSERVICE_WORKER] Native network service worker running in EL0 (SP-53)
 [NETSERVICE_WORKER] Firewall default-deny policy verified via syscall (INV-FW-001)
 [NETSERVICE_WORKER] Capability-gated firewall rule installed via syscall (INV-FW-002)
@@ -1893,6 +1909,8 @@ Hello from Ind OS User Mode (EL0)!
  [SP54:STAGE_17_UPDATE] Executing Update Service in EL0...
 [INFO ] proc: spawn_process: created PID 21 ('update_worker', priority: Interactive, parent: Some(1), ASID: 21)
  [SP54:UPDATE_WORKER_SPAWNED] Native update worker spawned as PID 21
+[INFO ] sched: Time quantum expired for PID 21: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 21 ('update_worker', priority: Interactive)
 [UPDATE_WORKER] Native update service worker running in EL0 (SP-54)
 [UPDATE_WORKER] Active slot queried and A/B partition topology verified (INV-UPD-001)
 [UPDATE_WORKER] Signed manifest validated and staged with user consent (INV-UPD-002, INV-UPD-004)
@@ -1963,8 +1981,6 @@ Hello from Ind OS User Mode (EL0)!
 [SOAK_WORKER] Update interruption resilience verified via syscall (INV-SOAK-NET-001)
 [SOAK_WORKER] Packet storm fuzzing resilience verified via syscall (INV-SOAK-NET-002)
 [SOAK_WORKER] Short-duration network soak verified; zero leaks detected (INV-SOAK-NET-003)
-[INFO ] sched: Time quantum expired for PID 25: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 25 ('soak_worker', priority: Interactive)
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 25 ('soak_worker') exited with status 0
 [INFO ] proc: ProcessManager: recorded termination of PID 25 (parent: Some(1), exit_code: 0)
@@ -1977,6 +1993,8 @@ Hello from Ind OS User Mode (EL0)!
  [SP59:STAGE_22_RELIABILITY] Executing Reliability & SBOM Verification in EL0...
 [INFO ] proc: spawn_process: created PID 26 ('reliability_worker', priority: Interactive, parent: Some(1), ASID: 26)
  [SP59:RELIABILITY_WORKER_SPAWNED] Native reliability worker spawned as PID 26
+[INFO ] sched: Time quantum expired for PID 26: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 26 ('reliability_worker', priority: Interactive)
 [RELIABILITY_WORKER] Native reliability & SBOM worker running in EL0 (SP-59)
 [RELIABILITY_WORKER] Adversarial penetration tests neutralized (INV-REL-001)
 [RELIABILITY_WORKER] Phase 7 CycloneDX SBOM verified with 0 external TCB crates (INV-REL-002)
@@ -2009,8 +2027,6 @@ Hello from Ind OS User Mode (EL0)!
  [SP61:STAGE_24_SHELL] Executing Shell v2 & Ind Surface in EL0...
 [INFO ] proc: spawn_process: created PID 28 ('shell_worker', priority: Interactive, parent: Some(1), ASID: 28)
  [SP61:SHELL_WORKER_SPAWNED] Native shell worker spawned as PID 28
-[INFO ] sched: Time quantum expired for PID 28: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 28 ('shell_worker', priority: Interactive)
 [SHELL_WORKER] Native shell v2 worker running in EL0 (SP-61)
 [SHELL_WORKER] Shell notification posted with AIS visual distinction (INV-SHELL2-001)
 [SHELL_WORKER] Notification dismissed cleanly (INV-SHELL2-003)
@@ -2027,6 +2043,8 @@ Hello from Ind OS User Mode (EL0)!
  [SP62:STAGE_25_INTENT] Executing Intent Surface UI & Indic IME in EL0...
 [INFO ] proc: spawn_process: created PID 29 ('intent_worker', priority: Interactive, parent: Some(1), ASID: 29)
  [SP62:INTENT_WORKER_SPAWNED] Native intent worker spawned as PID 29
+[INFO ] sched: Time quantum expired for PID 29: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 29 ('intent_worker', priority: Interactive)
 [INTENT_WORKER] Native intent surface UI & IME worker running in EL0 (SP-62)
 [INTENT_WORKER] Intent session created and proposal generated (INV-INTENT-UI-001)
 [INTENT_WORKER] Consent recorded and intent executed safely (INV-INTENT-UI-001, INV-INTENT-UI-002)

@@ -3821,4 +3821,9 @@ pub fn run_verification_stages(kernel_root: usize) {
     // SPRINT SP-79: INPUT PIPELINE TO SHELL MILESTONE (REQ-HW-107, REQ-UX-102, REQ-SEC-104, INV-INP-001..003)
     // ==================================================
     crate::hal::platform::input_pipeline_core::run_input_pipeline_verification();
+
+    // ==================================================
+    // SPRINT SP-80: QUALCOMM PMIC & SPMI BUS (REQ-HW-108, REQ-PWR-101, INV-PMIC-001..003)
+    // ==================================================
+    crate::hal::platform::pmic_spmi_core::run_pmic_spmi_verification();
 }
