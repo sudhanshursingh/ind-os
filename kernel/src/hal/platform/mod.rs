@@ -78,6 +78,7 @@ pub use lab_prep_core::{
 pub use device_evidence_core::{
     KernelDeviceEvidenceError, KernelDeviceEvidenceHarness, KernelPartitionDescriptor,
     KERNEL_MAX_PARTITION_RECORDS, KERNEL_MOTO_G60_DEVICE_CODENAME, KERNEL_MOTO_G60_SOC_ID,
+    GLOBAL_DEVICE_EVIDENCE, run_device_evidence_verification,
 };
 pub use boot_chain_core::{
     KernelBootChainError, KernelBootChainHarness, KERNEL_BOOT_MAGIC,

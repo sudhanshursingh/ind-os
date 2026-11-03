@@ -3776,4 +3776,9 @@ pub fn run_verification_stages(kernel_root: usize) {
     // SPRINT SP-70: HARDWARE LAB PREP & REFERENCE DEV BOARD (REQ-HW-101, REQ-SEC-111, Rule N-06, INV-LAB-001..003)
     // ==================================================
     crate::hal::platform::lab_prep_core::run_lab_prep_verification();
+
+    // ==================================================
+    // SPRINT SP-71: DEVICE EVIDENCE PACK & RECOVERY (REQ-HW-102, Rule N-06, INV-EVID-001..003)
+    // ==================================================
+    crate::hal::platform::device_evidence_core::run_device_evidence_verification();
 }
