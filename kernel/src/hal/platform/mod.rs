@@ -109,6 +109,7 @@ pub use display_panel_core::{
 pub use cpu_compositor_core::{
     KernelCompositorError, KernelCpuCompositorHarness, KernelDirtyRect,
     KERNEL_CAP_SURFACE_COMPOSITOR, KERNEL_MAX_PANEL_HEIGHT, KERNEL_MAX_PANEL_WIDTH,
+    GLOBAL_CPU_COMPOSITOR, run_cpu_compositor_verification,
 };
 pub use touch_controller_core::{
     KernelTouchAction, KernelTouchControllerHarness, KernelTouchError, KernelTouchPoint,

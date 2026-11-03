@@ -3806,4 +3806,9 @@ pub fn run_verification_stages(kernel_root: usize) {
     // SPRINT SP-76: DISPLAY PANEL BRING-UP (PEN-004, REQ-HW-106, INV-DISP-001..003)
     // ==================================================
     crate::hal::platform::display_panel_core::run_display_panel_verification();
+
+    // ==================================================
+    // SPRINT SP-77: CPU SOFTWARE RENDERING COMPOSITOR (REQ-UX-101, PEN-004, INV-COMP-001..003)
+    // ==================================================
+    crate::hal::platform::cpu_compositor_core::run_cpu_compositor_verification();
 }
