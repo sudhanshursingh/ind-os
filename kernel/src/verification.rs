@@ -3786,4 +3786,9 @@ pub fn run_verification_stages(kernel_root: usize) {
     // SPRINT SP-72: BOOT-CHAIN PROOF & NON-STOCK KERNEL (REQ-HW-103, PEN-005, Rule N-06, INV-BOOT-001..003)
     // ==================================================
     crate::hal::platform::boot_chain_core::run_boot_chain_verification();
+
+    // ==================================================
+    // SPRINT SP-73: KERNEL CORE ON HARDWARE (REQ-HW-104, REQ-KRN-101, INV-CORE-HW-001..003)
+    // ==================================================
+    crate::hal::platform::hardware_core::run_hardware_core_verification();
 }

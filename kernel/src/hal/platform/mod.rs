@@ -88,6 +88,7 @@ pub use boot_chain_core::{
 pub use hardware_core::{
     KernelHardwareCoreError, KernelHardwareCoreHarness, KERNEL_HANOIP_DRAM_BASE,
     KERNEL_HANOIP_DRAM_SIZE_BYTES, KERNEL_HANOIP_GENI_UART_BASE, KERNEL_HANOIP_PDC_GIC_BASE,
+    GLOBAL_HARDWARE_CORE, run_hardware_core_verification,
 };
 pub use ufs_core::{
     KernelUfsControllerHarness, KernelUfsDriverError, KERNEL_CAP_STORAGE_ADMIN,
