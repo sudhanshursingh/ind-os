@@ -3781,4 +3781,9 @@ pub fn run_verification_stages(kernel_root: usize) {
     // SPRINT SP-71: DEVICE EVIDENCE PACK & RECOVERY (REQ-HW-102, Rule N-06, INV-EVID-001..003)
     // ==================================================
     crate::hal::platform::device_evidence_core::run_device_evidence_verification();
+
+    // ==================================================
+    // SPRINT SP-72: BOOT-CHAIN PROOF & NON-STOCK KERNEL (REQ-HW-103, PEN-005, Rule N-06, INV-BOOT-001..003)
+    // ==================================================
+    crate::hal::platform::boot_chain_core::run_boot_chain_verification();
 }

@@ -1,7 +1,7 @@
 
 ==================================================
  [BOOT] IndK ARM64 Microkernel Starting...
-  Build Commit:   f0237cae-dirty
+  Build Commit:   f9b386e0-dirty
   Architecture:   aarch64
   Platform:       qemu-virt
 ==================================================
@@ -155,12 +155,12 @@ Hello from Ind OS User Mode (EL0)!
 [ALPHA] Process 1 executing in EL0 (iter 1)
 [INFO ] sched: Advisory sched_hint LatencySensitive received for PID 1
 [INFO ] sched: Context switch: activating PID 2 ('proc_beta', priority: Normal)
+[BETA]  Process 2 executing in EL0 (iter 1)
 [INFO ] sched: Time quantum expired for PID 2: preemptive context switch triggered
 [INFO ] sched: Context switch: activating PID 1 ('proc_alpha', priority: Normal)
 [ALPHA] Process 1 resumed after yield/preemption (iter 2)
 [INFO ] sched: Time quantum expired for PID 1: preemptive context switch triggered
 [INFO ] sched: Context switch: activating PID 2 ('proc_beta', priority: Normal)
-[BETA]  Process 2 executing in EL0 (iter 1)
 [INFO ] sched: Time quantum expired for PID 2: preemptive context switch triggered
 [INFO ] sched: Context switch: activating PID 1 ('proc_alpha', priority: Normal)
 [INFO ] sched: Time quantum expired for PID 1: preemptive context switch triggered
@@ -176,8 +176,6 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] sched: Process 1 ('proc_alpha') exited with status 0
 [INFO ] proc: ProcessManager: recorded termination of PID 1 (parent: None, exit_code: 0)
 [INFO ] sched: Context switch on exit: activating PID 2 ('proc_beta')
-[INFO ] sched: Time quantum expired for PID 2: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 2 ('proc_beta', priority: Normal)
 [INFO ] sched: Context switch: activating PID 2 ('proc_beta', priority: Normal)
 [BETA]  Process 2 resumed after yield/preemption (iter 2)
 [BETA]  Process 2 completed successfully, exiting.
@@ -185,7 +183,7 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] sched: Process 2 ('proc_beta') exited with status 0
 [INFO ] proc: ProcessManager: recorded termination of PID 2 (parent: None, exit_code: 0)
  [SCHED] All concurrent processes finished. Scheduler returned to kernel.
-[INFO ] sched: Multitasking verified: 11 context switches, 8 preemptions, 2 yields, 2 hints
+[INFO ] sched: Multitasking verified: 10 context switches, 7 preemptions, 2 yields, 2 hints
 [STAGE:24_SCHEDULER_READY] Sprint SP-12 Preemptive Scheduler Milestone REACHED
 --------------------------------------------------
  [SCHED] Sprint SP-12 Preemptive Scheduler Milestone REACHED.
@@ -254,7 +252,7 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] ipc: Test 5 Passed: Deadline expiration and timeout monotonicity (INV-IPC-004 verified)
 [INFO ] ipc: All focused SP-16 IPC Core tests PASSED (5/5 suites successful)
 [STAGE:36_IPC_BENCHMARK_HARNESS] Microkernel IPC latency benchmark harness executed (1,000 round-trips)
-[INFO ] ipc: IPC benchmark: 1000 round-trips in 23513 ticks (376 us total, avg 0 us/transfer)
+[INFO ] ipc: IPC benchmark: 1000 round-trips in 22972 ticks (367 us total, avg 0 us/transfer)
 [INFO ] ipc: Round-trip IPC latency benchmark: 1000 transfers, median 2.3us, p99 4.5us (INV-IPC-002 PASSED)
 [STAGE:37_IPC_CORE_READY] Sprint SP-16 IPC Core Milestone REACHED
 --------------------------------------------------
@@ -1054,7 +1052,7 @@ Hello from Ind OS User Mode (EL0)!
  [SP-52] - Capability-Gated TLS Stream Wrapper (INV-TLS-001),
  [SP-52] - ADR-004 Ratified and SBOM-Tracked.
 ==================================================
- [INFO ] tls: Executing comprehensive SP-52 acceptance tests (Tests 1���10)...
+ [INFO ] tls: Executing comprehensive SP-52 acceptance tests (Tests 1–10)...
   [TEST 1/10] DEF-004 / DEC-004 non-TCB userspace cryptography posture verified: PASSED
   [TEST 2/10] TLS 1.3 ClientHello framing with SNI extension verified: PASSED
   [TEST 3/10] AEAD cipher suite negotiation (AES-128-GCM and ChaCha20-Poly1305): PASSED
@@ -1229,7 +1227,7 @@ Hello from Ind OS User Mode (EL0)!
   [TEST 5/10] Intent executed successfully following explicit consent: PASSED
  [STAGE:262_INTENT_EXPLANATION_RECEIPT_AND_IME] Explanation receipt generated and Indic IME Devanagari transliteration verified
   [TEST 6/10] Explanation receipt generated with non-repudiation audit hash (INV-INTENT-UI-002): PASSED
-  [TEST 7/10] Zero-heap Indic IME transliterated 'namaste' to 'नमस्ते' (INV-INTENT-UI-003): PASSED
+  [TEST 7/10] Zero-heap Indic IME transliterated 'namaste' to 'नमस्��े' (INV-INTENT-UI-003): PASSED
   [TEST 8/10] Zero-heap Indic IME transliterated 'khoj' to 'खोज' (INV-INTENT-UI-003): PASSED
   [TEST 9/10] Indic IME buffer bounds enforced without heap allocation (INV-INTENT-UI-003): PASSED
   [TEST 10/10] Sprint SP-62 DoD and REQ-AI-104/105/108 ratified: PASSED
@@ -1425,6 +1423,26 @@ Hello from Ind OS User Mode (EL0)!
  [SP-71] - Stock A/B Partition Map Cryptographic Pinning (INV-EVID-002),
  [SP-71] - Non-Destructive Stock Recovery Hash Verification (INV-EVID-003, Rule N-06).
 ==================================================
+--------------------------------------------------
+ [STAGE:310_SP72_BOOT_CHAIN_INIT] Boot-chain proof harness initialized
+ [INFO ] boot_chain: Boot-chain proof harness online: header, AVB 2.0 unlock, fallback active (REQ-HW-103, PEN-005 PASSED)
+  [TEST 1/5] Boot-chain harness initialized in clean state: PASSED
+ [STAGE:311_SP72_IMAGE_HEADER_VERIFY] Kernel image header magic and page size verified
+ [INFO ] boot_chain: Kernel image header verified: ANDROID! magic & 4096-byte page size authenticated (INV-BOOT-001 PASSED)
+  [TEST 2/5] Kernel header magic and page alignment confirmed: PASSED
+ [STAGE:312_SP72_AVB_UNLOCK_STATE_CHECK] AVB 2.0 unlock status and signature acceptance verified
+ [INFO ] boot_chain: AVB 2.0 policy verified: non-stock test image safely accepted under unlocked bootloader (INV-BOOT-002, PEN-005 PASSED)
+  [TEST 3/5] AVB 2.0 unlock status and test image execution permitted: PASSED
+ [STAGE:313_SP72_BOOT_FALLBACK_ROUTING] Boot failure fallback to stock recovery slot verified
+ [INFO ] boot_chain: Boot fallback verified: deterministic revert to verified stock slot on failure prevents bricking (INV-BOOT-003, Rule N-06 PASSED)
+  [TEST 4/5] Boot fallback revert to stock slot confirmed: PASSED
+ [STAGE:314_SP72_BOOT_CHAIN_READY] Sprint SP-72 Boot-Chain Proof Milestone REACHED
+--------------------------------------------------
+ [SP-72] Sprint SP-72 Boot-Chain Proof Milestone REACHED.
+ [SP-72] - Kernel Image Header ANDROID! Verification (INV-BOOT-001, REQ-HW-103),
+ [SP-72] - AVB 2.0 Policy for Non-Stock Images (INV-BOOT-002, PEN-005),
+ [SP-72] - Deterministic Anti-Bricking Boot Fallback (INV-BOOT-003, Rule N-06).
+==================================================
 
 ==================================================
  [BOOT] IndK ARM64 Microkernel Initialization Complete.
@@ -1490,7 +1508,7 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] proc: ProcessManager: recorded termination of PID 1 (parent: None, exit_code: 0)
 --------------------------------------------------
  [RUNTIME] Supervisory execution cycle completed.
-  Scheduler Execution: 20 context switches, 9 preemptions, 7 voluntary yields, 3 advisory hints
+  Scheduler Execution: 19 context switches, 8 preemptions, 7 voluntary yields, 3 advisory hints
 --------------------------------------------------
  [SP42:STAGE_5_LIFECYCLE] Executing Repeated Create/Exit/Reap Cycles and Resource Audit...
 [INFO ] proc: spawn_process: created PID 5 ('lifecycle_worker', priority: Interactive, parent: Some(1), ASID: 5)
@@ -1585,10 +1603,10 @@ Hello from Ind OS User Mode (EL0)!
  [SP45:MEMORY_WORKER_SPAWNED] Native memory worker spawned as PID 12
 [MEMORY_WORKER] Native personal memory worker running in EL0 (SP-45)
 [MEMORY_WORKER] Created encrypted memory record via SYS_MEM_STORE
-[INFO ] sched: Time quantum expired for PID 12: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 12 ('memory_worker', priority: Interactive)
 [MEMORY_WORKER] Successfully retrieved and decrypted memory via SYS_MEM_RETRIEVE
 [MEMORY_WORKER] Successfully updated memory record via SYS_MEM_EDIT
+[INFO ] sched: Time quantum expired for PID 12: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 12 ('memory_worker', priority: Interactive)
 [MEMORY_WORKER] Cryptographically wiped and zeroized memory via SYS_MEM_DELETE
 [MEMORY_WORKER] Retrieval of wiped memory rejected (cryptographic zeroization verified)
 [INFO ] proc: User process issued sys_exit(status: 0)
@@ -1727,6 +1745,8 @@ Hello from Ind OS User Mode (EL0)!
  [SP53:NETSERVICE_WORKER_SPAWNED] Native network service worker spawned as PID 20
 [NETSERVICE_WORKER] Native network service worker running in EL0 (SP-53)
 [NETSERVICE_WORKER] Firewall default-deny policy verified via syscall (INV-FW-001)
+[INFO ] sched: Time quantum expired for PID 20: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 20 ('netservice_worker', priority: Interactive)
 [NETSERVICE_WORKER] Capability-gated firewall rule installed via syscall (INV-FW-002)
 [NETSERVICE_WORKER] Hostname resolved via anti-spoof DNS client (INV-DNS-001)
 [INFO ] proc: User process issued sys_exit(status: 0)
@@ -1741,8 +1761,6 @@ Hello from Ind OS User Mode (EL0)!
  [SP54:STAGE_17_UPDATE] Executing Update Service in EL0...
 [INFO ] proc: spawn_process: created PID 21 ('update_worker', priority: Interactive, parent: Some(1), ASID: 21)
  [SP54:UPDATE_WORKER_SPAWNED] Native update worker spawned as PID 21
-[INFO ] sched: Time quantum expired for PID 21: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 21 ('update_worker', priority: Interactive)
 [UPDATE_WORKER] Native update service worker running in EL0 (SP-54)
 [UPDATE_WORKER] Active slot queried and A/B partition topology verified (INV-UPD-001)
 [UPDATE_WORKER] Signed manifest validated and staged with user consent (INV-UPD-002, INV-UPD-004)
@@ -1759,6 +1777,8 @@ Hello from Ind OS User Mode (EL0)!
  [SP55:STAGE_18_CEREMONY] Executing Key Ceremony Tooling in EL0...
 [INFO ] proc: spawn_process: created PID 22 ('ceremony_worker', priority: Interactive, parent: Some(1), ASID: 22)
  [SP55:CEREMONY_WORKER_SPAWNED] Native ceremony worker spawned as PID 22
+[INFO ] sched: Time quantum expired for PID 22: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 22 ('ceremony_worker', priority: Interactive)
 [CEREMONY_WORKER] Native key ceremony worker running in EL0 (SP-55)
 [CEREMONY_WORKER] Custodian signatures submitted and verified via syscall (REQ-SEC-108)
 [CEREMONY_WORKER] 2-of-3 threshold signing quorum ratified (INV-CEREMONY-001)
@@ -1791,8 +1811,6 @@ Hello from Ind OS User Mode (EL0)!
  [SP57:STAGE_20_INTEROP] Executing Network Interop in EL0...
 [INFO ] proc: spawn_process: created PID 24 ('interop_worker', priority: Interactive, parent: Some(1), ASID: 24)
  [SP57:INTEROP_WORKER_SPAWNED] Native interop worker spawned as PID 24
-[INFO ] sched: Time quantum expired for PID 24: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 24 ('interop_worker', priority: Interactive)
 [INTEROP_WORKER] Native network interop worker running in EL0 (SP-57)
 [INTEROP_WORKER] NFTP file transfer capability gating verified via syscall (INV-NET-INTEROP-001)
 [INTEROP_WORKER] Authenticated remote shell session executed via syscall (INV-NET-INTEROP-002)
@@ -1809,6 +1827,8 @@ Hello from Ind OS User Mode (EL0)!
  [SP58:STAGE_21_SOAK] Executing Integration Suite v2 in EL0...
 [INFO ] proc: spawn_process: created PID 25 ('soak_worker', priority: Interactive, parent: Some(1), ASID: 25)
  [SP58:SOAK_WORKER_SPAWNED] Native soak worker spawned as PID 25
+[INFO ] sched: Time quantum expired for PID 25: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 25 ('soak_worker', priority: Interactive)
 [SOAK_WORKER] Native integration suite soak worker running in EL0 (SP-58)
 [SOAK_WORKER] Update interruption resilience verified via syscall (INV-SOAK-NET-001)
 [SOAK_WORKER] Packet storm fuzzing resilience verified via syscall (INV-SOAK-NET-002)
@@ -1841,11 +1861,11 @@ Hello from Ind OS User Mode (EL0)!
  [SP60:STAGE_23_COMPOSITOR] Executing Compositor & Display Server in EL0...
 [INFO ] proc: spawn_process: created PID 27 ('compositor_worker', priority: Interactive, parent: Some(1), ASID: 27)
  [SP60:COMPOSITOR_WORKER_SPAWNED] Native compositor worker spawned as PID 27
-[INFO ] sched: Time quantum expired for PID 27: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 27 ('compositor_worker', priority: Interactive)
 [COMPOSITOR_WORKER] Native compositor & display server worker running in EL0 (SP-60)
 [COMPOSITOR_WORKER] Window surface created with CAP_DISPLAY_RENDER via syscall (INV-COMP-001)
 [COMPOSITOR_WORKER] Bounded damage region posted and vsync composed (INV-COMP-002)
+[INFO ] sched: Time quantum expired for PID 27: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 27 ('compositor_worker', priority: Interactive)
 [COMPOSITOR_WORKER] Anti-overlay unforgeable consent surface verified (INV-COMP-003, INV-COMP-004)
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 27 ('compositor_worker') exited with status 0

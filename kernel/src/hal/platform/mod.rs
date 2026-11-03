@@ -83,6 +83,7 @@ pub use device_evidence_core::{
 pub use boot_chain_core::{
     KernelBootChainError, KernelBootChainHarness, KERNEL_BOOT_MAGIC,
     KERNEL_QUALCOMM_PAGE_SIZE,
+    GLOBAL_BOOT_CHAIN, run_boot_chain_verification,
 };
 pub use hardware_core::{
     KernelHardwareCoreError, KernelHardwareCoreHarness, KERNEL_HANOIP_DRAM_BASE,
