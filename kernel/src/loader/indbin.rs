@@ -112,6 +112,12 @@ pub fn parse_header(image: &[u8]) -> Result<IndbinHeader, LoaderError> {
     Ok(header)
 }
 
+/// Pre-allocation validation of INDBIN binary image structure and bounds.
+/// Fails closed if the image header, magic, segment bounds, or entry point are invalid.
+pub fn validate_indbin(image: &[u8]) -> Result<(), LoaderError> {
+    parse_header(image).map(|_| ())
+}
+
 /// Loads an INDBIN executable image into a per-process address space
 /// Allocates physical frames, copies segments, enforces permissions (INV-MEM-002),
 /// and maps the user stack. Returns (entry_point, stack_top).

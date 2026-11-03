@@ -55,6 +55,7 @@ pub struct AddressSpace {
     asid: u16,
     is_bootstrap: bool,
     allocated_frames: Vec<usize>,
+    quota_frames: Option<usize>,
 }
 
 impl AddressSpace {
@@ -89,6 +90,7 @@ impl AddressSpace {
             asid,
             is_bootstrap: false,
             allocated_frames: Vec::new(),
+            quota_frames: None,
         })
     }
 
@@ -102,7 +104,23 @@ impl AddressSpace {
             asid: 0,
             is_bootstrap: true,
             allocated_frames: Vec::new(),
+            quota_frames: None,
         })
+    }
+
+    /// Sets the maximum memory quota (in KB) enforced during user frame allocation.
+    pub fn set_quota_kb(&mut self, quota_kb: usize) {
+        self.quota_frames = Some(quota_kb / 4);
+    }
+
+    /// Returns the allocated user memory in KB.
+    pub fn allocated_kb(&self) -> usize {
+        self.allocated_frames.len() * 4
+    }
+
+    /// Returns the maximum allowed memory quota in KB, if set.
+    pub fn quota_kb(&self) -> Option<usize> {
+        self.quota_frames.map(|f| f * 4)
     }
 
     /// Whether this address space is the early boot identity trampoline
@@ -110,7 +128,8 @@ impl AddressSpace {
         self.is_bootstrap
     }
 
-    /// Maps a 4KB user page enforcing INV-MEM-001 (NULL trap) and INV-MEM-002 (PXN defense)
+    /// Maps a 4KB user page enforcing INV-MEM-001 (NULL trap), INV-MEM-002 (PXN defense),
+    /// and strict per-process memory quota accounting.
     pub fn map_user(&mut self, virt: usize, phys: usize, mut flags: PageTableFlags) -> Result<(), MemoryError> {
         // Enforce INV-MEM-001: Cannot map within 0x0..0x0040_0000 NULL trap zone or outside user space
         if !is_valid_user_address(virt) {
@@ -119,6 +138,13 @@ impl AddressSpace {
 
         if virt % PAGE_SIZE_4K != 0 || phys % PAGE_SIZE_4K != 0 {
             return Err(MemoryError::PermissionDenied);
+        }
+
+        // Enforce memory quota accounting: fail closed before mapping if quota exceeded
+        if let Some(max_frames) = self.quota_frames {
+            if self.allocated_frames.len() >= max_frames {
+                return Err(MemoryError::OutOfMemory);
+            }
         }
 
         // Enforce INV-MEM-002: Kernel cannot execute user-space code (PXN bit) & mark Non-Global (NG)

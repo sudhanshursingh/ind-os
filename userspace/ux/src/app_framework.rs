@@ -6,6 +6,7 @@
 //! - INV-APP-003: User-mediated inter-app capability sharing
 
 pub const MAX_SANDBOXED_APPS: usize = 8;
+pub const MAX_ACTIVE_GRANTS: usize = 16;
 pub const DEFAULT_APP_MEMORY_BUDGET_KB: usize = 16384; // 16MB default budget
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -13,6 +14,7 @@ pub enum AppFrameworkError {
     InvalidManifest,
     UndeclaredCapability,
     SandboxTableFull,
+    GrantTableFull,
     AppNotFound,
     MediationRequired,
     UnconfirmedGrant,
@@ -30,6 +32,7 @@ pub struct AppManifest {
 pub struct SandboxedApp {
     pub pid: u32,
     pub app_id: &'static str,
+    pub declared_caps: u64,
     pub active_caps: u64,
     pub memory_budget_kb: usize,
 }
@@ -40,12 +43,16 @@ pub struct UserMediationGrant {
     pub source_pid: u32,
     pub target_pid: u32,
     pub granted_cap: u64,
+    pub consent_card_id: u32,
+    pub is_active: bool,
     pub user_confirmed: bool,
 }
 
 pub struct AppFrameworkEngine {
     sandboxes: [Option<SandboxedApp>; MAX_SANDBOXED_APPS],
+    active_grants: [Option<UserMediationGrant>; MAX_ACTIVE_GRANTS],
     app_count: usize,
+    grant_count: usize,
     next_pid: u32,
     next_grant_id: u32,
 }
@@ -54,7 +61,9 @@ impl AppFrameworkEngine {
     pub const fn new() -> Self {
         Self {
             sandboxes: [None; MAX_SANDBOXED_APPS],
+            active_grants: [None; MAX_ACTIVE_GRANTS],
             app_count: 0,
+            grant_count: 0,
             next_pid: 100,
             next_grant_id: 1,
         }
@@ -90,6 +99,7 @@ impl AppFrameworkEngine {
                 *slot = Some(SandboxedApp {
                     pid,
                     app_id: manifest.app_id,
+                    declared_caps: manifest.declared_caps,
                     active_caps: requested_caps,
                     memory_budget_kb: DEFAULT_APP_MEMORY_BUDGET_KB,
                 });
@@ -122,6 +132,8 @@ impl AppFrameworkEngine {
             source_pid,
             target_pid,
             granted_cap: cap_to_share,
+            consent_card_id: 0,
+            is_active: false,
             user_confirmed: false, // Must be explicitly confirmed by user
         })
     }
@@ -137,6 +149,21 @@ impl AppFrameworkEngine {
         }
 
         grant.user_confirmed = true;
+        grant.is_active = true;
+
+        // Record grant in active_grants table
+        let mut slot_found = false;
+        for g_slot in self.active_grants.iter_mut() {
+            if g_slot.is_none() {
+                *g_slot = Some(*grant);
+                self.grant_count += 1;
+                slot_found = true;
+                break;
+            }
+        }
+        if !slot_found {
+            return Err(AppFrameworkError::GrantTableFull);
+        }
 
         // Transfer capability to target app
         for slot in self.sandboxes.iter_mut() {
@@ -149,6 +176,45 @@ impl AppFrameworkEngine {
         }
 
         Err(AppFrameworkError::AppNotFound)
+    }
+
+    /// Revokes all active grants where `pid` is the grantor, stripping caps from grantee.
+    pub fn revoke_grants_for_process(&mut self, pid: u32) {
+        for g_slot in self.active_grants.iter_mut() {
+            if let Some(grant) = *g_slot {
+                if grant.source_pid == pid {
+                    let target_pid = grant.target_pid;
+                    let cap = grant.granted_cap;
+                    for slot in self.sandboxes.iter_mut() {
+                        if let Some(ref mut app) = slot {
+                            if app.pid == target_pid {
+                                app.active_caps &= !cap;
+                                break;
+                            }
+                        }
+                    }
+                    *g_slot = None;
+                    self.grant_count = self.grant_count.saturating_sub(1);
+                } else if grant.target_pid == pid {
+                    *g_slot = None;
+                    self.grant_count = self.grant_count.saturating_sub(1);
+                }
+            }
+        }
+    }
+
+    pub fn cleanup_process(&mut self, pid: u32) {
+        self.revoke_grants_for_process(pid);
+
+        for slot in self.sandboxes.iter_mut() {
+            if let Some(ref app) = slot {
+                if app.pid == pid {
+                    *slot = None;
+                    self.app_count = self.app_count.saturating_sub(1);
+                    break;
+                }
+            }
+        }
     }
 
     pub fn find_app(&self, pid: u32) -> Option<&SandboxedApp> {
@@ -164,5 +230,9 @@ impl AppFrameworkEngine {
 
     pub fn app_count(&self) -> usize {
         self.app_count
+    }
+
+    pub fn grant_count(&self) -> usize {
+        self.grant_count
     }
 }

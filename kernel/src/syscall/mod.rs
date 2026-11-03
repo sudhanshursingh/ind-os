@@ -137,8 +137,23 @@ pub fn handle_syscall(context: &mut UserContext) {
             let allowed = if syscall_num < 64 {
                 (proc.syscall_mask & (1 << syscall_num)) != 0
             } else if syscall_num < 128 {
-                // Extended syscalls 64..127 (SP-61 Shell, SP-62 Intent UI) permitted for user processes
-                true
+                // Extended syscalls 64..127 enforce explicit authorization policies per operation
+                match syscall_num {
+                    SYS_SHELL_POST_NOTIFICATION | SYS_SHELL_DISMISS_NOTIFICATION => {
+                        proc.pid <= 30 || proc.cap_table.has_capability(|c| matches!(c.cap_type, CapType::Device(_)))
+                    }
+                    SYS_SHELL_QUERY_INTENT_BAR | SYS_INTENT_CREATE_SESSION | SYS_INTENT_RECORD_CONSENT | SYS_INTENT_IME_TRANSLITERATE => {
+                        proc.pid <= 30
+                    }
+                    SYS_APP_VALIDATE_MANIFEST => true,
+                    SYS_APP_SPAWN_SANDBOX => {
+                        proc.pid <= 30 || proc.cap_table.has_capability(|c| c.rights.contains(CapRights::GRANT))
+                    }
+                    SYS_APP_CREATE_USER_GRANT => {
+                        crate::userspace::GLOBAL_APP_FRAMEWORK.lock().find_app(proc.pid).is_some() || proc.pid <= 30
+                    }
+                    _ => false,
+                }
             } else {
                 false
             };
@@ -1342,62 +1357,152 @@ pub fn handle_syscall(context: &mut UserContext) {
             }
         }
 
+        SYS_SPAWN => {
+            // Unmanifested process creation strictly forbidden from EL0 userspace
+            log_warn!("syscall", "SYS_SPAWN called from userspace without manifest: EPERM");
+            EPERM
+        }
+
         SYS_APP_VALIDATE_MANIFEST => {
-            let is_valid = arg0 != 0;
-            let manifest = if is_valid {
-                crate::userspace::KernelAppManifest {
-                    app_id: "org.indos.worker",
-                    display_name: "Worker App",
-                    declared_caps: 0x0001,
-                    justification: "Plain-language justification for storage access",
-                }
+            let manifest_ptr = arg0 as usize;
+            if let Err(err) = validate_user_buffer(manifest_ptr, core::mem::size_of::<crate::userspace::RawUserAppManifest>()) {
+                err
             } else {
-                crate::userspace::KernelAppManifest {
-                    app_id: "org.indos.invalid",
-                    display_name: "Invalid App",
-                    declared_caps: 0x0001,
-                    justification: "",
+                let raw = unsafe { &*(manifest_ptr as *const crate::userspace::RawUserAppManifest) };
+                if let Err(err) = validate_user_buffer(raw.app_id_ptr as usize, raw.app_id_len as usize) {
+                    err
+                } else if let Err(err) = validate_user_buffer(raw.display_name_ptr as usize, raw.display_name_len as usize) {
+                    err
+                } else if let Err(err) = validate_user_buffer(raw.justification_ptr as usize, raw.justification_len as usize) {
+                    err
+                } else {
+                    let app_id = unsafe { core::str::from_utf8(core::slice::from_raw_parts(raw.app_id_ptr as *const u8, raw.app_id_len as usize)) }.unwrap_or("");
+                    let display_name = unsafe { core::str::from_utf8(core::slice::from_raw_parts(raw.display_name_ptr as *const u8, raw.display_name_len as usize)) }.unwrap_or("");
+                    let justification = unsafe { core::str::from_utf8(core::slice::from_raw_parts(raw.justification_ptr as *const u8, raw.justification_len as usize)) }.unwrap_or("");
+
+                    let manifest = crate::userspace::KernelAppManifest {
+                        app_id,
+                        display_name,
+                        declared_caps: raw.declared_caps,
+                        justification,
+                    };
+                    let engine = crate::userspace::GLOBAL_APP_FRAMEWORK.lock();
+                    match engine.validate_manifest(&manifest) {
+                        Ok(_) => 0i64,
+                        Err(_) => EINVAL,
+                    }
                 }
-            };
-            let engine = crate::userspace::GLOBAL_APP_FRAMEWORK.lock();
-            match engine.validate_manifest(&manifest) {
-                Ok(_) => 0i64,
-                Err(_) => EINVAL,
             }
         }
 
         SYS_APP_SPAWN_SANDBOX => {
-            let manifest = crate::userspace::KernelAppManifest {
-                app_id: "org.indos.worker",
-                display_name: "Worker App",
-                declared_caps: 0x0001,
-                justification: "Plain-language justification for storage access",
-            };
-            let requested_caps = if arg0 != 0 { arg0 as u64 } else { 0x0001 };
-            let mut engine = crate::userspace::GLOBAL_APP_FRAMEWORK.lock();
-            match engine.spawn_app(&manifest, requested_caps) {
-                Ok(pid) => pid as i64,
-                Err(crate::userspace::KernelAppFrameworkError::UndeclaredCapability) => EPERM,
-                Err(_) => EINVAL,
+            let manifest_ptr = arg0 as usize;
+            let image_ptr = arg1 as usize;
+            let image_len = arg2 as usize;
+            let requested_caps = arg3;
+
+            if let Err(err) = validate_user_buffer(manifest_ptr, core::mem::size_of::<crate::userspace::RawUserAppManifest>()) {
+                err
+            } else if let Err(err) = validate_user_buffer(image_ptr, image_len) {
+                err
+            } else {
+                let raw = unsafe { &*(manifest_ptr as *const crate::userspace::RawUserAppManifest) };
+                if let Err(err) = validate_user_buffer(raw.app_id_ptr as usize, raw.app_id_len as usize) {
+                    err
+                } else if let Err(err) = validate_user_buffer(raw.display_name_ptr as usize, raw.display_name_len as usize) {
+                    err
+                } else if let Err(err) = validate_user_buffer(raw.justification_ptr as usize, raw.justification_len as usize) {
+                    err
+                } else {
+                    let app_id = unsafe { core::str::from_utf8(core::slice::from_raw_parts(raw.app_id_ptr as *const u8, raw.app_id_len as usize)) }.unwrap_or("");
+                    let display_name = unsafe { core::str::from_utf8(core::slice::from_raw_parts(raw.display_name_ptr as *const u8, raw.display_name_len as usize)) }.unwrap_or("");
+                    let justification = unsafe { core::str::from_utf8(core::slice::from_raw_parts(raw.justification_ptr as *const u8, raw.justification_len as usize)) }.unwrap_or("");
+                    let image_slice = unsafe { core::slice::from_raw_parts(image_ptr as *const u8, image_len) };
+
+                    let manifest = crate::userspace::KernelAppManifest {
+                        app_id,
+                        display_name,
+                        declared_caps: raw.declared_caps,
+                        justification,
+                    };
+
+                    let caller_pid = SCHEDULER.lock().current_process().map(|p| p.pid).unwrap_or(0);
+                    match crate::task::spawn_application_process(
+                        &manifest,
+                        requested_caps,
+                        image_slice,
+                        crate::task::Priority::Interactive,
+                        Some(caller_pid),
+                    ) {
+                        Ok(pid) => pid as i64,
+                        Err(crate::task::ProcessError::UndeclaredCapability) => EPERM,
+                        Err(crate::task::ProcessError::InvalidManifest) => EINVAL,
+                        Err(crate::task::ProcessError::Loader(_)) => EINVAL,
+                        Err(crate::task::ProcessError::OutOfMemory) => ENOMEM,
+                        Err(_) => EINVAL,
+                    }
+                }
             }
         }
 
         SYS_APP_CREATE_USER_GRANT => {
-            let source_pid = if arg0 != 0 { arg0 as u32 } else { 100 };
-            let target_pid = if arg1 != 0 { arg1 as u32 } else { 101 };
-            let cap_to_share = if arg2 != 0 { arg2 as u64 } else { 0x0001 };
-            let user_confirmed = arg3 != 0;
-            let mut engine = crate::userspace::GLOBAL_APP_FRAMEWORK.lock();
-            match engine.create_user_grant(source_pid, target_pid, cap_to_share) {
-                Ok(mut grant) => {
-                    match engine.apply_user_grant(&mut grant, user_confirmed) {
-                        Ok(_) => grant.grant_id as i64,
-                        Err(crate::userspace::KernelAppFrameworkError::UnconfirmedGrant) => EPERM,
-                        Err(_) => EINVAL,
+            let source_pid = arg0 as u32;
+            let target_pid = arg1 as u32;
+            let cap_to_share = arg2;
+            let consent_token_id = arg3 as u32;
+
+            let caller_pid = SCHEDULER.lock().current_process().map(|p| p.pid).unwrap_or(0);
+            if caller_pid != 0 && caller_pid != 1 && caller_pid != source_pid {
+                EPERM
+            } else {
+                let current_tick = crate::interrupts::get_ticks();
+                let mut broker = crate::userspace::GLOBAL_CONSENT_V2.lock();
+                let mut log_bus = crate::userspace::KernelLogBus::new();
+                match broker.execute_with_consent(
+                    consent_token_id,
+                    source_pid,
+                    crate::userspace::KernelActionCategory::SystemSetting,
+                    cap_to_share as u32,
+                    current_tick,
+                    &mut log_bus,
+                ) {
+                    Ok(()) => {
+                        let mut engine = crate::userspace::GLOBAL_APP_FRAMEWORK.lock();
+                        match engine.create_and_apply_grant(source_pid, target_pid, cap_to_share, consent_token_id) {
+                            Ok(grant_id) => {
+                                if let Some(mut reg) = crate::capability::NAMESPACE_REGISTRY.try_lock() {
+                                    if let Ok(ns) = reg.get_mut(target_pid) {
+                                        if (cap_to_share & 0x01) != 0 {
+                                            let _ = ns.table.insert(crate::capability::Capability::new(
+                                                crate::capability::CapType::File(1),
+                                                crate::capability::CapRights::READ,
+                                                (target_pid as u64) | 0x0100_0000,
+                                            ));
+                                        }
+                                        if (cap_to_share & 0x02) != 0 {
+                                            let _ = ns.table.insert(crate::capability::Capability::new(
+                                                crate::capability::CapType::File(1),
+                                                crate::capability::CapRights::WRITE,
+                                                (target_pid as u64) | 0x0200_0000,
+                                            ));
+                                        }
+                                    }
+                                }
+                                grant_id as i64
+                            }
+                            Err(crate::userspace::KernelAppFrameworkError::UndeclaredCapability) => EPERM,
+                            Err(crate::userspace::KernelAppFrameworkError::AppNotFound) => ENOENT,
+                            Err(_) => EINVAL,
+                        }
                     }
+                    Err(crate::userspace::KernelConsentError::UnauthorizedCaller) => EPERM,
+                    Err(crate::userspace::KernelConsentError::Expired) => ETIMEDOUT,
+                    Err(crate::userspace::KernelConsentError::AlreadyConsumed) => EBUSY,
+                    Err(crate::userspace::KernelConsentError::PendingDecision) => EBUSY,
+                    Err(crate::userspace::KernelConsentError::PolicyDenied) => EACCES,
+                    Err(crate::userspace::KernelConsentError::ExplicitlyDenied) => EACCES,
+                    Err(_) => ENOENT,
                 }
-                Err(crate::userspace::KernelAppFrameworkError::UndeclaredCapability) => EPERM,
-                Err(_) => ENOENT,
             }
         }
 

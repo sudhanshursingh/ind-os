@@ -6,6 +6,7 @@
 //! - INV-APP-003: User-mediated inter-app capability sharing
 
 pub const KERNEL_MAX_SANDBOXED_APPS: usize = 8;
+pub const KERNEL_MAX_ACTIVE_GRANTS: usize = 16;
 pub const KERNEL_DEFAULT_APP_MEMORY_BUDGET_KB: usize = 16384;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -13,6 +14,7 @@ pub enum KernelAppFrameworkError {
     InvalidManifest,
     UndeclaredCapability,
     SandboxTableFull,
+    GrantTableFull,
     AppNotFound,
     MediationRequired,
     UnconfirmedGrant,
@@ -26,10 +28,24 @@ pub struct KernelAppManifest {
     pub justification: &'static str,
 }
 
+/// Raw manifest layout passed across user/kernel boundary from EL0
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RawUserAppManifest {
+    pub app_id_ptr: u64,
+    pub app_id_len: u64,
+    pub display_name_ptr: u64,
+    pub display_name_len: u64,
+    pub declared_caps: u64,
+    pub justification_ptr: u64,
+    pub justification_len: u64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KernelSandboxedApp {
     pub pid: u32,
     pub app_id: &'static str,
+    pub declared_caps: u64,
     pub active_caps: u64,
     pub memory_budget_kb: usize,
 }
@@ -40,12 +56,16 @@ pub struct KernelUserMediationGrant {
     pub source_pid: u32,
     pub target_pid: u32,
     pub granted_cap: u64,
+    pub consent_card_id: u32,
+    pub is_active: bool,
     pub user_confirmed: bool,
 }
 
 pub struct KernelAppFrameworkEngine {
     sandboxes: [Option<KernelSandboxedApp>; KERNEL_MAX_SANDBOXED_APPS],
+    active_grants: [Option<KernelUserMediationGrant>; KERNEL_MAX_ACTIVE_GRANTS],
     app_count: usize,
+    grant_count: usize,
     next_pid: u32,
     next_grant_id: u32,
 }
@@ -54,7 +74,9 @@ impl KernelAppFrameworkEngine {
     pub const fn new() -> Self {
         Self {
             sandboxes: [None; KERNEL_MAX_SANDBOXED_APPS],
+            active_grants: [None; KERNEL_MAX_ACTIVE_GRANTS],
             app_count: 0,
+            grant_count: 0,
             next_pid: 100,
             next_grant_id: 1,
         }
@@ -88,6 +110,7 @@ impl KernelAppFrameworkEngine {
                 *slot = Some(KernelSandboxedApp {
                     pid,
                     app_id: manifest.app_id,
+                    declared_caps: manifest.declared_caps,
                     active_caps: requested_caps,
                     memory_budget_kb: KERNEL_DEFAULT_APP_MEMORY_BUDGET_KB,
                 });
@@ -118,6 +141,8 @@ impl KernelAppFrameworkEngine {
             source_pid,
             target_pid,
             granted_cap: cap_to_share,
+            consent_card_id: 0,
+            is_active: false,
             user_confirmed: false,
         })
     }
@@ -133,12 +158,79 @@ impl KernelAppFrameworkEngine {
         }
 
         grant.user_confirmed = true;
+        grant.is_active = true;
+
+        // Record grant in active_grants table
+        let mut slot_found = false;
+        for g_slot in self.active_grants.iter_mut() {
+            if g_slot.is_none() {
+                *g_slot = Some(*grant);
+                self.grant_count += 1;
+                slot_found = true;
+                break;
+            }
+        }
+        if !slot_found {
+            return Err(KernelAppFrameworkError::GrantTableFull);
+        }
 
         for slot in self.sandboxes.iter_mut() {
             if let Some(ref mut app) = slot {
                 if app.pid == grant.target_pid {
                     app.active_caps |= grant.granted_cap;
                     return Ok(());
+                }
+            }
+        }
+
+        Err(KernelAppFrameworkError::AppNotFound)
+    }
+
+    /// Primary kernel API: binds a consent-broker validated card to an active grant
+    pub fn create_and_apply_grant(
+        &mut self,
+        source_pid: u32,
+        target_pid: u32,
+        cap_to_share: u64,
+        consent_card_id: u32,
+    ) -> Result<u32, KernelAppFrameworkError> {
+        let source_app = self.find_app(source_pid).ok_or(KernelAppFrameworkError::AppNotFound)?;
+        if (source_app.active_caps & cap_to_share) != cap_to_share {
+            return Err(KernelAppFrameworkError::UndeclaredCapability);
+        }
+        self.find_app(target_pid).ok_or(KernelAppFrameworkError::AppNotFound)?;
+
+        let grant_id = self.next_grant_id;
+        self.next_grant_id += 1;
+
+        let grant = KernelUserMediationGrant {
+            grant_id,
+            source_pid,
+            target_pid,
+            granted_cap: cap_to_share,
+            consent_card_id,
+            is_active: true,
+            user_confirmed: true,
+        };
+
+        let mut slot_found = false;
+        for g_slot in self.active_grants.iter_mut() {
+            if g_slot.is_none() {
+                *g_slot = Some(grant);
+                self.grant_count += 1;
+                slot_found = true;
+                break;
+            }
+        }
+        if !slot_found {
+            return Err(KernelAppFrameworkError::GrantTableFull);
+        }
+
+        for slot in self.sandboxes.iter_mut() {
+            if let Some(ref mut app) = slot {
+                if app.pid == target_pid {
+                    app.active_caps |= cap_to_share;
+                    return Ok(grant_id);
                 }
             }
         }
@@ -157,10 +249,22 @@ impl KernelAppFrameworkEngine {
         None
     }
 
+    pub fn find_app_mut(&mut self, pid: u32) -> Option<&mut KernelSandboxedApp> {
+        for slot in self.sandboxes.iter_mut() {
+            if let Some(ref mut app) = slot {
+                if app.pid == pid {
+                    return Some(app);
+                }
+            }
+        }
+        None
+    }
+
     pub fn register_running_app(
         &mut self,
         pid: u32,
         app_id: &'static str,
+        declared_caps: u64,
         active_caps: u64,
         memory_budget_kb: usize,
     ) -> Result<(), KernelAppFrameworkError> {
@@ -169,6 +273,7 @@ impl KernelAppFrameworkEngine {
                 *slot = Some(KernelSandboxedApp {
                     pid,
                     app_id,
+                    declared_caps,
                     active_caps,
                     memory_budget_kb,
                 });
@@ -179,7 +284,37 @@ impl KernelAppFrameworkEngine {
         Err(KernelAppFrameworkError::SandboxTableFull)
     }
 
+    /// Revokes all active grants where `pid` is either the grantor (stripping caps from grantee)
+    /// or the grantee (cleaning up grant tracking). Enforces INV-APP-003 complete lifecycle revocation.
+    pub fn revoke_grants_for_process(&mut self, pid: u32) {
+        for g_slot in self.active_grants.iter_mut() {
+            if let Some(grant) = *g_slot {
+                if grant.source_pid == pid {
+                    // Grantor terminated: strip granted capability from target sandbox
+                    let target_pid = grant.target_pid;
+                    let cap = grant.granted_cap;
+                    for slot in self.sandboxes.iter_mut() {
+                        if let Some(ref mut app) = slot {
+                            if app.pid == target_pid {
+                                app.active_caps &= !cap;
+                                break;
+                            }
+                        }
+                    }
+                    *g_slot = None;
+                    self.grant_count = self.grant_count.saturating_sub(1);
+                } else if grant.target_pid == pid {
+                    // Grantee terminated: clear grant slot
+                    *g_slot = None;
+                    self.grant_count = self.grant_count.saturating_sub(1);
+                }
+            }
+        }
+    }
+
     pub fn cleanup_process(&mut self, pid: u32) {
+        self.revoke_grants_for_process(pid);
+
         for slot in self.sandboxes.iter_mut() {
             if let Some(ref app) = slot {
                 if app.pid == pid {
@@ -193,6 +328,21 @@ impl KernelAppFrameworkEngine {
 
     pub fn app_count(&self) -> usize {
         self.app_count
+    }
+
+    pub fn grant_count(&self) -> usize {
+        self.grant_count
+    }
+
+    pub fn get_active_grant(&self, grant_id: u32) -> Option<&KernelUserMediationGrant> {
+        for g_slot in self.active_grants.iter() {
+            if let Some(ref g) = g_slot {
+                if g.grant_id == grant_id && g.is_active {
+                    return Some(g);
+                }
+            }
+        }
+        None
     }
 }
 
@@ -281,6 +431,22 @@ pub fn run_app_framework_verification() {
     assert_eq!(target_app.active_caps, 0x0003); // 0x0002 | 0x0001
     println!(" [INFO ] app_framework: User-mediated inter-app sharing verified: capability transferred safely upon explicit user grant (INV-APP-003 PASSED)");
     println!("  [TEST 10/10] Confirmed user grant transferred capability to target app (INV-APP-003): PASSED");
+
+    // Lifecycle Grant Revocation Test (INV-APP-003)
+    assert_eq!(engine.grant_count(), 1);
+    engine.cleanup_process(pid1); // Grantor terminates
+    assert_eq!(engine.find_app(pid1).is_none(), true);
+    assert_eq!(engine.grant_count(), 0);
+    let target_after_grantor_death = engine.find_app(pid2).unwrap();
+    assert_eq!(target_after_grantor_death.active_caps, 0x0002); // 0x0001 stripped back to declared 0x0002!
+    println!(" [INFO ] app_framework: Grantor termination triggered complete lifecycle capability revocation (INV-APP-003 PASSED)");
+    println!("  [TEST 11/12] Grantor process termination stripped transferred capability from recipient: PASSED");
+
+    engine.cleanup_process(pid2); // Recipient terminates
+    assert_eq!(engine.find_app(pid2).is_none(), true);
+    assert_eq!(engine.app_count(), 0);
+    assert_eq!(engine.grant_count(), 0);
+    println!("  [TEST 12/12] Complete lifecycle cleanup purged all sandboxes and grants with zero leaks: PASSED");
 
     drop(engine);
 

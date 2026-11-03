@@ -82,6 +82,9 @@ impl ProcessManager {
 
     /// Records the termination of a process for subsequent reaping by its parent
     pub fn record_exit(&mut self, pid: ProcessId, parent_pid: Option<ProcessId>, exit_code: i32, process: Process) {
+        // Immediately revoke outgoing capability grants upon termination (INV-APP-003)
+        crate::userspace::GLOBAL_APP_FRAMEWORK.lock().revoke_grants_for_process(pid);
+
         self.terminated_records.push(TerminatedProcess {
             pid,
             parent_pid,
@@ -183,12 +186,9 @@ impl ProcessManager {
 
 pub static PROCESS_MANAGER: Spinlock<ProcessManager> = Spinlock::new(ProcessManager::new());
 
-/// Generic, reusable kernel function to spawn a native process from an INDBIN executable.
-///
-/// Allocates PID, creates a per-process 4KB address space with hardware ASID binding,
-/// loads segments, initializes EL0 UserContext, sets up a capability namespace,
-/// and enqueues the process into the multi-level priority scheduler.
-pub fn spawn_process(
+/// Generic, reusable kernel function to spawn a native supervisor or kernel service process.
+/// Internal to kernel crate (pub(crate)) to ensure untrusted callers must use manifest-gated APIs.
+pub(crate) fn spawn_process(
     name: &'static str,
     indbin_image: &[u8],
     priority: Priority,
@@ -287,19 +287,142 @@ pub fn spawn_application_process(
         }
     }
 
-    // 3. Delegate to core process creation
-    let pid = spawn_process(manifest.display_name, indbin_image, priority, parent_pid)?;
+    // 3. Pre-allocation structural and bounds verification of the application binary
+    crate::loader::validate_indbin(indbin_image).map_err(ProcessError::Loader)?;
 
-    // 4. Register within sandboxed app table with bound capabilities & memory budget
+    // 4. Allocate PID and ASID
+    let pid = PROCESS_MANAGER.lock().allocate_pid();
+    let asid = pid as u16;
+
+    // 5. Create per-process address space and bind strict memory quota (INV-MEM-001, INV-APP-002)
+    let mut address_space = AddressSpace::new(asid).map_err(|_| ProcessError::OutOfMemory)?;
+    address_space.set_quota_kb(crate::userspace::KERNEL_DEFAULT_APP_MEMORY_BUDGET_KB);
+
+    // 6. Load INDBIN image into user address space; clean up on failure
+    let (entry_point, stack_top) = match loader::load_indbin(&mut address_space, indbin_image) {
+        Ok(res) => res,
+        Err(err) => {
+            address_space.destroy();
+            return Err(ProcessError::Loader(err));
+        }
+    };
+
+    // 7. Initialize EL0 user execution context
+    let mut context = UserContext::empty();
+    context.elr_el1 = entry_point as u64;
+    context.sp_el0 = stack_top as u64;
+    context.spsr_el1 = 0x0000_0000; // EL0t with unmasked interrupts
+
+    // 8. Create capability namespace in NAMESPACE_REGISTRY
+    {
+        let mut reg = NAMESPACE_REGISTRY.lock();
+        if reg.find_namespace_idx(pid).is_none() {
+            let badge_mask = 0x00FF_FFFF_0000_0000 | (pid as u64);
+            let _ = reg.create_namespace(pid, badge_mask);
+        }
+    }
+
+    // 9. Build restricted syscall mask based on requested capabilities
+    // Base mask: yield (0), write/console (1), exit (2), getpid (3), sched_hint (4), waitpid (10)
+    let mut syscall_mask: u64 = (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 10);
+    if (requested_caps & 0x01) != 0 { // CORE_CAP_READ
+        syscall_mask |= 1 << 12; // SYS_POLICY_QUERY
+    }
+    if (requested_caps & 0x04) != 0 { // CORE_CAP_IPC
+        syscall_mask |= (1 << 7) | (1 << 8) | (1 << 9); // SYS_IPC_SEND, RECV, CALL
+    }
+
+    // 10. Build Process Control Block (PCB) with restricted syscall mask
+    let mut proc = Process {
+        pid,
+        parent_pid,
+        name: manifest.display_name,
+        state: ProcessState::Ready,
+        priority,
+        address_space,
+        context,
+        exit_code: None,
+        cap_table: crate::capability::CapTable::new(),
+        syscall_mask,
+    };
+
+    // 11. Mint object capabilities corresponding to requested & declared rights
+    let console_cap = Capability::new(
+        CapType::Device(0),
+        CapRights::READ.union(CapRights::WRITE).union(CapRights::CALL),
+        (pid as u64) | 0x0001_0000,
+    );
+    let _ = proc.cap_table.insert(console_cap);
+    if (requested_caps & 0x01) != 0 { // CORE_CAP_READ
+        let read_cap = Capability::new(
+            CapType::File(1),
+            CapRights::READ,
+            (pid as u64) | 0x0100_0000,
+        );
+        let _ = proc.cap_table.insert(read_cap);
+    }
+    if (requested_caps & 0x02) != 0 { // CORE_CAP_WRITE
+        let write_cap = Capability::new(
+            CapType::File(1),
+            CapRights::WRITE,
+            (pid as u64) | 0x0200_0000,
+        );
+        let _ = proc.cap_table.insert(write_cap);
+    }
+    if (requested_caps & 0x04) != 0 { // CORE_CAP_IPC
+        let ipc_cap = Capability::new(
+            CapType::Endpoint(pid),
+            CapRights::READ.union(CapRights::WRITE).union(CapRights::CALL),
+            (pid as u64) | 0x0400_0000,
+        );
+        let _ = proc.cap_table.insert(ipc_cap);
+    }
+
+    // Mirror capabilities to NAMESPACE_REGISTRY
+    if let Some(mut reg) = NAMESPACE_REGISTRY.try_lock() {
+        if let Ok(ns) = reg.get_mut(pid) {
+            let _ = ns.table.insert(console_cap);
+            if (requested_caps & 0x01) != 0 {
+                let _ = ns.table.insert(Capability::new(CapType::File(1), CapRights::READ, (pid as u64) | 0x0100_0000));
+            }
+            if (requested_caps & 0x02) != 0 {
+                let _ = ns.table.insert(Capability::new(CapType::File(1), CapRights::WRITE, (pid as u64) | 0x0200_0000));
+            }
+            if (requested_caps & 0x04) != 0 {
+                let _ = ns.table.insert(Capability::new(CapType::Endpoint(pid), CapRights::READ.union(CapRights::WRITE).union(CapRights::CALL), (pid as u64) | 0x0400_0000));
+            }
+        }
+    }
+
+    // 12. Register within sandboxed app table with bound capabilities & memory budget
     {
         let mut engine = crate::userspace::GLOBAL_APP_FRAMEWORK.lock();
-        let _ = engine.register_running_app(
+        if let Err(_) = engine.register_running_app(
             pid,
             manifest.app_id,
+            manifest.declared_caps,
             requested_caps,
             crate::userspace::KERNEL_DEFAULT_APP_MEMORY_BUDGET_KB,
-        );
+        ) {
+            proc.address_space.destroy();
+            return Err(ProcessError::OutOfMemory);
+        }
     }
+
+    // 13. Enqueue into scheduler
+    SCHEDULER.lock().add_process(proc, priority);
+    PROCESS_MANAGER.lock().total_spawned += 1;
+
+    log_info!(
+        "proc",
+        "spawn_application_process: created PID {} ('{}', priority: {:?}, parent: {:?}, ASID: {}, caps: 0x{:04x})",
+        pid,
+        manifest.display_name,
+        priority,
+        parent_pid,
+        asid,
+        requested_caps
+    );
 
     Ok(pid)
 }

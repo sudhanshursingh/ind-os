@@ -275,6 +275,37 @@ impl CapTable {
         Ok(revoked_count)
     }
 
+    /// Checks if the table contains a valid capability matching the predicate
+    pub fn has_capability<F>(&self, predicate: F) -> bool
+    where
+        F: Fn(&Capability) -> bool,
+    {
+        for slot in self.slots.iter() {
+            if slot.is_valid && predicate(slot) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Revokes any capability matching a specific badge, invalidating the slot
+    pub fn revoke_by_badge(&mut self, badge: u64) -> usize {
+        let mut count = 0;
+        for i in 0..MAX_CAPABILITIES {
+            if self.slots[i].is_valid && self.slots[i].badge == badge {
+                self.slots[i].is_valid = false;
+                self.slots[i].cap_type = CapType::Empty;
+                self.slots[i].rights = CapRights::NONE;
+                self.generations[i] = self.generations[i].wrapping_add(1);
+                if self.generations[i] == 0 {
+                    self.generations[i] = 1;
+                }
+                count += 1;
+            }
+        }
+        count
+    }
+
     /// Revokes a capability and recursively invalidates all derived child capabilities (INV-CAP-002),
     /// releasing KObject references in KObjectTable (INV-CAP-003).
     /// Returns the total number of capability slots invalidated.

@@ -1108,6 +1108,52 @@ pub fn launch_autonomous_runtime() {
     assert_eq!(unjustified_err, Err(ProcessError::InvalidManifest));
     println!(" [SP63:UNJUSTIFIED_MANIFEST_REJECTED] Missing manifest justification rejected before process creation (INV-APP-001)");
 
+    // Negative Test C: Corrupted INDBIN image rejected BEFORE PID or address space allocation (INV-APP-002)
+    let corrupted_image = [0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x00, 0x00, 0x00];
+    let corrupt_err = spawn_application_process(
+        &valid_manifest,
+        0x0001,
+        &corrupted_image,
+        Priority::Interactive,
+        Some(1),
+    );
+    assert!(matches!(corrupt_err, Err(ProcessError::Loader(_))));
+    println!(" [SP63:CORRUPT_IMAGE_REJECTED] Corrupted binary image strictly rejected before process allocation (INV-APP-002)");
+
+    // Negative Test D: Real AddressSpace memory quota enforcement (INV-APP-002)
+    {
+        let mut test_as = crate::mm::address_space::AddressSpace::new(99).expect("AddressSpace creation must succeed");
+        test_as.set_quota_kb(4); // 4KB quota = exactly 1 page
+        let mut slab = crate::mm::slab::SLAB_ALLOCATOR.lock();
+        let p1 = slab.allocate(4096).unwrap();
+        let p2 = slab.allocate(4096).unwrap();
+        drop(slab);
+
+        assert!(test_as.map_user(0x0040_0000, p1, crate::mm::page_table::PageTableFlags::USER_CODE).is_ok());
+        // Second page mapping MUST fail with OutOfMemory because quota is 4KB
+        let quota_res = test_as.map_user(0x0040_1000, p2, crate::mm::page_table::PageTableFlags::USER_DATA);
+        assert_eq!(quota_res, Err(crate::mm::MemoryError::OutOfMemory));
+        test_as.destroy();
+        println!(" [SP63:MEMORY_QUOTA_ENFORCED] Real MMU address-space allocation quota strictly enforced (INV-APP-002)");
+    }
+
+    // Negative Test E: Caller-supplied consent boolean strictly rejected as authorization evidence (INV-APP-003)
+    {
+        let mut broker = crate::userspace::GLOBAL_CONSENT_V2.lock();
+        let mut log_bus = crate::userspace::KernelLogBus::new();
+        // Caller tries to use token 1 (arbitrary boolean flag)
+        let spoof_res = broker.execute_with_consent(
+            1, // Spoofed token ID
+            100,
+            crate::userspace::KernelActionCategory::SystemSetting,
+            1,
+            crate::interrupts::get_ticks(),
+            &mut log_bus,
+        );
+        assert_eq!(spoof_res, Err(crate::userspace::KernelConsentError::InvalidReference));
+        println!(" [SP63:CONSENT_SPOOF_REJECTED] Caller-supplied boolean consent strictly rejected by Consent Broker v2 (INV-APP-003)");
+    }
+
     // Positive Test: Valid manifest & declared capabilities -> Process successfully created and enqueued
     let app_worker_pid = spawn_application_process(
         &valid_manifest,
