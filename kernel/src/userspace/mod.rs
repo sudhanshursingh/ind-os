@@ -221,6 +221,7 @@ pub mod ux_validation_core;
 pub use ux_validation_core::{
     KernelPersonaTaskResult, KernelUxValidationError, KernelUxValidationHarness,
     KERNEL_MAX_PERSONA_TASKS,
+    GLOBAL_UX_VALIDATION, run_ux_validation_verification,
 };
 pub mod polish_core;
 pub use polish_core::{

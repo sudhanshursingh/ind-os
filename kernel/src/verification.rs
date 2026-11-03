@@ -3761,4 +3761,9 @@ pub fn run_verification_stages(kernel_root: usize) {
     // SPRINT SP-67: PERFORMANCE BUDGET ENFORCEMENT (REQ-PERF SERIES, INV-PERF-001..003)
     // ==================================================
     crate::userspace::perf_budget_core::run_perf_budget_verification();
+
+    // ==================================================
+    // SPRINT SP-68: UX VALIDATION SPRINT & PERSONAS (REQ-UX-305, INV-UXVAL-001..003)
+    // ==================================================
+    crate::userspace::ux_validation_core::run_ux_validation_verification();
 }
