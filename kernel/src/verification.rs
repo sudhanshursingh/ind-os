@@ -3791,4 +3791,9 @@ pub fn run_verification_stages(kernel_root: usize) {
     // SPRINT SP-73: KERNEL CORE ON HARDWARE (REQ-HW-104, REQ-KRN-101, INV-CORE-HW-001..003)
     // ==================================================
     crate::hal::platform::hardware_core::run_hardware_core_verification();
+
+    // ==================================================
+    // SPRINT SP-74: QUALCOMM UFS 2.2 CONTROLLER (REQ-HW-105, REQ-STR-101, INV-UFS-001..003)
+    // ==================================================
+    crate::hal::platform::ufs_core::run_ufs_verification();
 }

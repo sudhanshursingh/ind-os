@@ -93,6 +93,7 @@ pub use hardware_core::{
 pub use ufs_core::{
     KernelUfsControllerHarness, KernelUfsDriverError, KERNEL_CAP_STORAGE_ADMIN,
     KERNEL_HANOIP_UFS_BASE,
+    GLOBAL_UFS_CONTROLLER, run_ufs_verification,
 };
 pub use ufs_resilience_core::{
     KernelUfsJournalEntry, KernelUfsJournalError, KernelUfsJournalHarness,
