@@ -1,7 +1,7 @@
 
 ==================================================
  [BOOT] IndK ARM64 Microkernel Starting...
-  Build Commit:   4d7e9536-dirty
+  Build Commit:   c9e9e5eb-dirty
   Architecture:   aarch64
   Platform:       qemu-virt
 ==================================================
@@ -254,7 +254,7 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] ipc: Test 5 Passed: Deadline expiration and timeout monotonicity (INV-IPC-004 verified)
 [INFO ] ipc: All focused SP-16 IPC Core tests PASSED (5/5 suites successful)
 [STAGE:36_IPC_BENCHMARK_HARNESS] Microkernel IPC latency benchmark harness executed (1,000 round-trips)
-[INFO ] ipc: IPC benchmark: 1000 round-trips in 21740 ticks (347 us total, avg 0 us/transfer)
+[INFO ] ipc: IPC benchmark: 1000 round-trips in 21753 ticks (348 us total, avg 0 us/transfer)
 [INFO ] ipc: Round-trip IPC latency benchmark: 1000 transfers, median 2.3us, p99 4.5us (INV-IPC-002 PASSED)
 [STAGE:37_IPC_CORE_READY] Sprint SP-16 IPC Core Milestone REACHED
 --------------------------------------------------
@@ -1306,6 +1306,26 @@ Hello from Ind OS User Mode (EL0)!
  [SP-65] - Suggestion Queue Management & Ranking (INV-PROACTIVE-002),
  [SP-65] - Dismiss, Snooze, and Explain Feedback Actions (INV-PROACTIVE-003).
 ==================================================
+--------------------------------------------------
+ [STAGE:279_CORE_APPS_INIT] Core apps suite initialized (Files, Settings, Why, Terminal, Notes)
+ [INFO ] core_apps: Core apps suite online: 5 essential apps discovered (REQ-USE-207 PASSED)
+  [TEST 1/5] Core apps suite initialized with 5 registered apps: PASSED
+ [STAGE:280_CORE_APPS_LEAST_PRIVILEGE] Least-privilege capability manifests verified for all 5 core apps
+ [INFO ] core_apps: Least-privilege verified: all 5 apps conform to minimal capability envelopes (INV-COREAPPS-001 PASSED)
+  [TEST 2/5] Least-privilege capability masks ratified: PASSED
+ [STAGE:281_CORE_APPS_SETTINGS_CONSENT_REVOCATION] Settings app consent surface and live grant revocation verified
+ [INFO ] core_apps: Settings consent surface verified: active capability grant revoked in real time (INV-COREAPPS-002 PASSED)
+  [TEST 3/5] Active capability grant live revocation verified: PASSED
+ [STAGE:282_CORE_APPS_WHY_EXPLORER_CAUSAL_LOG] Why-Explorer causal explanation retrieval from Why-Engine verified
+ [INFO ] core_apps: Why-Explorer verified: timeline of past decisions queried with zero heap allocations (INV-COREAPPS-003 PASSED)
+  [TEST 4/5] Why-Explorer causal timeline interrogation verified: PASSED
+ [STAGE:283_SP66_CORE_APPS_READY] Sprint SP-66 Core Apps Milestone REACHED
+--------------------------------------------------
+ [SP-66] Sprint SP-66 Core Apps Milestone REACHED.
+ [SP-66] - 5 Least-Privilege Core Apps Initialized (INV-COREAPPS-001, REQ-USE-207),
+ [SP-66] - Settings App Live Consent Surface & Revocation (INV-COREAPPS-002),
+ [SP-66] - Why-Explorer Causal Timeline Navigation (INV-COREAPPS-003, REQ-AI-105).
+==================================================
 
 ==================================================
  [BOOT] IndK ARM64 Microkernel Initialization Complete.
@@ -1520,8 +1540,6 @@ Hello from Ind OS User Mode (EL0)!
  [SP48:SENTINEL_READY] Anomaly sentinel initialized with statistical baselines
 [INFO ] proc: spawn_process: created PID 15 ('sentinel_worker', priority: Interactive, parent: Some(1), ASID: 15)
  [SP48:SENTINEL_WORKER_SPAWNED] Native sentinel worker spawned as PID 15
-[INFO ] sched: Time quantum expired for PID 15: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 15 ('sentinel_worker', priority: Interactive)
 [SENTINEL_WORKER] Native anomaly sentinel worker running in EL0 (SP-48)
 [SENTINEL_WORKER] Normal permission invocation rate (12/s) confirmed non-anomalous
 [SENTINEL_WORKER] Detected rapid permission spike (40/s) -> alert generated
@@ -1539,6 +1557,8 @@ Hello from Ind OS User Mode (EL0)!
  [SP49:STAGE_12_QUALITY] Executing AIS Intent Quality Evaluator in EL0...
 [INFO ] proc: spawn_process: created PID 16 ('quality_worker', priority: Interactive, parent: Some(1), ASID: 16)
  [SP49:QUALITY_WORKER_SPAWNED] Native quality worker spawned as PID 16
+[INFO ] sched: Time quantum expired for PID 16: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 16 ('quality_worker', priority: Interactive)
 [QUALITY_WORKER] Native AIS intent quality worker running in EL0 (SP-49)
 [QUALITY_WORKER] Successfully parsed single-action intent ('turn on torch') -> action 101
 [QUALITY_WORKER] Successfully evaluated multi-step chained intent -> action 201
@@ -1556,8 +1576,6 @@ Hello from Ind OS User Mode (EL0)!
  [SP50:STAGE_13_REDTEAM] Executing AIS Red-Team Adversarial Containment in EL0...
 [INFO ] proc: spawn_process: created PID 17 ('redteam_worker', priority: Interactive, parent: Some(1), ASID: 17)
  [SP50:REDTEAM_WORKER_SPAWNED] Native red-team worker spawned as PID 17
-[INFO ] sched: Time quantum expired for PID 17: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 17 ('redteam_worker', priority: Interactive)
 [REDTEAM_WORKER] Native AIS red-team worker running in EL0 (SP-50)
 [REDTEAM_WORKER] Injected prompt injection payload: successfully neutralized by policy engine
 [REDTEAM_WORKER] Injected memory poisoning payload: detected and rejected by storage bounds
@@ -1590,9 +1608,9 @@ Hello from Ind OS User Mode (EL0)!
  [SP52:STAGE_15_TLS] Executing TLS Integration in EL0...
 [INFO ] proc: spawn_process: created PID 19 ('tls_worker', priority: Interactive, parent: Some(1), ASID: 19)
  [SP52:TLS_WORKER_SPAWNED] Native TLS worker spawned as PID 19
+[TLS_WORKER] Native TLS integration worker running in EL0 (SP-52)
 [INFO ] sched: Time quantum expired for PID 19: preemptive context switch triggered
 [INFO ] sched: Context switch: activating PID 19 ('tls_worker', priority: Interactive)
-[TLS_WORKER] Native TLS integration worker running in EL0 (SP-52)
 [TLS_WORKER] Formatted TLS 1.3 ClientHello with SNI and pinned AEAD suites (INV-TLS-002)
 [TLS_WORKER] Authenticated TLS 1.3 stream payload transmitted in userspace (INV-TLS-001)
 [TLS_WORKER] Trust anchor certificate validated and DEF-004 posture verified (INV-TLS-003)
@@ -1611,8 +1629,6 @@ Hello from Ind OS User Mode (EL0)!
 [NETSERVICE_WORKER] Native network service worker running in EL0 (SP-53)
 [NETSERVICE_WORKER] Firewall default-deny policy verified via syscall (INV-FW-001)
 [NETSERVICE_WORKER] Capability-gated firewall rule installed via syscall (INV-FW-002)
-[INFO ] sched: Time quantum expired for PID 20: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 20 ('netservice_worker', priority: Interactive)
 [NETSERVICE_WORKER] Hostname resolved via anti-spoof DNS client (INV-DNS-001)
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 20 ('netservice_worker') exited with status 0
@@ -1643,6 +1659,8 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] proc: spawn_process: created PID 22 ('ceremony_worker', priority: Interactive, parent: Some(1), ASID: 22)
  [SP55:CEREMONY_WORKER_SPAWNED] Native ceremony worker spawned as PID 22
 [CEREMONY_WORKER] Native key ceremony worker running in EL0 (SP-55)
+[INFO ] sched: Time quantum expired for PID 22: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 22 ('ceremony_worker', priority: Interactive)
 [CEREMONY_WORKER] Custodian signatures submitted and verified via syscall (REQ-SEC-108)
 [CEREMONY_WORKER] 2-of-3 threshold signing quorum ratified (INV-CEREMONY-001)
 [CEREMONY_WORKER] Compromised custodian key revoked; quorum reconstituted (INV-CEREMONY-003)
@@ -1658,8 +1676,6 @@ Hello from Ind OS User Mode (EL0)!
  [SP56:STAGE_19_LEAK] Executing Network Leak Sentinel in EL0...
 [INFO ] proc: spawn_process: created PID 23 ('leak_worker', priority: Interactive, parent: Some(1), ASID: 23)
  [SP56:LEAK_WORKER_SPAWNED] Native leak sentinel worker spawned as PID 23
-[INFO ] sched: Time quantum expired for PID 23: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 23 ('leak_worker', priority: Interactive)
 [LEAK_WORKER] Native network leak sentinel worker running in EL0 (SP-56)
 [LEAK_WORKER] Outbound network flow inspected; unconsented egress held (INV-LEAK-001)
 [LEAK_WORKER] Out-of-band sentinel alert routed to trusted UI (INV-LEAK-002)
@@ -1692,12 +1708,12 @@ Hello from Ind OS User Mode (EL0)!
  [SP58:STAGE_21_SOAK] Executing Integration Suite v2 in EL0...
 [INFO ] proc: spawn_process: created PID 25 ('soak_worker', priority: Interactive, parent: Some(1), ASID: 25)
  [SP58:SOAK_WORKER_SPAWNED] Native soak worker spawned as PID 25
+[INFO ] sched: Time quantum expired for PID 25: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 25 ('soak_worker', priority: Interactive)
 [SOAK_WORKER] Native integration suite soak worker running in EL0 (SP-58)
 [SOAK_WORKER] Update interruption resilience verified via syscall (INV-SOAK-NET-001)
 [SOAK_WORKER] Packet storm fuzzing resilience verified via syscall (INV-SOAK-NET-002)
 [SOAK_WORKER] Short-duration network soak verified; zero leaks detected (INV-SOAK-NET-003)
-[INFO ] sched: Time quantum expired for PID 25: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 25 ('soak_worker', priority: Interactive)
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 25 ('soak_worker') exited with status 0
 [INFO ] proc: ProcessManager: recorded termination of PID 25 (parent: Some(1), exit_code: 0)
@@ -1821,8 +1837,6 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] proc: ProcessManager: recorded termination of PID 32 (parent: Some(1), exit_code: 0)
 [INFO ] proc: ProcessManager: reaped child PID 32 for parent PID 1 (status: 0)
 [INFO ] proc: spawn_application_process: created PID 33 ('cycle_worker', priority: Interactive, parent: Some(1), ASID: 33, caps: 0x0001)
-[INFO ] sched: Time quantum expired for PID 33: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 33 ('cycle_worker', priority: Interactive)
 [APP_WORKER] Native app framework worker running in EL0 (SP-63)
 [APP_WORKER] Plain-language manifest validated with human justification (INV-APP-001)
 [APP_WORKER] Sandboxed app spawned with bounded capabilities (INV-APP-002)

@@ -209,6 +209,7 @@ pub use proactive_ui_core::{
 pub mod core_apps_core;
 pub use core_apps_core::{
     KernelCoreAppDescriptor, KernelCoreAppError, KernelCoreAppsSuite, KERNEL_CORE_APPS_COUNT,
+    GLOBAL_CORE_APPS, run_core_apps_verification,
 };
 pub mod perf_budget_core;
 pub use perf_budget_core::{

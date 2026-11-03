@@ -3751,4 +3751,9 @@ pub fn run_verification_stages(kernel_root: usize) {
     // SPRINT SP-65: PROACTIVE ENGINE UI & AGGRESSIVENESS DIAL (REQ-AI-106, INV-PROACTIVE-001..003)
     // ==================================================
     crate::userspace::proactive_ui_core::run_proactive_ui_verification();
+
+    // ==================================================
+    // SPRINT SP-66: CORE APPS SUITE (REQ-USE-207, REQ-AI-105, INV-COREAPPS-001..003)
+    // ==================================================
+    crate::userspace::core_apps_core::run_core_apps_verification();
 }
