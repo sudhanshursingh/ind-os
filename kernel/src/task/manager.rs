@@ -24,6 +24,8 @@ pub enum ProcessError {
     OutOfMemory,
     InvalidPriority,
     ProcessNotFound,
+    InvalidManifest,
+    UndeclaredCapability,
 }
 
 impl From<LoaderError> for ProcessError {
@@ -129,6 +131,9 @@ impl ProcessManager {
         let mut objs = crate::object::OBJECT_TABLE.lock();
         let _ = reg.destroy_namespace(pid, Some(&mut objs));
 
+        // Clean up sandboxed app entry & revoke capability grants (INV-APP-003 lifecycle revocation)
+        crate::userspace::GLOBAL_APP_FRAMEWORK.lock().cleanup_process(pid);
+
         log_info!(
             "proc",
             "ProcessManager: reaped child PID {} for parent PID {} (status: {})",
@@ -153,6 +158,9 @@ impl ProcessManager {
         let mut reg = crate::capability::NAMESPACE_REGISTRY.lock();
         let mut objs = crate::object::OBJECT_TABLE.lock();
         let _ = reg.destroy_namespace(pid, Some(&mut objs));
+
+        // Clean up sandboxed app entry & revoke capability grants (INV-APP-003 lifecycle revocation)
+        crate::userspace::GLOBAL_APP_FRAMEWORK.lock().cleanup_process(pid);
 
         Some(exit_code)
     }
@@ -248,6 +256,50 @@ pub fn spawn_process(
         parent_pid,
         asid
     );
+
+    Ok(pid)
+}
+
+/// Spawns a sandboxed native application process under strict manifest capability bounds.
+///
+/// Security & Architectural Invariants:
+/// - INV-APP-001 (REQ-USE-207): Manifest must declare plain-language justification for all non-zero capabilities.
+///   Missing or empty justification fails closed before process creation.
+/// - INV-APP-002: Binds exact capability mask and memory quota. Attempting to acquire undeclared capabilities
+///   is strictly rejected before PID allocation or address space mapping.
+/// - INV-APP-003: Inter-app capability sharing is mediated through explicit user grants, revoked upon termination.
+pub fn spawn_application_process(
+    manifest: &crate::userspace::KernelAppManifest,
+    requested_caps: u64,
+    indbin_image: &[u8],
+    priority: Priority,
+    parent_pid: Option<ProcessId>,
+) -> Result<ProcessId, ProcessError> {
+    // 1. Validate manifest before process creation (INV-APP-001)
+    {
+        let engine = crate::userspace::GLOBAL_APP_FRAMEWORK.lock();
+        if engine.validate_manifest(manifest).is_err() {
+            return Err(ProcessError::InvalidManifest);
+        }
+        // 2. Reject undeclared capabilities before process creation (INV-APP-002)
+        if (requested_caps & !manifest.declared_caps) != 0 {
+            return Err(ProcessError::UndeclaredCapability);
+        }
+    }
+
+    // 3. Delegate to core process creation
+    let pid = spawn_process(manifest.display_name, indbin_image, priority, parent_pid)?;
+
+    // 4. Register within sandboxed app table with bound capabilities & memory budget
+    {
+        let mut engine = crate::userspace::GLOBAL_APP_FRAMEWORK.lock();
+        let _ = engine.register_running_app(
+            pid,
+            manifest.app_id,
+            requested_caps,
+            crate::userspace::KERNEL_DEFAULT_APP_MEMORY_BUDGET_KB,
+        );
+    }
 
     Ok(pid)
 }

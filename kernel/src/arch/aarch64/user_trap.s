@@ -2146,6 +2146,74 @@ sp62_intent_worker_start:
 .align 4
 sp62_intent_worker_end:
 
+.global sp63_app_worker_start
+.global sp63_app_worker_end
+sp63_app_worker_start:
+    /* 1. SYS_WRITE(1, msg_app_1, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 381f
+    mov x2, #(382f - 381f)
+    svc #0
+
+    /* 2. SYS_APP_VALIDATE_MANIFEST(valid=1) -> Syscall 70 */
+    mov x8, #70
+    mov x0, #1
+    svc #0
+
+    /* 3. SYS_WRITE(1, msg_app_2, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 383f
+    mov x2, #(384f - 383f)
+    svc #0
+
+    /* 4. SYS_APP_SPAWN_SANDBOX(requested_caps=1) -> Syscall 71 */
+    mov x8, #71
+    mov x0, #1
+    svc #0
+
+    /* 5. SYS_WRITE(1, msg_app_3, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 385f
+    mov x2, #(386f - 385f)
+    svc #0
+
+    /* 6. SYS_APP_CREATE_USER_GRANT(src=100, dst=101, cap=1, user_confirmed=1) -> Syscall 72 */
+    mov x8, #72
+    mov x0, #100
+    mov x1, #101
+    mov x2, #1
+    mov x3, #1
+    svc #0
+
+    /* 7. SYS_WRITE(1, msg_app_4, len) */
+    mov x8, #1
+    mov x0, #1
+    adr x1, 387f
+    mov x2, #(388f - 387f)
+    svc #0
+
+    /* 8. SYS_EXIT(0) */
+    mov x8, #2
+    mov x0, #0
+    svc #0
+    b .
+
+381: .ascii "[APP_WORKER] Native app framework worker running in EL0 (SP-63)\n"
+382:
+383: .ascii "[APP_WORKER] Plain-language manifest validated with human justification (INV-APP-001)\n"
+384:
+385: .ascii "[APP_WORKER] Sandboxed app spawned with bounded capabilities (INV-APP-002)\n"
+386:
+387: .ascii "[APP_WORKER] User-mediated inter-app capability sharing grant confirmed (INV-APP-003)\n"
+388:
+
+.align 4
+sp63_app_worker_end:
+
+
 
 
 

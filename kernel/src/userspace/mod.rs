@@ -191,6 +191,7 @@ pub mod app_framework_core;
 pub use app_framework_core::{
     KernelAppFrameworkEngine, KernelAppFrameworkError, KernelAppManifest, KernelSandboxedApp,
     KernelUserMediationGrant, KERNEL_DEFAULT_APP_MEMORY_BUDGET_KB, KERNEL_MAX_SANDBOXED_APPS,
+    GLOBAL_APP_FRAMEWORK, run_app_framework_verification,
 };
 pub mod accessibility_core;
 pub use accessibility_core::{

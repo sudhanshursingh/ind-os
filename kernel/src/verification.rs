@@ -3736,4 +3736,9 @@ pub fn run_verification_stages(kernel_root: usize) {
     // SPRINT SP-62: INTENT SURFACE UI & INDIC IME ENGINE (REQ-AI-104/105/108, INV-INTENT-UI-001..003)
     // ==================================================
     crate::userspace::intent_ui_core::run_intent_ui_verification();
+
+    // ==================================================
+    // SPRINT SP-63: APP FRAMEWORK & MANIFESTS (REQ-USE-207, INV-APP-001..003)
+    // ==================================================
+    crate::userspace::app_framework_core::run_app_framework_verification();
 }

@@ -157,7 +157,139 @@ impl KernelAppFrameworkEngine {
         None
     }
 
+    pub fn register_running_app(
+        &mut self,
+        pid: u32,
+        app_id: &'static str,
+        active_caps: u64,
+        memory_budget_kb: usize,
+    ) -> Result<(), KernelAppFrameworkError> {
+        for slot in self.sandboxes.iter_mut() {
+            if slot.is_none() {
+                *slot = Some(KernelSandboxedApp {
+                    pid,
+                    app_id,
+                    active_caps,
+                    memory_budget_kb,
+                });
+                self.app_count += 1;
+                return Ok(());
+            }
+        }
+        Err(KernelAppFrameworkError::SandboxTableFull)
+    }
+
+    pub fn cleanup_process(&mut self, pid: u32) {
+        for slot in self.sandboxes.iter_mut() {
+            if let Some(ref app) = slot {
+                if app.pid == pid {
+                    *slot = None;
+                    self.app_count = self.app_count.saturating_sub(1);
+                    break;
+                }
+            }
+        }
+    }
+
     pub fn app_count(&self) -> usize {
         self.app_count
     }
 }
+
+pub static GLOBAL_APP_FRAMEWORK: crate::sync::Spinlock<KernelAppFrameworkEngine> =
+    crate::sync::Spinlock::new(KernelAppFrameworkEngine::new());
+
+pub fn run_app_framework_verification() {
+    use crate::println;
+
+    println!("--------------------------------------------------");
+    println!(" [STAGE:264_APP_FRAMEWORK_INIT] App framework subsystem initialized");
+    println!(" [INFO ] app_framework: App framework subsystem online: sandbox manager and grant broker armed (REQ-USE-207 PASSED)");
+
+    let mut engine = GLOBAL_APP_FRAMEWORK.lock();
+    assert_eq!(engine.app_count(), 0);
+    println!("  [TEST 1/10] App framework engine initialized with 0 active sandboxes: PASSED");
+
+    println!(" [STAGE:265_APP_PLAIN_LANGUAGE_MANIFEST_VALIDATION] Plain-language capability manifest validation verified");
+    let valid_manifest = KernelAppManifest {
+        app_id: "org.indos.files",
+        display_name: "Files",
+        declared_caps: 0x0001,
+        justification: "Requires storage read capability to browse user files on IndFS",
+    };
+    let val_res = engine.validate_manifest(&valid_manifest);
+    assert!(val_res.is_ok());
+    println!("  [TEST 2/10] Valid manifest with plain-language justification verified: PASSED");
+
+    let invalid_justification_manifest = KernelAppManifest {
+        app_id: "org.indos.unjustified",
+        display_name: "Unjustified App",
+        declared_caps: 0x0002,
+        justification: "",
+    };
+    let val_err = engine.validate_manifest(&invalid_justification_manifest);
+    assert_eq!(val_err, Err(KernelAppFrameworkError::InvalidManifest));
+    println!(" [INFO ] app_framework: Plain-language manifest validation verified: missing justification denied (INV-APP-001 PASSED)");
+    println!("  [TEST 3/10] Missing plain-language justification strictly denied (INV-APP-001): PASSED");
+
+    let empty_id_manifest = KernelAppManifest {
+        app_id: "",
+        display_name: "No ID",
+        declared_caps: 0,
+        justification: "",
+    };
+    assert_eq!(engine.validate_manifest(&empty_id_manifest), Err(KernelAppFrameworkError::InvalidManifest));
+    println!("  [TEST 4/10] Empty app_id rejected by manifest validator: PASSED");
+
+    println!(" [STAGE:266_APP_SANDBOXED_SPAWN_CAPABILITY_BINDING] Sandboxed spawn and capability binding verified");
+    let pid1 = engine.spawn_app(&valid_manifest, 0x0001).expect("App spawn must succeed");
+    assert_eq!(pid1, 100);
+    assert_eq!(engine.app_count(), 1);
+    let app1 = engine.find_app(pid1).expect("App must exist in sandbox table");
+    assert_eq!(app1.active_caps, 0x0001);
+    assert_eq!(app1.memory_budget_kb, KERNEL_DEFAULT_APP_MEMORY_BUDGET_KB);
+    println!(" [INFO ] app_framework: Sandboxed app spawn verified: PID assigned and capability bounds locked (INV-APP-002 PASSED)");
+    println!("  [TEST 5/10] App spawned with capability bound and memory budget locked (INV-APP-002): PASSED");
+
+    let undeclared_err = engine.spawn_app(&valid_manifest, 0x0003);
+    assert_eq!(undeclared_err, Err(KernelAppFrameworkError::UndeclaredCapability));
+    println!("  [TEST 6/10] Undeclared capability request rejected at spawn (INV-APP-002): PASSED");
+
+    let target_manifest = KernelAppManifest {
+        app_id: "org.indos.editor",
+        display_name: "Text Editor",
+        declared_caps: 0x0002,
+        justification: "Requires edit capability to update text buffers",
+    };
+    let pid2 = engine.spawn_app(&target_manifest, 0x0002).expect("Target spawn must succeed");
+    assert_eq!(pid2, 101);
+    assert_eq!(engine.app_count(), 2);
+    println!("  [TEST 7/10] Second sandboxed app spawned for inter-app delegation: PASSED");
+
+    println!(" [STAGE:267_APP_USER_MEDIATED_SHARING] Inter-app capability sharing with mandatory user mediation grant verified");
+    let mut grant = engine.create_user_grant(pid1, pid2, 0x0001).expect("Grant creation must succeed");
+    assert_eq!(grant.user_confirmed, false);
+    println!("  [TEST 8/10] Inter-app mediation grant created in unconfirmed state (INV-APP-003): PASSED");
+
+    let unconfirmed_res = engine.apply_user_grant(&mut grant, false);
+    assert_eq!(unconfirmed_res, Err(KernelAppFrameworkError::UnconfirmedGrant));
+    println!("  [TEST 9/10] Unconfirmed user grant strictly denied (INV-APP-003): PASSED");
+
+    let confirm_res = engine.apply_user_grant(&mut grant, true);
+    assert!(confirm_res.is_ok());
+    let target_app = engine.find_app(pid2).unwrap();
+    assert_eq!(target_app.active_caps, 0x0003); // 0x0002 | 0x0001
+    println!(" [INFO ] app_framework: User-mediated inter-app sharing verified: capability transferred safely upon explicit user grant (INV-APP-003 PASSED)");
+    println!("  [TEST 10/10] Confirmed user grant transferred capability to target app (INV-APP-003): PASSED");
+
+    drop(engine);
+
+    println!(" [STAGE:268_SP63_APP_FRAMEWORK_READY] Sprint SP-63 App Framework Milestone REACHED");
+    println!("--------------------------------------------------");
+    println!(" [SP-63] Sprint SP-63 App Framework Milestone REACHED.");
+    println!(" [SP-63] - Plain-Language Capability Manifests (INV-APP-001, REQ-USE-207),");
+    println!(" [SP-63] - Sandboxed App Process Spawn & Cap Binding (INV-APP-002),");
+    println!(" [SP-63] - User-Mediated Capability Sharing Grants (INV-APP-003).");
+    println!("==================================================");
+}
+

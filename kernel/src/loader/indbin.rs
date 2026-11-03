@@ -327,6 +327,8 @@ extern "C" {
     static sp61_shell_worker_end: u8;
     static sp62_intent_worker_start: u8;
     static sp62_intent_worker_end: u8;
+    static sp63_app_worker_start: u8;
+    static sp63_app_worker_end: u8;
 }
 
 /// Returns the embedded machine code slice for test user process Alpha
@@ -587,6 +589,15 @@ pub fn get_sp62_intent_worker_code() -> &'static [u8] {
     let end = core::ptr::addr_of!(sp62_intent_worker_end) as usize;
     let len = end.saturating_sub(start);
     // SAFETY: sp62_intent_worker is placed in .rodata by user_trap.s with valid start/end bounds.
+    unsafe { core::slice::from_raw_parts(start as *const u8, len) }
+}
+
+/// Returns the embedded machine code slice for native app framework worker (SP-63)
+pub fn get_sp63_app_worker_code() -> &'static [u8] {
+    let start = core::ptr::addr_of!(sp63_app_worker_start) as usize;
+    let end = core::ptr::addr_of!(sp63_app_worker_end) as usize;
+    let len = end.saturating_sub(start);
+    // SAFETY: sp63_app_worker is placed in .rodata by user_trap.s with valid start/end bounds.
     unsafe { core::slice::from_raw_parts(start as *const u8, len) }
 }
 

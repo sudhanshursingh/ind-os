@@ -10,7 +10,7 @@ pub use scheduler::{
     Priority, SchedHint, Scheduler, SCHEDULER, DEFAULT_TIME_QUANTUM_TICKS, MAX_PRIORITY_LEVELS,
 };
 pub use manager::{
-    spawn_process, ProcessError, ProcessManager, TerminatedProcess, PROCESS_MANAGER,
+    spawn_process, spawn_application_process, ProcessError, ProcessManager, TerminatedProcess, PROCESS_MANAGER,
 };
 
 use crate::sync::Spinlock;

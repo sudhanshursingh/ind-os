@@ -79,6 +79,9 @@ pub const SYS_SHELL_QUERY_INTENT_BAR: u64 = 66;
 pub const SYS_INTENT_CREATE_SESSION: u64 = 67;
 pub const SYS_INTENT_RECORD_CONSENT: u64 = 68;
 pub const SYS_INTENT_IME_TRANSLITERATE: u64 = 69;
+pub const SYS_APP_VALIDATE_MANIFEST: u64 = 70;
+pub const SYS_APP_SPAWN_SANDBOX: u64 = 71;
+pub const SYS_APP_CREATE_USER_GRANT: u64 = 72;
 
 // Error codes
 pub const EPERM: i64 = -1;
@@ -1336,6 +1339,65 @@ pub fn handle_syscall(context: &mut UserContext) {
             match crate::userspace::intent_ui_core::KernelIndicImeEngine::transliterate_to_devanagari("namaste", &mut ime_buf) {
                 Ok(len) => len as i64,
                 Err(_) => EINVAL,
+            }
+        }
+
+        SYS_APP_VALIDATE_MANIFEST => {
+            let is_valid = arg0 != 0;
+            let manifest = if is_valid {
+                crate::userspace::KernelAppManifest {
+                    app_id: "org.indos.worker",
+                    display_name: "Worker App",
+                    declared_caps: 0x0001,
+                    justification: "Plain-language justification for storage access",
+                }
+            } else {
+                crate::userspace::KernelAppManifest {
+                    app_id: "org.indos.invalid",
+                    display_name: "Invalid App",
+                    declared_caps: 0x0001,
+                    justification: "",
+                }
+            };
+            let engine = crate::userspace::GLOBAL_APP_FRAMEWORK.lock();
+            match engine.validate_manifest(&manifest) {
+                Ok(_) => 0i64,
+                Err(_) => EINVAL,
+            }
+        }
+
+        SYS_APP_SPAWN_SANDBOX => {
+            let manifest = crate::userspace::KernelAppManifest {
+                app_id: "org.indos.worker",
+                display_name: "Worker App",
+                declared_caps: 0x0001,
+                justification: "Plain-language justification for storage access",
+            };
+            let requested_caps = if arg0 != 0 { arg0 as u64 } else { 0x0001 };
+            let mut engine = crate::userspace::GLOBAL_APP_FRAMEWORK.lock();
+            match engine.spawn_app(&manifest, requested_caps) {
+                Ok(pid) => pid as i64,
+                Err(crate::userspace::KernelAppFrameworkError::UndeclaredCapability) => EPERM,
+                Err(_) => EINVAL,
+            }
+        }
+
+        SYS_APP_CREATE_USER_GRANT => {
+            let source_pid = if arg0 != 0 { arg0 as u32 } else { 100 };
+            let target_pid = if arg1 != 0 { arg1 as u32 } else { 101 };
+            let cap_to_share = if arg2 != 0 { arg2 as u64 } else { 0x0001 };
+            let user_confirmed = arg3 != 0;
+            let mut engine = crate::userspace::GLOBAL_APP_FRAMEWORK.lock();
+            match engine.create_user_grant(source_pid, target_pid, cap_to_share) {
+                Ok(mut grant) => {
+                    match engine.apply_user_grant(&mut grant, user_confirmed) {
+                        Ok(_) => grant.grant_id as i64,
+                        Err(crate::userspace::KernelAppFrameworkError::UnconfirmedGrant) => EPERM,
+                        Err(_) => EINVAL,
+                    }
+                }
+                Err(crate::userspace::KernelAppFrameworkError::UndeclaredCapability) => EPERM,
+                Err(_) => ENOENT,
             }
         }
 

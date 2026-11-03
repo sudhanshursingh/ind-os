@@ -16,8 +16,8 @@
 
 use crate::capability::NAMESPACE_REGISTRY;
 use crate::loader;
-use crate::task::{self, spawn_process, Priority, PROCESS_MANAGER};
-use crate::userspace::{KernelInitSubsystem, Runlevel};
+use crate::task::{self, spawn_process, spawn_application_process, Priority, ProcessError, PROCESS_MANAGER};
+use crate::userspace::{KernelAppManifest, KernelInitSubsystem, Runlevel};
 use crate::{log_info, log_warn, println};
 
 /// Launches the SP-42 persistent init and generic process lifecycle runtime.
@@ -1057,5 +1057,118 @@ pub fn launch_autonomous_runtime() {
     log_info!(
         "runtime",
         "SP-62 Intent Surface UI, Proposal Cards, Consent Progression, Indic IME Engine, and EL0 integration verified successfully"
+    );
+
+    // 26. Phase X: SP-63 App Framework & Manifest-Gated Process Creation in Native EL0
+    println!("--------------------------------------------------");
+    println!(" [SP63:STAGE_26_APP] Executing App Framework & Manifests in EL0...");
+
+    // Build INDBIN image for native app worker child process
+    let app_code = loader::get_sp63_app_worker_code();
+    let app_image = loader::build_indbin_image(
+        0x0040_0000,
+        0x0040_0000,
+        app_code,
+        0,
+        &[],
+        16384,
+    );
+
+    // Negative Test A: Undeclared capability attempt rejected BEFORE process creation (INV-APP-002)
+    let valid_manifest = KernelAppManifest {
+        app_id: "org.indos.demo",
+        display_name: "app_worker",
+        declared_caps: 0x0001, // CORE_CAP_READ
+        justification: "Demonstrates plain-language storage read access",
+    };
+    let undeclared_err = spawn_application_process(
+        &valid_manifest,
+        0x0003, // requests write cap (0x02) which is undeclared
+        &app_image,
+        Priority::Interactive,
+        Some(1),
+    );
+    assert_eq!(undeclared_err, Err(ProcessError::UndeclaredCapability));
+    println!(" [SP63:UNDECLARED_CAP_REJECTED] Undeclared capability 0x0002 rejected before process creation (INV-APP-002)");
+
+    // Negative Test B: Missing plain-language justification rejected BEFORE process creation (INV-APP-001)
+    let invalid_manifest = KernelAppManifest {
+        app_id: "org.indos.unjustified",
+        display_name: "bad_worker",
+        declared_caps: 0x0001,
+        justification: "", // empty justification
+    };
+    let unjustified_err = spawn_application_process(
+        &invalid_manifest,
+        0x0001,
+        &app_image,
+        Priority::Interactive,
+        Some(1),
+    );
+    assert_eq!(unjustified_err, Err(ProcessError::InvalidManifest));
+    println!(" [SP63:UNJUSTIFIED_MANIFEST_REJECTED] Missing manifest justification rejected before process creation (INV-APP-001)");
+
+    // Positive Test: Valid manifest & declared capabilities -> Process successfully created and enqueued
+    let app_worker_pid = spawn_application_process(
+        &valid_manifest,
+        0x0001,
+        &app_image,
+        Priority::Interactive,
+        Some(1),
+    ).expect("Failed to spawn manifest-gated app worker child");
+    println!(" [SP63:APP_WORKER_SPAWNED] Native app worker spawned as PID {}", app_worker_pid);
+
+    // Run scheduler to execute app worker in EL0
+    task::run_scheduler();
+
+    // Reap app worker child
+    let reaped_app = PROCESS_MANAGER.lock().reap_child(1, app_worker_pid);
+    assert!(reaped_app.is_some(), "App worker child must be cleanly reaped by parent");
+    let (reaped_pid, status) = reaped_app.unwrap();
+    assert_eq!(reaped_pid, app_worker_pid, "Reaped PID must match app worker child PID");
+    assert_eq!(status, 0, "App worker child process must exit with status 0");
+
+    // Verify post-termination cleanup (INV-APP-003): app sandbox entry purged
+    {
+        let engine = crate::userspace::GLOBAL_APP_FRAMEWORK.lock();
+        assert!(engine.find_app(app_worker_pid).is_none(), "Sandboxed app entry must be cleaned up on process exit");
+    }
+    println!(" [SP63:LIFECYCLE_CLEANUP_VERIFIED] Process exit triggered automatic capability revocation and sandbox reclamation (INV-APP-003)");
+
+    // Multi-cycle spawn/exit test: 3 cycles with zero leaks
+    for _cycle in 1..=3 {
+        let cycle_manifest = KernelAppManifest {
+            app_id: "org.indos.cycle",
+            display_name: "cycle_worker",
+            declared_caps: 0x0001,
+            justification: "Verifies zero leaks in repeated spawn/exit cycles",
+        };
+        let cycle_pid = spawn_application_process(
+            &cycle_manifest,
+            0x0001,
+            &app_image,
+            Priority::Interactive,
+            Some(1),
+        ).expect("Cycle spawn must succeed");
+
+        task::run_scheduler();
+
+        let reaped = PROCESS_MANAGER.lock().reap_child(1, cycle_pid);
+        assert!(reaped.is_some());
+        let (r_pid, r_status) = reaped.unwrap();
+        assert_eq!(r_pid, cycle_pid);
+        assert_eq!(r_status, 0);
+
+        let engine = crate::userspace::GLOBAL_APP_FRAMEWORK.lock();
+        assert!(engine.find_app(cycle_pid).is_none());
+    }
+    println!(" [SP63:REPEAT_CYCLE_ZERO_LEAKS] 3 repeated spawn/exit cycles completed with zero leaked slots (INV-APP-002)");
+
+    println!(" [SP63:REAP_APP_WORKER] App worker PID {} cleanly reaped by PID 1 supervisor", app_worker_pid);
+    println!(" [SP63:APP_VERIFIED] SP-63 App Framework & Plain-Language Manifests verified live in EL0.");
+    println!("==================================================");
+    log_info!(
+        "runtime",
+        "SP-63 App Framework, Plain-Language Manifests, Sandboxed Execution, and EL0 integration verified successfully"
     );
 }
