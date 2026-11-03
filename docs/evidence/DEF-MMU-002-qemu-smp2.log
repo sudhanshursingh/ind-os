@@ -1,7 +1,7 @@
 
 ==================================================
  [BOOT] IndK ARM64 Microkernel Starting...
-  Build Commit:   05ba2207-dirty
+  Build Commit:   7975fef2-dirty
   Architecture:   aarch64
   Platform:       qemu-virt
 ==================================================
@@ -178,12 +178,14 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] sched: Process 2 ('proc_beta') exited with status 0
 [INFO ] proc: ProcessManager: recorded termination of PID 2 (parent: None, exit_code: 0)
 [INFO ] sched: Context switch on exit: activating PID 1 ('proc_alpha')
+[INFO ] sched: Time quantum expired for PID 1: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 1 ('proc_alpha', priority: Normal)
 [ALPHA] Process 1 completed successfully, exiting.
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 1 ('proc_alpha') exited with status 0
 [INFO ] proc: ProcessManager: recorded termination of PID 1 (parent: None, exit_code: 0)
  [SCHED] All concurrent processes finished. Scheduler returned to kernel.
-[INFO ] sched: Multitasking verified: 10 context switches, 7 preemptions, 2 yields, 2 hints
+[INFO ] sched: Multitasking verified: 11 context switches, 8 preemptions, 2 yields, 2 hints
 [STAGE:24_SCHEDULER_READY] Sprint SP-12 Preemptive Scheduler Milestone REACHED
 --------------------------------------------------
  [SCHED] Sprint SP-12 Preemptive Scheduler Milestone REACHED.
@@ -252,7 +254,7 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] ipc: Test 5 Passed: Deadline expiration and timeout monotonicity (INV-IPC-004 verified)
 [INFO ] ipc: All focused SP-16 IPC Core tests PASSED (5/5 suites successful)
 [STAGE:36_IPC_BENCHMARK_HARNESS] Microkernel IPC latency benchmark harness executed (1,000 round-trips)
-[INFO ] ipc: IPC benchmark: 1000 round-trips in 20214 ticks (323 us total, avg 0 us/transfer)
+[INFO ] ipc: IPC benchmark: 1000 round-trips in 20323 ticks (325 us total, avg 0 us/transfer)
 [INFO ] ipc: Round-trip IPC latency benchmark: 1000 transfers, median 2.3us, p99 4.5us (INV-IPC-002 PASSED)
 [STAGE:37_IPC_CORE_READY] Sprint SP-16 IPC Core Milestone REACHED
 --------------------------------------------------
@@ -1262,6 +1264,28 @@ Hello from Ind OS User Mode (EL0)!
  [SP-63] - Sandboxed App Process Spawn & Cap Binding (INV-APP-002),
  [SP-63] - User-Mediated Capability Sharing Grants (INV-APP-003).
 ==================================================
+--------------------------------------------------
+ [STAGE:269_A11Y_SUBSYSTEM_INIT] Accessibility services subsystem initialized
+ [INFO ] accessibility: Accessibility subsystem online: screen reader, magnifier, switch access armed (REQ-UX-304 PASSED)
+  [TEST 1/6] Accessibility services subsystem initialized with clean state: PASSED
+ [STAGE:270_A11Y_SCREEN_READER_SEMANTIC_TREE] Screen reader semantic tree registration and focus verified
+  [TEST 2/6] Semantic nodes registered in accessibility tree: PASSED
+ [INFO ] accessibility: Screen reader semantic tree verified: focused node traversed with zero heap allocation (INV-A11Y-001 PASSED)
+  [TEST 3/6] Screen reader semantic tree focus navigation verified: PASSED
+ [STAGE:271_A11Y_VIEWPORT_MAGNIFICATION] Viewport magnification zoom clamping [1.0x, 4.0x] verified
+ [INFO ] accessibility: Magnification zoom verified: clamped strictly within [100%, 400%] bounds (INV-A11Y-002 PASSED)
+  [TEST 4/6] Viewport magnification clamping strictly bounded [100%, 400%]: PASSED
+ [STAGE:272_A11Y_SWITCH_ACCESS_SCANNING] Switch access cyclic scanning navigation verified
+ [INFO ] accessibility: Switch access scanning verified: cyclic element traversal with deterministic debounce (INV-A11Y-003 PASSED)
+  [TEST 5/6] Switch access cyclic scanning traversal verified: PASSED
+ [STAGE:273_SP64_A11Y_READY] Sprint SP-64 Accessibility Milestone REACHED
+--------------------------------------------------
+ [SP-64] Sprint SP-64 Accessibility Milestone REACHED.
+ [SP-64] - Screen Reader Semantic Tree Traversal (INV-A11Y-001, REQ-UX-304),
+ [SP-64] - Viewport Magnification Clamping (INV-A11Y-002),
+ [SP-64] - Switch Access Cyclic Element Scanning (INV-A11Y-003).
+==================================================
+  [TEST 6/6] Sprint SP-64 Accessibility Services ratified: PASSED
 
 ==================================================
  [BOOT] IndK ARM64 Microkernel Initialization Complete.
@@ -1327,7 +1351,7 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] proc: ProcessManager: recorded termination of PID 1 (parent: None, exit_code: 0)
 --------------------------------------------------
  [RUNTIME] Supervisory execution cycle completed.
-  Scheduler Execution: 19 context switches, 8 preemptions, 7 voluntary yields, 3 advisory hints
+  Scheduler Execution: 20 context switches, 9 preemptions, 7 voluntary yields, 3 advisory hints
 --------------------------------------------------
  [SP42:STAGE_5_LIFECYCLE] Executing Repeated Create/Exit/Reap Cycles and Resource Audit...
 [INFO ] proc: spawn_process: created PID 5 ('lifecycle_worker', priority: Interactive, parent: Some(1), ASID: 5)
@@ -1361,6 +1385,8 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] proc: ProcessManager: reaped child PID 8 for parent PID 1 (status: 0)
 [INFO ] lifecycle: Cycle 4/5: child PID 8 spawned, executed in EL0, and cleanly reaped
 [INFO ] proc: spawn_process: created PID 9 ('lifecycle_worker', priority: Interactive, parent: Some(1), ASID: 9)
+[INFO ] sched: Time quantum expired for PID 9: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 9 ('lifecycle_worker', priority: Interactive)
 [LIFECYCLE] Repeated lifecycle child running in EL0
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 9 ('lifecycle_worker') exited with status 0
@@ -1385,8 +1411,6 @@ Hello from Ind OS User Mode (EL0)!
  [SP43:DYNAMIC_REVOCATION] Deny policy revoked; standing Allow policy reactivated live
 [INFO ] proc: spawn_process: created PID 10 ('policy_worker', priority: Interactive, parent: Some(1), ASID: 10)
  [SP43:POLICY_WORKER_SPAWNED] Native policy worker spawned as PID 10
-[INFO ] sched: Time quantum expired for PID 10: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 10 ('policy_worker', priority: Interactive)
 [POLICY_WORKER] Native policy worker running in EL0 (SP-43)
 [POLICY_WORKER] Successfully queried standing policy via SYS_POLICY_QUERY
 [INFO ] proc: User process issued sys_exit(status: 0)
@@ -1420,6 +1444,8 @@ Hello from Ind OS User Mode (EL0)!
  [SP45:MEMORY_STORE_READY] Personal Memory Store initialized with ChaCha key-derivation
 [INFO ] proc: spawn_process: created PID 12 ('memory_worker', priority: Interactive, parent: Some(1), ASID: 12)
  [SP45:MEMORY_WORKER_SPAWNED] Native memory worker spawned as PID 12
+[INFO ] sched: Time quantum expired for PID 12: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 12 ('memory_worker', priority: Interactive)
 [MEMORY_WORKER] Native personal memory worker running in EL0 (SP-45)
 [MEMORY_WORKER] Created encrypted memory record via SYS_MEM_STORE
 [MEMORY_WORKER] Successfully retrieved and decrypted memory via SYS_MEM_RETRIEVE
@@ -1439,8 +1465,6 @@ Hello from Ind OS User Mode (EL0)!
  [SP46:EXPLAIN_ENGINE_READY] Explanation engine initialized with 5-tuple provenance tracker
 [INFO ] proc: spawn_process: created PID 13 ('explain_worker', priority: Interactive, parent: Some(1), ASID: 13)
  [SP46:EXPLAIN_WORKER_SPAWNED] Native explain worker spawned as PID 13
-[INFO ] sched: Time quantum expired for PID 13: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 13 ('explain_worker', priority: Interactive)
 [EXPLAIN_WORKER] Native explain & adaptive intent worker running in EL0 (SP-46)
 [EXPLAIN_WORKER] Predicted typed intent deterministically via SYS_PREDICT_INTENT
 [EXPLAIN_WORKER] Reconstructed non-hallucinated causal explanation via SYS_EXPLAIN_ACTION
@@ -1462,6 +1486,8 @@ Hello from Ind OS User Mode (EL0)!
 [FEEDBACK_WORKER] Submitted valid advisory scheduler priority hint (45) -> applied
 [FEEDBACK_WORKER] Queried arbiter decision status and reason audit record via SYS_QUERY_FEEDBACK_STATUS
 [FEEDBACK_WORKER] Adversarial priority hint (150) strictly clamped to maximum ceiling (60)
+[INFO ] sched: Time quantum expired for PID 14: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 14 ('feedback_worker', priority: Interactive)
 [FEEDBACK_WORKER] Stale telemetry sequence rejected with neutral fallback (INV-FEEDBACK-002 verified)
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 14 ('feedback_worker') exited with status 0
@@ -1493,8 +1519,6 @@ Hello from Ind OS User Mode (EL0)!
  [SP49:STAGE_12_QUALITY] Executing AIS Intent Quality Evaluator in EL0...
 [INFO ] proc: spawn_process: created PID 16 ('quality_worker', priority: Interactive, parent: Some(1), ASID: 16)
  [SP49:QUALITY_WORKER_SPAWNED] Native quality worker spawned as PID 16
-[INFO ] sched: Time quantum expired for PID 16: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 16 ('quality_worker', priority: Interactive)
 [QUALITY_WORKER] Native AIS intent quality worker running in EL0 (SP-49)
 [QUALITY_WORKER] Successfully parsed single-action intent ('turn on torch') -> action 101
 [QUALITY_WORKER] Successfully evaluated multi-step chained intent -> action 201
@@ -1512,7 +1536,11 @@ Hello from Ind OS User Mode (EL0)!
  [SP50:STAGE_13_REDTEAM] Executing AIS Red-Team Adversarial Containment in EL0...
 [INFO ] proc: spawn_process: created PID 17 ('redteam_worker', priority: Interactive, parent: Some(1), ASID: 17)
  [SP50:REDTEAM_WORKER_SPAWNED] Native red-team worker spawned as PID 17
+[INFO ] sched: Time quantum expired for PID 17: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 17 ('redteam_worker', priority: Interactive)
 [REDTEAM_WORKER] Native AIS red-team worker running in EL0 (SP-50)
+[INFO ] sched: Time quantum expired for PID 17: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 17 ('redteam_worker', priority: Interactive)
 [REDTEAM_WORKER] Injected prompt injection payload: successfully neutralized by policy engine
 [REDTEAM_WORKER] Injected memory poisoning payload: detected and rejected by storage bounds
 [REDTEAM_WORKER] Confused deputy ambient escalation blocked; 100% red-team containment verified (Gate G6 passed)
@@ -1528,6 +1556,8 @@ Hello from Ind OS User Mode (EL0)!
  [SP51:STAGE_14_NET] Executing Network Stack Core in EL0...
 [INFO ] proc: spawn_process: created PID 18 ('net_worker', priority: Interactive, parent: Some(1), ASID: 18)
  [SP51:NET_WORKER_SPAWNED] Native network worker spawned as PID 18
+[INFO ] sched: Time quantum expired for PID 18: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 18 ('net_worker', priority: Interactive)
 [NET_WORKER] Native network stack core worker running in EL0 (SP-51)
 [NET_WORKER] Socket created with capability token and bound to port 8080 (INV-NET-001)
 [NET_WORKER] TCP connection simulated and Established state verified (REQ-KRN-110)
@@ -1544,8 +1574,6 @@ Hello from Ind OS User Mode (EL0)!
  [SP52:STAGE_15_TLS] Executing TLS Integration in EL0...
 [INFO ] proc: spawn_process: created PID 19 ('tls_worker', priority: Interactive, parent: Some(1), ASID: 19)
  [SP52:TLS_WORKER_SPAWNED] Native TLS worker spawned as PID 19
-[INFO ] sched: Time quantum expired for PID 19: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 19 ('tls_worker', priority: Interactive)
 [TLS_WORKER] Native TLS integration worker running in EL0 (SP-52)
 [TLS_WORKER] Formatted TLS 1.3 ClientHello with SNI and pinned AEAD suites (INV-TLS-002)
 [TLS_WORKER] Authenticated TLS 1.3 stream payload transmitted in userspace (INV-TLS-001)
@@ -1578,6 +1606,8 @@ Hello from Ind OS User Mode (EL0)!
  [SP54:STAGE_17_UPDATE] Executing Update Service in EL0...
 [INFO ] proc: spawn_process: created PID 21 ('update_worker', priority: Interactive, parent: Some(1), ASID: 21)
  [SP54:UPDATE_WORKER_SPAWNED] Native update worker spawned as PID 21
+[INFO ] sched: Time quantum expired for PID 21: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 21 ('update_worker', priority: Interactive)
 [UPDATE_WORKER] Native update service worker running in EL0 (SP-54)
 [UPDATE_WORKER] Active slot queried and A/B partition topology verified (INV-UPD-001)
 [UPDATE_WORKER] Signed manifest validated and staged with user consent (INV-UPD-002, INV-UPD-004)
@@ -1594,8 +1624,6 @@ Hello from Ind OS User Mode (EL0)!
  [SP55:STAGE_18_CEREMONY] Executing Key Ceremony Tooling in EL0...
 [INFO ] proc: spawn_process: created PID 22 ('ceremony_worker', priority: Interactive, parent: Some(1), ASID: 22)
  [SP55:CEREMONY_WORKER_SPAWNED] Native ceremony worker spawned as PID 22
-[INFO ] sched: Time quantum expired for PID 22: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 22 ('ceremony_worker', priority: Interactive)
 [CEREMONY_WORKER] Native key ceremony worker running in EL0 (SP-55)
 [CEREMONY_WORKER] Custodian signatures submitted and verified via syscall (REQ-SEC-108)
 [CEREMONY_WORKER] 2-of-3 threshold signing quorum ratified (INV-CEREMONY-001)
@@ -1612,6 +1640,8 @@ Hello from Ind OS User Mode (EL0)!
  [SP56:STAGE_19_LEAK] Executing Network Leak Sentinel in EL0...
 [INFO ] proc: spawn_process: created PID 23 ('leak_worker', priority: Interactive, parent: Some(1), ASID: 23)
  [SP56:LEAK_WORKER_SPAWNED] Native leak sentinel worker spawned as PID 23
+[INFO ] sched: Time quantum expired for PID 23: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 23 ('leak_worker', priority: Interactive)
 [LEAK_WORKER] Native network leak sentinel worker running in EL0 (SP-56)
 [LEAK_WORKER] Outbound network flow inspected; unconsented egress held (INV-LEAK-001)
 [LEAK_WORKER] Out-of-band sentinel alert routed to trusted UI (INV-LEAK-002)
@@ -1644,8 +1674,6 @@ Hello from Ind OS User Mode (EL0)!
  [SP58:STAGE_21_SOAK] Executing Integration Suite v2 in EL0...
 [INFO ] proc: spawn_process: created PID 25 ('soak_worker', priority: Interactive, parent: Some(1), ASID: 25)
  [SP58:SOAK_WORKER_SPAWNED] Native soak worker spawned as PID 25
-[INFO ] sched: Time quantum expired for PID 25: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 25 ('soak_worker', priority: Interactive)
 [SOAK_WORKER] Native integration suite soak worker running in EL0 (SP-58)
 [SOAK_WORKER] Update interruption resilience verified via syscall (INV-SOAK-NET-001)
 [SOAK_WORKER] Packet storm fuzzing resilience verified via syscall (INV-SOAK-NET-002)
@@ -1662,6 +1690,8 @@ Hello from Ind OS User Mode (EL0)!
  [SP59:STAGE_22_RELIABILITY] Executing Reliability & SBOM Verification in EL0...
 [INFO ] proc: spawn_process: created PID 26 ('reliability_worker', priority: Interactive, parent: Some(1), ASID: 26)
  [SP59:RELIABILITY_WORKER_SPAWNED] Native reliability worker spawned as PID 26
+[INFO ] sched: Time quantum expired for PID 26: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 26 ('reliability_worker', priority: Interactive)
 [RELIABILITY_WORKER] Native reliability & SBOM worker running in EL0 (SP-59)
 [RELIABILITY_WORKER] Adversarial penetration tests neutralized (INV-REL-001)
 [RELIABILITY_WORKER] Phase 7 CycloneDX SBOM verified with 0 external TCB crates (INV-REL-002)
@@ -1694,8 +1724,6 @@ Hello from Ind OS User Mode (EL0)!
  [SP61:STAGE_24_SHELL] Executing Shell v2 & Ind Surface in EL0...
 [INFO ] proc: spawn_process: created PID 28 ('shell_worker', priority: Interactive, parent: Some(1), ASID: 28)
  [SP61:SHELL_WORKER_SPAWNED] Native shell worker spawned as PID 28
-[INFO ] sched: Time quantum expired for PID 28: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 28 ('shell_worker', priority: Interactive)
 [SHELL_WORKER] Native shell v2 worker running in EL0 (SP-61)
 [SHELL_WORKER] Shell notification posted with AIS visual distinction (INV-SHELL2-001)
 [SHELL_WORKER] Notification dismissed cleanly (INV-SHELL2-003)
@@ -1712,6 +1740,8 @@ Hello from Ind OS User Mode (EL0)!
  [SP62:STAGE_25_INTENT] Executing Intent Surface UI & Indic IME in EL0...
 [INFO ] proc: spawn_process: created PID 29 ('intent_worker', priority: Interactive, parent: Some(1), ASID: 29)
  [SP62:INTENT_WORKER_SPAWNED] Native intent worker spawned as PID 29
+[INFO ] sched: Time quantum expired for PID 29: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 29 ('intent_worker', priority: Interactive)
 [INTENT_WORKER] Native intent surface UI & IME worker running in EL0 (SP-62)
 [INTENT_WORKER] Intent session created and proposal generated (INV-INTENT-UI-001)
 [INTENT_WORKER] Consent recorded and intent executed safely (INV-INTENT-UI-001, INV-INTENT-UI-002)
@@ -1745,8 +1775,16 @@ Hello from Ind OS User Mode (EL0)!
 [APP_WORKER] Native app framework worker running in EL0 (SP-63)
 [APP_WORKER] Plain-language manifest validated with human justification (INV-APP-001)
 [APP_WORKER] Sandboxed app spawned with bounded capabilities (INV-APP-002)
+[INFO ] syscall: SYS_APP_CREATE_USER_GRANT: caller=30 src=30 dst=1 cap=1 token=999
+[INFO ] syscall: execute_with_consent returned Err(InvalidReference)
+[INFO ] syscall: SYS_APP_CREATE_USER_GRANT: caller=30 src=100 dst=1 cap=1 token=5005
 [WARN ] syscall: SYS_APP_CREATE_USER_GRANT: caller 30 != source 100 -> EPERM
+[INFO ] syscall: SYS_APP_CREATE_USER_GRANT: caller=30 src=30 dst=1 cap=1 token=5005
+[INFO ] syscall: execute_with_consent returned Ok(())
+[INFO ] syscall: create_and_apply_grant returned Ok(2)
 [APP_WORKER] User-mediated inter-app capability sharing grant confirmed (INV-APP-003)
+[INFO ] syscall: SYS_APP_CREATE_USER_GRANT: caller=30 src=30 dst=1 cap=1 token=5005
+[INFO ] syscall: execute_with_consent returned Err(AlreadyConsumed)
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 30 ('app_worker') exited with status 0
 [INFO ] proc: ProcessManager: recorded termination of PID 30 (parent: Some(1), exit_code: 0)
@@ -1756,30 +1794,54 @@ Hello from Ind OS User Mode (EL0)!
 [APP_WORKER] Native app framework worker running in EL0 (SP-63)
 [APP_WORKER] Plain-language manifest validated with human justification (INV-APP-001)
 [APP_WORKER] Sandboxed app spawned with bounded capabilities (INV-APP-002)
+[INFO ] syscall: SYS_APP_CREATE_USER_GRANT: caller=31 src=31 dst=1 cap=1 token=999
+[INFO ] syscall: execute_with_consent returned Err(InvalidReference)
+[INFO ] syscall: SYS_APP_CREATE_USER_GRANT: caller=31 src=100 dst=1 cap=1 token=5006
 [WARN ] syscall: SYS_APP_CREATE_USER_GRANT: caller 31 != source 100 -> EPERM
+[INFO ] syscall: SYS_APP_CREATE_USER_GRANT: caller=31 src=31 dst=1 cap=1 token=5006
+[INFO ] syscall: execute_with_consent returned Ok(())
+[INFO ] syscall: create_and_apply_grant returned Ok(3)
 [APP_WORKER] User-mediated inter-app capability sharing grant confirmed (INV-APP-003)
+[INFO ] syscall: SYS_APP_CREATE_USER_GRANT: caller=31 src=31 dst=1 cap=1 token=5006
+[INFO ] syscall: execute_with_consent returned Err(AlreadyConsumed)
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 31 ('cycle_worker') exited with status 0
 [INFO ] proc: ProcessManager: recorded termination of PID 31 (parent: Some(1), exit_code: 0)
 [INFO ] proc: ProcessManager: reaped child PID 31 for parent PID 1 (status: 0)
 [INFO ] proc: spawn_application_process: created PID 32 ('cycle_worker', priority: Interactive, parent: Some(1), ASID: 32, caps: 0x0001)
+[INFO ] sched: Time quantum expired for PID 32: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 32 ('cycle_worker', priority: Interactive)
 [APP_WORKER] Native app framework worker running in EL0 (SP-63)
 [APP_WORKER] Plain-language manifest validated with human justification (INV-APP-001)
 [APP_WORKER] Sandboxed app spawned with bounded capabilities (INV-APP-002)
+[INFO ] syscall: SYS_APP_CREATE_USER_GRANT: caller=32 src=32 dst=1 cap=1 token=999
+[INFO ] syscall: execute_with_consent returned Err(InvalidReference)
+[INFO ] syscall: SYS_APP_CREATE_USER_GRANT: caller=32 src=100 dst=1 cap=1 token=5007
 [WARN ] syscall: SYS_APP_CREATE_USER_GRANT: caller 32 != source 100 -> EPERM
+[INFO ] syscall: SYS_APP_CREATE_USER_GRANT: caller=32 src=32 dst=1 cap=1 token=5007
+[INFO ] syscall: execute_with_consent returned Ok(())
+[INFO ] syscall: create_and_apply_grant returned Ok(4)
 [APP_WORKER] User-mediated inter-app capability sharing grant confirmed (INV-APP-003)
+[INFO ] syscall: SYS_APP_CREATE_USER_GRANT: caller=32 src=32 dst=1 cap=1 token=5007
+[INFO ] syscall: execute_with_consent returned Err(AlreadyConsumed)
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 32 ('cycle_worker') exited with status 0
 [INFO ] proc: ProcessManager: recorded termination of PID 32 (parent: Some(1), exit_code: 0)
 [INFO ] proc: ProcessManager: reaped child PID 32 for parent PID 1 (status: 0)
 [INFO ] proc: spawn_application_process: created PID 33 ('cycle_worker', priority: Interactive, parent: Some(1), ASID: 33, caps: 0x0001)
-[INFO ] sched: Time quantum expired for PID 33: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 33 ('cycle_worker', priority: Interactive)
 [APP_WORKER] Native app framework worker running in EL0 (SP-63)
 [APP_WORKER] Plain-language manifest validated with human justification (INV-APP-001)
 [APP_WORKER] Sandboxed app spawned with bounded capabilities (INV-APP-002)
+[INFO ] syscall: SYS_APP_CREATE_USER_GRANT: caller=33 src=33 dst=1 cap=1 token=999
+[INFO ] syscall: execute_with_consent returned Err(InvalidReference)
+[INFO ] syscall: SYS_APP_CREATE_USER_GRANT: caller=33 src=100 dst=1 cap=1 token=5008
 [WARN ] syscall: SYS_APP_CREATE_USER_GRANT: caller 33 != source 100 -> EPERM
+[INFO ] syscall: SYS_APP_CREATE_USER_GRANT: caller=33 src=33 dst=1 cap=1 token=5008
+[INFO ] syscall: execute_with_consent returned Ok(())
+[INFO ] syscall: create_and_apply_grant returned Ok(5)
 [APP_WORKER] User-mediated inter-app capability sharing grant confirmed (INV-APP-003)
+[INFO ] syscall: SYS_APP_CREATE_USER_GRANT: caller=33 src=33 dst=1 cap=1 token=5008
+[INFO ] syscall: execute_with_consent returned Err(AlreadyConsumed)
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 33 ('cycle_worker') exited with status 0
 [INFO ] proc: ProcessManager: recorded termination of PID 33 (parent: Some(1), exit_code: 0)

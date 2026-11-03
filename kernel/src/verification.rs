@@ -3741,4 +3741,9 @@ pub fn run_verification_stages(kernel_root: usize) {
     // SPRINT SP-63: APP FRAMEWORK & MANIFESTS (REQ-USE-207, INV-APP-001..003)
     // ==================================================
     crate::userspace::app_framework_core::run_app_framework_verification();
+
+    // ==================================================
+    // SPRINT SP-64: ACCESSIBILITY SERVICES (REQ-UX-304, INV-A11Y-001..003)
+    // ==================================================
+    crate::userspace::accessibility_core::run_accessibility_verification();
 }
