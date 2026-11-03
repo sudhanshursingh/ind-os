@@ -135,6 +135,7 @@ pub use thermal_mgmt_core::{
     KernelThermalError, KernelThermalMgmtHarness, KernelThermalZone,
     KERNEL_HANOIP_TSENS0_BASE, KERNEL_THERMAL_SHUTDOWN_MILLICELSIUS,
     KERNEL_THERMAL_THROTTLE_MILLICELSIUS, KERNEL_THERMAL_WARN_MILLICELSIUS,
+    GLOBAL_THERMAL_MGMT, run_thermal_mgmt_verification,
 };
 pub use power_domains_core::{
     KernelPowerDomainError, KernelPowerDomainState, KernelPowerDomainsHarness,

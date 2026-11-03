@@ -3831,4 +3831,9 @@ pub fn run_verification_stages(kernel_root: usize) {
     // SPRINT SP-81: BATTERY FUEL GAUGE & CHARGING (REQ-HW-108, REQ-PWR-102, INV-BATT-001..003)
     // ==================================================
     crate::hal::platform::battery_gauge_core::run_battery_gauge_verification();
+
+    // ==================================================
+    // SPRINT SP-82: THERMAL SENSORS & DYNAMIC THROTTLING (REQ-HW-108, REQ-THM-101, INV-THM-001..003)
+    // ==================================================
+    crate::hal::platform::thermal_mgmt_core::run_thermal_mgmt_verification();
 }
