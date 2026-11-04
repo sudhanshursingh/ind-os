@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """
-Ind OS Android Boot Image Packager for Motorola Moto G60 (hanoip / SM7150)
+Ind OS Android Boot Image Packager & DRAM Geometry Gate
+Target: Motorola Moto G60 (hanoip / Qualcomm SM7150 Snapdragon 732G)
 Complies with Qualcomm ABOOT / LK Boot Image Standard (INV-BOOT-001, Rule N-06)
+
 Embeds:
   - Header v2 & v3 (Android Boot Image Standard)
   - Pure Rust ARM64 IndK microkernel binary (aarch64-indk)
   - Qualcomm SM7150-AC Device Tree Blob (hanoip.dtb, magic 0xd00dfeed)
-  - Verified Initial Ramdisk Payload (stock_ramdisk.img)
+  - Initial Ramdisk Payload (when present/required)
 """
 
 import os
@@ -14,14 +16,38 @@ import sys
 import struct
 import hashlib
 
+# ==============================================================================
+# Hardware DRAM Architecture & Packaging Policy Constants
+# ==============================================================================
 QUALCOMM_PAGE_SIZE = 4096
+
+# Physical DRAM memory bounds for Qualcomm SM7150
 SM7150_DRAM_BASE = 0x80000000
+# Early bootstrap memory ceiling mapped in TTBR1 (128 MB DRAM window 0x8000_0000..0x8800_0000)
+SM7150_EARLY_MEMORY_CEILING = int(os.environ.get("INDK_EARLY_MEM_CEILING", hex(0x88000000)), 16)
+
+# Configurable Guard-Band policy between adjacent populated memory segments (default: 1 MB)
+GUARD_BAND_BYTES = int(os.environ.get("INDK_GUARD_BAND_BYTES", str(1024 * 1024)))
+
+# Kernel load configuration
 KERNEL_OFFSET = 0x00080000
 KERNEL_ADDR = SM7150_DRAM_BASE + KERNEL_OFFSET
+
+# In-memory kernel static + dynamic early bootstrap reserve:
+# .text + .rodata + .data + .bss + 512KB stack (0x8008_0000..0x802C_0000 = 2.25 MB)
+# + 1 MB heap (0x802C_0000..0x803C_0000) + 256 KB early page tables (0x803C_0000..0x8040_0000)
+# Total protected kernel early runway: 0x0038_0000 (3.50 MB).
+# With 1 MB guard band, next segment cannot start below 0x8050_0000.
+KERNEL_STATIC_RESERVE_BYTES = 0x00380000
+
+# Ramdisk load configuration
 RAMDISK_OFFSET = 0x01000000
 RAMDISK_ADDR = SM7150_DRAM_BASE + RAMDISK_OFFSET
+
+# DTB load configuration
 DTB_OFFSET = 0x01f00000
 DTB_ADDR = SM7150_DRAM_BASE + DTB_OFFSET
+
 TAGS_OFFSET = 0x00000100
 TAGS_ADDR = SM7150_DRAM_BASE + TAGS_OFFSET
 ANDROID_OS_VERSION = 469762474  # Android 11+ (GKI base)
@@ -38,20 +64,123 @@ def locate_asset(asset_name: str, fallback_paths: list) -> str:
             return path
     return ""
 
-def package_boot_image(kernel_path: str, output_path: str):
-    if not os.path.exists(kernel_path):
-        print(f"❌ Error: Kernel binary not found at {kernel_path}")
-        sys.exit(1)
+def validate_dtb_header(dtb_bytes: bytes) -> tuple[bool, str]:
+    """Validates DTB big-endian magic (0xd00dfeed) and internal totalsize field."""
+    if len(dtb_bytes) < 40:
+        return False, f"DTB buffer too small ({len(dtb_bytes)} bytes, minimum 40 bytes)"
+    magic = dtb_bytes[:4]
+    if magic != b'\xd0\x0d\xfe\xed':
+        return False, f"Invalid DTB magic 0x{magic.hex()} (expected 0xd00dfeed)"
+    totalsize = struct.unpack('>I', dtb_bytes[4:8])[0]
+    if totalsize <= 40:
+        return False, f"DTB header totalsize ({totalsize} bytes) is <= 40"
+    if totalsize > len(dtb_bytes):
+        return False, f"DTB header totalsize ({totalsize} bytes) exceeds buffer length ({len(dtb_bytes)} bytes)"
+    return True, f"Valid DTB (magic 0xd00dfeed, totalsize {totalsize:,} bytes)"
 
-    with open(kernel_path, "rb") as f:
-        kernel_bytes = f.read()
+class MemorySegment:
+    def __init__(self, name: str, start: int, payload_len: int, memory_reserved_len: int = 0):
+        self.name = name
+        self.start = start
+        self.payload_len = payload_len
+        self.effective_len = max(payload_len, memory_reserved_len)
+        self.start_aligned = (start // QUALCOMM_PAGE_SIZE) * QUALCOMM_PAGE_SIZE
+        self.end_aligned = ((start + self.effective_len + QUALCOMM_PAGE_SIZE - 1) // QUALCOMM_PAGE_SIZE) * QUALCOMM_PAGE_SIZE
 
-    kernel_size = len(kernel_bytes)
-    padded_kernel = pad_to_page(kernel_bytes)
+    @property
+    def is_populated(self) -> bool:
+        return self.effective_len > 0
 
-    # 1. Locate and load Qualcomm SM7150 hanoip DTB
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-    workspace_root = os.path.dirname(script_dir)
+    @property
+    def span_bytes(self) -> int:
+        return self.end_aligned - self.start_aligned
+
+def validate_dram_geometry(segments: list[MemorySegment]) -> tuple[bool, list[str]]:
+    """
+    Validates page-aligned [start, end) intervals:
+    1. Arithmetic overflow and valid memory bounds [SM7150_DRAM_BASE, SM7150_EARLY_MEMORY_CEILING)
+    2. Overlapping populated segments
+    3. Guard-band policy between adjacent populated segments
+    """
+    errors = []
+    populated = [s for s in segments if s.is_populated]
+
+    # 1. Bounds and arithmetic checks
+    for s in populated:
+        if s.start != s.start_aligned:
+            errors.append(f"Segment '{s.name}' start address 0x{s.start:08X} is not 4KB page aligned")
+        if s.start < SM7150_DRAM_BASE:
+            errors.append(f"Segment '{s.name}' start 0x{s.start:08X} is below DRAM base 0x{SM7150_DRAM_BASE:08X}")
+        if s.end_aligned > SM7150_EARLY_MEMORY_CEILING:
+            errors.append(f"Segment '{s.name}' end 0x{s.end_aligned:08X} exceeds early memory ceiling 0x{SM7150_EARLY_MEMORY_CEILING:08X}")
+        if s.end_aligned <= s.start_aligned:
+            errors.append(f"Segment '{s.name}' has invalid or overflowing range: [0x{s.start_aligned:08X}, 0x{s.end_aligned:08X})")
+
+    # 2. Overlap checks
+    for i in range(len(populated)):
+        for j in range(i + 1, len(populated)):
+            s1 = populated[i]
+            s2 = populated[j]
+            overlap_start = max(s1.start_aligned, s2.start_aligned)
+            overlap_end = min(s1.end_aligned, s2.end_aligned)
+            if overlap_start < overlap_end:
+                overlap_bytes = overlap_end - overlap_start
+                errors.append(
+                    f"COLLISION: '{s1.name}' [0x{s1.start_aligned:08X}, 0x{s1.end_aligned:08X}) and "
+                    f"'{s2.name}' [0x{s2.start_aligned:08X}, 0x{s2.end_aligned:08X}) "
+                    f"OVERLAP by {overlap_bytes:,} bytes (0x{overlap_bytes:X})!"
+                )
+
+    # 3. Guard-band checks
+    sorted_segments = sorted(populated, key=lambda s: s.start_aligned)
+    for i in range(len(sorted_segments) - 1):
+        curr_seg = sorted_segments[i]
+        next_seg = sorted_segments[i + 1]
+        gap = next_seg.start_aligned - curr_seg.end_aligned
+        if gap < 0:
+            pass  # Already reported as collision
+        elif gap < GUARD_BAND_BYTES:
+            errors.append(
+                f"GUARD BAND VIOLATION: Gap between '{curr_seg.name}' [end: 0x{curr_seg.end_aligned:08X}] "
+                f"and '{next_seg.name}' [start: 0x{next_seg.start_aligned:08X}] is {gap:,} bytes "
+                f"(configured policy minimum: {GUARD_BAND_BYTES:,} bytes / {GUARD_BAND_BYTES // 1024} KB)"
+            )
+
+    return len(errors) == 0, errors
+
+def print_geometry_report(segments: list[MemorySegment], dtb_status: str, is_valid: bool, errors: list[str]):
+    print("=" * 106)
+    print(" Ind OS Physical DRAM Geometry & Boot Contract Validation (Rule N-06)")
+    print(" Architecture: Qualcomm Snapdragon 732G (SM7150-AC / hanoip)")
+    print(f" DRAM Base: 0x{SM7150_DRAM_BASE:08X} | Ceiling: 0x{SM7150_EARLY_MEMORY_CEILING:08X} | Guard Band: {GUARD_BAND_BYTES:,} bytes")
+    print("=" * 106)
+    print(f" {'Segment':<16} {'Physical Start':<16} {'Physical End':<16} {'Aligned Span':<16} {'Payload Size':<16} {'Status':<12}")
+    print("-" * 106)
+
+    populated_names = {s.name for s in segments if s.is_populated}
+    for s in segments:
+        if not s.is_populated:
+            print(f" {s.name:<16} {'[NOT POPULATED]':<16} {'-':<16} {'0 bytes':<16} {'0 bytes':<16} {'[EMPTY]':<12}")
+            continue
+        has_err = any(s.name in err for err in errors)
+        status = "[FAIL]" if has_err else "[OK]"
+        print(f" {s.name:<16} 0x{s.start_aligned:08X}{'':<6} 0x{s.end_aligned:08X}{'':<6} {s.span_bytes:>10,} B    {s.payload_len:>10,} B    {status:<12}")
+
+    print("-" * 106)
+    print(f" DTB Integrity: {dtb_status}")
+    print("-" * 106)
+
+    if not is_valid:
+        print(" ❌ DRAM GEOMETRY VIOLATIONS DETECTED:")
+        for idx, err in enumerate(errors, 1):
+            print(f"    {idx}. {err}")
+        print("=" * 106)
+    else:
+        print(" ✓ DRAM GEOMETRY VALIDATION PASSED: All intervals disjoint, page-aligned, within ceiling.")
+        print("=" * 106)
+
+def load_payload_assets(workspace_root: str):
+    """Locates and loads DTB and Ramdisk payloads."""
     dtb_candidates = [
         os.path.join(workspace_root, "tools", "hanoip_assets", "hanoip.dtb"),
         os.path.join(workspace_root, "target", "hanoip.dtb"),
@@ -67,32 +196,75 @@ def package_boot_image(kernel_path: str, output_path: str):
             f.seek(8192)
             dtb_bytes = f.read(343054)
 
-    if not dtb_bytes or dtb_bytes[:4] != b"\xd0\x0d\xfe\xed":
-        print(f"⚠️ Warning: hanoip.dtb magic 0xd00dfeed not verified. Size: {len(dtb_bytes)}")
-    else:
-        print(f"✓ Embedded Qualcomm SM7150 DTB: {len(dtb_bytes)} bytes (magic: 0xd00dfeed)")
-
-    # 2. Locate and load initial ramdisk
-    ramdisk_candidates = [
-        os.path.join(workspace_root, "tools", "hanoip_assets", "stock_ramdisk.img"),
-        os.path.join(workspace_root, "target", "stock_ramdisk.img"),
-        "/Users/dhan/Downloads/boot.img",
-    ]
-    rd_path = locate_asset("stock_ramdisk.img", ramdisk_candidates)
+    # Sovereign Ind OS layout: Zero-ramdisk by default (Rule N-06, Pure Clean TCB).
+    # IndK does not mount or execute Android stock ramdisk.
+    # If explicitly requested via INDK_BUNDLE_STOCK_RAMDISK=1, loads stock_ramdisk.img.
     ramdisk_bytes = b""
-    if rd_path.endswith(".img") and "boot" not in os.path.basename(rd_path):
-        with open(rd_path, "rb") as f:
-            ramdisk_bytes = f.read()
-    elif rd_path.endswith("boot.img"):
-        with open(rd_path, "rb") as f:
-            f.seek(4096 + 48091136)
-            ramdisk_bytes = f.read(16978469)
+    if os.environ.get("INDK_BUNDLE_STOCK_RAMDISK", "0") == "1":
+        ramdisk_candidates = [
+            os.path.join(workspace_root, "tools", "hanoip_assets", "stock_ramdisk.img"),
+            os.path.join(workspace_root, "target", "stock_ramdisk.img"),
+            "/Users/dhan/Downloads/boot.img",
+        ]
+        rd_path = locate_asset("stock_ramdisk.img", ramdisk_candidates)
+        if rd_path.endswith(".img") and "boot" not in os.path.basename(rd_path):
+            with open(rd_path, "rb") as f:
+                ramdisk_bytes = f.read()
+        elif rd_path.endswith("boot.img"):
+            with open(rd_path, "rb") as f:
+                f.seek(4096 + 48091136)
+                ramdisk_bytes = f.read(16978469)
 
-    ramdisk_size = len(ramdisk_bytes)
+    return dtb_bytes, ramdisk_bytes
+
+def package_boot_image(kernel_path: str, output_path: str, check_only: bool = False) -> bool:
+    if not os.path.exists(kernel_path):
+        print(f"❌ Error: Kernel binary not found at {kernel_path}")
+        sys.exit(1)
+
+    with open(kernel_path, "rb") as f:
+        kernel_bytes = f.read()
+
+    kernel_size = len(kernel_bytes)
+
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    workspace_root = os.path.dirname(script_dir)
+    dtb_bytes, ramdisk_bytes = load_payload_assets(workspace_root)
+
+    # 1. Validate DTB internal header
+    dtb_valid, dtb_status = validate_dtb_header(dtb_bytes) if dtb_bytes else (True, "No DTB provided")
+
+    # 2. Build Memory Segments
+    segments = [
+        MemorySegment("Kernel (IndK)", KERNEL_ADDR, kernel_size, KERNEL_STATIC_RESERVE_BYTES),
+        MemorySegment("Ramdisk", RAMDISK_ADDR, len(ramdisk_bytes)),
+        MemorySegment("DTB (SM7150)", DTB_ADDR, len(dtb_bytes)),
+    ]
+
+    # 3. Perform DRAM Geometry Gate Validation
+    geometry_valid, geometry_errors = validate_dram_geometry(segments)
+    if not dtb_valid:
+        geometry_errors.append(f"DTB Header Violation: {dtb_status}")
+
+    overall_valid = geometry_valid and dtb_valid
+    print_geometry_report(segments, dtb_status, overall_valid, geometry_errors)
+
+    if not overall_valid:
+        print("\n❌ ABORT: Boot image packaging rejected by DRAM Safety Gate.")
+        print("   Refusing to generate or overwrite boot images with conflicting memory contracts.")
+        if check_only:
+            return False
+        sys.exit(1)
+
+    if check_only:
+        print("\n✓ DRAM Safety Gate: Dry-run check PASSED.")
+        return True
+
+    # 4. Generate Images if validation passes
+    padded_kernel = pad_to_page(kernel_bytes)
     padded_ramdisk = pad_to_page(ramdisk_bytes)
     padded_dtb = pad_to_page(dtb_bytes)
-
-    print(f"✓ Embedded Initial Ramdisk: {ramdisk_size} bytes")
+    ramdisk_size = len(ramdisk_bytes)
 
     # Command line
     cmdline = b"console=ttyMSM0,115200 earlycon=msm_geni_serial,0x0a880000 androidboot.hardware=qcom androidboot.console=ttyMSM0"
@@ -108,9 +280,7 @@ def package_boot_image(kernel_path: str, output_path: str):
     hasher.update(dtb_bytes)
     image_id = hasher.digest().ljust(32, b'\x00')
 
-    # ==================================================
-    # Build Version 2 Boot Image (Complete Self-Contained)
-    # ==================================================
+    # Version 2 Boot Image
     hdr_v2 = struct.pack(
         '<8s10I16s512s32s1024sIQIIQ',
         b'ANDROID!',
@@ -140,9 +310,7 @@ def package_boot_image(kernel_path: str, output_path: str):
     with open(output_path, "wb") as f:
         f.write(final_image_v2)
 
-    # ==================================================
-    # Build Version 3 Boot Image (GKI / Android 11 standard)
-    # ==================================================
+    # Version 3 Boot Image
     hdr_v3 = struct.pack(
         '<8s4I4II1536s',
         b'ANDROID!',
@@ -166,18 +334,27 @@ def package_boot_image(kernel_path: str, output_path: str):
     print("==================================================")
     print(f" Target Device:     Motorola Moto G60 (hanoip / SM7150)")
     print(f" Page Size:         {QUALCOMM_PAGE_SIZE} bytes")
-    print(f" Kernel Load:       0x{KERNEL_ADDR:08X} ({kernel_size} bytes)")
-    print(f" Ramdisk Load:      0x{RAMDISK_ADDR:08X} ({ramdisk_size} bytes)")
-    print(f" DTB Load:          0x{DTB_ADDR:08X} ({len(dtb_bytes)} bytes)")
-    print(f" [V2 Image]:        {output_path} ({len(final_image_v2)} bytes / {round(len(final_image_v2)/1024/1024, 2)} MB)")
-    print(f" [V3 Image]:        {v3_output_path} ({len(final_image_v3)} bytes / {round(len(final_image_v3)/1024/1024, 2)} MB)")
+    print(f" Kernel Load:       0x{KERNEL_ADDR:08X} ({kernel_size:,} bytes)")
+    print(f" Ramdisk Load:      0x{RAMDISK_ADDR:08X} ({ramdisk_size:,} bytes)")
+    print(f" DTB Load:          0x{DTB_ADDR:08X} ({len(dtb_bytes):,} bytes)")
+    print(f" [V2 Image]:        {output_path} ({len(final_image_v2):,} bytes / {round(len(final_image_v2)/1024/1024, 2)} MB)")
+    print(f" [V3 Image]:        {v3_output_path} ({len(final_image_v3):,} bytes / {round(len(final_image_v3)/1024/1024, 2)} MB)")
     print("==================================================")
+    return True
 
 if __name__ == "__main__":
+    check_only_flag = "--check-only" in sys.argv
+    args = [a for a in sys.argv[1:] if a != "--check-only"]
+
     kernel = "target/indk-hanoip.bin"
     output = "target/indos-hanoip-boot.img"
-    if len(sys.argv) > 1:
-        kernel = sys.argv[1]
-    if len(sys.argv) > 2:
-        output = sys.argv[2]
-    package_boot_image(kernel, output)
+
+    if len(args) > 0:
+        kernel = args[0]
+    if len(args) > 1:
+        output = args[1]
+
+    ok = package_boot_image(kernel, output, check_only=check_only_flag)
+    if not ok:
+        sys.exit(1)
+

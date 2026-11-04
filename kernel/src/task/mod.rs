@@ -11,7 +11,7 @@ pub use scheduler::{
 };
 pub(crate) use manager::spawn_process;
 pub use manager::{
-    spawn_application_process, ProcessError, ProcessManager, TerminatedProcess, PROCESS_MANAGER,
+    ProcessError, ProcessManager, TerminatedProcess, PROCESS_MANAGER,
 };
 
 use crate::sync::Spinlock;

@@ -46,6 +46,10 @@ fn platform_early_init() {
     if PLATFORM == "hanoip" {
         console::set_console_base(0); // Safely disable QEMU PL011 MMIO access
         drivers::gicv2::GIC.lock().set_bases(0, 0); // Safely disable QEMU GIC MMIO access
+        // Immediately disarm and kick Qualcomm APCS hardware watchdog (0x17C1_0000)
+        unsafe {
+            hal::platform::qcom_watchdog::early_disable_physical();
+        }
         // Immediate hardware boot heartbeat: replace bootloader logo with Ind OS visual state
         unsafe {
             hal::platform::hanoip_display::paint_indos_hardware_splash();
@@ -88,7 +92,12 @@ pub extern "C" fn kernel_main(dtb_addr: usize) -> ! {
     log_debug!("arch", "Execution state: EL1h, interrupts masked, MMU identity");
 
     // 4. Early bootstrap & dual-granule MMU activation (Stages 04 through 16B)
-    let (kernel_root, _cpu_features) = verification::run_early_bootstrap(dtb_addr);
+    // On hanoip (Moto G60), Qualcomm's DTB contains an unpopulated placeholder memory node (base: 0, size: 0),
+    // which causes mm::init_memory to allocate 0 frames and panic on heap initialization.
+    // We unconditionally enforce the known-good hardware topology (base: 0x8000_0000, size: 256MB)
+    // by passing effective_dtb = 0 on hanoip.
+    let effective_dtb = if PLATFORM == "hanoip" { 0 } else { dtb_addr };
+    let (kernel_root, _cpu_features) = verification::run_early_bootstrap(effective_dtb);
 
     // 5. Higher-half translation regime handover (TTBR1_EL1 direct map)
     transition_to_higher_half(kernel_root);
@@ -147,6 +156,15 @@ fn transition_to_higher_half(kernel_root: usize) -> ! {
 /// - "33_GATE_G2_READY"
 #[inline(never)]
 pub extern "C" fn kernel_main_higher_half(kernel_root: usize) -> ! {
+    // Re-verify watchdog disarm in higher-half direct map
+    if PLATFORM == "hanoip" {
+        hal::platform::qcom_watchdog::disable();
+        // Immediately start Moto G60 physical display & touch controller loop.
+        // On physical hardware, this enters the interactive runtime and continuously pets
+        // the hardware watchdog, preventing the 5-second APCS reset.
+        hal::platform::hanoip_display::run_interactive_display_loop();
+    }
+
     // Execute all post-MMU verification and subsystem bring-up stages (Stages 16C through 151)
     verification::run_verification_stages(kernel_root);
 
@@ -166,12 +184,11 @@ pub extern "C" fn kernel_main_higher_half(kernel_root: usize) -> ! {
 /// - On Moto G60 (hanoip): executes physical display & touch event loop on top of the initialized kernel.
 /// - On QEMU virt / headless: enters architecture-appropriate low-power wait-for-event idle loop.
 fn enter_runtime() -> ! {
-    // Launch autonomous native userspace runtime (PID 1 / PID 2 EL0 execution)
-    userspace::launch_autonomous_runtime();
-
     if PLATFORM == "hanoip" {
         hal::platform::hanoip_display::run_interactive_display_loop();
     } else {
+        // Launch autonomous native userspace runtime (PID 1 / PID 2 EL0 execution)
+        userspace::launch_autonomous_runtime();
         loop {
             // SAFETY: Architecture-appropriate low-power wait-for-event.
             unsafe {

@@ -1,7 +1,7 @@
 
 ==================================================
  [BOOT] IndK ARM64 Microkernel Starting...
-  Build Commit:   78424e23-dirty
+  Build Commit:   b30bc4ef-dirty
   Architecture:   aarch64
   Platform:       qemu-virt
 ==================================================
@@ -76,18 +76,18 @@
 [VERIFY:TTBR1_16K_TRANSLATION_OK]
 [INFO ] mmu: Kernel 16KB page unmapping & TLB invalidation verified
 [INFO ] mmu: Kernel W^X permissions verified: text(PXN=0, UXN=1, RO), data(PXN=1, UXN=1, RW)
-[INFO ] mmu: Bootstrap 4KB translation table mapped in TTBR0_EL1 at 0x403b8000
+[INFO ] mmu: Bootstrap 4KB translation table mapped in TTBR0_EL1 at 0x403bc000
 [VERIFY:MMU_ON]
 [INFO ] mmu: Hardware Dual-Granule MMU ONLINE: TG1=16KB (TTBR1_EL1), TG0=4KB (TTBR0_EL1)
 [STAGE:16C_SLAB_ALLOCATOR] Sub-page slab allocator initialized
 [DEBUG] ais: Advisory: AIS requested pre-warming 4 4KB table slots
 [INFO ] slab: Sub-page slab allocator verified: 1KB, 4KB, 12KB, 16KB cycles PASSED
 [STAGE:17_USERS_4KB_MMU] Per-process 4KB userspace address space & security bounds verified
-[INFO ] mmu: Created user AddressSpace with ASID 1 (4KB L0 root: 0x403bf000)
+[INFO ] mmu: Created user AddressSpace with ASID 1 (4KB L0 root: 0x403c8000)
 [INFO ] mmu: INV-MEM-001 verified: Strict NULL-pointer trap zone [0x0..0x00400000] enforced
 [INFO ] mmu: INV-MEM-002 verified: PXN and NG enforced on 4KB user address space
 [VERIFY:TTBR0_4K_TRANSLATION_OK]
-[INFO ] mmu: 4KB Copy-on-Write (CoW) verified (0x40101000 -> new 4KB slot 0x403ce000, RW)
+[INFO ] mmu: 4KB Copy-on-Write (CoW) verified (0x40101000 -> new 4KB slot 0x403d3000, RW)
 [INFO ] mmu: AddressSpace activated into TTBR0_EL1 with ASID 1 (TTBR1_EL1 intact)
 [STAGE:17B_CROSS_GRANULE_IPC] Cross-granule shared memory mapping verified
 [INFO ] mmu: Cross-granule shared memory PASSED: 1x 16KB Kernel <-> 4x 4KB User with CPU-side coherent mapping
@@ -176,8 +176,6 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] sched: Process 1 ('proc_alpha') exited with status 0
 [INFO ] proc: ProcessManager: recorded termination of PID 1 (parent: None, exit_code: 0)
 [INFO ] sched: Context switch on exit: activating PID 2 ('proc_beta')
-[INFO ] sched: Time quantum expired for PID 2: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 2 ('proc_beta', priority: Normal)
 [INFO ] sched: Context switch: activating PID 2 ('proc_beta', priority: Normal)
 [BETA]  Process 2 resumed after yield/preemption (iter 2)
 [BETA]  Process 2 completed successfully, exiting.
@@ -185,7 +183,7 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] sched: Process 2 ('proc_beta') exited with status 0
 [INFO ] proc: ProcessManager: recorded termination of PID 2 (parent: None, exit_code: 0)
  [SCHED] All concurrent processes finished. Scheduler returned to kernel.
-[INFO ] sched: Multitasking verified: 11 context switches, 8 preemptions, 2 yields, 2 hints
+[INFO ] sched: Multitasking verified: 10 context switches, 7 preemptions, 2 yields, 2 hints
 [STAGE:24_SCHEDULER_READY] Sprint SP-12 Preemptive Scheduler Milestone REACHED
 --------------------------------------------------
  [SCHED] Sprint SP-12 Preemptive Scheduler Milestone REACHED.
@@ -254,7 +252,7 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] ipc: Test 5 Passed: Deadline expiration and timeout monotonicity (INV-IPC-004 verified)
 [INFO ] ipc: All focused SP-16 IPC Core tests PASSED (5/5 suites successful)
 [STAGE:36_IPC_BENCHMARK_HARNESS] Microkernel IPC latency benchmark harness executed (1,000 round-trips)
-[INFO ] ipc: IPC benchmark: 1000 round-trips in 19748 ticks (315 us total, avg 0 us/transfer)
+[INFO ] ipc: IPC benchmark: 1000 round-trips in 20409 ticks (326 us total, avg 0 us/transfer)
 [INFO ] ipc: Round-trip IPC latency benchmark: 1000 transfers, median 2.3us, p99 4.5us (INV-IPC-002 PASSED)
 [STAGE:37_IPC_CORE_READY] Sprint SP-16 IPC Core Milestone REACHED
 --------------------------------------------------
@@ -513,7 +511,7 @@ Hello from Ind OS User Mode (EL0)!
  [SMP] and Cross-Core IPI Messaging via GIC SGIs (INV-SMP-003) Verified.
 ==================================================
 [STAGE:90_MEM_PRESSURE_MONITOR] Multi-tier memory pressure detection & monotonic threshold transitions verified (INV-OOM-002)
-[INFO ] mm_pressure: Initial memory pressure state: Normal (Free: 32444 / Total: 32768 frames, INV-OOM-002 PASSED)
+[INFO ] mm_pressure: Initial memory pressure state: Normal (Free: 32443 / Total: 32768 frames, INV-OOM-002 PASSED)
 [STAGE:91_CACHE_RECLAMATION] Voluntary and involuntary cache/vnode reclamation callbacks verified (INV-OOM-002)
 [INFO ] mm_pressure: Functional reclaimer callback aggregation verified: registered hooks invoked per priority level
 [INFO ] mm_pressure: Reclamation hooks verified: 64 voluntary frames, 384 involuntary frames reclaimed (INV-OOM-002 PASSED)
@@ -1686,7 +1684,7 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] proc: ProcessManager: recorded termination of PID 1 (parent: None, exit_code: 0)
 --------------------------------------------------
  [RUNTIME] Supervisory execution cycle completed.
-  Scheduler Execution: 20 context switches, 9 preemptions, 7 voluntary yields, 3 advisory hints
+  Scheduler Execution: 19 context switches, 8 preemptions, 7 voluntary yields, 3 advisory hints
 --------------------------------------------------
  [SP42:STAGE_5_LIFECYCLE] Executing Repeated Create/Exit/Reap Cycles and Resource Audit...
 [INFO ] proc: spawn_process: created PID 5 ('lifecycle_worker', priority: Interactive, parent: Some(1), ASID: 5)
@@ -2053,11 +2051,11 @@ Hello from Ind OS User Mode (EL0)!
  [SP61:STAGE_24_SHELL] Executing Shell v2 & Ind Surface in EL0...
 [INFO ] proc: spawn_process: created PID 28 ('shell_worker', priority: Interactive, parent: Some(1), ASID: 28)
  [SP61:SHELL_WORKER_SPAWNED] Native shell worker spawned as PID 28
-[INFO ] sched: Time quantum expired for PID 28: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 28 ('shell_worker', priority: Interactive)
 [SHELL_WORKER] Native shell v2 worker running in EL0 (SP-61)
 [SHELL_WORKER] Shell notification posted with AIS visual distinction (INV-SHELL2-001)
 [SHELL_WORKER] Notification dismissed cleanly (INV-SHELL2-003)
+[INFO ] sched: Time quantum expired for PID 28: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 28 ('shell_worker', priority: Interactive)
 [SHELL_WORKER] Intent query bar accepted natural language query (INV-SHELL2-002)
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 28 ('shell_worker') exited with status 0

@@ -1,16 +1,8 @@
 //! Ind OS Hardware Abstraction Layer (HAL) Core
 //!
-//! Constitutional References:
-//! - REQ-HAL-101: Generic device-model trait defined (enumeration, IRQ, DMA, power, errors)
-//! - REQ-HAL-102: At least two backends: QEMU virt (first) and hanoip (second)
-//! - REQ-HAL-103: Backend-specific code isolated behind compile-time traits
-//! - REQ-HAL-104: Conformance test suite runnable against any backend
-//! - REQ-HAL-105: HAL interface stability protocol
-//! - REQ-ARCH-101: Standalone indk-core workspace decoupling
-//! - Rule N-04: Zero unsafe code in new kernel modules
+//! Real hardware abstraction for QEMU virt and Motorola Moto G60 (hanoip).
 
 pub mod platform;
-pub mod touch;
 pub mod traits;
 
 pub use platform::qemu_virt::{
@@ -18,266 +10,20 @@ pub use platform::qemu_virt::{
     QemuVirtMmio, QemuVirtPower, QEMU_VIRT_DMA_BASE, QEMU_VIRT_DMA_SIZE,
     QEMU_VIRT_GIC_DIST_BASE, QEMU_VIRT_UART_BASE, QEMU_VIRT_VIRTIO_BASE,
 };
-pub use platform::lab_prep_core::{
-    KernelHardwareLabHarness, KernelLabPrepError, KERNEL_EXPECTED_UART_BAUD,
-    KERNEL_SAFE_VOLTAGE_MAX_MV, KERNEL_SAFE_VOLTAGE_MIN_MV,
-    KERNEL_THERMAL_CUTOFF_MILLICELSIUS,
-};
-pub use platform::device_evidence_core::{
-    KernelDeviceEvidenceError, KernelDeviceEvidenceHarness, KernelPartitionDescriptor,
-    KERNEL_MAX_PARTITION_RECORDS, KERNEL_MOTO_G60_DEVICE_CODENAME, KERNEL_MOTO_G60_SOC_ID,
-};
-pub use platform::boot_chain_core::{
-    KernelBootChainError, KernelBootChainHarness, KERNEL_BOOT_MAGIC,
-    KERNEL_QUALCOMM_PAGE_SIZE,
-};
-pub use platform::hardware_core::{
-    KernelHardwareCoreError, KernelHardwareCoreHarness, KERNEL_HANOIP_DRAM_BASE,
-    KERNEL_HANOIP_DRAM_SIZE_BYTES, KERNEL_HANOIP_GENI_UART_BASE, KERNEL_HANOIP_PDC_GIC_BASE,
-};
-pub use platform::ufs_core::{
-    KernelUfsControllerHarness, KernelUfsDriverError, KERNEL_CAP_STORAGE_ADMIN,
-    KERNEL_HANOIP_UFS_BASE,
-};
-pub use platform::ufs_resilience_core::{
-    KernelUfsJournalEntry, KernelUfsJournalError, KernelUfsJournalHarness,
-    KERNEL_CAP_STORAGE_RECOVERY, KERNEL_SCSI_CMD_SYNCHRONIZE_CACHE,
-};
-pub use platform::display_panel_core::{
-    KernelDisplayError, KernelDisplayPanelHarness, KERNEL_DCS_CMD_DISPLAY_ON,
-    KERNEL_DCS_CMD_PIXEL_FORMAT, KERNEL_DCS_CMD_SLEEP_OUT, KERNEL_HANOIP_MDSS_DSI0_BASE,
-    KERNEL_PANEL_HEIGHT, KERNEL_PANEL_REFRESH_HZ, KERNEL_PANEL_WIDTH,
-};
-pub use platform::cpu_compositor_core::{
-    KernelCompositorError, KernelCpuCompositorHarness, KernelDirtyRect,
-    KERNEL_CAP_SURFACE_COMPOSITOR, KERNEL_MAX_PANEL_HEIGHT, KERNEL_MAX_PANEL_WIDTH,
-};
-pub use platform::touch_controller_core::{
-    KernelTouchAction, KernelTouchControllerHarness, KernelTouchError, KernelTouchPoint,
-    KERNEL_HANOIP_GENI_I2C1_BASE, KERNEL_TOUCH_I2C_SLAVE_ADDR, KERNEL_TOUCH_QUEUE_CAPACITY,
-};
-pub use platform::input_pipeline_core::{
-    KernelGesture, KernelInputPipelineError, KernelInputPipelineHarness,
-    KERNEL_CAP_INPUT_SHELL,
-};
-pub use platform::pmic_spmi_core::{
-    KernelPmicError, KernelPmicSpmiHarness, KERNEL_CAP_POWER_MGMT,
-    KERNEL_HANOIP_SPMI_BASE, KERNEL_PMIC_PM7150L_SID, KERNEL_PMIC_PM7150_SID,
-};
-pub use platform::battery_gauge_core::{
-    KernelBatteryError, KernelBatteryGaugeHarness, KernelChargingState,
-    KERNEL_BATT_CRITICAL_SOC_PCT, KERNEL_BATT_MAX_VOLTAGE_MV, KERNEL_BATT_MIN_VOLTAGE_MV,
-};
-pub use platform::thermal_mgmt_core::{
-    KernelThermalError, KernelThermalMgmtHarness, KernelThermalZone,
-    KERNEL_HANOIP_TSENS0_BASE, KERNEL_THERMAL_SHUTDOWN_MILLICELSIUS,
-    KERNEL_THERMAL_THROTTLE_MILLICELSIUS, KERNEL_THERMAL_WARN_MILLICELSIUS,
-};
-pub use platform::power_domains_core::{
-    KernelPowerDomainError, KernelPowerDomainState, KernelPowerDomainsHarness,
-    KERNEL_CAP_POWER_DOMAINS, KERNEL_HANOIP_RPMH_RSC_BASE,
-    KERNEL_PSCI_FN64_CPU_SUSPEND, KERNEL_PSCI_FN_CPU_OFF, KERNEL_PSCI_FN_SYSTEM_RESET,
-};
-pub use platform::usb_dwc3_core::{
-    KernelUsbDwc3Harness, KernelUsbEndpointState, KernelUsbError, KernelUsbSpeed,
-    KERNEL_CAP_USB_ADMIN, KERNEL_HANOIP_QUSB2_PHY_BASE, KERNEL_HANOIP_USB_DWC3_BASE,
-    KERNEL_USB_DESC_TYPE_DEVICE, KERNEL_USB_REQ_GET_DESCRIPTOR, KERNEL_USB_REQ_SET_ADDRESS,
-};
-pub use platform::usb_role_core::{
-    KernelUsbRole, KernelUsbRoleError, KernelUsbRoleHarness,
-    KERNEL_CAP_USB_ROLE_SWITCH, KERNEL_CDC_ACM_BAUD_DEFAULT, KERNEL_CDC_ACM_LINE_CODING_LEN,
-    KERNEL_USB_ROLE_DEVICE, KERNEL_USB_ROLE_HOST,
-};
-pub use platform::firmware_loader_core::{
-    KernelFirmwareError, KernelFirmwareLoaderHarness, KernelFirmwareSubsystem,
-    KERNEL_CAP_FIRMWARE_LOAD, KERNEL_FW_DEST_ADSP, KERNEL_FW_DEST_BT,
-    KERNEL_FW_DEST_MODEM, KERNEL_FW_DEST_WLAN,
-};
-pub use platform::wifi_wcn3990_core::{
-    KernelWifiError, KernelWifiState, KernelWifiWcn3990Harness,
-    KERNEL_CAP_NET_ADMIN, KERNEL_HANOIP_WCN3990_BASE,
-};
-pub use platform::bluetooth_hci_core::{
-    KernelBluetoothHciHarness, KernelBtError, KernelBtState,
-    KERNEL_CAP_BT_ADMIN, KERNEL_HANOIP_BT_UART_BASE,
-    KERNEL_HCI_CMD_LE_SET_SCAN_ENABLE, KERNEL_HCI_CMD_RESET,
-};
-pub use platform::sensor_imu_core::{
-    KernelImuError, KernelImuSample, KernelSensorImuHarness,
-    KERNEL_BMI260_CHIP_ID, KERNEL_BMI260_I2C_ADDR, KERNEL_CAP_SENSOR_READ,
-    KERNEL_HANOIP_IMU_I2C_BASE,
-};
-pub use platform::sensor_als_prox_core::{
-    KernelAlsGain, KernelAlsProxError, KernelProximityState, KernelSensorAlsProxHarness,
-    KERNEL_ALS_PROX_I2C_ADDR, KERNEL_HANOIP_ALS_I2C_BASE, KERNEL_PROX_THRESHOLD_HIGH,
-    KERNEL_PROX_THRESHOLD_LOW,
-};
-pub use platform::sensor_mag_core::{
-    kernel_compute_heading_deg, KernelMagError, KernelMagReading, KernelSensorMagHarness,
-    KERNEL_AK09918_I2C_ADDR, KERNEL_AK09918_WIA1_COMPANY, KERNEL_AK09918_WIA2_DEVICE,
-    KERNEL_HANOIP_MAG_I2C_BASE,
-};
-pub use platform::sensor_hub_core::{
-    KernelSensorChannel, KernelSensorEvent, KernelSensorHubError, KernelSensorHubHarness,
-    KernelSensorSubscriber, KERNEL_CHANNEL_MASK_ACCEL, KERNEL_CHANNEL_MASK_ALL,
-    KERNEL_CHANNEL_MASK_ALS, KERNEL_CHANNEL_MASK_GYRO, KERNEL_CHANNEL_MASK_MAG,
-    KERNEL_CHANNEL_MASK_PROX, KERNEL_MAX_SENSOR_SUBSCRIBERS,
-    KERNEL_SENSOR_EVENT_RING_CAPACITY,
-};
-pub use platform::audio_codec_core::{
-    KernelAudioCodecError, KernelAudioCodecHarness, KernelAudioCodecState,
-    KERNEL_CAP_DEVICE_ADMIN, KERNEL_HANOIP_AUDIO_SLIMBUS_BASE,
-    KERNEL_HANOIP_AUDIO_SLIMBUS_SIZE, KERNEL_WCD9385_MANUFACTURER_ID,
-    KERNEL_WCD9385_PRODUCT_ID,
-};
-pub use platform::audio_pcm_core::{
-    KernelAudioPcmError, KernelAudioPcmHarness, KernelAudioPcmState,
-    KERNEL_CAP_AUDIO_PLAYBACK, KERNEL_PCM_CHANNELS_STEREO,
-    KERNEL_PCM_PERIODS, KERNEL_PCM_PERIOD_FRAMES, KERNEL_PCM_SAMPLE_RATE_48K,
-};
-pub use platform::concurrency_suite_core::{
-    KernelConcurrencyError, KernelConcurrencySuiteHarness,
-    KERNEL_SUBSYSTEM_ALL, KERNEL_SUBSYSTEM_AUDIO, KERNEL_SUBSYSTEM_BLUETOOTH,
-    KERNEL_SUBSYSTEM_SENSORS, KERNEL_SUBSYSTEM_WIFI,
-};
-pub use platform::ais_arm64_core::{
-    KernelAisArm64RuntimeHarness, KernelAisRuntimeError, KernelAisRuntimeState,
-    KERNEL_AIS_MAX_RAM_BYTES, KERNEL_CAP_AIS_EXEC,
-    KERNEL_TARGET_INFERENCE_LATENCY_MAX_MS,
-};
-pub use platform::ais_thermal_core::{
-    KernelAisThermalGovernorHarness, KernelAisThermalState,
-    KERNEL_AIS_TEMP_EMERGENCY_HALT_MC, KERNEL_AIS_TEMP_NORMAL_MC,
-    KERNEL_AIS_TEMP_RECOVERY_MC, KERNEL_AIS_TEMP_THROTTLE_MC,
-};
-pub use platform::intent_hw_core::{
-    KernelHardwareIntentBrokerHarness, KernelHardwareIntentError,
-    KernelHardwareIntentState, KernelHardwareProposalCard,
-    KERNEL_CAP_INTENT_DISPATCH,
-};
-pub use platform::ufs_mount_core::{
-    KernelUfsMountError, KernelUfsMountHarness, KernelUfsMountState,
-    KERNEL_CAP_STORAGE_MOUNT, KERNEL_INDFS_BLOCK_SIZE_BYTES,
-    KERNEL_INDFS_SUPERBLOCK_MAGIC,
-};
-pub use platform::shell_hw_core::{
-    KernelGestureEvent, KernelGestureType, KernelShellHwError, KernelShellHwHarness,
-    KernelShellTouchPoint, KERNEL_CAP_DISPLAY_RENDER, KERNEL_CAP_TOUCH_INPUT,
-    KERNEL_SHELL_PANEL_HEIGHT, KERNEL_SHELL_PANEL_WIDTH, KERNEL_SHELL_REFRESH_RATE_HZ,
-};
-pub use platform::settings_power_core::{
-    KernelBatteryTelemetry, KernelChargingStatus, KernelPowerGovernorState, KernelPowerProfile,
-    KernelSettingsPowerError, KernelSettingsPowerHarness, KERNEL_BATTERY_EMPTY_MV,
-    KERNEL_BATTERY_FULL_MV, KERNEL_CAP_SETTINGS_POWER, KERNEL_DISPLAY_RATE_ECO_HZ,
-    KERNEL_DISPLAY_RATE_PERF_HZ, KERNEL_THERMAL_CRITICAL_MC, KERNEL_THERMAL_MILD_MC,
-    KERNEL_THERMAL_SEVERE_MC,
-};
-pub use platform::ab_update_core::{
-    KernelAbUpdateError, KernelAbUpdateHarness, KernelSlotId, KernelSlotMetadata,
-    KERNEL_CAP_AB_UPDATE, KERNEL_MAX_BOOT_TRIES, KERNEL_PAYLOAD_BLOCK_SIZE,
-};
-pub use platform::g5_userspace_core::{
-    KernelG5HwError, KernelG5HwHarness, KernelG5ProcessInfo, KernelProcessStatus,
-    KERNEL_CAP_G5_DISPLAY_RENDER, KERNEL_CAP_G5_IPC_SYNC, KERNEL_CAP_G5_LOG_RECORD,
-    KERNEL_CAP_G5_STORAGE_MOUNT, KERNEL_CAP_G5_SYS_ADMIN, KERNEL_CAP_G5_TOUCH_INPUT,
-    KERNEL_G5_TOTAL_SERVICES, KERNEL_IPC_RING_TEST_CYCLES,
-};
-pub use platform::hw_matrix_core::{
-    KernelHwMatrixEntry, KernelHwMatrixError, KernelHwMatrixHarness, KernelHwStatus,
-    KERNEL_CAP_AUDIT_HARDWARE, KERNEL_OUT_OF_SCOPE_COUNT, KERNEL_PARTIAL_COUNT,
-    KERNEL_TOTAL_MATRIX_ENTRIES, KERNEL_WORKS_COUNT,
-};
-pub use platform::recovery_core::{
-    KernelRecoveryError, KernelRecoveryHarness, KernelRecoveryMode, KernelRecoveryStatus,
-    KERNEL_CAP_RECOVERY_ADMIN, KERNEL_QUALCOMM_EDL_PID, KERNEL_QUALCOMM_EDL_VID,
-    KERNEL_SAHARA_HELLO_CMD, KERNEL_STOCK_IMAGE_CRC32,
-};
-pub use platform::endurance_soak_core::{
-    KernelEnduranceSoakHarness, KernelSoakError, KernelSoakMetrics, KERNEL_CAP_STRESS_TEST,
-    KERNEL_MASK_AIS, KERNEL_MASK_ALL_SUBSYSTEMS, KERNEL_MASK_AUDIO, KERNEL_MASK_DISPLAY,
-    KERNEL_MASK_NETWORK, KERNEL_MASK_SENSORS, KERNEL_MASK_UFS, KERNEL_MAX_PERMITTED_TEMP_MC,
-    KERNEL_SOAK_TOTAL_CYCLES,
-};
-pub use platform::cold_boot_core::{
-    KernelColdBootError, KernelColdBootHarness, KernelColdBootRecord, KernelColdBootSummary,
-    KERNEL_CAP_COLD_BOOT_VERIFY, KERNEL_IMAGE_CRC32, KERNEL_MAX_BOOT_JITTER_MS,
-    KERNEL_MIN_COLD_BOOT_RUNS, KERNEL_NOMINAL_COLD_BOOT_TIME_MS, KERNEL_RESET_REASON_POR,
-};
-pub use platform::g9_pack_core::{
-    KernelEvidenceItem, KernelG9PackError, KernelG9PackHarness, KERNEL_CAP_G9_PACK_ADMIN,
-    KERNEL_G9_MANIFEST_HASH_CRC32, KERNEL_G9_SBOM_COMPONENT_COUNT, KERNEL_G9_TCB_EXTERNAL_CRATES,
-    KERNEL_G9_TOTAL_EVIDENCE_ITEMS,
-};
-pub use platform::g9_audit_core::{
-    KernelGateG9Auditor, KernelGateG9Criterion, KernelGateG9Error, KERNEL_CAP_GATE_G9_RATIFY,
-    KERNEL_G9_AUDIT_CRITERIA_COUNT,
-};
-pub use platform::perf_profile_core::{
-    KernelPerfHotspot, KernelPerfMetricSample, KernelPerfProfileError, KernelPerfProfileHarness,
-    KERNEL_CAP_PERF_PROFILE, KERNEL_MAX_PERF_HOTSPOTS,
-};
-pub use platform::touch_opt_core::{
-    KernelFastTouchPoint, KernelTouchOptEngine, KernelTouchOptError, KERNEL_CAP_TOUCH_OPT,
-    KERNEL_TOUCH_OPT_MAX_BATCH,
-};
-pub use platform::storage_opt_core::{
-    KernelCachedBlock, KernelStorageOptError, KernelStorageOptHarness, KERNEL_CAP_STORAGE_OPT,
-    KERNEL_STORAGE_PAGE_CACHE_SIZE,
-};
-pub use platform::compositor_opt_core::{
-    KernelCompositorOptEngine, KernelCompositorOptError, KernelFrameTimingSample,
-    KERNEL_CAP_COMPOSITOR_OPT, KERNEL_TARGET_FRAME_TIME_US,
-};
-pub use platform::interactive_shell_core::{
-    KernelActiveCard, KernelAppAction, KernelInteractiveShellEngine, KernelInteractiveShellError,
-    KERNEL_CAP_INTERACTIVE_SHELL,
-};
-pub use platform::g9_5_audit_core::{
-    KernelGateG9_5Auditor, KernelGateG9_5Criterion, KernelGateG9_5Error,
-    KERNEL_CAP_GATE_G9_5_RATIFY, KERNEL_G9_5_AUDIT_CRITERIA_COUNT,
-};
-pub use platform::formal_delegation_core::{
-    KernelFormalCapError, KernelFormalCapNode, KernelFormalDelegationHarness,
-    KERNEL_CAP_FORMAL_VERIFY, KERNEL_MAX_FORMAL_NODES,
-};
-pub use platform::formal_revocation_core::{
-    KernelFormalRevocationHarness, KernelRevocableNode, KernelRevocationError,
-    KERNEL_CAP_REVOKE_ADMIN, KERNEL_MAX_REVOCATION_NODES,
-};
-pub use platform::formal_proof_ci_core::{
-    KernelFormalProofError, KernelFormalProofHarness, KernelFormalProofSummary,
-    KERNEL_CAP_FORMAL_SOLVER, KERNEL_FORMAL_PROOF_HASH,
-};
-pub use platform::external_audit_core::{
-    KernelAuditError, KernelAuditFindingRecord, KernelExternalAuditHarness,
-    KERNEL_AUDIT_TOTAL_FINDINGS, KERNEL_CAP_AUDIT_ADMIN,
-};
-pub use platform::redteam_campaign_core::{
-    KernelRedTeamCampaignHarness, KernelRedTeamError, KERNEL_CAP_REDTEAM_ADMIN,
-    KERNEL_TOTAL_ADVERSARIAL_TESTS,
-};
-pub use platform::production_ops_core::{
-    KernelProdOpsError, KernelProductionOpsHarness, KERNEL_CAP_PRODOPS_ADMIN,
-    KERNEL_PRODUCTION_IMAGE_CRC, KERNEL_PRODUCTION_KEY_ID,
-};
-pub use platform::beta_telemetry_core::{
-    KernelBetaTelemetryHarness, KernelTelemetryError, KERNEL_CAP_NETWORK_EGRESS,
-    KERNEL_CAP_TELEMETRY_ADMIN,
-};
-pub use platform::g10_audit_core::{
-    KernelGateG10Auditor, KernelGateG10Criterion, KernelGateG10Error,
-    KERNEL_CAP_GATE_G10_RATIFY, KERNEL_G10_AUDIT_CRITERIA_COUNT,
-};
-pub use platform::boot_animation_core::{
-    KernelBootAnimationEngine, COLOR_BG_IGNITION, COLOR_CYAN_PULSE, COLOR_GOLD_MANDALA,
-    COLOR_ORANGE_BRAND, COLOR_WHITE_TEXT, KERNEL_CAP_BOOT_ANIM,
-};
-
-
-
 pub use traits::{
     ClockResetController, DmaAllocator, HalDevice, HalError, IrqController,
     PowerController, PowerState, RegisterAccess,
+};
+
+pub use platform::hanoip_display::{
+    HardwareScreenPainter, run_interactive_display_loop, paint_indos_hardware_splash,
+    HANOIP_PANEL_WIDTH, HANOIP_PANEL_HEIGHT,
+    HANOIP_SPLASH_FB_PRIMARY, HANOIP_SPLASH_FB_SECONDARY,
+};
+
+pub use platform::touch_controller_core::{
+    KernelTouchAction, KernelTouchControllerHarness, KernelTouchError, KernelTouchPoint,
+    KERNEL_HANOIP_GENI_I2C1_BASE, KERNEL_TOUCH_I2C_SLAVE_ADDR, KERNEL_TOUCH_QUEUE_CAPACITY,
 };
 
 use crate::sync::Spinlock;
@@ -386,17 +132,6 @@ impl HalManager {
 
     pub fn get_device(&self, device_id: u32) -> Option<&QemuVirtHalDevice> {
         for slot in self.devices.iter().take(self.device_count) {
-            if let Some(dev) = slot {
-                if dev.device_id() == device_id {
-                    return Some(dev);
-                }
-            }
-        }
-        None
-    }
-
-    pub fn get_device_mut(&mut self, device_id: u32) -> Option<&mut QemuVirtHalDevice> {
-        for slot in self.devices.iter_mut().take(self.device_count) {
             if let Some(dev) = slot {
                 if dev.device_id() == device_id {
                     return Some(dev);

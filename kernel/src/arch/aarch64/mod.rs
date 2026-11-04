@@ -34,7 +34,6 @@ pub struct ExceptionContext {
 }
 
 const PLATFORM: &str = env!("INDK_PLATFORM");
-static mut IN_EXCEPTION_REPORT: bool = false;
 
 /// Early exception handler dispatched from vector table
 #[no_mangle]
@@ -43,17 +42,6 @@ pub extern "C" fn handle_early_exception(ctx: &ExceptionContext) -> ! {
         unsafe {
             crate::hal::platform::touch_controller_core::FAULT_COUNT =
                 crate::hal::platform::touch_controller_core::FAULT_COUNT.wrapping_add(1);
-
-            if !IN_EXCEPTION_REPORT {
-                IN_EXCEPTION_REPORT = true;
-                for &fb_addr in &[
-                    crate::hal::platform::hanoip_display::HANOIP_SPLASH_FB_PRIMARY,
-                    crate::hal::platform::hanoip_display::HANOIP_SPLASH_FB_SECONDARY,
-                ] {
-                    let mut painter = crate::hal::platform::hanoip_display::HardwareScreenPainter::new(fb_addr);
-                    crate::hal::platform::hanoip_display::paint_diagnostic_hud(&mut painter);
-                }
-            }
         }
     }
     crate::panic::panic_exception(ctx);

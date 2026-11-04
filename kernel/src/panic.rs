@@ -83,7 +83,6 @@ pub fn panic_exception(ctx: &ExceptionContext) -> ! {
     }
 }
 
-static mut IN_PANIC_REPORT: bool = false;
 
 /// Standard Rust panic handler
 #[cfg(not(test))]
@@ -120,17 +119,6 @@ fn panic(info: &PanicInfo) -> ! {
                 let fb = fb_addr as *mut u32;
                 for i in 0..(1080 * 120) {
                     core::ptr::write_volatile(fb.add(i), 0xFFFF_0055); // Crimson panic banner
-                }
-            }
-
-            if !IN_PANIC_REPORT {
-                IN_PANIC_REPORT = true;
-                for &fb_addr in &[
-                    crate::hal::platform::hanoip_display::HANOIP_SPLASH_FB_PRIMARY,
-                    crate::hal::platform::hanoip_display::HANOIP_SPLASH_FB_SECONDARY,
-                ] {
-                    let mut painter = crate::hal::platform::hanoip_display::HardwareScreenPainter::new(fb_addr);
-                    crate::hal::platform::hanoip_display::paint_diagnostic_hud(&mut painter);
                 }
             }
         }

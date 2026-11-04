@@ -467,6 +467,9 @@ impl PageTableManager16K {
             tlmm_addr += PAGE_SIZE_16K;
         }
 
+        // Qualcomm APCS Watchdog MMIO aperture: 0x17C1_0000 (1x 16KB page)
+        self.map_page(PHYS_DIRECT_MAP + 0x17C1_0000, 0x17C1_0000, PageTableFlags::DEVICE_MMIO)?;
+
         // Framebuffer scanout aperture (0x9C00_0000: 32MB via 1x 32MB L2 Block)
         // Memory type: Normal Non-Cacheable (MAIR Attr 2: 0x44).
         // Provides high throughput and unaligned access support for CPU drawing routines
@@ -681,6 +684,9 @@ impl PageTableManager4K {
         // 4. GIC MMIO (0x0800_0000 and 0x0801_0000)
         self.map_page_4k(0x0800_0000, 0x0800_0000, PageTableFlags::DEVICE_MMIO)?;
         self.map_page_4k(0x0801_0000, 0x0801_0000, PageTableFlags::DEVICE_MMIO)?;
+
+        // Qualcomm APCS Watchdog MMIO (0x17C1_0000: 4KB page)
+        self.map_page_4k(0x17C1_0000, 0x17C1_0000, PageTableFlags::DEVICE_MMIO)?;
 
         // 5. Qualcomm SM7150 DRAM (0x8000_0000 .. 0x8800_0000: 128 MB via 64x 2MB Blocks)
         let mut dram_block = 0x8000_0000;
