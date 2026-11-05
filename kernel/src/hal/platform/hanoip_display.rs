@@ -224,6 +224,52 @@ fn format_dec4(val: u32, out: &mut [u8]) {
     out[3] = b'0' + (val % 10) as u8;
 }
 
+fn format_hex8(val: u32, out: &mut [u8]) {
+    const HEX_CHARS: &[u8; 16] = b"0123456789ABCDEF";
+    for i in 0..8 {
+        let shift = (7 - i) * 4;
+        let nibble = ((val >> shift) & 0xF) as usize;
+        out[i] = HEX_CHARS[nibble];
+    }
+}
+
+fn copy_str(dst: &mut [u8], offset: usize, src: &[u8]) -> usize {
+    let len = src.len();
+    if offset + len <= dst.len() {
+        dst[offset..offset + len].copy_from_slice(src);
+        offset + len
+    } else {
+        offset
+    }
+}
+
+fn copy_char(dst: &mut [u8], offset: usize, c: u8) -> usize {
+    if offset < dst.len() {
+        dst[offset] = c;
+        offset + 1
+    } else {
+        offset
+    }
+}
+
+fn copy_dec4(dst: &mut [u8], offset: usize, val: u32) -> usize {
+    if offset + 4 <= dst.len() {
+        format_dec4(val, &mut dst[offset..offset + 4]);
+        offset + 4
+    } else {
+        offset
+    }
+}
+
+fn copy_hex8(dst: &mut [u8], offset: usize, val: u32) -> usize {
+    if offset + 8 <= dst.len() {
+        format_hex8(val, &mut dst[offset..offset + 8]);
+        offset + 8
+    } else {
+        offset
+    }
+}
+
 pub unsafe fn paint_indos_hardware_splash() {
     for &fb_addr in &[HANOIP_SPLASH_FB_PRIMARY, HANOIP_SPLASH_FB_SECONDARY] {
         let mut painter = HardwareScreenPainter::new(fb_addr);
@@ -254,10 +300,11 @@ pub unsafe fn render_dashboard(painter: &mut HardwareScreenPainter, active_card:
     painter.draw_string(40, 22, "IND OS INDK", TOK_COLOR_OK, 2);
 
     let mut up_str = [b' '; 16];
-    up_str[0..8].copy_from_slice(b"UPTIME: ");
-    format_dec4(uptime_sec, &mut up_str[8..12]);
-    up_str[12] = b'S';
-    if let Ok(s) = core::str::from_utf8(&up_str[..13]) {
+    let mut pos = 0;
+    pos = copy_str(&mut up_str, pos, b"UPTIME: ");
+    pos = copy_dec4(&mut up_str, pos, uptime_sec);
+    pos = copy_char(&mut up_str, pos, b'S');
+    if let Ok(s) = core::str::from_utf8(&up_str[..pos]) {
         painter.draw_string(440, 22, s, TOK_COLOR_TEXT_0, 2);
     }
 
@@ -344,62 +391,239 @@ pub unsafe fn render_dashboard(painter: &mut HardwareScreenPainter, active_card:
             painter.draw_string(margin + 70, stat_y + 30, "LIVE FRAME ALLOCATOR STATS (16KB FRAMES):", TOK_COLOR_ACCENT, 2);
 
             let mut f_tot = [b' '; 32];
-            f_tot[0..14].copy_from_slice(b"TOTAL FRAMES: ");
-            format_dec4(total_frames, &mut f_tot[14..18]);
-            if let Ok(s) = core::str::from_utf8(&f_tot[..18]) {
+            let mut pos = 0;
+            pos = copy_str(&mut f_tot, pos, b"TOTAL FRAMES: ");
+            pos = copy_dec4(&mut f_tot, pos, total_frames);
+            if let Ok(s) = core::str::from_utf8(&f_tot[..pos]) {
                 painter.draw_string(margin + 70, stat_y + 80, s, TOK_COLOR_TEXT_0, 2);
             }
 
             let mut f_alloc = [b' '; 32];
-            f_alloc[0..18].copy_from_slice(b"ALLOCATED FRAMES: ");
-            format_dec4(allocated_frames, &mut f_alloc[18..22]);
-            if let Ok(s) = core::str::from_utf8(&f_alloc[..22]) {
+            let mut pos = 0;
+            pos = copy_str(&mut f_alloc, pos, b"ALLOCATED FRAMES: ");
+            pos = copy_dec4(&mut f_alloc, pos, allocated_frames);
+            if let Ok(s) = core::str::from_utf8(&f_alloc[..pos]) {
                 painter.draw_string(margin + 70, stat_y + 130, s, TOK_COLOR_ALERT, 2);
             }
 
             let mut f_free = [b' '; 32];
-            f_free[0..13].copy_from_slice(b"FREE FRAMES: ");
-            format_dec4(free_frames, &mut f_free[13..17]);
-            if let Ok(s) = core::str::from_utf8(&f_free[..17]) {
+            let mut pos = 0;
+            pos = copy_str(&mut f_free, pos, b"FREE FRAMES: ");
+            pos = copy_dec4(&mut f_free, pos, free_frames);
+            if let Ok(s) = core::str::from_utf8(&f_free[..pos]) {
                 painter.draw_string(margin + 70, stat_y + 180, s, TOK_COLOR_OK, 2);
             }
         }
         _ => {
-            // Card 2: Physical Hardware Buttons & Input
+            // Card 2: Hardware Input & GENI SPI2 Readiness Diagnostic
             painter.fill_rect(margin, card_y, card_w, 4, TOK_COLOR_OK);
-            painter.draw_string(margin + 40, card_y + 50, "HARDWARE BUTTONS & INPUT TELEMETRY", TOK_COLOR_OK, 3);
-            painter.fill_rect(margin + 40, card_y + 110, card_w - 80, 1, TOK_COLOR_GLASS_BORDER);
+            painter.draw_string(margin + 40, card_y + 40, "INPUT & GENI SPI2 READINESS DIAGNOSTIC", TOK_COLOR_OK, 3);
+            painter.fill_rect(margin + 40, card_y + 90, card_w - 80, 1, TOK_COLOR_GLASS_BORDER);
+
+            // 1. Button Telemetry Card (y: card_y + 110 .. card_y + 350)
+            let btn_y = card_y + 110;
+            painter.draw_glass_card(margin + 40, btn_y, card_w - 80, 220, TOK_COLOR_GLASS_BG, TOK_COLOR_OK);
+            painter.draw_string(margin + 70, btn_y + 24, "PHYSICAL BUTTON TELEMETRY:", TOK_COLOR_TEXT_1, 2);
 
             let btn_state_str = if k58_live == 0 { "PRESSED [ACTIVE LOW]" } else { "IDLE [PULL-UP HIGH]" };
-            let btn_state_col = if k58_live == 0 { TOK_COLOR_OK } else { TOK_COLOR_TEXT_1 };
+            let btn_state_col = if k58_live == 0 { TOK_COLOR_OK } else { TOK_COLOR_TEXT_0 };
 
-            let btn_info = [
-                ("ASSISTANT KEY (GPIO 58):", "WEST TLMM TILE - HARDWARE BUTTON"),
-                ("VOLUME UP (GPIO 89):", "NORTH TLMM TILE - HARDWARE BUTTON"),
-                ("VOLUME DOWN (GPIO 88):", "NORTH TLMM TILE - HARDWARE BUTTON"),
-                ("CAPACITIVE TOUCHPANEL:", "SHELVED (REQUIRES HARDWARE LOGIC ANALYZER)"),
-            ];
-
-            for (idx, &(label, val)) in btn_info.iter().enumerate() {
-                let py = card_y + 150 + idx * 80;
-                painter.draw_string(margin + 40, py, label, TOK_COLOR_TEXT_1, 2);
-                painter.draw_string(margin + 40, py + 30, val, TOK_COLOR_TEXT_0, 2);
-            }
-
-            // Live Assistant Button Status Box
-            let box_y = card_y + 520;
-            painter.draw_glass_card(margin + 40, box_y, card_w - 80, 260, TOK_COLOR_GLASS_BG, TOK_COLOR_OK);
-            painter.draw_string(margin + 70, box_y + 30, "LIVE GPIO 58 STATUS:", TOK_COLOR_TEXT_1, 2);
-            painter.draw_string(margin + 70, box_y + 70, btn_state_str, btn_state_col, 3);
+            painter.draw_string(margin + 70, btn_y + 64, "ASSISTANT KEY (GPIO 58):", TOK_COLOR_TEXT_1, 2);
+            painter.draw_string(margin + 440, btn_y + 64, btn_state_str, btn_state_col, 2);
 
             let mut tap_str = [b' '; 32];
-            tap_str[0..20].copy_from_slice(b"TOTAL BUTTON CLICKS: ");
-            format_dec4(taps, &mut tap_str[20..24]);
-            if let Ok(s) = core::str::from_utf8(&tap_str[..24]) {
-                painter.draw_string(margin + 70, box_y + 130, s, TOK_COLOR_OK, 2);
+            let mut pos = 0;
+            pos = copy_str(&mut tap_str, pos, b"TOTAL BUTTON CLICKS: ");
+            pos = copy_dec4(&mut tap_str, pos, taps);
+            if let Ok(s) = core::str::from_utf8(&tap_str[..pos]) {
+                painter.draw_string(margin + 70, btn_y + 104, s, TOK_COLOR_OK, 2);
             }
 
-            painter.draw_string(margin + 70, box_y + 180, "SINGLE CLICK -> NEXT TAB | DOUBLE CLICK -> PREV TAB", TOK_COLOR_TEXT_0, 2);
+            painter.draw_string(margin + 70, btn_y + 144, "VOLUME KEYS: UP (GPIO 89) | DOWN (GPIO 88) [NORTH TLMM]", TOK_COLOR_TEXT_1, 2);
+            painter.draw_string(margin + 70, btn_y + 178, "SINGLE CLICK -> NEXT TAB | DOUBLE CLICK -> PREV TAB", TOK_COLOR_TEXT_0, 2);
+
+            // 2. Read-Only GENI SPI2 Readiness Diagnostic Box (y: card_y + 350 .. card_y + 1850)
+            let diag_y = card_y + 350;
+            let report = unsafe { super::geni_readiness::probe() };
+
+            painter.draw_glass_card(margin + 40, diag_y, card_w - 80, 1490, TOK_COLOR_GLASS_BG, TOK_COLOR_ACCENT);
+
+            // Section Header
+            painter.draw_string(margin + 70, diag_y + 30, "QUPv3 SE6 (SPI2) HARDWARE READINESS PROBE", TOK_COLOR_ACCENT, 3);
+            painter.draw_string(margin + 70, diag_y + 75, "[READ-ONLY DIAGNOSTIC - ZERO REGISTER WRITES - TOUCH UNINITIALIZED]", TOK_COLOR_ALERT, 2);
+            painter.fill_rect(margin + 70, diag_y + 110, card_w - 140, 1, TOK_COLOR_GLASS_BORDER);
+
+            // Group A: GCC Clocks
+            let mut py = diag_y + 130;
+            painter.draw_string(margin + 70, py, "A. GCC CLOCK REGISTERS (BASE 0x0010_0000):", TOK_COLOR_TEXT_1, 2);
+            py += 40;
+
+            let mut buf_vote = [b' '; 64];
+            let mut pos = 0;
+            pos = copy_str(&mut buf_vote, pos, b"BRANCH VOTE (0x15200C): 0x");
+            pos = copy_hex8(&mut buf_vote, pos, report.gcc_branch_vote);
+            pos = copy_str(&mut buf_vote, pos, b" [B20:M_AHB B21:S_AHB B28:S6]");
+            if let Ok(s) = core::str::from_utf8(&buf_vote[..pos]) {
+                painter.draw_string(margin + 90, py, s, TOK_COLOR_TEXT_0, 2);
+            }
+            py += 40;
+
+            let mut buf_ahb = [b' '; 64];
+            let mut pos = 0;
+            pos = copy_str(&mut buf_ahb, pos, b"M_AHB CBCR (0x11800C): 0x");
+            pos = copy_hex8(&mut buf_ahb, pos, report.m_ahb_cbcr);
+            pos = copy_str(&mut buf_ahb, pos, b"  S_AHB CBCR (0x118010): 0x");
+            pos = copy_hex8(&mut buf_ahb, pos, report.s_ahb_cbcr);
+            if let Ok(s) = core::str::from_utf8(&buf_ahb[..pos]) {
+                painter.draw_string(margin + 90, py, s, TOK_COLOR_TEXT_0, 2);
+            }
+            py += 40;
+
+            let mut buf_s6 = [b' '; 64];
+            let mut pos = 0;
+            pos = copy_str(&mut buf_s6, pos, b"S6 CBCR (0x118734): 0x");
+            pos = copy_hex8(&mut buf_s6, pos, report.s6_cbcr);
+            pos = copy_str(&mut buf_s6, pos, b"  CMD_RCGR (0x118738): 0x");
+            pos = copy_hex8(&mut buf_s6, pos, report.s6_cmd_rcgr);
+            if let Ok(s) = core::str::from_utf8(&buf_s6[..pos]) {
+                painter.draw_string(margin + 90, py, s, TOK_COLOR_TEXT_0, 2);
+            }
+            py += 40;
+
+            let s6_halt_desc = if (report.s6_cbcr & (1 << 31)) == 0 {
+                "S6 BRANCH STATUS: ACTIVE (CLK RUNNING)"
+            } else {
+                "S6 BRANCH STATUS: HALTED (CLK OFF)"
+            };
+            let s6_halt_col = if (report.s6_cbcr & (1 << 31)) == 0 { TOK_COLOR_OK } else { TOK_COLOR_ALERT };
+            painter.draw_string(margin + 90, py, s6_halt_desc, s6_halt_col, 2);
+            py += 60;
+
+            // Group B: Serial Engine MMIO
+            painter.draw_string(margin + 70, py, "B. QUPv3 SE6 SERIAL ENGINE (BASE 0x00A8_0000):", TOK_COLOR_TEXT_1, 2);
+            py += 40;
+
+            let se_status_str = if report.se_accessible {
+                "MMIO BUS STATUS: ACCESSIBLE (AHB UNHALTED)"
+            } else {
+                "MMIO BUS STATUS: GATED (AHB HALTED - ACCESS BLOCKED)"
+            };
+            let se_status_col = if report.se_accessible { TOK_COLOR_OK } else { TOK_COLOR_ALERT };
+            painter.draw_string(margin + 90, py, se_status_str, se_status_col, 2);
+            py += 40;
+
+            if report.se_accessible {
+                let mut buf_geni = [b' '; 64];
+                let mut pos = 0;
+                pos = copy_str(&mut buf_geni, pos, b"SE_STATUS (0x040): 0x");
+                pos = copy_hex8(&mut buf_geni, pos, report.geni_status);
+                pos = copy_str(&mut buf_geni, pos, b"  CGC_CTRL (0x028): 0x");
+                pos = copy_hex8(&mut buf_geni, pos, report.geni_cgc_ctrl);
+                if let Ok(s) = core::str::from_utf8(&buf_geni[..pos]) {
+                    painter.draw_string(margin + 90, py, s, TOK_COLOR_TEXT_0, 2);
+                }
+                py += 40;
+
+                let proto = report.protocol();
+                let proto_name = match proto {
+                    1 => "SPI (0x01)",
+                    2 => "UART (0x02)",
+                    3 => "I2C (0x03)",
+                    255 => "INVALID/UNLOADED (0xFF)",
+                    _ => "UNKNOWN",
+                };
+                let proto_col = if proto == 1 { TOK_COLOR_OK } else { TOK_COLOR_ALERT };
+
+                let mut buf_fw = [b' '; 64];
+                let mut pos = 0;
+                pos = copy_str(&mut buf_fw, pos, b"GENI_FW_REV (0x068): 0x");
+                pos = copy_hex8(&mut buf_fw, pos, report.geni_fw_revision_ro);
+                pos = copy_str(&mut buf_fw, pos, b"  [");
+                pos = copy_str(&mut buf_fw, pos, proto_name.as_bytes());
+                pos = copy_char(&mut buf_fw, pos, b']');
+                if let Ok(s) = core::str::from_utf8(&buf_fw[..pos]) {
+                    painter.draw_string(margin + 90, py, s, proto_col, 2);
+                }
+                py += 40;
+
+                let mut buf_hw = [b' '; 64];
+                let mut pos = 0;
+                pos = copy_str(&mut buf_hw, pos, b"HW_PARAM_0  (0xE24): 0x");
+                pos = copy_hex8(&mut buf_hw, pos, report.geni_hw_param_0);
+                pos = copy_str(&mut buf_hw, pos, b"  TX_FIFO: ");
+                pos = copy_dec4(&mut buf_hw, pos, report.tx_fifo_depth());
+                pos = copy_str(&mut buf_hw, pos, b"  RX_FIFO: ");
+                pos = copy_dec4(&mut buf_hw, pos, report.rx_fifo_depth());
+                if let Ok(s) = core::str::from_utf8(&buf_hw[..pos]) {
+                    painter.draw_string(margin + 90, py, s, TOK_COLOR_TEXT_0, 2);
+                }
+                py += 40;
+
+                let mut buf_if = [b' '; 64];
+                let mut pos = 0;
+                pos = copy_str(&mut buf_if, pos, b"IF_DISABLE_RO (0x064): 0x");
+                pos = copy_hex8(&mut buf_if, pos, report.geni_if_disable_ro);
+                if let Ok(s) = core::str::from_utf8(&buf_if[..pos]) {
+                    painter.draw_string(margin + 90, py, s, TOK_COLOR_TEXT_0, 2);
+                }
+                py += 60;
+            } else {
+                painter.draw_string(margin + 90, py, "SE6 REGISTERS NOT ACCESSED TO PREVENT MMIO BUS ABORT", TOK_COLOR_ALERT, 2);
+                py += 60;
+            }
+
+            // Group C: Raw TLMM North Tile Pins
+            painter.draw_string(margin + 70, py, "C. RAW TLMM PINS (READ-ONLY, NO PINMUX / DRIVE WRITES):", TOK_COLOR_TEXT_1, 2);
+            py += 40;
+
+            let mut buf_p8 = [b' '; 64];
+            let mut pos = 0;
+            pos = copy_str(&mut buf_p8, pos, b"GPIO 8 (RST): CFG=0x");
+            pos = copy_hex8(&mut buf_p8, pos, report.gpio8_cfg);
+            pos = copy_str(&mut buf_p8, pos, b"  RAW_IN=");
+            pos = copy_char(&mut buf_p8, pos, b'0' + (report.gpio8_raw_in as u8));
+            if let Ok(s) = core::str::from_utf8(&buf_p8[..pos]) {
+                painter.draw_string(margin + 90, py, s, TOK_COLOR_TEXT_0, 2);
+            }
+            py += 40;
+
+            let mut buf_p9 = [b' '; 64];
+            let mut pos = 0;
+            pos = copy_str(&mut buf_p9, pos, b"GPIO 9 (INT): CFG=0x");
+            pos = copy_hex8(&mut buf_p9, pos, report.gpio9_cfg);
+            pos = copy_str(&mut buf_p9, pos, b"  RAW_IN=");
+            pos = copy_char(&mut buf_p9, pos, b'0' + (report.gpio9_raw_in as u8));
+            if let Ok(s) = core::str::from_utf8(&buf_p9[..pos]) {
+                painter.draw_string(margin + 90, py, s, TOK_COLOR_TEXT_0, 2);
+            }
+            py += 40;
+
+            let mut buf_spi_p = [b' '; 64];
+            let mut pos = 0;
+            pos = copy_str(&mut buf_spi_p, pos, b"SPI CFG: 59=0x");
+            pos = copy_hex8(&mut buf_spi_p, pos, report.gpio59_cfg);
+            pos = copy_str(&mut buf_spi_p, pos, b"  60=0x");
+            pos = copy_hex8(&mut buf_spi_p, pos, report.gpio60_cfg);
+            pos = copy_str(&mut buf_spi_p, pos, b"  61=0x");
+            pos = copy_hex8(&mut buf_spi_p, pos, report.gpio61_cfg);
+            if let Ok(s) = core::str::from_utf8(&buf_spi_p[..pos]) {
+                painter.draw_string(margin + 90, py, s, TOK_COLOR_TEXT_0, 2);
+            }
+            py += 40;
+
+            let mut buf_clk_p = [b' '; 64];
+            let mut pos = 0;
+            pos = copy_str(&mut buf_clk_p, pos, b"         62 (CLK)=0x");
+            pos = copy_hex8(&mut buf_clk_p, pos, report.gpio62_cfg);
+            if let Ok(s) = core::str::from_utf8(&buf_clk_p[..pos]) {
+                painter.draw_string(margin + 90, py, s, TOK_COLOR_TEXT_0, 2);
+            }
+            py += 60;
+
+            // Diagnostic Summary Footer
+            painter.draw_string(margin + 70, py, "SUMMARY: READINESS SIGNALS ONLY. DRIVER UNINITIALIZED.", TOK_COLOR_ALERT, 2);
+            py += 36;
+            painter.draw_string(margin + 70, py, "TOUCHSCREEN REMAINS INACTIVE UNTIL CLOCKS & DRIVER ARE VALIDATED.", TOK_COLOR_TEXT_1, 2);
         }
     }
 

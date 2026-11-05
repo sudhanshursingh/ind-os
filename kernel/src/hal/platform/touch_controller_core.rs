@@ -59,12 +59,14 @@ pub enum KernelTouchError {
 
 #[inline(always)]
 unsafe fn mmio_read(addr: usize) -> u32 {
-    core::ptr::read_volatile(addr as *const u32)
+    let ptr = crate::mm::page_table::phys_to_kernel_ptr::<u32>(addr);
+    core::ptr::read_volatile(ptr)
 }
 
 #[inline(always)]
 unsafe fn mmio_write(addr: usize, val: u32) {
-    core::ptr::write_volatile(addr as *mut u32, val);
+    let ptr = crate::mm::page_table::phys_to_kernel_ptr::<u32>(addr);
+    core::ptr::write_volatile(ptr, val);
 }
 
 pub struct KernelTouchControllerHarness {
