@@ -31,6 +31,8 @@ pub mod sync;
 pub mod syscall;
 pub mod task;
 pub mod telemetry;
+#[forbid(unsafe_code)]
+pub mod ui;
 pub mod userspace;
 pub mod verification;
 pub mod vfs;

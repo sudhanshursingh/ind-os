@@ -1,0 +1,28 @@
+//! Ind OS Non-Driver System Shell & UX Subsystem (`UX-01 Visual Refinement`)
+//!
+//! Architectural Guarantees:
+//! - Zero `unsafe` code (`#[forbid(unsafe_code)]`)
+//! - Zero heap allocations (`INV-COMP-002`)
+//! - Zero HAL/MMIO/SPI dependencies
+//! - Refined Warm Ivory Light default, proportional anti-aliased typography, soft rounded surfaces,
+//!   harmonious squircle app icons, and complete isolation of engineering diagnostics.
+
+#![forbid(unsafe_code)]
+#![allow(unused_imports, dead_code)]
+
+pub mod components;
+pub mod font;
+pub mod shell;
+pub mod tokens;
+
+pub use components::PixelSurface;
+pub use font::{measure_str_px, AppIconKind, IconKind};
+pub use shell::{
+    IndosShellState, ShellRefreshKind, ShellScreen, SystemSnapshot, UiAction, UiRole, UiTarget,
+    MAX_UI_TARGETS,
+};
+pub use tokens::{
+    LocaleId, TextScale, ThemeId, ThemePalette, HANOIP_HEIGHT, HANOIP_WIDTH, NAV_BAR_H,
+    NAV_BAR_Y, PUNCH_HOLE_X0, PUNCH_HOLE_X1, STATUS_BAR_H, TOK_MOTION_DURATION_MS,
+    TOUCH_TARGET_MIN_H,
+};

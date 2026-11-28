@@ -118,6 +118,7 @@ pub struct HardwareScreenPainter {
     fb_base: *mut u32,
     width: usize,
     height: usize,
+    clip: Option<(usize, usize, usize, usize)>,
     #[cfg(test)]
     pub writes: usize,
     #[cfg(test)]
@@ -131,6 +132,7 @@ impl HardwareScreenPainter {
             fb_base: crate::mm::page_table::phys_to_kernel_ptr::<u32>(fb_base),
             width: HANOIP_PANEL_WIDTH,
             height: HANOIP_PANEL_HEIGHT,
+            clip: None,
         }
     }
 
@@ -141,9 +143,14 @@ impl HardwareScreenPainter {
             fb_base: buf.as_mut_ptr(),
             width,
             height,
+            clip: None,
             writes: 0,
             oob_attempts: 0,
         }
+    }
+
+    pub fn set_clip(&mut self, clip: Option<(usize, usize, usize, usize)>) {
+        self.clip = clip;
     }
 
     pub unsafe fn fill_rect(&mut self, x: usize, y: usize, w: usize, h: usize, color: u32) {
@@ -157,17 +164,29 @@ impl HardwareScreenPainter {
             }
             return;
         }
-        let x_end = core::cmp::min(x.saturating_add(w), self.width);
-        let y_end = core::cmp::min(y.saturating_add(h), self.height);
+        let mut sx = x;
+        let mut sy = y;
+        let mut x_end = core::cmp::min(x.saturating_add(w), self.width);
+        let mut y_end = core::cmp::min(y.saturating_add(h), self.height);
 
-        for row in y..y_end {
-            let offset = row * self.width;
-            for col in x..x_end {
-                *self.fb_base.add(offset + col) = color;
-                #[cfg(test)]
-                {
-                    self.writes = self.writes.saturating_add(1);
-                }
+        if let Some((cx, cy, cw, ch)) = self.clip {
+            sx = core::cmp::max(sx, cx);
+            sy = core::cmp::max(sy, cy);
+            x_end = core::cmp::min(x_end, cx.saturating_add(cw));
+            y_end = core::cmp::min(y_end, cy.saturating_add(ch));
+            if sx >= x_end || sy >= y_end {
+                return;
+            }
+        }
+
+        for row in sy..y_end {
+            let offset = row * self.width + sx;
+            let span = x_end - sx;
+            let row_slice = core::slice::from_raw_parts_mut(self.fb_base.add(offset), span);
+            row_slice.fill(color);
+            #[cfg(test)]
+            {
+                self.writes = self.writes.saturating_add(span);
             }
         }
     }
@@ -282,6 +301,67 @@ impl HardwareScreenPainter {
             let py = (y0 as isize + (dy * i as isize) / steps as isize).max(0) as usize;
             self.fill_rect(px.saturating_sub(half), py.saturating_sub(half), thickness, thickness, color);
             i += inc;
+        }
+    }
+}
+
+impl crate::ui::PixelSurface for HardwareScreenPainter {
+    fn width(&self) -> usize {
+        self.width
+    }
+
+    fn height(&self) -> usize {
+        self.height
+    }
+
+    fn fill_rect(&mut self, x: usize, y: usize, w: usize, h: usize, color: u32) {
+        unsafe {
+            HardwareScreenPainter::fill_rect(self, x, y, w, h, color);
+        }
+    }
+
+    fn draw_char(&mut self, x: usize, y: usize, c: u8, color: u32, scale: usize) {
+        if x >= self.width || y >= self.height || scale == 0 {
+            return;
+        }
+        if let Some((cx, cy, cw, ch)) = self.clip {
+            let gw = 8usize.saturating_mul(scale);
+            let gh = 16usize.saturating_mul(scale);
+            if x.saturating_add(gw) <= cx
+                || x >= cx.saturating_add(cw)
+                || y.saturating_add(gh) <= cy
+                || y >= cy.saturating_add(ch)
+            {
+                return;
+            }
+        }
+        let glyph = crate::ui::font::glyph_bitmap(c);
+        for (row, &byte) in glyph.iter().enumerate() {
+            if byte == 0 {
+                continue;
+            }
+            let mut col = 0usize;
+            while col < 8 {
+                if (byte & (0x80 >> col)) != 0 {
+                    let run_start = col;
+                    while col < 8 && (byte & (0x80 >> col)) != 0 {
+                        col += 1;
+                    }
+                    let span = (col - run_start) * scale;
+                    unsafe {
+                        HardwareScreenPainter::fill_rect(
+                            self,
+                            x + run_start * scale,
+                            y + row * scale,
+                            span,
+                            scale,
+                            color,
+                        );
+                    }
+                } else {
+                    col += 1;
+                }
+            }
         }
     }
 }
@@ -1461,7 +1541,7 @@ unsafe fn render_hardware_diagnostics_screen(painter: &mut HardwareScreenPainter
         2,
     );
     draw_labeled_u64_line(painter, 54, 250, "UPLOAD: ", tp.bytes_uploaded as u64, "B/", pal.ok);
-    draw_labeled_u64_line(painter, 324, 250, "", tp.blocks_uploaded as u64, "BLK  AP_CHK:81916B  SHA:AF8866B0", pal.text1);
+    draw_labeled_u64_line(painter, 324, 250, "", tp.blocks_uploaded as u64, "BLK  AP:81920B  FW:3C73387B", pal.text1);
 
     // Card 1: 64-Byte IRAM Readback Diff + Full 81,916-Byte CRC Audit (Requirement #1)
     painter.draw_glass_card(36, 308, 1008, 488, pal.glass_bg, pal.glass_border);
@@ -1968,6 +2048,171 @@ pub fn dispatch_harness_event(ui: &mut ShellUiState, ev: KernelTouchPoint) -> bo
 }
 
 #[cfg(not(test))]
+pub fn collect_system_snapshot(uptime_sec: u32, timer_live: bool) -> crate::ui::SystemSnapshot {
+    let tp = super::ilitek_tddi::get_report();
+    let (disp_ok, dsi_mode) = telemetry_display_panel();
+    let (irq_ticks, gic_live) = telemetry_irq_ticks_and_gic();
+    let (k58, vol_down, vol_up) = unsafe { get_key_levels() };
+    let (cap_irq, cap_poll, _k58_cnt, _) = unsafe { get_event_source_counts() };
+    let low_samples = super::ilitek_tddi::count_int9_low_samples(&tp.int9_samples);
+
+    crate::ui::SystemSnapshot {
+        build_hash: option_env!("INDK_GIT_HASH").unwrap_or("29E34AD4"),
+        fw_sha_short: "3C73387B",
+        uptime_sec,
+        timer_live,
+        cntfrq_hz: telemetry_cntfrq_hz(),
+        total_ram_mb: telemetry_total_ram_mb(),
+        irq_ticks,
+        gic_live,
+        display_verified: disp_ok,
+        dsi_mode,
+        ufs_probed_ok: telemetry_ufs_ready(),
+        ufs_ro_guard: true,
+        touch_ap_ready: tp.ap_ready,
+        touch_stage: super::ilitek_tddi::ap_stage_name(tp.ap_stage),
+        touch_note: tp.note,
+        variant_ice_exit: tp.variant_with_ice_exit,
+        crc_bypassed: tp.crc_bypassed,
+        chip_pid: tp.chip_pid,
+        core_ver: tp.core_ver,
+        proto_ver: tp.proto_ver,
+        fw_ver: tp.fw_ver,
+        sclk_khz: tp.cfg_sclk_khz,
+        measured_kbps: tp.measured_kbps,
+        bytes_uploaded: tp.bytes_uploaded,
+        blocks_uploaded: tp.blocks_uploaded,
+        irq_pkts: tp.irq_touch_pkts,
+        poll_pkts: tp.poll_touch_pkts,
+        pkt_ok: tp.pkt_ok_count,
+        pkt_err: tp.pkt_err_count,
+        ack_rx_count: tp.ack_rx_count,
+        last_ack_sum: tp.last_ack_calc_sum,
+        int9_edges: tp.int9_touch_edges,
+        int9_low_samples: low_samples,
+        gpio9_raw: tp.ap_gpio9_raw,
+        k58: k58 as u8,
+        vol_down: vol_down as u8,
+        vol_up: vol_up as u8,
+        last_touch_x: tp.last_x,
+        last_touch_y: tp.last_y,
+        last_touch_down: tp.touch_down,
+        cap_irq_events: cap_irq,
+        cap_poll_events: cap_poll,
+        sim_events: 0,
+        rx_f3: tp.rx_f3_busy,
+        rx_24: tp.rx_24,
+        rx_22: tp.rx_22,
+        rx_21: tp.rx_21,
+    }
+}
+
+#[cfg(test)]
+pub fn collect_system_snapshot(uptime_sec: u32, timer_live: bool) -> crate::ui::SystemSnapshot {
+    let tp = super::ilitek_tddi::get_report();
+    let (cap_irq, cap_poll, _k58_cnt, _) = unsafe { get_event_source_counts() };
+    crate::ui::SystemSnapshot {
+        build_hash: option_env!("INDK_GIT_HASH").unwrap_or("HOST-TEST"),
+        fw_sha_short: "3C73387B",
+        uptime_sec,
+        timer_live,
+        cntfrq_hz: telemetry_cntfrq_hz(),
+        total_ram_mb: telemetry_total_ram_mb(),
+        irq_ticks: 0,
+        gic_live: false,
+        display_verified: false,
+        dsi_mode: "UNAVAILABLE (HOST)",
+        ufs_probed_ok: false,
+        ufs_ro_guard: true,
+        touch_ap_ready: tp.ap_ready,
+        touch_stage: super::ilitek_tddi::ap_stage_name(tp.ap_stage),
+        touch_note: tp.note,
+        variant_ice_exit: tp.variant_with_ice_exit,
+        crc_bypassed: tp.crc_bypassed,
+        chip_pid: tp.chip_pid,
+        core_ver: tp.core_ver,
+        proto_ver: tp.proto_ver,
+        fw_ver: tp.fw_ver,
+        sclk_khz: tp.cfg_sclk_khz,
+        measured_kbps: tp.measured_kbps,
+        bytes_uploaded: tp.bytes_uploaded,
+        blocks_uploaded: tp.blocks_uploaded,
+        irq_pkts: tp.irq_touch_pkts,
+        poll_pkts: tp.poll_touch_pkts,
+        pkt_ok: tp.pkt_ok_count,
+        pkt_err: tp.pkt_err_count,
+        ack_rx_count: tp.ack_rx_count,
+        last_ack_sum: tp.last_ack_calc_sum,
+        int9_edges: tp.int9_touch_edges,
+        int9_low_samples: 0,
+        gpio9_raw: tp.ap_gpio9_raw,
+        k58: 1,
+        vol_down: 1,
+        vol_up: 1,
+        last_touch_x: tp.last_x,
+        last_touch_y: tp.last_y,
+        last_touch_down: tp.touch_down,
+        cap_irq_events: cap_irq,
+        cap_poll_events: cap_poll,
+        sim_events: get_simulated_input_count(),
+        rx_f3: tp.rx_f3_busy,
+        rx_24: tp.rx_24,
+        rx_22: tp.rx_22,
+        rx_21: tp.rx_21,
+    }
+}
+
+/// Shared UX-01 harness event dispatcher used identically by hardware loop and host emulator tests.
+pub fn dispatch_shell_harness_event(ui: &mut crate::ui::IndosShellState, ev: KernelTouchPoint) -> bool {
+    let mut reprobe = || {
+        reprobe_touch_ic_action();
+    };
+    match ev.id {
+        CAPACITIVE_TOUCH_ID | CAPACITIVE_POLL_TAG_ID => {
+            let kind = match ev.action {
+                KernelTouchAction::Down => crate::ui::shell::PointerInputKind::Down,
+                KernelTouchAction::Move => crate::ui::shell::PointerInputKind::Move,
+                KernelTouchAction::Up => crate::ui::shell::PointerInputKind::Up,
+                KernelTouchAction::Cancel => crate::ui::shell::PointerInputKind::Cancel,
+            };
+            let moved_enough = ev.x.abs_diff(ui.pointer_x) >= 3 || ev.y.abs_diff(ui.pointer_y) >= 3;
+            if kind != crate::ui::shell::PointerInputKind::Move || moved_enough {
+                crate::ui::shell::handle_pointer_input(ui, ev.x, ev.y, kind, true, false, &mut reprobe);
+                return true;
+            }
+            false
+        }
+        #[cfg(test)]
+        SIMULATED_TOUCH_ID => {
+            if ev.action == KernelTouchAction::Down {
+                record_simulated_touch_event();
+            }
+            let kind = match ev.action {
+                KernelTouchAction::Down => crate::ui::shell::PointerInputKind::Down,
+                KernelTouchAction::Move => crate::ui::shell::PointerInputKind::Move,
+                KernelTouchAction::Up => crate::ui::shell::PointerInputKind::Up,
+                KernelTouchAction::Cancel => crate::ui::shell::PointerInputKind::Cancel,
+            };
+            let moved_enough = ev.x.abs_diff(ui.pointer_x) >= 3 || ev.y.abs_diff(ui.pointer_y) >= 3;
+            if kind != crate::ui::shell::PointerInputKind::Move || moved_enough {
+                crate::ui::shell::handle_pointer_input(ui, ev.x, ev.y, kind, false, false, &mut reprobe);
+                return true;
+            }
+            false
+        }
+        K58_EVENT_SHORT_NEXT_ID => {
+            crate::ui::shell::handle_k58_step(ui);
+            true
+        }
+        K58_EVENT_LONG_TAP_ID => {
+            crate::ui::shell::handle_k58_activate(ui, &mut reprobe);
+            true
+        }
+        _ => false,
+    }
+}
+
+#[cfg(not(test))]
 pub unsafe fn render_dashboard(
     painter: &mut HardwareScreenPainter,
     _active_card: usize,
@@ -1975,8 +2220,9 @@ pub unsafe fn render_dashboard(
     _taps: u32,
     _k58_live: u32,
 ) {
-    let ui = ShellUiState::new();
-    render_screen_frame(painter, uptime_sec, false, &ui);
+    let ui = crate::ui::IndosShellState::new();
+    let snap = collect_system_snapshot(uptime_sec, false);
+    crate::ui::shell::render_shell_frame(painter, &ui, &snap);
 }
 
 #[cfg(not(test))]
@@ -2000,8 +2246,7 @@ pub fn run_interactive_display_loop() -> ! {
     let mut last_keys = (1u32, 1u32, 1u32);
     let mut last_tp_sig = (0u32, 0u32, 0u32);
     let mut first_frame = true;
-    let mut ui_dirty = false;
-    let mut ui_state = ShellUiState::new();
+    let mut ui_state = crate::ui::IndosShellState::new();
 
     // Render clean Frame 0 BEFORE probing platform buses so UI appears immediately.
     let mut touch_harness = KernelTouchControllerHarness::new();
@@ -2029,13 +2274,13 @@ pub fn run_interactive_display_loop() -> ! {
             let _ = super::display_panel::probe_display_panel();
             touch_harness.init_hardware_pins();
             let _ = super::ilitek_tddi::probe_and_init_touch();
-            ui_dirty = true;
+            ui_state.full_dirty = true;
         }
 
         if hw_initialized {
             let _ = touch_harness.poll_hardware(true, cntpct, ui_state.screen as usize);
 
-            // Real capacitive digitizer input -> explicit CapacitiveIrq or CapacitivePoll source + PointerEvent
+            // Real capacitive digitizer input -> explicit CapacitiveIrq or CapacitivePoll source
             if let Some((mut tp_ev, via_irq)) = super::ilitek_tddi::poll_capacitive_touch() {
                 if tp_ev.action == KernelTouchAction::Down {
                     record_capacitive_touch_event(via_irq);
@@ -2044,11 +2289,8 @@ pub fn run_interactive_display_loop() -> ! {
                 let _ = touch_harness.post_event(tp_ev);
             }
 
-            // Convert every input source strictly into PointerEvent { x, y, kind } via shared dispatcher
             while let Some(ev) = touch_harness.pop_event() {
-                if dispatch_harness_event(&mut ui_state, ev) {
-                    ui_dirty = true;
-                }
+                let _ = dispatch_shell_harness_event(&mut ui_state, ev);
             }
         }
 
@@ -2062,41 +2304,46 @@ pub fn run_interactive_display_loop() -> ! {
         let second_changed = current_second != last_second;
         let diag_changed = keys != last_keys || tp_sig != last_tp_sig;
 
-        match should_refresh_display(
-            ui_state.screen,
+        let refresh = crate::ui::shell::evaluate_shell_refresh(
+            &mut ui_state,
             first_frame,
-            ui_dirty,
             timer_live != last_timer_live,
             second_changed,
             diag_changed,
-        ) {
-            DisplayRefreshKind::FullFrame => {
+        );
+
+        match refresh {
+            crate::ui::ShellRefreshKind::FullFrame => {
                 first_frame = false;
-                ui_dirty = false;
                 last_second = current_second;
                 last_timer_live = timer_live;
                 last_keys = keys;
                 last_tp_sig = tp_sig;
-
-                unsafe {
-                    for &fb_addr in &[HANOIP_SPLASH_FB_PRIMARY, HANOIP_SPLASH_FB_SECONDARY] {
-                        pet_watchdog();
-                        let mut painter = HardwareScreenPainter::new(fb_addr);
-                        render_screen_frame(&mut painter, current_second as u32, timer_live, &ui_state);
-                    }
+                let snap = collect_system_snapshot(current_second as u32, timer_live);
+                for &fb_addr in &[HANOIP_SPLASH_FB_PRIMARY, HANOIP_SPLASH_FB_SECONDARY] {
+                    pet_watchdog();
+                    let mut painter = HardwareScreenPainter::new(fb_addr);
+                    painter.set_clip(None);
+                    crate::ui::shell::render_shell_frame(&mut painter, &ui_state, &snap);
                 }
             }
-            DisplayRefreshKind::StatusBarOnly => {
+            crate::ui::ShellRefreshKind::Region(r) => {
                 last_second = current_second;
-                unsafe {
-                    for &fb_addr in &[HANOIP_SPLASH_FB_PRIMARY, HANOIP_SPLASH_FB_SECONDARY] {
-                        pet_watchdog();
-                        let mut painter = HardwareScreenPainter::new(fb_addr);
-                        render_status_bar(&mut painter, current_second as u32, timer_live, &ui_state);
+                last_keys = keys;
+                last_tp_sig = tp_sig;
+                let snap = collect_system_snapshot(current_second as u32, timer_live);
+                for &fb_addr in &[HANOIP_SPLASH_FB_PRIMARY, HANOIP_SPLASH_FB_SECONDARY] {
+                    pet_watchdog();
+                    let mut painter = HardwareScreenPainter::new(fb_addr);
+                    if r == crate::ui::shell::DirtyRect::STATUS_BAR {
+                        crate::ui::shell::render_status_only(&mut painter, &ui_state, &snap);
+                    } else {
+                        painter.set_clip(Some((r.x, r.y, r.w, r.h)));
+                        crate::ui::shell::render_shell_frame(&mut painter, &ui_state, &snap);
                     }
                 }
             }
-            DisplayRefreshKind::None => {}
+            crate::ui::ShellRefreshKind::None => {}
         }
 
         delay_ms_freq(8, timer_freq);

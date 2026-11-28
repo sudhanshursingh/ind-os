@@ -63,6 +63,9 @@ pub mod syscall;
 pub mod task;
 #[path = "../telemetry/mod.rs"]
 pub mod telemetry;
+#[forbid(unsafe_code)]
+#[path = "../ui/mod.rs"]
+pub mod ui;
 #[path = "../userspace/mod.rs"]
 pub mod userspace;
 #[path = "../vfs/mod.rs"]

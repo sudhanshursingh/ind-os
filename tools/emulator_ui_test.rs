@@ -8,6 +8,8 @@
 //!
 //! Zero duplicated UI logic; zero mocked hardware readiness.
 
+#[path = "../kernel/src/ui/mod.rs"]
+mod ui;
 #[path = "../kernel/src/hal/platform/geni_spi.rs"]
 mod geni_spi;
 #[path = "../kernel/src/hal/platform/touch_controller_core.rs"]
@@ -749,5 +751,420 @@ mod emulator_acceptance {
         // Midpoint of Stroke 1 (320, 920) has a painted stroke pixel while cleared canvas had background
         let s1_mid = 920 * HANOIP_PANEL_WIDTH + 320;
         assert_ne!(fb_strokes[s1_mid], fb_clear[s1_mid], "Interpolated line segment must draw Stroke 1 midpoint");
+    }
+}
+
+#[cfg(test)]
+mod ux01_shell_acceptance {
+    use crate::hanoip_display::{
+        collect_system_snapshot, dispatch_shell_harness_event, HardwareScreenPainter,
+        HANOIP_PANEL_HEIGHT, HANOIP_PANEL_WIDTH,
+    };
+    use crate::touch_controller_core::{
+        reset_telemetry_for_test, KernelTouchAction, KernelTouchControllerHarness, KernelTouchPoint,
+        K58_EVENT_LONG_TAP_ID, K58_EVENT_SHORT_NEXT_ID, SIMULATED_TOUCH_ID,
+    };
+    use crate::ui::shell::{
+        evaluate_shell_refresh, hit_test_targets, render_shell_frame, screen_layout_targets,
+        ALL_SHELL_SCREENS, UX_SWIPE_THRESHOLD_PX,
+    };
+    use crate::ui::{
+        IndosShellState, LocaleId, ShellRefreshKind, ShellScreen, TextScale, ThemeId, UiAction,
+        UiTarget, NAV_BAR_Y, PUNCH_HOLE_X0, PUNCH_HOLE_X1, STATUS_BAR_H, TOUCH_TARGET_MIN_H,
+    };
+
+    const FB_PIXELS: usize = HANOIP_PANEL_WIDTH * HANOIP_PANEL_HEIGHT;
+
+    fn alloc_fb() -> Vec<u32> {
+        vec![0u32; FB_PIXELS]
+    }
+
+    fn render_full(fb: &mut [u32], ui: &IndosShellState, sec: u32) -> usize {
+        let snap = collect_system_snapshot(sec, true);
+        unsafe {
+            let mut painter =
+                HardwareScreenPainter::from_host_buffer(fb, HANOIP_PANEL_WIDTH, HANOIP_PANEL_HEIGHT);
+            painter.set_clip(None);
+            render_shell_frame(&mut painter, ui, &snap);
+            assert_eq!(painter.oob_attempts, 0, "OOB write on {:?}", ui.screen);
+            painter.writes
+        }
+    }
+
+    fn inject_pts(
+        harness: &mut KernelTouchControllerHarness,
+        ui: &mut IndosShellState,
+        seq: &[(u32, u32, KernelTouchAction)],
+    ) {
+        for &(x, y, action) in seq {
+            harness
+                .post_event(KernelTouchPoint {
+                    id: SIMULATED_TOUCH_ID,
+                    x,
+                    y,
+                    pressure: if action == KernelTouchAction::Up { 0 } else { 128 },
+                    action,
+                })
+                .expect("post event");
+        }
+        while let Some(ev) = harness.pop_event() {
+            let _ = dispatch_shell_harness_event(ui, ev);
+        }
+    }
+
+    fn tap_target(
+        harness: &mut KernelTouchControllerHarness,
+        ui: &mut IndosShellState,
+        t: UiTarget,
+    ) {
+        let (cx, cy) = t.center();
+        inject_pts(
+            harness,
+            ui,
+            &[(cx, cy, KernelTouchAction::Down), (cx, cy, KernelTouchAction::Up)],
+        );
+    }
+
+    fn overlap(a: UiTarget, b: UiTarget) -> bool {
+        a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y
+    }
+
+    #[test]
+    fn ux01_all_8_screens_targets_non_overlap_min_size_punch_hole_safe_and_render() {
+        let mut fb = alloc_fb();
+        for &scr in ALL_SHELL_SCREENS.iter() {
+            let tlist = screen_layout_targets(scr);
+            let targets = tlist.slice();
+            assert!(targets.len() >= 4, "{:?} must expose status + nav targets", scr);
+
+            for (i, &t) in targets.iter().enumerate() {
+                assert!(t.h as usize >= TOUCH_TARGET_MIN_H, "target {} too small: h={}", t.label, t.h);
+                assert!(
+                    t.x as usize + t.w as usize <= HANOIP_PANEL_WIDTH
+                        && t.y as usize + t.h as usize <= HANOIP_PANEL_HEIGHT,
+                    "target {} out of bounds on {:?}",
+                    t.label,
+                    scr
+                );
+                for (j, &other) in targets.iter().enumerate() {
+                    if i != j {
+                        assert!(!overlap(t, other), "overlap {} vs {} on {:?}", t.label, other.label, scr);
+                    }
+                }
+            }
+
+            let mut ui = IndosShellState::new();
+            ui.screen = scr;
+            let writes = render_full(&mut fb, &ui, 42);
+            assert!(writes >= FB_PIXELS);
+
+            // Top center selfie camera punch-hole cutout (`x = 460..620`, `y = 12..52`) must contain zero text
+            let bar_bg = ui.theme.palette().status_bar_bg;
+            for py in 12usize..52usize {
+                for px in PUNCH_HOLE_X0..PUNCH_HOLE_X1 {
+                    assert_eq!(
+                        fb[py * HANOIP_PANEL_WIDTH + px],
+                        bar_bg,
+                        "punch-hole cutout dirty at ({}, {}) on {:?}",
+                        px,
+                        py,
+                        scr
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ux01_home_app_launcher_and_persistent_nav_bar_flow() {
+        reset_telemetry_for_test();
+        let mut harness = KernelTouchControllerHarness::new();
+        let mut ui = IndosShellState::new();
+
+        // Tap persistent "Apps" button in Nav Bar (index 3) from Home
+        let home_targets = screen_layout_targets(ShellScreen::Home);
+        let apps_nav = home_targets.slice()[3];
+        assert_eq!(apps_nav.action, UiAction::ToggleLauncher);
+        tap_target(&mut harness, &mut ui, apps_nav);
+        assert_eq!(ui.screen, ShellScreen::AppLauncher);
+        assert_eq!(ui.nav_depth, 1);
+
+        // From AppLauncher, launch every real utility and unwind with Back / Home
+        let launcher_apps = [
+            ShellScreen::QuickSettings,
+            ShellScreen::Settings,
+            ShellScreen::AboutDevice,
+            ShellScreen::TouchTest,
+            ShellScreen::DisplayTest,
+            ShellScreen::HardwareDiagnostics,
+        ];
+        for (slot, &expected) in launcher_apps.iter().enumerate() {
+            let l_targets = screen_layout_targets(ShellScreen::AppLauncher);
+            let card = l_targets.slice()[4 + slot];
+            tap_target(&mut harness, &mut ui, card);
+            assert_eq!(ui.screen, expected);
+            let back_btn = screen_layout_targets(ui.screen).slice()[1];
+            tap_target(&mut harness, &mut ui, back_btn);
+            assert_eq!(ui.screen, ShellScreen::AppLauncher);
+        }
+
+        // Tap persistent Home button (index 2) -> clears stack cleanly to Home
+        let home_btn = screen_layout_targets(ui.screen).slice()[2];
+        tap_target(&mut harness, &mut ui, home_btn);
+        assert_eq!(ui.screen, ShellScreen::Home);
+        assert_eq!(ui.nav_depth, 0);
+    }
+
+    #[test]
+    fn ux01_directional_gestures_top_pull_left_back_bottom_up() {
+        reset_telemetry_for_test();
+        let mut harness = KernelTouchControllerHarness::new();
+        let mut ui = IndosShellState::new();
+
+        // 1. Top status pull-down -> QuickSettings
+        inject_pts(
+            &mut harness,
+            &mut ui,
+            &[
+                (200, (STATUS_BAR_H / 2) as u32, KernelTouchAction::Down),
+                (200, 220, KernelTouchAction::Move),
+                (200, (STATUS_BAR_H as u32) + UX_SWIPE_THRESHOLD_PX + 60, KernelTouchAction::Up),
+            ],
+        );
+        assert_eq!(ui.screen, ShellScreen::QuickSettings);
+
+        // 2. Left-edge swipe right -> NavBack to Home
+        inject_pts(
+            &mut harness,
+            &mut ui,
+            &[
+                (18, 1200, KernelTouchAction::Down),
+                (90, 1205, KernelTouchAction::Move),
+                (180, 1210, KernelTouchAction::Up),
+            ],
+        );
+        assert_eq!(ui.screen, ShellScreen::Home);
+
+        // 3. Bottom-zone swipe up -> AppLauncher, then swipe up again -> Home
+        inject_pts(
+            &mut harness,
+            &mut ui,
+            &[
+                (540, (NAV_BAR_Y + 40) as u32, KernelTouchAction::Down),
+                (540, (NAV_BAR_Y - 140) as u32, KernelTouchAction::Up),
+            ],
+        );
+        assert_eq!(ui.screen, ShellScreen::AppLauncher);
+        inject_pts(
+            &mut harness,
+            &mut ui,
+            &[
+                (540, (NAV_BAR_Y + 40) as u32, KernelTouchAction::Down),
+                (540, (NAV_BAR_Y - 140) as u32, KernelTouchAction::Up),
+            ],
+        );
+        assert_eq!(ui.screen, ShellScreen::Home);
+    }
+
+    #[test]
+    fn ux01_press_feedback_drag_cancel_and_dirty_rect_exactness() {
+        reset_telemetry_for_test();
+        let mut harness = KernelTouchControllerHarness::new();
+        let mut ui = IndosShellState::new();
+        let mut fb_dirty = alloc_fb();
+        let mut fb_ref = alloc_fb();
+
+        // Initial Frame 0 renders identically into fb_dirty
+        assert_eq!(
+            evaluate_shell_refresh(&mut ui, true, false, false, false),
+            ShellRefreshKind::FullFrame
+        );
+        render_full(&mut fb_dirty, &ui, 10);
+
+        // Down inside Home -> All Apps pinned icon triggers partial dirty rect
+        let home_targets = screen_layout_targets(ShellScreen::Home);
+        let apps_idx = home_targets
+            .slice()
+            .iter()
+            .position(|t| t.action == UiAction::OpenScreen(ShellScreen::AppLauncher))
+            .expect("Home AppLauncher tile");
+        let apps_tile = home_targets.slice()[apps_idx];
+        let (ax, ay) = apps_tile.center();
+        inject_pts(&mut harness, &mut ui, &[(ax, ay, KernelTouchAction::Down)]);
+        assert_eq!(ui.captured_target_idx, Some(apps_idx));
+
+        let refresh = evaluate_shell_refresh(&mut ui, false, false, false, false);
+        match refresh {
+            ShellRefreshKind::Region(r) => {
+                let snap = collect_system_snapshot(10, true);
+                unsafe {
+                    let mut p = HardwareScreenPainter::from_host_buffer(
+                        &mut fb_dirty,
+                        HANOIP_PANEL_WIDTH,
+                        HANOIP_PANEL_HEIGHT,
+                    );
+                    p.set_clip(Some((r.x, r.y, r.w, r.h)));
+                    render_shell_frame(&mut p, &ui, &snap);
+                    assert!(p.writes < FB_PIXELS / 4, "dirty redraw should write far fewer pixels than full frame");
+                }
+            }
+            other => panic!("expected partial dirty Region on Down, got {:?}", other),
+        }
+
+        // Dirty-rect result MUST match a clean full-frame render bit-for-bit!
+        render_full(&mut fb_ref, &ui, 10);
+        assert_eq!(fb_dirty, fb_ref, "dirty-rect render diverged from full-frame reference");
+
+        // Drag off target > 24px cancels capture without navigating
+        inject_pts(
+            &mut harness,
+            &mut ui,
+            &[
+                (ax + 300, ay + 500, KernelTouchAction::Move),
+                (ax + 300, ay + 500, KernelTouchAction::Up),
+            ],
+        );
+        assert_eq!(ui.screen, ShellScreen::Home);
+        assert_eq!(ui.captured_target_idx, None);
+        assert_eq!(ui.status_banner, "Cancelled");
+    }
+
+    #[test]
+    fn ux01_themes_light_dark_oled_amber_text_scale_locale_and_k58() {
+        reset_telemetry_for_test();
+        let mut harness = KernelTouchControllerHarness::new();
+        let mut ui = IndosShellState::new();
+        assert_eq!(ui.theme, ThemeId::LightCrisp);
+        assert_eq!(ui.text_scale, TextScale::Standard);
+        assert_eq!(ui.locale, LocaleId::English);
+
+        let mut fbs = [alloc_fb(), alloc_fb(), alloc_fb(), alloc_fb()];
+        let home_t = screen_layout_targets(ShellScreen::Home);
+        let theme_btn = home_t.slice()[4];
+        assert_eq!(theme_btn.action, UiAction::CycleTheme);
+
+        for i in 0..4 {
+            render_full(&mut fbs[i], &ui, 25);
+            tap_target(&mut harness, &mut ui, theme_btn);
+        }
+        assert_eq!(ui.theme, ThemeId::LightCrisp);
+        assert_ne!(fbs[0], fbs[1], "IndigoDark theme must differ visually from LightCrisp");
+        assert_ne!(fbs[1], fbs[2], "OledBlack theme must differ visually from IndigoDark");
+        assert_ne!(fbs[2], fbs[3], "AmberNight theme must differ visually from OledBlack");
+
+        // Verify Warm Ivory Light default background pixel
+        assert_eq!(fbs[0][0], ThemeId::LightCrisp.palette().status_bar_bg);
+
+        // TextScale toggle via Quick Settings Large Text tile
+        ui.navigate_to(ShellScreen::QuickSettings);
+        let qs_t = screen_layout_targets(ShellScreen::QuickSettings);
+        let text_btn = qs_t
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::CycleTextScale)
+            .copied()
+            .expect("QuickSettings text scale");
+        tap_target(&mut harness, &mut ui, text_btn);
+        assert_eq!(ui.text_scale, TextScale::Large);
+        ui.navigate_home();
+
+        // K58 hardware short-press focus step + long-press activate -> navigates to target
+        let _ = dispatch_shell_harness_event(
+            &mut ui,
+            KernelTouchPoint {
+                id: K58_EVENT_SHORT_NEXT_ID,
+                x: 0,
+                y: 0,
+                pressure: 128,
+                action: KernelTouchAction::Move,
+            },
+        );
+        assert!(ui.pointer_k58);
+        assert_eq!(ui.focus_idx, 1);
+
+        let settings_idx = screen_layout_targets(ui.screen)
+            .slice()
+            .iter()
+            .position(|t| t.action == UiAction::OpenScreen(ShellScreen::Settings))
+            .expect("Home Settings target");
+        while ui.focus_idx != settings_idx {
+            let _ = dispatch_shell_harness_event(
+                &mut ui,
+                KernelTouchPoint {
+                    id: K58_EVENT_SHORT_NEXT_ID,
+                    x: 0,
+                    y: 0,
+                    pressure: 128,
+                    action: KernelTouchAction::Move,
+                },
+            );
+        }
+        let _ = dispatch_shell_harness_event(
+            &mut ui,
+            KernelTouchPoint {
+                id: K58_EVENT_LONG_TAP_ID,
+                x: 0,
+                y: 0,
+                pressure: 255,
+                action: KernelTouchAction::Down,
+            },
+        );
+        assert_eq!(ui.screen, ShellScreen::Settings);
+
+        // Open QuickSettings and tap unavailable brightness/radio control -> honest notice
+        ui.navigate_to(ShellScreen::QuickSettings);
+        let unavailable_btn = screen_layout_targets(ShellScreen::QuickSettings)
+            .slice()
+            .iter()
+            .find(|t| matches!(t.action, UiAction::ShowUnavailable(_)))
+            .copied()
+            .expect("Unavailable tile");
+        tap_target(&mut harness, &mut ui, unavailable_btn);
+        assert!(ui.status_banner.contains("driver"));
+    }
+
+    #[test]
+    fn ux01_diagnostics_provenance_and_touch_canvas_isolation() {
+        reset_telemetry_for_test();
+        let mut harness = KernelTouchControllerHarness::new();
+        let mut ui = IndosShellState::new();
+        let snap = collect_system_snapshot(33, true);
+        assert_eq!(snap.fw_sha_short, "3C73387B");
+        assert!(!snap.touch_ap_ready);
+
+        // Verify TouchTest canvas accepts strokes near edge without triggering NavBack
+        ui.navigate_to(ShellScreen::TouchTest);
+        let mut fb_before = alloc_fb();
+        let mut fb_after = alloc_fb();
+        render_full(&mut fb_before, &ui, 33);
+
+        inject_pts(
+            &mut harness,
+            &mut ui,
+            &[
+                (120, 900, KernelTouchAction::Down),
+                (520, 905, KernelTouchAction::Move),
+                (700, 1200, KernelTouchAction::Up),
+            ],
+        );
+        assert_eq!(ui.screen, ShellScreen::TouchTest, "Canvas stroke must not accidentally fire NavBack");
+        assert_eq!(ui.stroke_count, 1);
+        assert_eq!(ui.sample_count, 3);
+        let mid_idx = 902 * HANOIP_PANEL_WIDTH + 320;
+        render_full(&mut fb_after, &ui, 33);
+        assert_ne!(fb_before[mid_idx], fb_after[mid_idx]);
+
+        // Hit Clear Canvas target
+        let touch_t = screen_layout_targets(ShellScreen::TouchTest);
+        let clr_btn = touch_t
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::ClearTouchPad)
+            .copied()
+            .expect("clear btn");
+        tap_target(&mut harness, &mut ui, clr_btn);
+        assert_eq!(ui.stroke_count, 0);
+        assert_eq!(ui.sample_count, 0);
+        assert!(hit_test_targets(touch_t.slice(), clr_btn.center().0, clr_btn.center().1).is_some());
     }
 }

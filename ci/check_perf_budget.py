@@ -12,6 +12,11 @@ import sys
 RENDER_FAST_PATH_FILES = [
     "userspace/ux/src/compositor.rs",
     "userspace/ux/src/perf_budget.rs",
+    "kernel/src/ui/mod.rs",
+    "kernel/src/ui/tokens.rs",
+    "kernel/src/ui/font.rs",
+    "kernel/src/ui/components.rs",
+    "kernel/src/ui/shell.rs",
 ]
 
 FORBIDDEN_ALLOC_PATTERNS = [

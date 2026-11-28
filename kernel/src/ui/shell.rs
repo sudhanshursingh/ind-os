@@ -1,0 +1,2068 @@
+//! Ind OS UX-01 System Shell — Consumer OS Composition & Visual Language
+//!
+//! Preserves exact interaction model (pointer capture, drag cancel, LIFO nav stack, K58 focus,
+//! directional edge/bar swipes, dirty-rect partial redraws, and hardware truthfulness) while
+//! elevating all 8 screens to a clean, calm, consumer-grade mobile OS visual standard.
+
+use crate::ui::components::{
+    draw_border, draw_elevated_card, draw_line_segment, draw_mono_string, draw_navigation_bar,
+    draw_pill_badge, draw_pill_button, draw_pointer_reticle, draw_rounded_ring, draw_status_bar,
+    draw_string_aa, draw_string_centered_aa, fill_rounded_rect, format_bytes_hex_buf,
+    format_hex32_buf, format_mmss, format_u64_buf, ButtonRole, PixelSurface,
+};
+use crate::ui::font::{draw_app_icon, draw_hero_clock, draw_icon, AppIconKind, IconKind};
+use crate::ui::tokens::{
+    LocaleId, TextScale, ThemeId, ThemePalette, CARD_GAP_PX, CONTENT_W, GUTTER_PX, HANOIP_HEIGHT,
+    HANOIP_WIDTH, MAIN_CANVAS_Y, NAV_BAR_Y, RADIUS_L, RADIUS_M, RADIUS_S, RADIUS_XL,
+    SCREEN_MARGIN_X, STATUS_BAR_H,
+};
+
+pub const MAX_UI_TARGETS: usize = 20;
+pub const NAV_STACK_DEPTH: usize = 16;
+pub const TOUCH_TRACE_CAP: usize = 48;
+pub const UX_SWIPE_THRESHOLD_PX: u32 = 96;
+pub const TAP_DRAG_SLOP_PX: u32 = 24;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShellScreen {
+    Home,
+    AppLauncher,
+    QuickSettings,
+    Settings,
+    AboutDevice,
+    HardwareDiagnostics,
+    DisplayTest,
+    TouchTest,
+}
+
+impl ShellScreen {
+    pub const fn short_code(self) -> &'static str {
+        match self {
+            Self::Home => "Home",
+            Self::AppLauncher => "Apps",
+            Self::QuickSettings => "Controls",
+            Self::Settings => "Settings",
+            Self::AboutDevice => "About",
+            Self::HardwareDiagnostics => "Diagnostics",
+            Self::DisplayTest => "Display",
+            Self::TouchTest => "Touch",
+        }
+    }
+
+    pub const fn title(self, locale: LocaleId) -> &'static str {
+        match (locale, self) {
+            (LocaleId::Hindi, Self::Home) => "Mukhya",
+            (LocaleId::Hindi, Self::AppLauncher) => "Anuprayog",
+            (LocaleId::Hindi, Self::QuickSettings) => "Tvarit",
+            (LocaleId::Hindi, Self::Settings) => "Vyavastha",
+            (LocaleId::Hindi, Self::AboutDevice) => "Ind OS Parichay",
+            (LocaleId::Hindi, Self::HardwareDiagnostics) => "Developer Diagnostics",
+            (LocaleId::Hindi, Self::DisplayTest) => "Display Lab",
+            (LocaleId::Hindi, Self::TouchTest) => "Sparsh Canvas",
+            (LocaleId::Tamil, Self::Home) => "Mugappu",
+            (LocaleId::Tamil, Self::AppLauncher) => "Seyaligal",
+            (LocaleId::Tamil, Self::QuickSettings) => "Viraivu",
+            (LocaleId::Tamil, Self::Settings) => "Amaippu",
+            (LocaleId::Tamil, Self::AboutDevice) => "Ind OS Vivaram",
+            (LocaleId::Tamil, Self::HardwareDiagnostics) => "Developer Diagnostics",
+            (LocaleId::Tamil, Self::DisplayTest) => "Thirai Lab",
+            (LocaleId::Tamil, Self::TouchTest) => "Thodu Canvas",
+            (_, Self::Home) => "Ind OS",
+            (_, Self::AppLauncher) => "Applications",
+            (_, Self::QuickSettings) => "Quick Settings",
+            (_, Self::Settings) => "Settings",
+            (_, Self::AboutDevice) => "About Ind OS",
+            (_, Self::HardwareDiagnostics) => "Developer Diagnostics",
+            (_, Self::DisplayTest) => "Display Lab",
+            (_, Self::TouchTest) => "Touch Canvas",
+        }
+    }
+}
+
+pub const ALL_SHELL_SCREENS: [ShellScreen; 8] = [
+    ShellScreen::Home,
+    ShellScreen::AppLauncher,
+    ShellScreen::QuickSettings,
+    ShellScreen::Settings,
+    ShellScreen::AboutDevice,
+    ShellScreen::HardwareDiagnostics,
+    ShellScreen::DisplayTest,
+    ShellScreen::TouchTest,
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiAction {
+    OpenScreen(ShellScreen),
+    NavBack,
+    NavHome,
+    ToggleLauncher,
+    CycleTheme,
+    SelectTheme(ThemeId),
+    CycleTextScale,
+    CycleLocale,
+    ToggleReticle,
+    ToggleReducedMotion,
+    ToggleAdvisor,
+    ReprobeTouchIc,
+    NextDisplayPattern,
+    PrevDisplayPattern,
+    ClearTouchPad,
+    TouchCanvasSample,
+    ShowUnavailable(&'static str),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiRole {
+    StatusBarPull,
+    NavBackBtn,
+    NavHomeBtn,
+    NavAppsBtn,
+    PrimaryCard,
+    SecondaryCard,
+    ActionBtn,
+    UnavailableBtn,
+    CanvasSurface,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UiTarget {
+    pub id: u8,
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+    pub label: &'static str,
+    pub role: UiRole,
+    pub action: UiAction,
+}
+
+impl UiTarget {
+    pub const fn contains(self, px: u32, py: u32) -> bool {
+        px >= self.x && px < self.x + self.w && py >= self.y && py < self.y + self.h
+    }
+
+    pub const fn center(self) -> (u32, u32) {
+        (self.x + self.w / 2, self.y + self.h / 2)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PointerInputKind {
+    Down,
+    Move,
+    Up,
+    Cancel,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShellReticleMode {
+    Always,
+    PressOrKey,
+}
+
+impl ShellReticleMode {
+    pub const fn toggle(self) -> Self {
+        match self {
+            Self::Always => Self::PressOrKey,
+            Self::PressOrKey => Self::Always,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Always => "Always On",
+            Self::PressOrKey => "Active Touch",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DirtyRect {
+    pub x: usize,
+    pub y: usize,
+    pub w: usize,
+    pub h: usize,
+}
+
+impl DirtyRect {
+    pub const FULL: Self = Self {
+        x: 0,
+        y: 0,
+        w: HANOIP_WIDTH,
+        h: HANOIP_HEIGHT,
+    };
+
+    pub const STATUS_BAR: Self = Self {
+        x: 0,
+        y: 0,
+        w: HANOIP_WIDTH,
+        h: STATUS_BAR_H,
+    };
+
+    pub const fn union(self, other: Self) -> Self {
+        let x0 = if self.x < other.x { self.x } else { other.x };
+        let y0 = if self.y < other.y { self.y } else { other.y };
+        let x1_a = self.x.saturating_add(self.w);
+        let x1_b = other.x.saturating_add(other.w);
+        let y1_a = self.y.saturating_add(self.h);
+        let y1_b = other.y.saturating_add(other.h);
+        let x1 = if x1_a > x1_b { x1_a } else { x1_b };
+        let y1 = if y1_a > y1_b { y1_a } else { y1_b };
+        Self {
+            x: x0,
+            y: y0,
+            w: x1.saturating_sub(x0),
+            h: y1.saturating_sub(y0),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShellRefreshKind {
+    None,
+    Region(DirtyRect),
+    FullFrame,
+}
+
+/// Pure read-only hardware/system snapshot supplied by platform layer into UI.
+#[derive(Debug, Clone, Copy)]
+pub struct SystemSnapshot {
+    pub build_hash: &'static str,
+    pub fw_sha_short: &'static str,
+    pub uptime_sec: u32,
+    pub timer_live: bool,
+    pub cntfrq_hz: u64,
+    pub total_ram_mb: u64,
+    pub irq_ticks: u64,
+    pub gic_live: bool,
+    pub display_verified: bool,
+    pub dsi_mode: &'static str,
+    pub ufs_probed_ok: bool,
+    pub ufs_ro_guard: bool,
+    pub touch_ap_ready: bool,
+    pub touch_stage: &'static str,
+    pub touch_note: &'static str,
+    pub variant_ice_exit: bool,
+    pub crc_bypassed: bool,
+    pub chip_pid: u32,
+    pub core_ver: u32,
+    pub proto_ver: u32,
+    pub fw_ver: u32,
+    pub sclk_khz: u32,
+    pub measured_kbps: u32,
+    pub bytes_uploaded: u32,
+    pub blocks_uploaded: u32,
+    pub irq_pkts: u32,
+    pub poll_pkts: u32,
+    pub pkt_ok: u32,
+    pub pkt_err: u32,
+    pub ack_rx_count: u32,
+    pub last_ack_sum: u8,
+    pub int9_edges: u32,
+    pub int9_low_samples: u8,
+    pub gpio9_raw: u8,
+    pub k58: u8,
+    pub vol_down: u8,
+    pub vol_up: u8,
+    pub last_touch_x: u32,
+    pub last_touch_y: u32,
+    pub last_touch_down: bool,
+    pub cap_irq_events: u32,
+    pub cap_poll_events: u32,
+    pub sim_events: u32,
+    pub rx_f3: [u8; 4],
+    pub rx_24: [u8; 8],
+    pub rx_22: [u8; 8],
+    pub rx_21: [u8; 8],
+}
+
+impl SystemSnapshot {
+    pub const fn empty() -> Self {
+        Self {
+            build_hash: "29E34AD4",
+            fw_sha_short: "3C73387B",
+            uptime_sec: 0,
+            timer_live: false,
+            cntfrq_hz: 19_200_000,
+            total_ram_mb: 0,
+            irq_ticks: 0,
+            gic_live: false,
+            display_verified: false,
+            dsi_mode: "Unavailable",
+            ufs_probed_ok: false,
+            ufs_ro_guard: true,
+            touch_ap_ready: false,
+            touch_stage: "Not Run",
+            touch_note: "Pending",
+            variant_ice_exit: true,
+            crc_bypassed: false,
+            chip_pid: 0,
+            core_ver: 0,
+            proto_ver: 0,
+            fw_ver: 0,
+            sclk_khz: 0,
+            measured_kbps: 0,
+            bytes_uploaded: 0,
+            blocks_uploaded: 0,
+            irq_pkts: 0,
+            poll_pkts: 0,
+            pkt_ok: 0,
+            pkt_err: 0,
+            ack_rx_count: 0,
+            last_ack_sum: 0,
+            int9_edges: 0,
+            int9_low_samples: 0,
+            gpio9_raw: 1,
+            k58: 1,
+            vol_down: 1,
+            vol_up: 1,
+            last_touch_x: 0,
+            last_touch_y: 0,
+            last_touch_down: false,
+            cap_irq_events: 0,
+            cap_poll_events: 0,
+            sim_events: 0,
+            rx_f3: [0; 4],
+            rx_24: [0; 8],
+            rx_22: [0; 8],
+            rx_21: [0; 8],
+        }
+    }
+}
+
+pub struct TargetList {
+    pub items: [UiTarget; MAX_UI_TARGETS],
+    pub count: usize,
+}
+
+impl TargetList {
+    const PLACEHOLDER: UiTarget = UiTarget {
+        id: 0,
+        x: 0,
+        y: 0,
+        w: 0,
+        h: 0,
+        label: "",
+        role: UiRole::ActionBtn,
+        action: UiAction::NavHome,
+    };
+
+    pub const fn new() -> Self {
+        Self {
+            items: [Self::PLACEHOLDER; MAX_UI_TARGETS],
+            count: 0,
+        }
+    }
+
+    pub fn push(&mut self, t: UiTarget) {
+        if self.count < MAX_UI_TARGETS {
+            self.items[self.count] = t;
+            self.count += 1;
+        }
+    }
+
+    pub fn slice(&self) -> &[UiTarget] {
+        &self.items[..self.count]
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TraceSample {
+    pub x: u32,
+    pub y: u32,
+    pub connected: bool,
+    pub is_real_finger: bool,
+}
+
+pub struct IndosShellState {
+    pub screen: ShellScreen,
+    pub prev_screen: ShellScreen,
+    pub nav_stack: [ShellScreen; NAV_STACK_DEPTH],
+    pub nav_depth: usize,
+    pub theme: ThemeId,
+    pub text_scale: TextScale,
+    pub locale: LocaleId,
+    pub reticle_mode: ShellReticleMode,
+    pub reduced_motion: bool,
+    pub advisor_armed: bool,
+    pub display_pattern: u8,
+    pub pointer_x: u32,
+    pub pointer_y: u32,
+    pub pointer_down: bool,
+    pub down_start_x: u32,
+    pub down_start_y: u32,
+    pub pointer_real_finger: bool,
+    pub pointer_k58: bool,
+    pub captured_target_idx: Option<usize>,
+    pub focus_idx: usize,
+    pub status_banner: &'static str,
+    pub action_ticks: u32,
+    pub transition_frames: u8,
+    pub trace_pts: [TraceSample; TOUCH_TRACE_CAP],
+    pub trace_count: usize,
+    pub stroke_count: u32,
+    pub sample_count: u32,
+    pub active_stroke_open: bool,
+    pub dirty_rect: Option<DirtyRect>,
+    pub full_dirty: bool,
+}
+
+impl IndosShellState {
+    pub const fn new() -> Self {
+        Self {
+            screen: ShellScreen::Home,
+            prev_screen: ShellScreen::Home,
+            nav_stack: [ShellScreen::Home; NAV_STACK_DEPTH],
+            nav_depth: 0,
+            theme: ThemeId::LightCrisp,
+            text_scale: TextScale::Standard,
+            locale: LocaleId::English,
+            reticle_mode: ShellReticleMode::PressOrKey,
+            reduced_motion: false,
+            advisor_armed: true,
+            display_pattern: 0,
+            pointer_x: (HANOIP_WIDTH as u32) / 2,
+            pointer_y: (HANOIP_HEIGHT as u32) / 2,
+            pointer_down: false,
+            down_start_x: 0,
+            down_start_y: 0,
+            pointer_real_finger: false,
+            pointer_k58: false,
+            captured_target_idx: None,
+            focus_idx: 0,
+            status_banner: "Welcome to Ind OS",
+            action_ticks: 0,
+            transition_frames: 0,
+            trace_pts: [TraceSample {
+                x: 0,
+                y: 0,
+                connected: false,
+                is_real_finger: false,
+            }; TOUCH_TRACE_CAP],
+            trace_count: 0,
+            stroke_count: 0,
+            sample_count: 0,
+            active_stroke_open: false,
+            dirty_rect: None,
+            full_dirty: true,
+        }
+    }
+
+    pub fn mark_region_dirty(&mut self, r: DirtyRect) {
+        self.dirty_rect = Some(match self.dirty_rect {
+            Some(prev) => prev.union(r),
+            None => r,
+        });
+    }
+
+    pub fn navigate_to(&mut self, next: ShellScreen) {
+        if self.screen == next {
+            return;
+        }
+        if self.nav_depth < NAV_STACK_DEPTH {
+            self.nav_stack[self.nav_depth] = self.screen;
+            self.nav_depth += 1;
+        } else {
+            for i in 0..NAV_STACK_DEPTH - 1 {
+                self.nav_stack[i] = self.nav_stack[i + 1];
+            }
+            self.nav_stack[NAV_STACK_DEPTH - 1] = self.screen;
+        }
+        self.prev_screen = self.screen;
+        self.screen = next;
+        self.focus_idx = 0;
+        self.captured_target_idx = None;
+        self.transition_frames = if self.reduced_motion { 0 } else { 1 };
+        self.full_dirty = true;
+    }
+
+    pub fn navigate_back(&mut self) {
+        if self.nav_depth > 0 {
+            self.nav_depth -= 1;
+            let parent = self.nav_stack[self.nav_depth];
+            self.prev_screen = if self.nav_depth > 0 {
+                self.nav_stack[self.nav_depth - 1]
+            } else {
+                ShellScreen::Home
+            };
+            self.screen = parent;
+            self.status_banner = "Back";
+        } else {
+            self.prev_screen = ShellScreen::Home;
+            self.screen = ShellScreen::Home;
+            self.status_banner = "Home";
+        }
+        self.focus_idx = 0;
+        self.captured_target_idx = None;
+        self.transition_frames = if self.reduced_motion { 0 } else { 1 };
+        self.full_dirty = true;
+    }
+
+    pub fn navigate_home(&mut self) {
+        self.prev_screen = self.screen;
+        self.screen = ShellScreen::Home;
+        self.nav_depth = 0;
+        self.focus_idx = 0;
+        self.captured_target_idx = None;
+        if self.prev_screen != ShellScreen::Home {
+            self.transition_frames = if self.reduced_motion { 0 } else { 1 };
+        }
+        self.status_banner = "Welcome to Ind OS";
+        self.full_dirty = true;
+    }
+
+    pub fn record_trace_point(&mut self, x: u32, y: u32, is_real_finger: bool, connect: bool) {
+        if !connect {
+            self.stroke_count = self.stroke_count.saturating_add(1);
+        }
+        self.sample_count = self.sample_count.saturating_add(1);
+        let cap = TOUCH_TRACE_CAP.min(self.trace_count + 1);
+        let mut i = cap.saturating_sub(1);
+        while i > 0 {
+            self.trace_pts[i] = self.trace_pts[i - 1];
+            i -= 1;
+        }
+        self.trace_pts[0] = TraceSample {
+            x,
+            y,
+            connected: connect,
+            is_real_finger,
+        };
+        if self.trace_count < TOUCH_TRACE_CAP {
+            self.trace_count += 1;
+        }
+    }
+
+    pub fn clear_trace(&mut self) {
+        self.trace_count = 0;
+        self.stroke_count = 0;
+        self.sample_count = 0;
+        self.active_stroke_open = false;
+        self.status_banner = "Canvas cleared";
+        self.full_dirty = true;
+    }
+}
+
+/// Authoritative single-source interactive layout table shared by rendering & touch routing.
+pub fn screen_layout_targets(screen: ShellScreen) -> TargetList {
+    let mut t = TargetList::new();
+    let mut next_id = 0u8;
+
+    // Zone 1: Status bar quick pull-down tap target (`targets[0]`)
+    t.push(UiTarget {
+        id: next_id,
+        x: 0,
+        y: 0,
+        w: HANOIP_WIDTH as u32,
+        h: STATUS_BAR_H as u32,
+        label: "Quick Settings",
+        role: UiRole::StatusBarPull,
+        action: UiAction::OpenScreen(ShellScreen::QuickSettings),
+    });
+    next_id += 1;
+
+    // Zone 3: Persistent Navigation Bar (`targets[1..=3]`)
+    let nav_y = (NAV_BAR_Y + 16) as u32;
+    for (nx, lbl, role, act) in [
+        (24u32, "Back", UiRole::NavBackBtn, UiAction::NavBack),
+        (372u32, "Home", UiRole::NavHomeBtn, UiAction::NavHome),
+        (720u32, "Apps", UiRole::NavAppsBtn, UiAction::ToggleLauncher),
+    ] {
+        t.push(UiTarget {
+            id: next_id,
+            x: nx,
+            y: nav_y,
+            w: 336,
+            h: 96,
+            label: lbl,
+            role,
+            action: act,
+        });
+        next_id += 1;
+    }
+
+    let cw = CONTENT_W as u32; // 1008
+    let mx = SCREEN_MARGIN_X as u32; // 36
+    let col_w = (cw - CARD_GAP_PX as u32) / 2; // 494
+    let col2_x = mx + col_w + CARD_GAP_PX as u32; // 550
+
+    match screen {
+        ShellScreen::Home => {
+            // Two compact elevated consumer widget cards below clock (`y = 480..668`)
+            t.push(UiTarget {
+                id: next_id,
+                x: mx,
+                y: 480,
+                w: col_w,
+                h: 188,
+                label: "Appearance",
+                role: UiRole::SecondaryCard,
+                action: UiAction::CycleTheme,
+            });
+            next_id += 1;
+            t.push(UiTarget {
+                id: next_id,
+                x: col2_x,
+                y: 480,
+                w: col_w,
+                h: 188,
+                label: "Quick Controls",
+                role: UiRole::SecondaryCard,
+                action: UiAction::OpenScreen(ShellScreen::QuickSettings),
+            });
+            next_id += 1;
+
+            // Pinned Home App Icon Row (`y = 1580..1800`, 4 evenly spaced squircle hit zones)
+            let row_xs = [44u32, 296, 548, 800];
+            let row_apps = [
+                ("All Apps", UiAction::OpenScreen(ShellScreen::AppLauncher)),
+                ("Settings", UiAction::OpenScreen(ShellScreen::Settings)),
+                ("Display", UiAction::OpenScreen(ShellScreen::DisplayTest)),
+                ("About", UiAction::OpenScreen(ShellScreen::AboutDevice)),
+            ];
+            for (i, &(lbl, act)) in row_apps.iter().enumerate() {
+                t.push(UiTarget {
+                    id: next_id,
+                    x: row_xs[i],
+                    y: 1580,
+                    w: 236,
+                    h: 220,
+                    label: lbl,
+                    role: UiRole::ActionBtn,
+                    action: act,
+                });
+                next_id += 1;
+            }
+
+            // Floating Dock Bar icons inside white dock capsule (`y = 1956..2156`)
+            let dock_xs = [88u32, 398, 708];
+            let dock_apps = [
+                ("Touch", UiAction::OpenScreen(ShellScreen::TouchTest)),
+                ("Controls", UiAction::OpenScreen(ShellScreen::QuickSettings)),
+                ("Launcher", UiAction::OpenScreen(ShellScreen::AppLauncher)),
+            ];
+            for (i, &(lbl, act)) in dock_apps.iter().enumerate() {
+                t.push(UiTarget {
+                    id: next_id,
+                    x: dock_xs[i],
+                    y: 1956,
+                    w: 284,
+                    h: 192,
+                    label: lbl,
+                    role: UiRole::PrimaryCard,
+                    action: act,
+                });
+                next_id += 1;
+            }
+            let _ = next_id;
+        }
+        ShellScreen::AppLauncher => {
+            // 3-column squircle grids cleanly grouped (`System` + `Calibration & Dev`)
+            let gx = [48u32, 384, 720];
+            let sys_apps = [
+                ("Quick Settings", ShellScreen::QuickSettings),
+                ("Settings", ShellScreen::Settings),
+                ("About Ind OS", ShellScreen::AboutDevice),
+            ];
+            for (i, &(lbl, scr)) in sys_apps.iter().enumerate() {
+                t.push(UiTarget {
+                    id: next_id,
+                    x: gx[i],
+                    y: 356,
+                    w: 312,
+                    h: 248,
+                    label: lbl,
+                    role: UiRole::SecondaryCard,
+                    action: UiAction::OpenScreen(scr),
+                });
+                next_id += 1;
+            }
+            let tool_apps = [
+                ("Touch Canvas", ShellScreen::TouchTest),
+                ("Display Lab", ShellScreen::DisplayTest),
+                ("HW Diagnostics", ShellScreen::HardwareDiagnostics),
+            ];
+            for (i, &(lbl, scr)) in tool_apps.iter().enumerate() {
+                t.push(UiTarget {
+                    id: next_id,
+                    x: gx[i],
+                    y: 744,
+                    w: 312,
+                    h: 248,
+                    label: lbl,
+                    role: UiRole::SecondaryCard,
+                    action: UiAction::OpenScreen(scr),
+                });
+                next_id += 1;
+            }
+            let _ = next_id;
+        }
+        ShellScreen::QuickSettings => {
+            // 2x2 Tactile Toggle Tiles (`y = 264..604`)
+            let tiles = [
+                ("Theme", UiRole::ActionBtn, UiAction::CycleTheme),
+                ("Large Text", UiRole::ActionBtn, UiAction::CycleTextScale),
+                ("Touch Ring", UiRole::ActionBtn, UiAction::ToggleReticle),
+                ("AIS Safety", UiRole::ActionBtn, UiAction::ToggleAdvisor),
+            ];
+            for (idx, &(lbl, role, act)) in tiles.iter().enumerate() {
+                let row = idx / 2;
+                let col = idx % 2;
+                t.push(UiTarget {
+                    id: next_id,
+                    x: if col == 0 { mx } else { col2_x },
+                    y: 264 + (row as u32) * 180,
+                    w: col_w,
+                    h: 160,
+                    label: lbl,
+                    role,
+                    action: act,
+                });
+                next_id += 1;
+            }
+            // Honest Unavailable Brightness control card (`targets[8]`)
+            t.push(UiTarget {
+                id: next_id,
+                x: mx,
+                y: 656,
+                w: cw,
+                h: 196,
+                label: "Display Brightness",
+                role: UiRole::UnavailableBtn,
+                action: UiAction::ShowUnavailable("Brightness control requires panel backlight driver"),
+            });
+            next_id += 1;
+            // Honest Unavailable Radios / Sound notice card (`targets[9]`)
+            t.push(UiTarget {
+                id: next_id,
+                x: mx,
+                y: 880,
+                w: cw,
+                h: 172,
+                label: "Radios & Sound",
+                role: UiRole::UnavailableBtn,
+                action: UiAction::ShowUnavailable("Wi-Fi, Bluetooth & Audio unavailable (no driver)"),
+            });
+            next_id += 1;
+            // Bottom action pair (`targets[10]`, `targets[11]`)
+            t.push(UiTarget {
+                id: next_id,
+                x: mx,
+                y: 1096,
+                w: col_w,
+                h: 108,
+                label: "Check Touch",
+                role: UiRole::SecondaryCard,
+                action: UiAction::ReprobeTouchIc,
+            });
+            next_id += 1;
+            t.push(UiTarget {
+                id: next_id,
+                x: col2_x,
+                y: 1096,
+                w: col_w,
+                h: 108,
+                label: "All Settings",
+                role: UiRole::PrimaryCard,
+                action: UiAction::OpenScreen(ShellScreen::Settings),
+            });
+            let _ = next_id;
+        }
+        ShellScreen::Settings => {
+            // Grouped rows (`y = 268..492`, `y = 576..912`, `y = 1000..1448`)
+            let groups = [
+                // Display & Appearance
+                (268u32, "Theme", UiAction::CycleTheme),
+                (380u32, "Text Size", UiAction::CycleTextScale),
+                // Interaction & Motion
+                (576u32, "Motion & Transitions", UiAction::ToggleReducedMotion),
+                (688u32, "Touch Indicator", UiAction::ToggleReticle),
+                (800u32, "Touch Canvas", UiAction::OpenScreen(ShellScreen::TouchTest)),
+                // System & Device
+                (1000u32, "Language", UiAction::CycleLocale),
+                (1112u32, "Display Calibration", UiAction::OpenScreen(ShellScreen::DisplayTest)),
+                (1224u32, "About Ind OS", UiAction::OpenScreen(ShellScreen::AboutDevice)),
+                (1336u32, "Developer Diagnostics", UiAction::OpenScreen(ShellScreen::HardwareDiagnostics)),
+            ];
+            for &(ry, lbl, act) in groups.iter() {
+                t.push(UiTarget {
+                    id: next_id,
+                    x: mx,
+                    y: ry,
+                    w: cw,
+                    h: 112,
+                    label: lbl,
+                    role: UiRole::SecondaryCard,
+                    action: act,
+                });
+                next_id += 1;
+            }
+            let _ = next_id;
+        }
+        ShellScreen::AboutDevice => {
+            t.push(UiTarget {
+                id: next_id,
+                x: mx,
+                y: 1096,
+                w: cw,
+                h: 116,
+                label: "Developer Details & Diagnostics",
+                role: UiRole::SecondaryCard,
+                action: UiAction::OpenScreen(ShellScreen::HardwareDiagnostics),
+            });
+            let _ = next_id;
+        }
+        ShellScreen::HardwareDiagnostics => {
+            t.push(UiTarget {
+                id: next_id,
+                x: mx,
+                y: 1860,
+                w: col_w,
+                h: 104,
+                label: "Re-probe Touch IC",
+                role: UiRole::PrimaryCard,
+                action: UiAction::ReprobeTouchIc,
+            });
+            next_id += 1;
+            t.push(UiTarget {
+                id: next_id,
+                x: col2_x,
+                y: 1860,
+                w: col_w,
+                h: 104,
+                label: "Touch Canvas",
+                role: UiRole::SecondaryCard,
+                action: UiAction::OpenScreen(ShellScreen::TouchTest),
+            });
+            let _ = next_id;
+        }
+        ShellScreen::DisplayTest => {
+            t.push(UiTarget {
+                id: next_id,
+                x: mx,
+                y: 248,
+                w: cw,
+                h: 1620,
+                label: "Pattern Viewport",
+                role: UiRole::CanvasSurface,
+                action: UiAction::NextDisplayPattern,
+            });
+            next_id += 1;
+            t.push(UiTarget {
+                id: next_id,
+                x: mx,
+                y: 1924,
+                w: col_w,
+                h: 104,
+                label: "Previous",
+                role: UiRole::SecondaryCard,
+                action: UiAction::PrevDisplayPattern,
+            });
+            next_id += 1;
+            t.push(UiTarget {
+                id: next_id,
+                x: col2_x,
+                y: 1924,
+                w: col_w,
+                h: 104,
+                label: "Next Pattern",
+                role: UiRole::PrimaryCard,
+                action: UiAction::NextDisplayPattern,
+            });
+            let _ = next_id;
+        }
+        ShellScreen::TouchTest => {
+            t.push(UiTarget {
+                id: next_id,
+                x: mx,
+                y: 352,
+                w: cw,
+                h: 1540,
+                label: "Touch Studio Canvas",
+                role: UiRole::CanvasSurface,
+                action: UiAction::TouchCanvasSample,
+            });
+            next_id += 1;
+            t.push(UiTarget {
+                id: next_id,
+                x: 330,
+                y: 1940,
+                w: 420,
+                h: 104,
+                label: "Clear Canvas",
+                role: UiRole::ActionBtn,
+                action: UiAction::ClearTouchPad,
+            });
+            let _ = next_id;
+        }
+    }
+    t
+}
+
+pub fn hit_test_targets(targets: &[UiTarget], px: u32, py: u32) -> Option<usize> {
+    for (idx, t) in targets.iter().enumerate() {
+        if t.contains(px, py) {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+fn target_dirty_rect(t: UiTarget) -> DirtyRect {
+    DirtyRect {
+        x: (t.x as usize).saturating_sub(4),
+        y: (t.y as usize).saturating_sub(4),
+        w: (t.w as usize).saturating_add(8),
+        h: (t.h as usize).saturating_add(10),
+    }
+}
+
+fn reticle_dirty_rect(px: u32, py: u32) -> DirtyRect {
+    let x = px.saturating_sub(32) as usize;
+    let y = py.saturating_sub(32) as usize;
+    let w = (HANOIP_WIDTH - x).min(64);
+    let h = (HANOIP_HEIGHT - y).min(64);
+    DirtyRect { x, y, w, h }
+}
+
+pub fn execute_ui_action(
+    ui: &mut IndosShellState,
+    action: UiAction,
+    is_real_finger: bool,
+    on_reprobe_touch: &mut dyn FnMut(),
+) {
+    ui.action_ticks = ui.action_ticks.saturating_add(1);
+    match action {
+        UiAction::OpenScreen(next) => {
+            if next == ui.screen {
+                ui.status_banner = next.short_code();
+                ui.mark_region_dirty(DirtyRect::STATUS_BAR);
+            } else {
+                ui.navigate_to(next);
+                ui.status_banner = next.title(ui.locale);
+            }
+        }
+        UiAction::NavBack => ui.navigate_back(),
+        UiAction::NavHome => ui.navigate_home(),
+        UiAction::ToggleLauncher => {
+            if ui.screen == ShellScreen::AppLauncher {
+                ui.navigate_home();
+            } else {
+                ui.navigate_to(ShellScreen::AppLauncher);
+                ui.status_banner = "All applications";
+            }
+        }
+        UiAction::CycleTheme => {
+            ui.theme = ui.theme.next();
+            ui.status_banner = ui.theme.label();
+            ui.full_dirty = true;
+        }
+        UiAction::SelectTheme(t) => {
+            ui.theme = t;
+            ui.status_banner = ui.theme.label();
+            ui.full_dirty = true;
+        }
+        UiAction::CycleTextScale => {
+            ui.text_scale = ui.text_scale.toggle();
+            ui.status_banner = ui.text_scale.label();
+            ui.full_dirty = true;
+        }
+        UiAction::CycleLocale => {
+            ui.locale = ui.locale.next();
+            ui.status_banner = ui.locale.name();
+            ui.full_dirty = true;
+        }
+        UiAction::ToggleReticle => {
+            ui.reticle_mode = ui.reticle_mode.toggle();
+            ui.status_banner = ui.reticle_mode.label();
+            ui.full_dirty = true;
+        }
+        UiAction::ToggleReducedMotion => {
+            ui.reduced_motion = !ui.reduced_motion;
+            ui.status_banner = if ui.reduced_motion {
+                "Reduced motion enabled"
+            } else {
+                "Standard 220ms animations"
+            };
+            ui.full_dirty = true;
+        }
+        UiAction::ToggleAdvisor => {
+            ui.advisor_armed = !ui.advisor_armed;
+            ui.status_banner = if ui.advisor_armed {
+                "AIS safety guard active"
+            } else {
+                "AIS safety guard paused"
+            };
+            ui.full_dirty = true;
+        }
+        UiAction::ReprobeTouchIc => {
+            on_reprobe_touch();
+            ui.status_banner = "Touch controller checked";
+            ui.full_dirty = true;
+        }
+        UiAction::NextDisplayPattern => {
+            ui.display_pattern = (ui.display_pattern + 1) % 4;
+            ui.status_banner = "Pattern updated";
+            ui.full_dirty = true;
+        }
+        UiAction::PrevDisplayPattern => {
+            ui.display_pattern = (ui.display_pattern + 3) % 4;
+            ui.status_banner = "Pattern updated";
+            ui.full_dirty = true;
+        }
+        UiAction::ClearTouchPad => ui.clear_trace(),
+        UiAction::TouchCanvasSample => {
+            ui.record_trace_point(ui.pointer_x, ui.pointer_y, is_real_finger, false);
+            ui.status_banner = "Point sampled";
+            ui.full_dirty = true;
+        }
+        UiAction::ShowUnavailable(msg) => {
+            ui.status_banner = msg;
+            ui.full_dirty = true;
+        }
+    }
+}
+
+pub fn handle_pointer_input(
+    ui: &mut IndosShellState,
+    raw_x: u32,
+    raw_y: u32,
+    kind: PointerInputKind,
+    is_real_finger: bool,
+    is_k58: bool,
+    on_reprobe_touch: &mut dyn FnMut(),
+) {
+    let px = raw_x.min((HANOIP_WIDTH - 1) as u32);
+    let py = raw_y.min((HANOIP_HEIGHT - 1) as u32);
+
+    let prev_px = ui.pointer_x;
+    let prev_py = ui.pointer_y;
+    let reticle_visible =
+        ui.reticle_mode == ShellReticleMode::Always || ui.pointer_down || is_k58;
+    if reticle_visible && (prev_px != px || prev_py != py) {
+        ui.mark_region_dirty(reticle_dirty_rect(prev_px, prev_py).union(reticle_dirty_rect(px, py)));
+    }
+
+    ui.pointer_x = px;
+    ui.pointer_y = py;
+    ui.pointer_real_finger = is_real_finger;
+    ui.pointer_k58 = is_k58;
+
+    let targets = screen_layout_targets(ui.screen);
+    let t_slice = targets.slice();
+
+    match kind {
+        PointerInputKind::Down => {
+            ui.pointer_down = true;
+            ui.down_start_x = px;
+            ui.down_start_y = py;
+            ui.captured_target_idx = hit_test_targets(t_slice, px, py);
+
+            if let Some(idx) = ui.captured_target_idx {
+                let tgt = t_slice[idx];
+                ui.focus_idx = idx;
+                ui.mark_region_dirty(target_dirty_rect(tgt));
+                if ui.screen == ShellScreen::TouchTest && tgt.role == UiRole::CanvasSurface {
+                    ui.active_stroke_open = true;
+                    ui.record_trace_point(px, py, is_real_finger, false);
+                    ui.mark_region_dirty(target_dirty_rect(tgt));
+                } else {
+                    ui.active_stroke_open = false;
+                }
+            } else {
+                ui.active_stroke_open = false;
+            }
+            if ui.reticle_mode == ShellReticleMode::PressOrKey {
+                ui.mark_region_dirty(reticle_dirty_rect(px, py));
+            }
+        }
+        PointerInputKind::Move => {
+            if !ui.pointer_down {
+                return;
+            }
+            if ui.screen == ShellScreen::TouchTest && ui.active_stroke_open {
+                let canvas_tgt = t_slice.iter().find(|t| t.role == UiRole::CanvasSurface).copied();
+                if let Some(c) = canvas_tgt {
+                    if c.contains(px, py) {
+                        ui.record_trace_point(px, py, is_real_finger, true);
+                        ui.mark_region_dirty(target_dirty_rect(c));
+                        return;
+                    }
+                }
+            }
+            if let Some(cap_idx) = ui.captured_target_idx {
+                let cap_tgt = t_slice[cap_idx];
+                let moved_far = px.abs_diff(ui.down_start_x) > TAP_DRAG_SLOP_PX
+                    || py.abs_diff(ui.down_start_y) > TAP_DRAG_SLOP_PX;
+                if !cap_tgt.contains(px, py) && moved_far {
+                    ui.captured_target_idx = None;
+                    ui.status_banner = "Cancelled";
+                    ui.mark_region_dirty(target_dirty_rect(cap_tgt));
+                }
+            }
+        }
+        PointerInputKind::Cancel => {
+            if let Some(cap_idx) = ui.captured_target_idx {
+                ui.mark_region_dirty(target_dirty_rect(t_slice[cap_idx]));
+            }
+            ui.pointer_down = false;
+            ui.captured_target_idx = None;
+            ui.active_stroke_open = false;
+            ui.status_banner = "Touch cancelled";
+            ui.mark_region_dirty(reticle_dirty_rect(px, py));
+        }
+        PointerInputKind::Up => {
+            let was_down = ui.pointer_down;
+            ui.pointer_down = false;
+            let cap_opt = ui.captured_target_idx;
+            ui.captured_target_idx = None;
+
+            if let Some(cap_idx) = cap_opt {
+                ui.mark_region_dirty(target_dirty_rect(t_slice[cap_idx]));
+            }
+            ui.mark_region_dirty(reticle_dirty_rect(px, py));
+
+            if ui.screen == ShellScreen::TouchTest && ui.active_stroke_open {
+                ui.active_stroke_open = false;
+                let canvas_tgt = t_slice.iter().find(|t| t.role == UiRole::CanvasSurface).copied();
+                if let Some(c) = canvas_tgt {
+                    if c.contains(px, py) {
+                        ui.record_trace_point(px, py, is_real_finger, true);
+                        ui.status_banner = "Stroke captured";
+                        ui.mark_region_dirty(target_dirty_rect(c));
+                        return;
+                    }
+                }
+            }
+            ui.active_stroke_open = false;
+
+            if !was_down {
+                return;
+            }
+
+            let dx_pos = px.saturating_sub(ui.down_start_x);
+            let dy_pos = py.saturating_sub(ui.down_start_y);
+            let dy_neg = ui.down_start_y.saturating_sub(py);
+
+            let allow_left_back = if ui.screen == ShellScreen::TouchTest {
+                ui.down_start_x <= 32
+            } else {
+                ui.down_start_x <= 56
+            };
+
+            if ui.down_start_y <= 96 && dy_pos >= UX_SWIPE_THRESHOLD_PX {
+                execute_ui_action(ui, UiAction::OpenScreen(ShellScreen::QuickSettings), is_real_finger, on_reprobe_touch);
+                return;
+            }
+            if allow_left_back && dx_pos >= UX_SWIPE_THRESHOLD_PX && dy_pos < 180 && dy_neg < 180 {
+                execute_ui_action(ui, UiAction::NavBack, is_real_finger, on_reprobe_touch);
+                return;
+            }
+            if ui.down_start_y >= (NAV_BAR_Y as u32).saturating_sub(40) && dy_neg >= UX_SWIPE_THRESHOLD_PX {
+                execute_ui_action(ui, UiAction::ToggleLauncher, is_real_finger, on_reprobe_touch);
+                return;
+            }
+
+            if let Some(cap_idx) = cap_opt {
+                let tgt = t_slice[cap_idx];
+                if tgt.contains(px, py) {
+                    execute_ui_action(ui, tgt.action, is_real_finger, on_reprobe_touch);
+                } else {
+                    ui.status_banner = "Released outside";
+                }
+            }
+        }
+    }
+}
+
+pub fn handle_k58_step(ui: &mut IndosShellState) {
+    let targets = screen_layout_targets(ui.screen);
+    let t_slice = targets.slice();
+    if t_slice.is_empty() {
+        return;
+    }
+    let old_tgt = t_slice[ui.focus_idx % t_slice.len()];
+    ui.focus_idx = (ui.focus_idx + 1) % t_slice.len();
+    let new_tgt = t_slice[ui.focus_idx];
+    let (cx, cy) = new_tgt.center();
+    ui.pointer_x = cx;
+    ui.pointer_y = cy;
+    ui.pointer_k58 = true;
+    ui.status_banner = new_tgt.label;
+    ui.mark_region_dirty(target_dirty_rect(old_tgt).union(target_dirty_rect(new_tgt)));
+    ui.mark_region_dirty(reticle_dirty_rect(cx, cy));
+}
+
+pub fn handle_k58_activate(ui: &mut IndosShellState, on_reprobe_touch: &mut dyn FnMut()) {
+    let targets = screen_layout_targets(ui.screen);
+    let t_slice = targets.slice();
+    if t_slice.is_empty() {
+        return;
+    }
+    let tgt = t_slice[ui.focus_idx % t_slice.len()];
+    ui.pointer_k58 = true;
+    execute_ui_action(ui, tgt.action, false, on_reprobe_touch);
+}
+
+pub fn evaluate_shell_refresh(
+    ui: &mut IndosShellState,
+    first_frame: bool,
+    timer_changed: bool,
+    second_changed: bool,
+    diag_changed: bool,
+) -> ShellRefreshKind {
+    let diag_live = ui.screen == ShellScreen::HardwareDiagnostics && second_changed && diag_changed;
+    if first_frame || ui.full_dirty || timer_changed || diag_live {
+        ui.full_dirty = false;
+        ui.dirty_rect = None;
+        return ShellRefreshKind::FullFrame;
+    }
+    if ui.transition_frames > 0 {
+        ui.transition_frames = 0;
+        ui.mark_region_dirty(DirtyRect {
+            x: SCREEN_MARGIN_X,
+            y: MAIN_CANVAS_Y + 8,
+            w: 140,
+            h: 12,
+        });
+    }
+    if second_changed {
+        if ui.screen == ShellScreen::Home {
+            // Update Home clock region cleanly every second without redrawing whole frame
+            ui.mark_region_dirty(DirtyRect {
+                x: 240,
+                y: 224,
+                w: 600,
+                h: 148,
+            });
+        } else {
+            ui.mark_region_dirty(DirtyRect::STATUS_BAR);
+        }
+    }
+    if let Some(r) = ui.dirty_rect.take() {
+        ShellRefreshKind::Region(r)
+    } else {
+        ShellRefreshKind::None
+    }
+}
+
+fn render_screen_title<S: PixelSurface + ?Sized>(
+    surf: &mut S,
+    title: &str,
+    subtitle: Option<&str>,
+    ui: &IndosShellState,
+    pal: &ThemePalette,
+) {
+    // Subtle calm saffron progress notch if transitioning cleanly into view
+    if ui.transition_frames > 0 {
+        fill_rounded_rect(surf, SCREEN_MARGIN_X, MAIN_CANVAS_Y + 12, 56, 6, 3, pal.saffron);
+    }
+    draw_string_aa(
+        surf,
+        SCREEN_MARGIN_X + 4,
+        112,
+        title,
+        pal.text0,
+        pal.base0,
+        ui.text_scale.heading_scale(),
+    );
+    if let Some(sub) = subtitle {
+        draw_string_aa(surf, SCREEN_MARGIN_X + 6, 184, sub, pal.text1, pal.base0, 2);
+    }
+}
+
+/// Home Screen: Warm editorial mobile composition with zero diagnostic telemetry.
+fn render_home_screen<S: PixelSurface + ?Sized>(
+    surf: &mut S,
+    ui: &IndosShellState,
+    snap: &SystemSnapshot,
+    targets: &[UiTarget],
+    pal: &ThemePalette,
+) {
+    // Soft ambient wallpaper tonal disc below status bar (zero overlap with punch-hole)
+    fill_rounded_rect(surf, 160, 120, 760, 340, 170, pal.wallpaper_arc);
+
+    // Calm greeting badge centered in upper canvas
+    draw_pill_badge(
+        surf,
+        404,
+        142,
+        44,
+        "Ind OS · Active",
+        pal.saffron_soft,
+        pal.saffron,
+        2,
+    );
+
+    // Sleek smooth-stroke geometric clock (`MM:SS` genuine uptime since boot)
+    let mut clk_buf = [0u8; 8];
+    let clk = if snap.timer_live {
+        format_mmss(snap.uptime_sec, &mut clk_buf)
+    } else {
+        "00:00"
+    };
+    draw_hero_clock(surf, HANOIP_WIDTH / 2, 224, clk, pal.text0, pal.saffron);
+    draw_string_centered_aa(
+        surf,
+        140,
+        378,
+        800,
+        44,
+        "Session time  ·  Swipe down for controls",
+        pal.text1,
+        pal.wallpaper_arc,
+        2,
+    );
+
+    let sc = ui.text_scale.body_scale();
+    let cap = ui.captured_target_idx;
+    let k_focus = if ui.pointer_k58 { Some(ui.focus_idx) } else { None };
+
+    // Two clean compact elevated widget cards (`targets[4]`, `targets[5]`)
+    let w_theme = targets[4];
+    let p_t = cap == Some(4);
+    draw_elevated_card(
+        surf,
+        w_theme.x as usize,
+        w_theme.y as usize,
+        w_theme.w as usize,
+        w_theme.h as usize,
+        RADIUS_L,
+        pal.base1,
+        p_t,
+        k_focus == Some(4),
+        pal,
+    );
+    let tx = w_theme.x as usize + 28;
+    let ty = w_theme.y as usize + 28;
+    // Harmonized palette dots swatch inside widget card
+    fill_rounded_rect(surf, tx, ty, 34, 34, 17, pal.accent);
+    fill_rounded_rect(surf, tx + 24, ty, 34, 34, 17, pal.saffron);
+    fill_rounded_rect(surf, tx + 48, ty, 34, 34, 17, pal.accent_soft);
+    draw_string_aa(surf, tx, ty + 54, "Appearance", pal.text0, if p_t { pal.accent_soft } else { pal.base1 }, sc);
+    draw_string_aa(surf, tx, ty + 104, ui.theme.label(), pal.text1, if p_t { pal.accent_soft } else { pal.base1 }, 2);
+
+    let w_quick = targets[5];
+    let p_q = cap == Some(5);
+    draw_elevated_card(
+        surf,
+        w_quick.x as usize,
+        w_quick.y as usize,
+        w_quick.w as usize,
+        w_quick.h as usize,
+        RADIUS_L,
+        pal.base1,
+        p_q,
+        k_focus == Some(5),
+        pal,
+    );
+    let qx = w_quick.x as usize + 28;
+    let qy = w_quick.y as usize + 28;
+    fill_rounded_rect(surf, qx, qy, 44, 44, 14, pal.accent_soft);
+    draw_icon(surf, qx + 8, qy + 8, 28, IconKind::QuickSliders, pal.accent);
+    draw_string_aa(surf, qx, qy + 54, "Quick Controls", pal.text0, if p_q { pal.accent_soft } else { pal.base1 }, sc);
+    draw_string_aa(surf, qx, qy + 104, "Display & interactions", pal.text1, if p_q { pal.accent_soft } else { pal.base1 }, 2);
+
+    // Subtle calm architectural center mark in intentional open space (`y = 1040`)
+    fill_rounded_rect(surf, 488, 1020, 104, 104, 32, pal.wallpaper_arc);
+    fill_rounded_rect(surf, 526, 1058, 28, 28, 14, pal.shadow_lip);
+
+    // Subtle pinned icon row (`targets[6..=9]`): clean squircle icons + labels directly on ivory canvas
+    let pinned_icons = [
+        (AppIconKind::AllApps, "All Apps"),
+        (AppIconKind::Settings, "Settings"),
+        (AppIconKind::DisplayLab, "Display"),
+        (AppIconKind::AboutIndOs, "About"),
+    ];
+    for (slot, &(ic, lbl)) in pinned_icons.iter().enumerate() {
+        let idx = 6 + slot;
+        let t = targets[idx];
+        let pressed = cap == Some(idx);
+        let focused = k_focus == Some(idx);
+        if pressed || focused {
+            fill_rounded_rect(
+                surf,
+                t.x as usize + 8,
+                t.y as usize + 8,
+                t.w as usize - 16,
+                t.h as usize - 16,
+                RADIUS_L,
+                pal.accent_soft,
+            );
+        }
+        let icon_x = t.x as usize + (t.w as usize - 116) / 2;
+        let icon_y = t.y as usize + 20;
+        draw_app_icon(surf, icon_x, icon_y, 116, ic, pal);
+        draw_string_centered_aa(
+            surf,
+            t.x as usize,
+            icon_y + 128,
+            t.w as usize,
+            44,
+            lbl,
+            pal.text0,
+            if pressed { pal.accent_soft } else { pal.base0 },
+            2,
+        );
+    }
+
+    // Floating elevated capsule Dock (`y = 1944..2168`, `r = 44`)
+    draw_elevated_card(surf, 56, 1944, 968, 224, RADIUS_XL, pal.base1, false, false, pal);
+    let dock_icons = [
+        (AppIconKind::TouchLab, "Touch"),
+        (AppIconKind::QuickSettings, "Controls"),
+        (AppIconKind::AllApps, "Launcher"),
+    ];
+    for (slot, &(ic, lbl)) in dock_icons.iter().enumerate() {
+        let idx = 10 + slot;
+        let t = targets[idx];
+        let pressed = cap == Some(idx);
+        let focused = k_focus == Some(idx);
+        if pressed || focused {
+            fill_rounded_rect(
+                surf,
+                t.x as usize + 12,
+                t.y as usize + 8,
+                t.w as usize - 24,
+                t.h as usize - 16,
+                RADIUS_M,
+                pal.accent_soft,
+            );
+        }
+        let icon_x = t.x as usize + (t.w as usize - 104) / 2;
+        let icon_y = t.y as usize + 18;
+        draw_app_icon(surf, icon_x, icon_y, 104, ic, pal);
+        draw_string_centered_aa(
+            surf,
+            t.x as usize,
+            icon_y + 112,
+            t.w as usize,
+            40,
+            lbl,
+            pal.text0,
+            if pressed { pal.accent_soft } else { pal.base1 },
+            2,
+        );
+    }
+
+    // Subtle gesture hint strip
+    draw_string_centered_aa(
+        surf,
+        140,
+        2216,
+        800,
+        44,
+        ui.status_banner,
+        pal.text1,
+        pal.base0,
+        2,
+    );
+}
+
+fn render_app_launcher<S: PixelSurface + ?Sized>(
+    surf: &mut S,
+    ui: &IndosShellState,
+    targets: &[UiTarget],
+    pal: &ThemePalette,
+) {
+    render_screen_title(surf, ui.screen.title(ui.locale), Some("6 Ind OS utilities ready"), ui, pal);
+
+    draw_string_aa(surf, 48, 286, "System & Personalization", pal.text1, pal.base0, 2);
+    surf.fill_rect(48, 330, CONTENT_W - 24, 1, pal.border_subtle);
+
+    let icons = [
+        AppIconKind::QuickSettings,
+        AppIconKind::Settings,
+        AppIconKind::AboutIndOs,
+        AppIconKind::TouchLab,
+        AppIconKind::DisplayLab,
+        AppIconKind::Diagnostics,
+    ];
+
+    let cap = ui.captured_target_idx;
+    let k_focus = if ui.pointer_k58 { Some(ui.focus_idx) } else { None };
+
+    for i in 0..3 {
+        let idx = 4 + i;
+        let t = targets[idx];
+        let pressed = cap == Some(idx);
+        let focused = k_focus == Some(idx);
+        if pressed || focused {
+            fill_rounded_rect(surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_L, pal.accent_soft);
+        }
+        let ix = t.x as usize + (t.w as usize - 132) / 2;
+        let iy = t.y as usize + 22;
+        draw_app_icon(surf, ix, iy, 132, icons[i], pal);
+        draw_string_centered_aa(
+            surf, t.x as usize, iy + 148, t.w as usize, 48, t.label, pal.text0,
+            if pressed { pal.accent_soft } else { pal.base0 }, 2,
+        );
+    }
+
+    draw_string_aa(surf, 48, 672, "Calibration & Developer Tools", pal.text1, pal.base0, 2);
+    surf.fill_rect(48, 716, CONTENT_W - 24, 1, pal.border_subtle);
+
+    for i in 0..3 {
+        let idx = 7 + i;
+        let t = targets[idx];
+        let pressed = cap == Some(idx);
+        let focused = k_focus == Some(idx);
+        if pressed || focused {
+            fill_rounded_rect(surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_L, pal.accent_soft);
+        }
+        let ix = t.x as usize + (t.w as usize - 132) / 2;
+        let iy = t.y as usize + 22;
+        draw_app_icon(surf, ix, iy, 132, icons[3 + i], pal);
+        draw_string_centered_aa(
+            surf, t.x as usize, iy + 148, t.w as usize, 48, t.label, pal.text0,
+            if pressed { pal.accent_soft } else { pal.base0 }, 2,
+        );
+    }
+}
+
+fn render_quick_settings<S: PixelSurface + ?Sized>(
+    surf: &mut S,
+    ui: &IndosShellState,
+    _snap: &SystemSnapshot,
+    targets: &[UiTarget],
+    pal: &ThemePalette,
+) {
+    // Centered grab handle pill
+    fill_rounded_rect(surf, 500, 82, 80, 10, 5, pal.border_subtle);
+    render_screen_title(surf, ui.screen.title(ui.locale), Some(ui.status_banner), ui, pal);
+
+    let sc = ui.text_scale.body_scale();
+    let cap = ui.captured_target_idx;
+    let k_focus = if ui.pointer_k58 { Some(ui.focus_idx) } else { None };
+
+    // 2x2 Refined Control Tiles (`targets[4..=7]`)
+    let tile_info = [
+        ("Theme", ui.theme.short_label(), IconKind::ThemeSunMoon, ui.theme != ThemeId::LightCrisp),
+        ("Large Text", ui.text_scale.short_label(), IconKind::QuickSliders, ui.text_scale == TextScale::Large),
+        ("Touch Ring", ui.reticle_mode.label(), IconKind::TouchPath, ui.reticle_mode == ShellReticleMode::Always),
+        ("AIS Safety", if ui.advisor_armed { "Active" } else { "Paused" }, IconKind::InfoBadge, ui.advisor_armed),
+    ];
+
+    for (slot, &(lbl, val, ic, is_active)) in tile_info.iter().enumerate() {
+        let idx = 4 + slot;
+        let t = targets[idx];
+        let pressed = cap == Some(idx);
+        let focused = k_focus == Some(idx);
+        let bg = if pressed {
+            pal.accent_soft
+        } else if is_active {
+            pal.accent
+        } else {
+            pal.base1
+        };
+        let fg = if pressed {
+            pal.accent
+        } else if is_active {
+            pal.on_accent
+        } else {
+            pal.text0
+        };
+        let sub_fg = if pressed {
+            pal.text1
+        } else if is_active {
+            pal.accent_soft
+        } else {
+            pal.text1
+        };
+        draw_elevated_card(
+            surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_L, bg, pressed, focused, pal,
+        );
+        let badge_bg = if is_active && !pressed { pal.border_focus } else { pal.surface_alt };
+        fill_rounded_rect(surf, t.x as usize + 24, t.y as usize + 44, 68, 68, 22, badge_bg);
+        draw_icon(surf, t.x as usize + 38, t.y as usize + 58, 40, ic, fg);
+        draw_string_aa(surf, t.x as usize + 114, t.y as usize + 42, lbl, fg, bg, sc);
+        draw_string_aa(surf, t.x as usize + 114, t.y as usize + 92, val, sub_fg, bg, 2);
+    }
+
+    // Brightness Slider Card (honest unavailable indicator, `targets[8]`)
+    let br = targets[8];
+    draw_elevated_card(
+        surf, br.x as usize, br.y as usize, br.w as usize, br.h as usize, RADIUS_L, pal.base1,
+        cap == Some(8), k_focus == Some(8), pal,
+    );
+    draw_string_aa(surf, br.x as usize + 28, br.y as usize + 28, "Display Brightness", pal.text0, pal.base1, sc);
+    draw_pill_badge(surf, br.x as usize + 740, br.y as usize + 24, 42, "Driver Pending", pal.surface_alt, pal.text1, 2);
+    fill_rounded_rect(surf, br.x as usize + 28, br.y as usize + 92, 952, 42, 21, pal.disabled_bg);
+    fill_rounded_rect(surf, br.x as usize + 36, br.y as usize + 100, 26, 26, 13, pal.disabled_fg);
+    draw_string_aa(surf, br.x as usize + 28, br.y as usize + 148, "Panel backlight PWM driver not active in RAM boot", pal.text1, pal.base1, 2);
+
+    // Honest connectivity / sound unavailability card (`targets[9]`)
+    let conn = targets[9];
+    fill_rounded_rect(surf, conn.x as usize, conn.y as usize, conn.w as usize, conn.h as usize, RADIUS_L, pal.surface_alt);
+    draw_string_aa(surf, conn.x as usize + 28, conn.y as usize + 28, "Connectivity & Audio", pal.text0, pal.surface_alt, sc);
+    draw_pill_badge(surf, conn.x as usize + 28, conn.y as usize + 84, 52, "Wi-Fi: Unavailable", pal.disabled_bg, pal.disabled_fg, 2);
+    draw_pill_badge(surf, conn.x as usize + 356, conn.y as usize + 84, 52, "Bluetooth: Unavailable", pal.disabled_bg, pal.disabled_fg, 2);
+    draw_pill_badge(surf, conn.x as usize + 730, conn.y as usize + 84, 52, "Audio: N/A", pal.disabled_bg, pal.disabled_fg, 2);
+
+    // Bottom clean actions (`targets[10]`, `targets[11]`)
+    let chk = targets[10];
+    draw_pill_button(
+        surf, chk.x as usize, chk.y as usize, chk.w as usize, chk.h as usize, RADIUS_M,
+        chk.label, ButtonRole::Secondary, cap == Some(10), k_focus == Some(10), sc, pal,
+    );
+    let set = targets[11];
+    draw_pill_button(
+        surf, set.x as usize, set.y as usize, set.w as usize, set.h as usize, RADIUS_M,
+        set.label, ButtonRole::Primary, cap == Some(11), k_focus == Some(11), sc, pal,
+    );
+}
+
+fn render_grouped_row<S: PixelSurface + ?Sized>(
+    surf: &mut S,
+    t: UiTarget,
+    value: &str,
+    pressed: bool,
+    focused: bool,
+    draw_divider_below: bool,
+    scale: usize,
+    pal: &ThemePalette,
+) {
+    let row_bg = if pressed { pal.accent_soft } else { pal.base1 };
+    if pressed {
+        fill_rounded_rect(surf, t.x as usize + 8, t.y as usize + 8, t.w as usize - 16, t.h as usize - 16, RADIUS_S, pal.accent_soft);
+    }
+    if focused {
+        draw_rounded_ring(surf, t.x as usize + 4, t.y as usize + 4, t.w as usize - 8, t.h as usize - 8, RADIUS_S, 3, pal.border_focus);
+    }
+    draw_string_aa(surf, t.x as usize + 32, t.y as usize + 38, t.label, pal.text0, row_bg, scale);
+    let val_w = crate::ui::font::measure_str_px(value, 2);
+    let vx = (t.x as usize + t.w as usize).saturating_sub(val_w + 76);
+    draw_string_aa(surf, vx, t.y as usize + 40, value, pal.accent, row_bg, 2);
+    draw_icon(surf, t.x as usize + t.w as usize - 54, t.y as usize + 42, 26, IconKind::ChevronRight, pal.text1);
+    if draw_divider_below {
+        surf.fill_rect(t.x as usize + 32, t.y as usize + t.h as usize - 1, t.w as usize - 64, 1, pal.border_subtle);
+    }
+}
+
+fn render_settings<S: PixelSurface + ?Sized>(
+    surf: &mut S,
+    ui: &IndosShellState,
+    targets: &[UiTarget],
+    pal: &ThemePalette,
+) {
+    render_screen_title(surf, ui.screen.title(ui.locale), Some("Appearance, interaction & device"), ui, pal);
+
+    let sc = ui.text_scale.body_scale();
+    let cap = ui.captured_target_idx;
+    let k_focus = if ui.pointer_k58 { Some(ui.focus_idx) } else { None };
+
+    // Section 1: Display & Appearance (`targets[4..=5]`)
+    draw_string_aa(surf, 52, 224, "Display & Appearance", pal.text1, pal.base0, 2);
+    draw_elevated_card(surf, SCREEN_MARGIN_X, 268, CONTENT_W, 224, RADIUS_L, pal.base1, false, false, pal);
+    render_grouped_row(surf, targets[4], ui.theme.short_label(), cap == Some(4), k_focus == Some(4), true, sc, pal);
+    render_grouped_row(surf, targets[5], ui.text_scale.label(), cap == Some(5), k_focus == Some(5), false, sc, pal);
+
+    // Section 2: Navigation & Interaction (`targets[6..=8]`)
+    draw_string_aa(surf, 52, 532, "Navigation & Touch", pal.text1, pal.base0, 2);
+    draw_elevated_card(surf, SCREEN_MARGIN_X, 576, CONTENT_W, 336, RADIUS_L, pal.base1, false, false, pal);
+    let anim_v = if ui.reduced_motion { "Reduced" } else { "Standard 220ms" };
+    render_grouped_row(surf, targets[6], anim_v, cap == Some(6), k_focus == Some(6), true, sc, pal);
+    render_grouped_row(surf, targets[7], ui.reticle_mode.label(), cap == Some(7), k_focus == Some(7), true, sc, pal);
+    render_grouped_row(surf, targets[8], "Draw & test", cap == Some(8), k_focus == Some(8), false, sc, pal);
+
+    // Section 3: System (`targets[9..=12]`)
+    draw_string_aa(surf, 52, 956, "System & About", pal.text1, pal.base0, 2);
+    draw_elevated_card(surf, SCREEN_MARGIN_X, 1000, CONTENT_W, 448, RADIUS_L, pal.base1, false, false, pal);
+    render_grouped_row(surf, targets[9], ui.locale.name(), cap == Some(9), k_focus == Some(9), true, sc, pal);
+    render_grouped_row(surf, targets[10], "Color & grid", cap == Some(10), k_focus == Some(10), true, sc, pal);
+    render_grouped_row(surf, targets[11], "Moto G60", cap == Some(11), k_focus == Some(11), true, sc, pal);
+    render_grouped_row(surf, targets[12], "Engineering view", cap == Some(12), k_focus == Some(12), false, sc, pal);
+
+    draw_string_centered_aa(surf, 100, 1484, 880, 44, "Changes apply for the current session", pal.text1, pal.base0, 2);
+}
+
+fn render_about<S: PixelSurface + ?Sized>(
+    surf: &mut S,
+    ui: &IndosShellState,
+    snap: &SystemSnapshot,
+    targets: &[UiTarget],
+    pal: &ThemePalette,
+) {
+    render_screen_title(surf, ui.screen.title(ui.locale), None, ui, pal);
+
+    // Centered clean product identity card (`y = 200..556`)
+    draw_elevated_card(surf, SCREEN_MARGIN_X, 200, CONTENT_W, 356, RADIUS_XL, pal.base1, false, false, pal);
+    draw_app_icon(surf, (HANOIP_WIDTH - 132) / 2, 240, 132, AppIconKind::AboutIndOs, pal);
+    draw_string_centered_aa(surf, 200, 388, 680, 56, "Ind OS", pal.text0, pal.base1, ui.text_scale.heading_scale());
+    draw_pill_badge(surf, 434, 464, 44, "Version 0.1", pal.saffron_soft, pal.saffron, 2);
+
+    // Grouped friendly hardware identity rows (`y = 596..1044`)
+    draw_elevated_card(surf, SCREEN_MARGIN_X, 596, CONTENT_W, 448, RADIUS_L, pal.base1, false, false, pal);
+    let specs = [
+        ("Device", "Motorola Moto G60"),
+        ("Platform", "Snapdragon 732G (SM7150)"),
+        ("Display", "1080 x 2460 IPS LCD"),
+        ("Build", snap.build_hash),
+    ];
+    for (i, &(k, v)) in specs.iter().enumerate() {
+        let ry = 596 + i * 112;
+        draw_string_aa(surf, 68, ry + 38, k, pal.text0, pal.base1, 2);
+        let vw = crate::ui::font::measure_str_px(v, 2);
+        draw_string_aa(surf, (SCREEN_MARGIN_X + CONTENT_W).saturating_sub(vw + 36), ry + 38, v, pal.text1, pal.base1, 2);
+        if i < 3 {
+            surf.fill_rect(68, ry + 111, CONTENT_W - 64, 1, pal.border_subtle);
+        }
+    }
+
+    // Separate Developer Details link card (`targets[4]`)
+    let dev_btn = targets[4];
+    let pressed = ui.captured_target_idx == Some(4);
+    let focused = ui.pointer_k58 && ui.focus_idx == 4;
+    draw_elevated_card(
+        surf, dev_btn.x as usize, dev_btn.y as usize, dev_btn.w as usize, dev_btn.h as usize,
+        RADIUS_L, pal.base1, pressed, focused, pal,
+    );
+    draw_string_aa(
+        surf, dev_btn.x as usize + 32, dev_btn.y as usize + 40, dev_btn.label,
+        pal.accent, if pressed { pal.accent_soft } else { pal.base1 }, ui.text_scale.body_scale(),
+    );
+    draw_icon(surf, dev_btn.x as usize + dev_btn.w as usize - 54, dev_btn.y as usize + 44, 26, IconKind::ChevronRight, pal.accent);
+}
+
+fn render_diagnostics<S: PixelSurface + ?Sized>(
+    surf: &mut S,
+    ui: &IndosShellState,
+    snap: &SystemSnapshot,
+    targets: &[UiTarget],
+    pal: &ThemePalette,
+) {
+    render_screen_title(surf, "Developer Diagnostics", Some("Isolated engineering telemetry"), ui, pal);
+
+    let mut b_up = [0u8; 20];
+    let mut b_blk = [0u8; 20];
+    let mut b_pid = [0u8; 10];
+    let mut b_fw = [0u8; 10];
+    let mut b_core = [0u8; 10];
+    let mut b_prt = [0u8; 10];
+    let mut b_ok = [0u8; 20];
+    let mut b_err = [0u8; 20];
+    let mut b_edg = [0u8; 20];
+    let mut b_lx = [0u8; 20];
+    let mut b_ly = [0u8; 20];
+    let mut b_f3 = [0u8; 24];
+    let mut b_r24 = [0u8; 24];
+    let mut b_r22 = [0u8; 24];
+    let mut b_r21 = [0u8; 24];
+    let mut b_ram = [0u8; 20];
+    let mut b_frq = [0u8; 20];
+    let mut b_tck = [0u8; 20];
+    let mut b_cirq = [0u8; 20];
+    let mut b_cpol = [0u8; 20];
+    let mut b_sim = [0u8; 20];
+
+    // Panel 1: Build & Firmware Provenance (`y = 240..540`)
+    draw_elevated_card(surf, SCREEN_MARGIN_X, 240, CONTENT_W, 300, RADIUS_L, pal.base1, false, false, pal);
+    draw_string_aa(surf, 64, 262, "Build & Touch Firmware Provenance", pal.accent, pal.base1, 2);
+    draw_mono_string(surf, 64, 306, "BUILD:", pal.text1, 2);
+    draw_mono_string(surf, 190, 306, snap.build_hash, pal.text0, 2);
+    draw_mono_string(surf, 480, 306, "FW SHA:", pal.text1, 2);
+    draw_mono_string(surf, 630, 306, snap.fw_sha_short, pal.ok, 2);
+    draw_mono_string(surf, 64, 352, "UPLOAD:", pal.text1, 2);
+    draw_mono_string(surf, 208, 352, format_u64_buf(snap.bytes_uploaded as u64, &mut b_up), pal.ok, 2);
+    draw_mono_string(surf, 480, 352, "BLOCKS:", pal.text1, 2);
+    draw_mono_string(surf, 630, 352, format_u64_buf(snap.blocks_uploaded as u64, &mut b_blk), pal.ok, 2);
+    draw_mono_string(surf, 64, 398, "STAGE:", pal.text1, 2);
+    draw_mono_string(surf, 190, 398, snap.touch_stage, if snap.touch_ap_ready { pal.ok } else { pal.alert }, 2);
+    draw_mono_string(surf, 64, 444, "NOTE:", pal.text1, 2);
+    draw_mono_string(surf, 190, 444, snap.touch_note, pal.text0, 2);
+    draw_mono_string(surf, 64, 490, if snap.variant_ice_exit { "VAR: V1 (+ICE_EXIT) | HW DMA1 CRC" } else { "VAR: V2" }, pal.text1, 2);
+
+    // Panel 2: Touch IC Registers & SPI RX (`y = 564..956`)
+    draw_elevated_card(surf, SCREEN_MARGIN_X, 564, CONTENT_W, 392, RADIUS_L, pal.base1, false, false, pal);
+    draw_string_aa(surf, 64, 586, "Ilitek ILI7807S Registers & SPI Responses", pal.accent, pal.base1, 2);
+    draw_mono_string(surf, 64, 632, "PID:", pal.text1, 2);
+    draw_mono_string(surf, 160, 632, format_hex32_buf(snap.chip_pid as u64, &mut b_pid), pal.ok, 2);
+    draw_mono_string(surf, 480, 632, "FW VER:", pal.text1, 2);
+    draw_mono_string(surf, 630, 632, format_hex32_buf(snap.fw_ver as u64, &mut b_fw), pal.text0, 2);
+    draw_mono_string(surf, 64, 678, "CORE:", pal.text1, 2);
+    draw_mono_string(surf, 160, 678, format_hex32_buf(snap.core_ver as u64, &mut b_core), pal.text0, 2);
+    draw_mono_string(surf, 480, 678, "PROTO:", pal.text1, 2);
+    draw_mono_string(surf, 630, 678, format_hex32_buf(snap.proto_ver as u64, &mut b_prt), pal.text0, 2);
+    draw_mono_string(surf, 64, 728, "RX F3:", pal.text1, 2);
+    draw_mono_string(surf, 196, 728, format_bytes_hex_buf(&snap.rx_f3, &mut b_f3), pal.accent, 2);
+    draw_mono_string(surf, 520, 728, "RX 24:", pal.text1, 2);
+    draw_mono_string(surf, 650, 728, format_bytes_hex_buf(&snap.rx_24[..4], &mut b_r24), pal.text0, 2);
+    draw_mono_string(surf, 64, 774, "RX 22:", pal.text1, 2);
+    draw_mono_string(surf, 196, 774, format_bytes_hex_buf(&snap.rx_22[..4], &mut b_r22), pal.text0, 2);
+    draw_mono_string(surf, 520, 774, "RX 21:", pal.text1, 2);
+    draw_mono_string(surf, 650, 774, format_bytes_hex_buf(&snap.rx_21[..4], &mut b_r21), pal.text0, 2);
+    draw_mono_string(surf, 64, 830, "DSI MODE:", pal.text1, 2);
+    draw_mono_string(surf, 240, 830, snap.dsi_mode, if snap.display_verified { pal.ok } else { pal.warn }, 2);
+    draw_mono_string(surf, 64, 876, "UFS PROBE:", pal.text1, 2);
+    draw_mono_string(surf, 240, 876, if snap.ufs_probed_ok { "RO VERIFIED" } else { "NOT MOUNTED (RO GUARD)" }, pal.warn, 2);
+
+    // Panel 3: Live Acquisition, Interrupts & Memory (`y = 980..1810`)
+    draw_elevated_card(surf, SCREEN_MARGIN_X, 980, CONTENT_W, 820, RADIUS_L, pal.base1, false, false, pal);
+    draw_string_aa(surf, 64, 1002, "Touch Acquisition, Interrupts & SoC Resources", pal.accent, pal.base1, 2);
+    draw_mono_string(surf, 64, 1054, "PKT OK:", pal.text1, 2);
+    draw_mono_string(surf, 200, 1054, format_u64_buf(snap.pkt_ok as u64, &mut b_ok), pal.ok, 2);
+    draw_mono_string(surf, 400, 1054, "ERR:", pal.text1, 2);
+    draw_mono_string(surf, 490, 1054, format_u64_buf(snap.pkt_err as u64, &mut b_err), if snap.pkt_err == 0 { pal.ok } else { pal.alert }, 2);
+    draw_mono_string(surf, 660, 1054, "EDGES:", pal.text1, 2);
+    draw_mono_string(surf, 790, 1054, format_u64_buf(snap.int9_edges as u64, &mut b_edg), pal.ok, 2);
+    draw_mono_string(surf, 64, 1104, "LAST X:", pal.text1, 2);
+    draw_mono_string(surf, 200, 1104, format_u64_buf(snap.last_touch_x as u64, &mut b_lx), pal.text0, 2);
+    draw_mono_string(surf, 400, 1104, "Y:", pal.text1, 2);
+    draw_mono_string(surf, 460, 1104, format_u64_buf(snap.last_touch_y as u64, &mut b_ly), pal.text0, 2);
+    draw_mono_string(surf, 660, 1104, if snap.last_touch_down { "DOWN" } else { "UP" }, pal.ok, 2);
+    draw_mono_string(surf, 64, 1154, "GIC LIVE:", pal.text1, 2);
+    draw_mono_string(surf, 240, 1154, if snap.gic_live { "OK" } else { "WAIT" }, pal.ok, 2);
+    draw_mono_string(surf, 400, 1154, "GPIO9: DUAL-EDGE (0x7F)", pal.text1, 2);
+
+    surf.fill_rect(64, 1214, CONTENT_W - 56, 1, pal.border_subtle);
+    draw_mono_string(surf, 64, 1244, "DTB RAM:", pal.text1, 2);
+    draw_mono_string(surf, 220, 1244, format_u64_buf(snap.total_ram_mb, &mut b_ram), pal.text0, 2);
+    draw_mono_string(surf, 360, 1244, "MB", pal.text1, 2);
+    draw_mono_string(surf, 480, 1244, "CNTFRQ:", pal.text1, 2);
+    draw_mono_string(surf, 630, 1244, format_u64_buf(snap.cntfrq_hz, &mut b_frq), pal.text0, 2);
+    draw_mono_string(surf, 64, 1296, "IRQ TICKS:", pal.text1, 2);
+    draw_mono_string(surf, 260, 1296, format_u64_buf(snap.irq_ticks, &mut b_tck), pal.ok, 2);
+    draw_mono_string(surf, 64, 1348, "CAP IRQ:", pal.text1, 2);
+    draw_mono_string(surf, 220, 1348, format_u64_buf(snap.cap_irq_events as u64, &mut b_cirq), pal.ok, 2);
+    draw_mono_string(surf, 420, 1348, "POLL:", pal.text1, 2);
+    draw_mono_string(surf, 530, 1348, format_u64_buf(snap.cap_poll_events as u64, &mut b_cpol), pal.accent, 2);
+    draw_mono_string(surf, 720, 1348, "SIM:", pal.text1, 2);
+    draw_mono_string(surf, 810, 1348, format_u64_buf(snap.sim_events as u64, &mut b_sim), pal.text1, 2);
+    draw_mono_string(surf, 64, 1404, "GPIO KEYS  K58=", pal.text1, 2);
+    draw_mono_string(surf, 340, 1404, if snap.k58 == 0 { "0" } else { "1" }, pal.text0, 2);
+    draw_mono_string(surf, 420, 1404, "VOL-=", pal.text1, 2);
+    draw_mono_string(surf, 520, 1404, if snap.vol_down == 0 { "0" } else { "1" }, pal.text0, 2);
+    draw_mono_string(surf, 600, 1404, "VOL+=", pal.text1, 2);
+    draw_mono_string(surf, 700, 1404, if snap.vol_up == 0 { "0" } else { "1" }, pal.text0, 2);
+    draw_mono_string(surf, 64, 1464, "FLASH GUARD:", pal.text1, 2);
+    draw_mono_string(surf, 300, 1464, if snap.ufs_ro_guard { "RAM BOOT (0 NAND WRITES)" } else { "RW" }, pal.ok, 2);
+    draw_mono_string(surf, 64, 1520, "FROZEN HAL:", pal.text1, 2);
+    draw_mono_string(surf, 280, 1520, "geni_spi, ilitek_tddi, touch_core", pal.text1, 2);
+
+    let sc = ui.text_scale.body_scale();
+    let cap = ui.captured_target_idx;
+    let k_focus = if ui.pointer_k58 { Some(ui.focus_idx) } else { None };
+    for idx in [4usize, 5usize] {
+        let t = targets[idx];
+        draw_pill_button(
+            surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_M, t.label,
+            if idx == 4 { ButtonRole::Primary } else { ButtonRole::Secondary },
+            cap == Some(idx), k_focus == Some(idx), sc, pal,
+        );
+    }
+}
+
+fn render_display_test<S: PixelSurface + ?Sized>(
+    surf: &mut S,
+    ui: &IndosShellState,
+    targets: &[UiTarget],
+    pal: &ThemePalette,
+) {
+    render_screen_title(surf, ui.screen.title(ui.locale), Some("Tap pattern or use buttons below"), ui, pal);
+
+    let t_vp = targets[4];
+    let cx = t_vp.x as usize;
+    let cy = t_vp.y as usize;
+    let cw = t_vp.w as usize;
+    let ch = t_vp.h as usize;
+
+    draw_elevated_card(surf, cx, cy, cw, ch, RADIUS_L, pal.base1, false, false, pal);
+    let ix = cx + 16;
+    let iy = cy + 16;
+    let iw = cw - 32;
+    let ih = ch - 32;
+
+    match ui.display_pattern % 4 {
+        0 => {
+            let bars = [
+                0xFFFF_3B30, 0xFFFF_9500, 0xFFFF_CC00, 0xFF34_C759,
+                0xFF00_C7BE, 0xFF00_7AFF, pal.accent, 0xFFFF_FFFF,
+            ];
+            let bw = iw / bars.len();
+            for (i, &c) in bars.iter().enumerate() {
+                surf.fill_rect(ix + i * bw, iy, bw, ih, c);
+            }
+        }
+        1 => {
+            let bands = 16usize;
+            let bh = ih / bands;
+            for b in 0..bands {
+                let v = ((b * 255) / (bands - 1)) as u32;
+                surf.fill_rect(ix, iy + b * bh, iw, bh, 0xFF00_0000 | (v << 16) | (v << 8) | v);
+            }
+        }
+        2 => {
+            let cell = 84usize;
+            for row in 0..(ih / cell) {
+                for col in 0..(iw / cell) {
+                    let c = if (row + col) % 2 == 0 { pal.text0 } else { pal.base0 };
+                    surf.fill_rect(ix + col * cell, iy + row * cell, cell, cell, c);
+                }
+            }
+        }
+        _ => {
+            surf.fill_rect(ix, iy, iw, ih, pal.surface_alt);
+            surf.fill_rect(ix + iw / 2 - 2, iy, 4, ih, pal.accent);
+            surf.fill_rect(ix, iy + ih / 2 - 2, iw, 4, pal.saffron);
+            draw_rounded_ring(surf, ix + 60, iy + 60, iw - 120, ih - 120, 32, 4, pal.ok);
+        }
+    }
+
+    let pat_lbl = match ui.display_pattern % 4 {
+        0 => "Color Bars",
+        1 => "Grayscale Ramp",
+        2 => "Contrast Checkerboard",
+        _ => "Alignment Grid",
+    };
+    draw_pill_badge(surf, ix + 24, iy + 24, 52, pat_lbl, pal.base1, pal.text0, 2);
+
+    let sc = ui.text_scale.body_scale();
+    let cap = ui.captured_target_idx;
+    let k_focus = if ui.pointer_k58 { Some(ui.focus_idx) } else { None };
+    for idx in [5usize, 6usize] {
+        let t = targets[idx];
+        draw_pill_button(
+            surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_M, t.label,
+            if idx == 6 { ButtonRole::Primary } else { ButtonRole::Secondary },
+            cap == Some(idx), k_focus == Some(idx), sc, pal,
+        );
+    }
+}
+
+fn render_touch_test<S: PixelSurface + ?Sized>(
+    surf: &mut S,
+    ui: &IndosShellState,
+    targets: &[UiTarget],
+    pal: &ThemePalette,
+) {
+    render_screen_title(surf, ui.screen.title(ui.locale), Some("Draw continuously across canvas"), ui, pal);
+
+    let mut bx = [0u8; 20];
+    let mut by = [0u8; 20];
+    let mut bs = [0u8; 20];
+
+    // Minimalist stone status pill (`y = 248..318`)
+    fill_rounded_rect(surf, SCREEN_MARGIN_X, 248, CONTENT_W, 70, 35, pal.surface_alt);
+    draw_string_aa(surf, 68, 266, "X:", pal.text1, pal.surface_alt, 2);
+    draw_mono_string(surf, 108, 266, format_u64_buf(ui.pointer_x as u64, &mut bx), pal.text0, 2);
+    draw_string_aa(surf, 238, 266, "Y:", pal.text1, pal.surface_alt, 2);
+    draw_mono_string(surf, 278, 266, format_u64_buf(ui.pointer_y as u64, &mut by), pal.text0, 2);
+    draw_string_aa(surf, 430, 266, "Strokes:", pal.text1, pal.surface_alt, 2);
+    draw_mono_string(surf, 560, 266, format_u64_buf(ui.stroke_count as u64, &mut bs), pal.accent, 2);
+    draw_string_aa(surf, 720, 266, ui.status_banner, pal.ok, pal.surface_alt, 2);
+
+    // Expansive soft studio canvas (`targets[4]`)
+    let c_tgt = targets[4];
+    let cx = c_tgt.x as usize;
+    let cy = c_tgt.y as usize;
+    let cw = c_tgt.w as usize;
+    let ch = c_tgt.h as usize;
+    draw_elevated_card(surf, cx, cy, cw, ch, RADIUS_L, pal.base1, false, false, pal);
+
+    // Delicate calibration reference dots instead of harsh full lines
+    for gy in (cy + 160..cy + ch - 40).step_by(160) {
+        for gx in (cx + 160..cx + cw - 40).step_by(160) {
+            fill_rounded_rect(surf, gx - 2, gy - 2, 5, 5, 2, pal.border_subtle);
+        }
+    }
+
+    if ui.trace_count == 0 {
+        draw_string_centered_aa(surf, cx, cy, cw, ch, "Touch and drag anywhere inside canvas", pal.text1, pal.base1, 2);
+    } else {
+        for i in 0..ui.trace_count {
+            let p = ui.trace_pts[i];
+            let dot_col = if p.is_real_finger { pal.ok } else { pal.accent };
+            let px = (p.x as usize).clamp(cx + 8, cx + cw - 8);
+            let py = (p.y as usize).clamp(cy + 8, cy + ch - 8);
+            if p.connected && i + 1 < ui.trace_count {
+                let prev = ui.trace_pts[i + 1];
+                let qx = (prev.x as usize).clamp(cx + 8, cx + cw - 8);
+                let qy = (prev.y as usize).clamp(cy + 8, cy + ch - 8);
+                draw_line_segment(surf, qx, qy, px, py, 9, dot_col);
+            } else {
+                fill_rounded_rect(surf, px - 6, py - 6, 12, 12, 6, dot_col);
+            }
+        }
+    }
+
+    let clr = targets[5];
+    let cap = ui.captured_target_idx;
+    let k_focus = if ui.pointer_k58 { Some(ui.focus_idx) } else { None };
+    draw_pill_button(
+        surf, clr.x as usize, clr.y as usize, clr.w as usize, clr.h as usize, 52, clr.label,
+        ButtonRole::Secondary, cap == Some(5), k_focus == Some(5), ui.text_scale.body_scale(), pal,
+    );
+}
+
+/// Renders active Ind OS Shell screen via pure `PixelSurface` (`zero unsafe`).
+pub fn render_shell_frame<S: PixelSurface + ?Sized>(
+    surf: &mut S,
+    ui: &IndosShellState,
+    snap: &SystemSnapshot,
+) {
+    let pal = ui.theme.palette();
+    surf.fill_rect(0, 0, HANOIP_WIDTH, HANOIP_HEIGHT, pal.base0);
+
+    render_status_only(surf, ui, snap);
+    let targets = screen_layout_targets(ui.screen);
+    let t_slice = targets.slice();
+
+    match ui.screen {
+        ShellScreen::Home => render_home_screen(surf, ui, snap, t_slice, &pal),
+        ShellScreen::AppLauncher => render_app_launcher(surf, ui, t_slice, &pal),
+        ShellScreen::QuickSettings => render_quick_settings(surf, ui, snap, t_slice, &pal),
+        ShellScreen::Settings => render_settings(surf, ui, t_slice, &pal),
+        ShellScreen::AboutDevice => render_about(surf, ui, snap, t_slice, &pal),
+        ShellScreen::HardwareDiagnostics => render_diagnostics(surf, ui, snap, t_slice, &pal),
+        ShellScreen::DisplayTest => render_display_test(surf, ui, t_slice, &pal),
+        ShellScreen::TouchTest => render_touch_test(surf, ui, t_slice, &pal),
+    }
+
+    let captured_nav = match ui.captured_target_idx {
+        Some(1) => Some(0),
+        Some(2) => Some(1),
+        Some(3) => Some(2),
+        _ => None,
+    };
+    draw_navigation_bar(
+        surf,
+        ui.nav_depth > 0 || ui.screen != ShellScreen::Home,
+        ui.screen == ShellScreen::Home,
+        ui.screen == ShellScreen::AppLauncher,
+        captured_nav,
+        &pal,
+    );
+
+    if ui.pointer_k58 && !t_slice.is_empty() {
+        let f = t_slice[ui.focus_idx % t_slice.len()];
+        draw_rounded_ring(surf, f.x as usize, f.y as usize, f.w as usize, f.h as usize, RADIUS_M, 3, pal.border_focus);
+    }
+
+    if ui.reticle_mode == ShellReticleMode::Always || ui.pointer_down || ui.pointer_k58 {
+        draw_pointer_reticle(
+            surf,
+            ui.pointer_x as usize,
+            ui.pointer_y as usize,
+            ui.pointer_down,
+            ui.pointer_real_finger,
+            &pal,
+        );
+    }
+}
+
+pub fn render_status_only<S: PixelSurface + ?Sized>(
+    surf: &mut S,
+    ui: &IndosShellState,
+    snap: &SystemSnapshot,
+) {
+    let pal = ui.theme.palette();
+    draw_status_bar(
+        surf,
+        snap.uptime_sec,
+        snap.timer_live,
+        snap.touch_ap_ready,
+        ui.screen == ShellScreen::Home,
+        ui.theme.short_label(),
+        &pal,
+    );
+}
