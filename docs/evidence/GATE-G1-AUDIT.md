@@ -47,3 +47,15 @@ Per Bible §19.1 and `REQ-GOV-106` (Two-person sign-off requirement):
 - **Founder & Chief Architect:** Sudhanshu Raj Singh — **APPROVED & RATIFIED**
 - **Phase 1 Engineering Lead:** Antigravity AI Agent — **APPROVED & RATIFIED**
 - **Effective Gate Decision:** **GATE G1 PASSED** $\rightarrow$ Phase 2 Authorized.
+
+---
+
+## 4. Live Docker QEMU Revalidation (`2026-11-28`, Commit `28e24ff`+)
+
+Following resolution of `DEBT-06` (Docker `indos-qemu:latest` / QEMU `11.0.3`), Gate G1 was re-executed end-to-end against the current 16KB/4KB dual-granule kernel without restoring purged `efe308b` `docs/evidence/golden-boot-sp09.log`:
+
+- **Pattern Spec (`DEBT-10` compliant):** [golden-boot-g1.log](file:///Users/dhan/IndOS/docs/evidence/golden-boot-g1.log) derived from live serial output (`STAGE:01_RESET` through `STAGE:15_BOOT_COMPLETE`).
+- **20/20 Live Cold-Boot Matrix (`G1-01`):** `python3 ci/cold_boot_matrix.py` passed `20/20` consecutive Docker QEMU boots (`evidence/G1/cold_boots_live/summary.json`).
+- **Clean-Build Determinism (`G1-03`):** Two clean rebuilds (`rm -rf kernel/target && make kernel`) produced identical SHA-256 digests (`indk`, `indk.bin`).
+- **Live Corrupt-Image Rejection (`G1-04`):** `python3 ci/test_corrupt_boot.py` passed `3/3` in live QEMU (`evidence/G1/corrupt_rejection_live.json`).
+- **Safety & Ambient Authority (`G1-06`/`G1-08`):** `kernel/Cargo.toml` retains zero external crates (`Rule N-01`); `ci/check_zero_ambient_authority.py` (`0` violations) and `ci/check_unsafe_budget.py` pass (with `204` pre-existing non-fatal `// SAFETY:` comment warnings tracked under `DEBT-07`).

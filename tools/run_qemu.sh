@@ -142,7 +142,7 @@ elif command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
     fi
     EMULATOR_MODE="docker-qemu"
     EMULATOR_BIN="$(command -v docker)"
-    STAGE_DIR=""
+    STAGE_DIR="$(mktemp -d "${WORKSPACE_ROOT}/.qemu_stage.XXXXXX")"
     cleanup_qemu_docker() {
         docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
         if [[ -n "${STAGE_DIR:-}" && -d "$STAGE_DIR" ]]; then

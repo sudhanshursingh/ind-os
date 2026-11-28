@@ -215,7 +215,7 @@ def run_cold_boot_matrix(kernel_elf: str, golden_path: str, output_dir: str, run
 
 if __name__ == "__main__":
     kernel = sys.argv[1] if len(sys.argv) > 1 else "kernel/target/aarch64-unknown-none/debug/indk"
-    golden = sys.argv[2] if len(sys.argv) > 2 else "docs/evidence/golden-boot-sp09.log"
-    out_dir = sys.argv[3] if len(sys.argv) > 3 else "evidence/G1/cold_boots"
+    golden = sys.argv[2] if len(sys.argv) > 2 else "docs/evidence/golden-boot-g1.log"
+    out_dir = sys.argv[3] if len(sys.argv) > 3 else "evidence/G1/cold_boots_live"
 
     sys.exit(run_cold_boot_matrix(kernel, golden, out_dir))

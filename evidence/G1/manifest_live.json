@@ -1,0 +1,29 @@
+{
+  "gate": "G1",
+  "phase": "Phase 1: Kernel Bootstrap (SP-04 through SP-09)",
+  "timestamp_utc": "2026-11-28T20:41:51Z",
+  "revalidation_note": "Live Docker QEMU (indos-qemu QEMU 11.0.3) revalidation without restoring purged efe308b docs/evidence/golden-boot-sp09.log (DEBT-10). Historical Oct-26 manifest.json preserved separately.",
+  "founder_signoff": "APPROVED & RATIFIED (GATE-G1-AUDIT)",
+  "dec001_reexamination": "CONTINUE",
+  "cold_boots_matrix": {
+    "total_attempts": 20,
+    "successful_boots": 20,
+    "pass_rate_pct": 100.0,
+    "golden_spec": "docs/evidence/golden-boot-g1.log",
+    "summary_file": "evidence/G1/cold_boots_live/summary.json"
+  },
+  "corrupt_image_rejected": true,
+  "clean_build_reproducible": true,
+  "zero_external_crates": true,
+  "artifacts": {
+    "ci/cold_boot_matrix.py": "8a0f6880b18416fd3dea5662c23a814218d6eb3e7c26cbb2657c6e84135ad5cc",
+    "docs/evidence/golden-boot-g1.log": "e84acfe1c803b419edd695515267db92ceea493f41b22ef125a490fe0fe26971",
+    "docs/DECISIONS/gate-G1-dec001-review.md": "6729ac3be72896a86e28c22cae6bc77014eb0b3969b15af06ba69e741b4dc3c3",
+    "docs/evidence/GATE-G1-AUDIT.md": "f87f3aa8b0ece38230dccfdda0c702b5cff9de26d40586fe024edb8669834c65",
+    "docs/evidence/boot-time-budget.md": "b3248f56869d9686a98d09db272fb4645e5e7b6007271464f75febaaddb1a368",
+    "evidence/G1/cold_boots_live/summary.json": "53b3571b6c5c8d16cd769849984067d0a9a60dc61e26a7d328ecb261a998bae3",
+    "evidence/G1/corrupt_rejection_live.json": "cd418ea61034484d0bc8e974fe41d2d20f2ee1420fe0a037e4f9a9848d118a76",
+    "kernel/target/aarch64-unknown-none/debug/indk": "fc79a9d9b07c907ff889c1d3b8856f291e00407ff2654686b5be8632f2849d09",
+    "kernel/target/aarch64-unknown-none/debug/indk.bin": "1968eb35c3920e17a0f87212d6e8d741bdfae7ee39e767acdc3a70665d46b092"
+  }
+}
