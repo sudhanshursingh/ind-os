@@ -11,13 +11,17 @@ use crate::ui::components::{
     format_hex32_buf, format_mmss, format_u64_buf, ButtonRole, PixelSurface,
 };
 use crate::ui::font::{draw_app_icon, draw_hero_clock, draw_icon, AppIconKind, IconKind};
+use crate::ui::notifications::{
+    AisSafetyMode, ConsentReceiptEntry, NotificationEntry, NotificationManager, ShadeViewTab,
+    CAP_QUICK_SETTINGS_WRITE, MAX_NOTIFS, MAX_RECEIPTS,
+};
 use crate::ui::tokens::{
     LocaleId, TextScale, ThemeId, ThemePalette, CARD_GAP_PX, CONTENT_W, GUTTER_PX, HANOIP_HEIGHT,
     HANOIP_WIDTH, MAIN_CANVAS_Y, NAV_BAR_Y, RADIUS_L, RADIUS_M, RADIUS_S, RADIUS_XL,
     SCREEN_MARGIN_X, STATUS_BAR_H,
 };
 
-pub const MAX_UI_TARGETS: usize = 20;
+pub const MAX_UI_TARGETS: usize = 24;
 pub const NAV_STACK_DEPTH: usize = 16;
 pub const TOUCH_TRACE_CAP: usize = 48;
 pub const UX_SWIPE_THRESHOLD_PX: u32 = 96;
@@ -28,6 +32,7 @@ pub enum ShellScreen {
     Home,
     AppLauncher,
     QuickSettings,
+    Notifications,
     Settings,
     AboutDevice,
     HardwareDiagnostics,
@@ -41,6 +46,7 @@ impl ShellScreen {
             Self::Home => "Home",
             Self::AppLauncher => "Apps",
             Self::QuickSettings => "Controls",
+            Self::Notifications => "Notifs",
             Self::Settings => "Settings",
             Self::AboutDevice => "About",
             Self::HardwareDiagnostics => "Diagnostics",
@@ -54,6 +60,7 @@ impl ShellScreen {
             (LocaleId::Hindi, Self::Home) => "Mukhya",
             (LocaleId::Hindi, Self::AppLauncher) => "Anuprayog",
             (LocaleId::Hindi, Self::QuickSettings) => "Tvarit",
+            (LocaleId::Hindi, Self::Notifications) => "Suchana",
             (LocaleId::Hindi, Self::Settings) => "Vyavastha",
             (LocaleId::Hindi, Self::AboutDevice) => "Ind OS Parichay",
             (LocaleId::Hindi, Self::HardwareDiagnostics) => "Developer Diagnostics",
@@ -62,6 +69,7 @@ impl ShellScreen {
             (LocaleId::Tamil, Self::Home) => "Mugappu",
             (LocaleId::Tamil, Self::AppLauncher) => "Seyaligal",
             (LocaleId::Tamil, Self::QuickSettings) => "Viraivu",
+            (LocaleId::Tamil, Self::Notifications) => "Arivippugal",
             (LocaleId::Tamil, Self::Settings) => "Amaippu",
             (LocaleId::Tamil, Self::AboutDevice) => "Ind OS Vivaram",
             (LocaleId::Tamil, Self::HardwareDiagnostics) => "Developer Diagnostics",
@@ -70,6 +78,7 @@ impl ShellScreen {
             (_, Self::Home) => "Ind OS",
             (_, Self::AppLauncher) => "Applications",
             (_, Self::QuickSettings) => "Quick Settings",
+            (_, Self::Notifications) => "Notifications",
             (_, Self::Settings) => "Settings",
             (_, Self::AboutDevice) => "About Ind OS",
             (_, Self::HardwareDiagnostics) => "Developer Diagnostics",
@@ -79,10 +88,11 @@ impl ShellScreen {
     }
 }
 
-pub const ALL_SHELL_SCREENS: [ShellScreen; 8] = [
+pub const ALL_SHELL_SCREENS: [ShellScreen; 9] = [
     ShellScreen::Home,
     ShellScreen::AppLauncher,
     ShellScreen::QuickSettings,
+    ShellScreen::Notifications,
     ShellScreen::Settings,
     ShellScreen::AboutDevice,
     ShellScreen::HardwareDiagnostics,
@@ -102,7 +112,15 @@ pub enum UiAction {
     CycleLocale,
     ToggleReticle,
     ToggleReducedMotion,
-    ToggleAdvisor,
+    SetShadeTab(ShadeViewTab),
+    ToggleDnd,
+    ToggleNotifGrouping,
+    CycleAisMode,
+    ToggleAisKillSwitch,
+    MarkNotifRead(u32),
+    DismissNotif(u32),
+    ClearAllNotifs,
+    DismissReceipt(u32),
     ReprobeTouchIc,
     NextDisplayPattern,
     PrevDisplayPattern,
@@ -384,7 +402,8 @@ pub struct IndosShellState {
     pub locale: LocaleId,
     pub reticle_mode: ShellReticleMode,
     pub reduced_motion: bool,
-    pub advisor_armed: bool,
+    pub notifications: NotificationManager,
+    pub clock_sec: u32,
     pub display_pattern: u8,
     pub pointer_x: u32,
     pub pointer_y: u32,
@@ -419,7 +438,8 @@ impl IndosShellState {
             locale: LocaleId::English,
             reticle_mode: ShellReticleMode::PressOrKey,
             reduced_motion: false,
-            advisor_armed: true,
+            notifications: NotificationManager::new(),
+            clock_sec: 0,
             display_pattern: 0,
             pointer_x: (HANOIP_WIDTH as u32) / 2,
             pointer_y: (HANOIP_HEIGHT as u32) / 2,
@@ -543,8 +563,102 @@ impl IndosShellState {
     }
 }
 
+const NOTIF_VIEW_ROWS: usize = 6;
+
+fn push_notif_list_targets(
+    ui: &IndosShellState,
+    t: &mut TargetList,
+    next_id: &mut u8,
+    start_y: u32,
+) {
+    let cw = CONTENT_W as u32;
+    let mx = SCREEN_MARGIN_X as u32;
+    let col_w = (cw - CARD_GAP_PX as u32) / 2;
+    let col2_x = mx + col_w + CARD_GAP_PX as u32;
+
+    t.push(UiTarget {
+        id: *next_id,
+        x: mx,
+        y: start_y,
+        w: col_w,
+        h: 76,
+        label: "Group by App",
+        role: UiRole::ActionBtn,
+        action: UiAction::ToggleNotifGrouping,
+    });
+    *next_id += 1;
+
+    t.push(UiTarget {
+        id: *next_id,
+        x: col2_x,
+        y: start_y,
+        w: col_w,
+        h: 76,
+        label: "Clear Visible",
+        role: UiRole::SecondaryCard,
+        action: UiAction::ClearAllNotifs,
+    });
+    *next_id += 1;
+
+    let mut items = [NotificationEntry::empty(); MAX_NOTIFS];
+    let cnt = ui.notifications.collect_visible(&mut items).min(NOTIF_VIEW_ROWS);
+    let list_y = start_y + 100;
+    for i in 0..cnt {
+        let ry = list_y + (i as u32) * 204;
+        let id = items[i].id;
+        t.push(UiTarget {
+            id: *next_id,
+            x: mx,
+            y: ry,
+            w: 780,
+            h: 184,
+            label: items[i].app_label,
+            role: UiRole::PrimaryCard,
+            action: UiAction::MarkNotifRead(id),
+        });
+        *next_id += 1;
+        t.push(UiTarget {
+            id: *next_id,
+            x: mx + 796,
+            y: ry,
+            w: 212,
+            h: 184,
+            label: "Dismiss",
+            role: UiRole::ActionBtn,
+            action: UiAction::DismissNotif(id),
+        });
+        *next_id += 1;
+    }
+}
+
+fn push_receipt_list_targets(
+    ui: &IndosShellState,
+    t: &mut TargetList,
+    next_id: &mut u8,
+    start_y: u32,
+) {
+    let mx = SCREEN_MARGIN_X as u32;
+    let mut recs = [ConsentReceiptEntry::empty(); MAX_RECEIPTS];
+    let cnt = ui.notifications.collect_active_receipts(&mut recs).min(NOTIF_VIEW_ROWS);
+    for i in 0..cnt {
+        let ry = start_y + (i as u32) * 204;
+        let rid = recs[i].receipt_id;
+        t.push(UiTarget {
+            id: *next_id,
+            x: mx + 796,
+            y: ry,
+            w: 212,
+            h: 184,
+            label: "Dismiss Receipt",
+            role: UiRole::ActionBtn,
+            action: UiAction::DismissReceipt(rid),
+        });
+        *next_id += 1;
+    }
+}
+
 /// Authoritative single-source interactive layout table shared by rendering & touch routing.
-pub fn screen_layout_targets(screen: ShellScreen) -> TargetList {
+pub fn layout_targets(ui: &IndosShellState) -> TargetList {
     let mut t = TargetList::new();
     let mut next_id = 0u8;
 
@@ -586,7 +700,7 @@ pub fn screen_layout_targets(screen: ShellScreen) -> TargetList {
     let col_w = (cw - CARD_GAP_PX as u32) / 2; // 494
     let col2_x = mx + col_w + CARD_GAP_PX as u32; // 550
 
-    match screen {
+    match ui.screen {
         ShellScreen::Home => {
             // Two compact elevated consumer widget cards below clock (`y = 480..668`)
             t.push(UiTarget {
@@ -657,7 +771,7 @@ pub fn screen_layout_targets(screen: ShellScreen) -> TargetList {
             let _ = next_id;
         }
         ShellScreen::AppLauncher => {
-            // 3-column squircle grids cleanly grouped (`System` + `Calibration & Dev`)
+            // 3-column squircle grids cleanly grouped (`System` + `Calibration & Dev` + `Inbox & Experience`)
             let gx = [48u32, 384, 720];
             let sys_apps = [
                 ("Quick Settings", ShellScreen::QuickSettings),
@@ -695,78 +809,168 @@ pub fn screen_layout_targets(screen: ShellScreen) -> TargetList {
                 });
                 next_id += 1;
             }
+            // Row 3 (`targets[10]`): Notifications (`y = 1132`)
+            t.push(UiTarget {
+                id: next_id,
+                x: gx[0],
+                y: 1132,
+                w: 312,
+                h: 248,
+                label: "Notifications",
+                role: UiRole::SecondaryCard,
+                action: UiAction::OpenScreen(ShellScreen::Notifications),
+            });
             let _ = next_id;
         }
         ShellScreen::QuickSettings => {
-            // 2x2 Tactile Toggle Tiles (`y = 264..604`)
-            let tiles = [
-                ("Theme", UiRole::ActionBtn, UiAction::CycleTheme),
-                ("Large Text", UiRole::ActionBtn, UiAction::CycleTextScale),
-                ("Touch Ring", UiRole::ActionBtn, UiAction::ToggleReticle),
-                ("AIS Safety", UiRole::ActionBtn, UiAction::ToggleAdvisor),
+            // Segmented Shade Bar (`targets[4..=6]`, `y = 204, h = 68`)
+            let tab_w = 328u32;
+            let tabs = [
+                (mx, "Controls", ShadeViewTab::QuickControls),
+                (mx + tab_w + 12, "Notifications", ShadeViewTab::Notifications),
+                (mx + (tab_w + 12) * 2, "Receipts", ShadeViewTab::ConsentReceipts),
             ];
-            for (idx, &(lbl, role, act)) in tiles.iter().enumerate() {
-                let row = idx / 2;
-                let col = idx % 2;
+            for &(tx, lbl, tab) in tabs.iter() {
                 t.push(UiTarget {
                     id: next_id,
-                    x: if col == 0 { mx } else { col2_x },
-                    y: 264 + (row as u32) * 180,
-                    w: col_w,
-                    h: 160,
+                    x: tx,
+                    y: 204,
+                    w: tab_w,
+                    h: 68,
                     label: lbl,
-                    role,
-                    action: act,
+                    role: UiRole::ActionBtn,
+                    action: UiAction::SetShadeTab(tab),
                 });
                 next_id += 1;
             }
-            // Honest Unavailable Brightness control card (`targets[8]`)
+
+            match ui.notifications.active_tab {
+                ShadeViewTab::QuickControls => {
+                    let tiles = [
+                        ("Theme", UiRole::ActionBtn, UiAction::CycleTheme),
+                        ("Large Text", UiRole::ActionBtn, UiAction::CycleTextScale),
+                        ("Touch Ring", UiRole::ActionBtn, UiAction::ToggleReticle),
+                        ("Do Not Disturb", UiRole::ActionBtn, UiAction::ToggleDnd),
+                    ];
+                    for (idx, &(lbl, role, act)) in tiles.iter().enumerate() {
+                        let row = idx / 2;
+                        let col = idx % 2;
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: if col == 0 { mx } else { col2_x },
+                            y: 296 + (row as u32) * 176,
+                            w: col_w,
+                            h: 156,
+                            label: lbl,
+                            role,
+                            action: act,
+                        });
+                        next_id += 1;
+                    }
+                    // Synchronized AIS Policy + 1-Tap Kill Switch Banner (`y = 648, h = 164`)
+                    t.push(UiTarget {
+                        id: next_id,
+                        x: mx,
+                        y: 648,
+                        w: 668,
+                        h: 164,
+                        label: "AIS Policy",
+                        role: UiRole::SecondaryCard,
+                        action: UiAction::CycleAisMode,
+                    });
+                    next_id += 1;
+                    t.push(UiTarget {
+                        id: next_id,
+                        x: mx + 684,
+                        y: 648,
+                        w: 324,
+                        h: 164,
+                        label: "AIS Kill Switch",
+                        role: UiRole::ActionBtn,
+                        action: UiAction::ToggleAisKillSwitch,
+                    });
+                    next_id += 1;
+
+                    // Honest Unavailable Brightness control card
+                    t.push(UiTarget {
+                        id: next_id,
+                        x: mx,
+                        y: 832,
+                        w: cw,
+                        h: 192,
+                        label: "Display Brightness",
+                        role: UiRole::UnavailableBtn,
+                        action: UiAction::ShowUnavailable("Brightness control requires panel backlight driver"),
+                    });
+                    next_id += 1;
+                    // Honest Unavailable Radios / Sound notice card
+                    t.push(UiTarget {
+                        id: next_id,
+                        x: mx,
+                        y: 1044,
+                        w: cw,
+                        h: 172,
+                        label: "Radios & Sound",
+                        role: UiRole::UnavailableBtn,
+                        action: UiAction::ShowUnavailable("Wi-Fi, Bluetooth & Audio unavailable (no driver)"),
+                    });
+                    next_id += 1;
+                    // Bottom action pair
+                    t.push(UiTarget {
+                        id: next_id,
+                        x: mx,
+                        y: 1244,
+                        w: col_w,
+                        h: 104,
+                        label: "Check Touch",
+                        role: UiRole::SecondaryCard,
+                        action: UiAction::ReprobeTouchIc,
+                    });
+                    next_id += 1;
+                    t.push(UiTarget {
+                        id: next_id,
+                        x: col2_x,
+                        y: 1244,
+                        w: col_w,
+                        h: 104,
+                        label: "All Settings",
+                        role: UiRole::PrimaryCard,
+                        action: UiAction::OpenScreen(ShellScreen::Settings),
+                    });
+                    let _ = next_id;
+                }
+                ShadeViewTab::Notifications => {
+                    push_notif_list_targets(ui, &mut t, &mut next_id, 296);
+                }
+                ShadeViewTab::ConsentReceipts => {
+                    push_receipt_list_targets(ui, &mut t, &mut next_id, 296);
+                }
+            }
+        }
+        ShellScreen::Notifications => {
             t.push(UiTarget {
                 id: next_id,
                 x: mx,
-                y: 656,
-                w: cw,
-                h: 196,
-                label: "Display Brightness",
-                role: UiRole::UnavailableBtn,
-                action: UiAction::ShowUnavailable("Brightness control requires panel backlight driver"),
-            });
-            next_id += 1;
-            // Honest Unavailable Radios / Sound notice card (`targets[9]`)
-            t.push(UiTarget {
-                id: next_id,
-                x: mx,
-                y: 880,
-                w: cw,
-                h: 172,
-                label: "Radios & Sound",
-                role: UiRole::UnavailableBtn,
-                action: UiAction::ShowUnavailable("Wi-Fi, Bluetooth & Audio unavailable (no driver)"),
-            });
-            next_id += 1;
-            // Bottom action pair (`targets[10]`, `targets[11]`)
-            t.push(UiTarget {
-                id: next_id,
-                x: mx,
-                y: 1096,
+                y: 212,
                 w: col_w,
-                h: 108,
-                label: "Check Touch",
-                role: UiRole::SecondaryCard,
-                action: UiAction::ReprobeTouchIc,
+                h: 72,
+                label: "Do Not Disturb",
+                role: UiRole::ActionBtn,
+                action: UiAction::ToggleDnd,
             });
             next_id += 1;
             t.push(UiTarget {
                 id: next_id,
                 x: col2_x,
-                y: 1096,
+                y: 212,
                 w: col_w,
-                h: 108,
-                label: "All Settings",
-                role: UiRole::PrimaryCard,
-                action: UiAction::OpenScreen(ShellScreen::Settings),
+                h: 72,
+                label: "Consent Receipts",
+                role: UiRole::SecondaryCard,
+                action: UiAction::SetShadeTab(ShadeViewTab::ConsentReceipts),
             });
-            let _ = next_id;
+            next_id += 1;
+            push_notif_list_targets(ui, &mut t, &mut next_id, 304);
         }
         ShellScreen::Settings => {
             // Grouped rows (`y = 268..492`, `y = 576..912`, `y = 1000..1448`)
@@ -899,6 +1103,13 @@ pub fn screen_layout_targets(screen: ShellScreen) -> TargetList {
     t
 }
 
+/// Static layout snapshot for default state on a given `ShellScreen`.
+pub fn screen_layout_targets(screen: ShellScreen) -> TargetList {
+    let mut tmp = IndosShellState::new();
+    tmp.screen = screen;
+    layout_targets(&tmp)
+}
+
 pub fn hit_test_targets(targets: &[UiTarget], px: u32, py: u32) -> Option<usize> {
     for (idx, t) in targets.iter().enumerate() {
         if t.contains(px, py) {
@@ -986,13 +1197,80 @@ pub fn execute_ui_action(
             };
             ui.full_dirty = true;
         }
-        UiAction::ToggleAdvisor => {
-            ui.advisor_armed = !ui.advisor_armed;
-            ui.status_banner = if ui.advisor_armed {
-                "AIS safety guard active"
-            } else {
-                "AIS safety guard paused"
+        UiAction::SetShadeTab(tab) => {
+            ui.notifications.active_tab = tab;
+            if ui.screen != ShellScreen::QuickSettings {
+                ui.navigate_to(ShellScreen::QuickSettings);
+            }
+            ui.focus_idx = 0;
+            ui.captured_target_idx = None;
+            ui.status_banner = match tab {
+                ShadeViewTab::QuickControls => "Quick Controls",
+                ShadeViewTab::Notifications => "Notifications",
+                ShadeViewTab::ConsentReceipts => "Consent Receipts",
             };
+            ui.full_dirty = true;
+        }
+        UiAction::ToggleDnd => {
+            let _ = ui.notifications.toggle_dnd(CAP_QUICK_SETTINGS_WRITE);
+            ui.status_banner = if ui.notifications.dnd_enabled {
+                "Do Not Disturb enabled"
+            } else {
+                "Do Not Disturb off"
+            };
+            ui.full_dirty = true;
+        }
+        UiAction::ToggleNotifGrouping => {
+            ui.notifications.group_by_app = !ui.notifications.group_by_app;
+            ui.status_banner = if ui.notifications.group_by_app {
+                "Grouped by application"
+            } else {
+                "Chronological order"
+            };
+            ui.full_dirty = true;
+        }
+        UiAction::CycleAisMode => {
+            let _ = ui
+                .notifications
+                .cycle_ais_mode(ui.clock_sec, CAP_QUICK_SETTINGS_WRITE);
+            ui.status_banner = match ui.notifications.ais_mode {
+                AisSafetyMode::Active => "AIS policy: Active",
+                AisSafetyMode::Restricted => "AIS policy: Restricted",
+                AisSafetyMode::Killed => "AIS kill switch engaged",
+            };
+            ui.full_dirty = true;
+        }
+        UiAction::ToggleAisKillSwitch => {
+            let mode = ui.notifications.toggle_kill_switch(ui.clock_sec);
+            ui.status_banner = if mode == AisSafetyMode::Killed {
+                "AIS kill switch active"
+            } else {
+                "AIS restored to Active"
+            };
+            ui.full_dirty = true;
+        }
+        UiAction::MarkNotifRead(id) => {
+            let _ = ui.notifications.mark_read(id);
+            ui.status_banner = "Notification marked read";
+            ui.full_dirty = true;
+        }
+        UiAction::DismissNotif(id) => {
+            let _ = ui.notifications.dismiss(id);
+            ui.status_banner = "Notification dismissed";
+            ui.full_dirty = true;
+        }
+        UiAction::ClearAllNotifs => {
+            let cleared = ui.notifications.dismiss_all_visible();
+            ui.status_banner = if cleared > 0 {
+                "Visible notifications cleared"
+            } else {
+                "No visible notifications"
+            };
+            ui.full_dirty = true;
+        }
+        UiAction::DismissReceipt(rid) => {
+            let _ = ui.notifications.dismiss_receipt(rid);
+            ui.status_banner = "Consent receipt acknowledged";
             ui.full_dirty = true;
         }
         UiAction::ReprobeTouchIc => {
@@ -1048,7 +1326,7 @@ pub fn handle_pointer_input(
     ui.pointer_real_finger = is_real_finger;
     ui.pointer_k58 = is_k58;
 
-    let targets = screen_layout_targets(ui.screen);
+    let targets = layout_targets(ui);
     let t_slice = targets.slice();
 
     match kind {
@@ -1176,7 +1454,7 @@ pub fn handle_pointer_input(
 }
 
 pub fn handle_k58_step(ui: &mut IndosShellState) {
-    let targets = screen_layout_targets(ui.screen);
+    let targets = layout_targets(ui);
     let t_slice = targets.slice();
     if t_slice.is_empty() {
         return;
@@ -1194,7 +1472,7 @@ pub fn handle_k58_step(ui: &mut IndosShellState) {
 }
 
 pub fn handle_k58_activate(ui: &mut IndosShellState, on_reprobe_touch: &mut dyn FnMut()) {
-    let targets = screen_layout_targets(ui.screen);
+    let targets = layout_targets(ui);
     let t_slice = targets.slice();
     if t_slice.is_empty() {
         return;
@@ -1360,8 +1638,17 @@ fn render_home_screen<S: PixelSurface + ?Sized>(
     let qy = w_quick.y as usize + 28;
     fill_rounded_rect(surf, qx, qy, 44, 44, 14, pal.accent_soft);
     draw_icon(surf, qx + 8, qy + 8, 28, IconKind::QuickSliders, pal.accent);
-    draw_string_aa(surf, qx, qy + 54, "Quick Controls", pal.text0, if p_q { pal.accent_soft } else { pal.base1 }, sc);
-    draw_string_aa(surf, qx, qy + 104, "Display & interactions", pal.text1, if p_q { pal.accent_soft } else { pal.base1 }, 2);
+    let qsub_bg = if p_q { pal.accent_soft } else { pal.base1 };
+    let mut qsub_buf = [0u8; 40];
+    let qsub = if ui.notifications.ais_mode == AisSafetyMode::Killed {
+        "AIS Killed - Tap to restore"
+    } else if ui.notifications.dnd_enabled {
+        "DND On - AIS Active"
+    } else {
+        format_count_label("", ui.notifications.unread_visible_count(), " unread - Controls", &mut qsub_buf)
+    };
+    draw_string_aa(surf, qx, qy + 54, "Quick Controls", pal.text0, qsub_bg, sc);
+    draw_string_aa(surf, qx, qy + 104, qsub, pal.text1, qsub_bg, 2);
 
     // Subtle calm architectural center mark in intentional open space (`y = 1040`)
     fill_rounded_rect(surf, 488, 1020, 104, 104, 32, pal.wallpaper_arc);
@@ -1459,13 +1746,37 @@ fn render_home_screen<S: PixelSurface + ?Sized>(
     );
 }
 
+fn find_target_by_action(targets: &[UiTarget], action: UiAction) -> Option<(usize, UiTarget)> {
+    for (i, &t) in targets.iter().enumerate() {
+        if t.action == action {
+            return Some((i, t));
+        }
+    }
+    None
+}
+
+fn format_count_label<'a>(prefix: &str, count: usize, suffix: &str, buf: &'a mut [u8; 40]) -> &'a str {
+    let mut num_buf = [0u8; 20];
+    let num_s = format_u64_buf(count as u64, &mut num_buf);
+    let mut len = 0usize;
+    for s in [prefix, num_s, suffix] {
+        for &b in s.as_bytes() {
+            if len < buf.len() {
+                buf[len] = b;
+                len += 1;
+            }
+        }
+    }
+    core::str::from_utf8(&buf[..len]).unwrap_or("")
+}
+
 fn render_app_launcher<S: PixelSurface + ?Sized>(
     surf: &mut S,
     ui: &IndosShellState,
     targets: &[UiTarget],
     pal: &ThemePalette,
 ) {
-    render_screen_title(surf, ui.screen.title(ui.locale), Some("6 Ind OS utilities ready"), ui, pal);
+    render_screen_title(surf, ui.screen.title(ui.locale), Some("7 Ind OS utilities ready"), ui, pal);
 
     draw_string_aa(surf, 48, 286, "System & Personalization", pal.text1, pal.base0, 2);
     surf.fill_rect(48, 330, CONTENT_W - 24, 1, pal.border_subtle);
@@ -1518,6 +1829,221 @@ fn render_app_launcher<S: PixelSurface + ?Sized>(
             if pressed { pal.accent_soft } else { pal.base0 }, 2,
         );
     }
+
+    draw_string_aa(surf, 48, 1060, "Inbox & Experience", pal.text1, pal.base0, 2);
+    surf.fill_rect(48, 1104, CONTENT_W - 24, 1, pal.border_subtle);
+    if targets.len() > 10 {
+        let idx = 10usize;
+        let t = targets[idx];
+        let pressed = cap == Some(idx);
+        let focused = k_focus == Some(idx);
+        if pressed || focused {
+            fill_rounded_rect(surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_L, pal.accent_soft);
+        }
+        let ix = t.x as usize + (t.w as usize - 132) / 2;
+        let iy = t.y as usize + 22;
+        draw_app_icon(surf, ix, iy, 132, AppIconKind::Notifications, pal);
+        let unread = ui.notifications.unread_visible_count();
+        if unread > 0 {
+            let mut nb = [0u8; 40];
+            let badge = format_count_label("", unread, "", &mut nb);
+            draw_pill_badge(surf, ix + 96, iy - 6, 36, badge, pal.saffron, pal.on_accent, 2);
+        }
+        draw_string_centered_aa(
+            surf, t.x as usize, iy + 148, t.w as usize, 48, t.label, pal.text0,
+            if pressed { pal.accent_soft } else { pal.base0 }, 2,
+        );
+    }
+}
+
+fn render_notif_panel<S: PixelSurface + ?Sized>(
+    surf: &mut S,
+    ui: &IndosShellState,
+    targets: &[UiTarget],
+    start_y: usize,
+    pal: &ThemePalette,
+) {
+    let sc = ui.text_scale.body_scale();
+    let cap = ui.captured_target_idx;
+    let k_focus = if ui.pointer_k58 { Some(ui.focus_idx) } else { None };
+
+    if let Some((idx, grp)) = find_target_by_action(targets, UiAction::ToggleNotifGrouping) {
+        let lbl = if ui.notifications.group_by_app {
+            "Grouped: By App"
+        } else {
+            "Order: Latest"
+        };
+        draw_pill_button(
+            surf,
+            grp.x as usize,
+            grp.y as usize,
+            grp.w as usize,
+            grp.h as usize,
+            RADIUS_M,
+            lbl,
+            if ui.notifications.group_by_app { ButtonRole::Primary } else { ButtonRole::Secondary },
+            cap == Some(idx),
+            k_focus == Some(idx),
+            2,
+            pal,
+        );
+    }
+    if let Some((idx, clr)) = find_target_by_action(targets, UiAction::ClearAllNotifs) {
+        draw_pill_button(
+            surf,
+            clr.x as usize,
+            clr.y as usize,
+            clr.w as usize,
+            clr.h as usize,
+            RADIUS_M,
+            "Clear Visible",
+            ButtonRole::Secondary,
+            cap == Some(idx),
+            k_focus == Some(idx),
+            2,
+            pal,
+        );
+    }
+
+    let mut items = [NotificationEntry::empty(); MAX_NOTIFS];
+    let cnt = ui.notifications.collect_visible(&mut items).min(NOTIF_VIEW_ROWS);
+    if cnt == 0 {
+        let empty_y = start_y + 100;
+        draw_elevated_card(surf, SCREEN_MARGIN_X, empty_y, CONTENT_W, 200, RADIUS_L, pal.base1, false, false, pal);
+        let msg = if ui.notifications.dnd_enabled {
+            "Do Not Disturb is active"
+        } else {
+            "All caught up"
+        };
+        let hint = if ui.notifications.dnd_enabled {
+            "Only Critical system alerts interrupt DND"
+        } else {
+            "Genuine OS & hardware notices appear here"
+        };
+        draw_string_aa(surf, SCREEN_MARGIN_X + 36, empty_y + 48, msg, pal.text0, pal.base1, sc);
+        draw_string_aa(surf, SCREEN_MARGIN_X + 36, empty_y + 108, hint, pal.text1, pal.base1, 2);
+        return;
+    }
+
+    for i in 0..cnt {
+        let item = items[i];
+        let Some((c_idx, card)) = find_target_by_action(targets, UiAction::MarkNotifRead(item.id)) else {
+            continue;
+        };
+        let pressed = cap == Some(c_idx);
+        let focused = k_focus == Some(c_idx);
+        let bg = if pressed { pal.accent_soft } else { pal.base1 };
+        draw_elevated_card(
+            surf, card.x as usize, card.y as usize, card.w as usize, card.h as usize, RADIUS_L, pal.base1,
+            pressed, focused, pal,
+        );
+        if !item.is_read {
+            fill_rounded_rect(surf, card.x as usize + 10, card.y as usize + 22, 8, card.h as usize - 44, 4, pal.accent);
+        }
+        draw_pill_badge(surf, card.x as usize + 30, card.y as usize + 18, 34, item.app_label, pal.surface_alt, pal.accent, 2);
+        let pri_bg = if item.priority.overrides_dnd() { pal.alert } else { pal.saffron_soft };
+        let pri_fg = if item.priority.overrides_dnd() { pal.on_accent } else { pal.saffron };
+        draw_pill_badge(surf, card.x as usize + 260, card.y as usize + 18, 34, item.priority.label(), pri_bg, pri_fg, 2);
+        if item.receipt_id.is_some() {
+            draw_pill_badge(surf, card.x as usize + 460, card.y as usize + 18, 34, "Receipt", pal.accent_soft, pal.accent, 2);
+        }
+        let state_lbl = if item.is_read { "Read" } else { "New" };
+        draw_string_aa(surf, card.x as usize + 650, card.y as usize + 24, state_lbl, pal.text1, bg, 2);
+        draw_string_aa(surf, card.x as usize + 30, card.y as usize + 72, item.title_str(), pal.text0, bg, 2);
+        draw_string_aa(surf, card.x as usize + 30, card.y as usize + 118, item.body_str(), pal.text1, bg, 2);
+
+        if let Some((d_idx, dis)) = find_target_by_action(targets, UiAction::DismissNotif(item.id)) {
+            draw_pill_button(
+                surf, dis.x as usize, dis.y as usize, dis.w as usize, dis.h as usize, RADIUS_L,
+                "Dismiss", ButtonRole::Secondary, cap == Some(d_idx), k_focus == Some(d_idx), 2, pal,
+            );
+        }
+    }
+}
+
+fn render_receipts_panel<S: PixelSurface + ?Sized>(
+    surf: &mut S,
+    ui: &IndosShellState,
+    targets: &[UiTarget],
+    start_y: usize,
+    pal: &ThemePalette,
+) {
+    let sc = ui.text_scale.body_scale();
+    let cap = ui.captured_target_idx;
+    let k_focus = if ui.pointer_k58 { Some(ui.focus_idx) } else { None };
+    let mut recs = [ConsentReceiptEntry::empty(); MAX_RECEIPTS];
+    let cnt = ui.notifications.collect_active_receipts(&mut recs).min(NOTIF_VIEW_ROWS);
+
+    if cnt == 0 {
+        draw_elevated_card(surf, SCREEN_MARGIN_X, start_y, CONTENT_W, 200, RADIUS_L, pal.base1, false, false, pal);
+        draw_string_aa(surf, SCREEN_MARGIN_X + 36, start_y + 48, "No active consent receipts", pal.text0, pal.base1, sc);
+        draw_string_aa(
+            surf,
+            SCREEN_MARGIN_X + 36,
+            start_y + 108,
+            "Receipts persist after dismissing notices until acknowledged",
+            pal.text1,
+            pal.base1,
+            2,
+        );
+        return;
+    }
+
+    for i in 0..cnt {
+        let rec = recs[i];
+        let ry = start_y + i * 204;
+        draw_elevated_card(surf, SCREEN_MARGIN_X, ry, 780, 184, RADIUS_L, pal.base1, false, false, pal);
+        let mut rbuf = [0u8; 40];
+        let rid_lbl = format_count_label("Receipt #", rec.receipt_id as usize, "", &mut rbuf);
+        draw_pill_badge(surf, SCREEN_MARGIN_X + 28, ry + 18, 34, rid_lbl, pal.accent_soft, pal.accent, 2);
+        draw_pill_badge(surf, SCREEN_MARGIN_X + 240, ry + 18, 34, rec.app_label, pal.surface_alt, pal.text0, 2);
+        draw_string_aa(surf, SCREEN_MARGIN_X + 28, ry + 72, rec.summary_str(), pal.text0, pal.base1, 2);
+        draw_string_aa(
+            surf,
+            SCREEN_MARGIN_X + 28,
+            ry + 118,
+            "Audit record preserved across notice dismiss",
+            pal.text1,
+            pal.base1,
+            2,
+        );
+
+        if let Some((d_idx, dis)) = find_target_by_action(targets, UiAction::DismissReceipt(rec.receipt_id)) {
+            draw_pill_button(
+                surf, dis.x as usize, dis.y as usize, dis.w as usize, dis.h as usize, RADIUS_L,
+                "Ack", ButtonRole::Primary, cap == Some(d_idx), k_focus == Some(d_idx), 2, pal,
+            );
+        }
+    }
+}
+
+fn render_notifications_screen<S: PixelSurface + ?Sized>(
+    surf: &mut S,
+    ui: &IndosShellState,
+    targets: &[UiTarget],
+    pal: &ThemePalette,
+) {
+    render_screen_title(surf, ui.screen.title(ui.locale), Some(ui.status_banner), ui, pal);
+    let cap = ui.captured_target_idx;
+    let k_focus = if ui.pointer_k58 { Some(ui.focus_idx) } else { None };
+
+    if let Some((idx, dnd)) = find_target_by_action(targets, UiAction::ToggleDnd) {
+        let lbl = if ui.notifications.dnd_enabled { "DND: Enabled" } else { "DND: Off" };
+        draw_pill_button(
+            surf, dnd.x as usize, dnd.y as usize, dnd.w as usize, dnd.h as usize, RADIUS_M,
+            lbl, if ui.notifications.dnd_enabled { ButtonRole::Primary } else { ButtonRole::Secondary },
+            cap == Some(idx), k_focus == Some(idx), 2, pal,
+        );
+    }
+    if let Some((idx, rbt)) = find_target_by_action(targets, UiAction::SetShadeTab(ShadeViewTab::ConsentReceipts)) {
+        let mut rbuf = [0u8; 40];
+        let lbl = format_count_label("Receipts (", ui.notifications.active_receipt_count(), ")", &mut rbuf);
+        draw_pill_button(
+            surf, rbt.x as usize, rbt.y as usize, rbt.w as usize, rbt.h as usize, RADIUS_M,
+            lbl, ButtonRole::Secondary, cap == Some(idx), k_focus == Some(idx), 2, pal,
+        );
+    }
+    render_notif_panel(surf, ui, targets, 304, pal);
 }
 
 fn render_quick_settings<S: PixelSurface + ?Sized>(
@@ -1535,81 +2061,123 @@ fn render_quick_settings<S: PixelSurface + ?Sized>(
     let cap = ui.captured_target_idx;
     let k_focus = if ui.pointer_k58 { Some(ui.focus_idx) } else { None };
 
-    // 2x2 Refined Control Tiles (`targets[4..=7]`)
-    let tile_info = [
-        ("Theme", ui.theme.short_label(), IconKind::ThemeSunMoon, ui.theme != ThemeId::LightCrisp),
-        ("Large Text", ui.text_scale.short_label(), IconKind::QuickSliders, ui.text_scale == TextScale::Large),
-        ("Touch Ring", ui.reticle_mode.label(), IconKind::TouchPath, ui.reticle_mode == ShellReticleMode::Always),
-        ("AIS Safety", if ui.advisor_armed { "Active" } else { "Paused" }, IconKind::InfoBadge, ui.advisor_armed),
+    // Segmented Top Shade Tabs (`Controls | Notifications | Receipts`)
+    let mut nbuf = [0u8; 40];
+    let mut rbuf = [0u8; 40];
+    let notif_lbl = format_count_label("Notices (", ui.notifications.visible_count(), ")", &mut nbuf);
+    let rcpt_lbl = format_count_label("Receipts (", ui.notifications.active_receipt_count(), ")", &mut rbuf);
+    let seg_tabs = [
+        (ShadeViewTab::QuickControls, "Controls"),
+        (ShadeViewTab::Notifications, notif_lbl),
+        (ShadeViewTab::ConsentReceipts, rcpt_lbl),
     ];
-
-    for (slot, &(lbl, val, ic, is_active)) in tile_info.iter().enumerate() {
-        let idx = 4 + slot;
-        let t = targets[idx];
-        let pressed = cap == Some(idx);
-        let focused = k_focus == Some(idx);
-        let bg = if pressed {
-            pal.accent_soft
-        } else if is_active {
-            pal.accent
-        } else {
-            pal.base1
-        };
-        let fg = if pressed {
-            pal.accent
-        } else if is_active {
-            pal.on_accent
-        } else {
-            pal.text0
-        };
-        let sub_fg = if pressed {
-            pal.text1
-        } else if is_active {
-            pal.accent_soft
-        } else {
-            pal.text1
-        };
-        draw_elevated_card(
-            surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_L, bg, pressed, focused, pal,
-        );
-        let badge_bg = if is_active && !pressed { pal.border_focus } else { pal.surface_alt };
-        fill_rounded_rect(surf, t.x as usize + 24, t.y as usize + 44, 68, 68, 22, badge_bg);
-        draw_icon(surf, t.x as usize + 38, t.y as usize + 58, 40, ic, fg);
-        draw_string_aa(surf, t.x as usize + 114, t.y as usize + 42, lbl, fg, bg, sc);
-        draw_string_aa(surf, t.x as usize + 114, t.y as usize + 92, val, sub_fg, bg, 2);
+    for &(tab, lbl) in seg_tabs.iter() {
+        if let Some((idx, t)) = find_target_by_action(targets, UiAction::SetShadeTab(tab)) {
+            let active = ui.notifications.active_tab == tab;
+            draw_pill_button(
+                surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_M,
+                lbl, if active { ButtonRole::Primary } else { ButtonRole::Secondary },
+                cap == Some(idx), k_focus == Some(idx), 2, pal,
+            );
+        }
     }
 
-    // Brightness Slider Card (honest unavailable indicator, `targets[8]`)
-    let br = targets[8];
-    draw_elevated_card(
-        surf, br.x as usize, br.y as usize, br.w as usize, br.h as usize, RADIUS_L, pal.base1,
-        cap == Some(8), k_focus == Some(8), pal,
-    );
-    draw_string_aa(surf, br.x as usize + 28, br.y as usize + 28, "Display Brightness", pal.text0, pal.base1, sc);
-    draw_pill_badge(surf, br.x as usize + 740, br.y as usize + 24, 42, "Driver Pending", pal.surface_alt, pal.text1, 2);
-    fill_rounded_rect(surf, br.x as usize + 28, br.y as usize + 92, 952, 42, 21, pal.disabled_bg);
-    fill_rounded_rect(surf, br.x as usize + 36, br.y as usize + 100, 26, 26, 13, pal.disabled_fg);
-    draw_string_aa(surf, br.x as usize + 28, br.y as usize + 148, "Panel backlight PWM driver not active in RAM boot", pal.text1, pal.base1, 2);
+    match ui.notifications.active_tab {
+        ShadeViewTab::Notifications => {
+            render_notif_panel(surf, ui, targets, 296, pal);
+            return;
+        }
+        ShadeViewTab::ConsentReceipts => {
+            render_receipts_panel(surf, ui, targets, 296, pal);
+            return;
+        }
+        ShadeViewTab::QuickControls => {}
+    }
 
-    // Honest connectivity / sound unavailability card (`targets[9]`)
-    let conn = targets[9];
-    fill_rounded_rect(surf, conn.x as usize, conn.y as usize, conn.w as usize, conn.h as usize, RADIUS_L, pal.surface_alt);
-    draw_string_aa(surf, conn.x as usize + 28, conn.y as usize + 28, "Connectivity & Audio", pal.text0, pal.surface_alt, sc);
-    draw_pill_badge(surf, conn.x as usize + 28, conn.y as usize + 84, 52, "Wi-Fi: Unavailable", pal.disabled_bg, pal.disabled_fg, 2);
-    draw_pill_badge(surf, conn.x as usize + 356, conn.y as usize + 84, 52, "Bluetooth: Unavailable", pal.disabled_bg, pal.disabled_fg, 2);
-    draw_pill_badge(surf, conn.x as usize + 730, conn.y as usize + 84, 52, "Audio: N/A", pal.disabled_bg, pal.disabled_fg, 2);
+    // 2x2 Quick Control Tiles (`targets[7..=10]`)
+    let tiles = [
+        (UiAction::CycleTheme, "Theme", ui.theme.short_label(), IconKind::ThemeSunMoon, ui.theme != ThemeId::LightCrisp),
+        (UiAction::CycleTextScale, "Large Text", ui.text_scale.short_label(), IconKind::QuickSliders, ui.text_scale != TextScale::Standard),
+        (UiAction::ToggleReticle, "Touch Ring", ui.reticle_mode.label(), IconKind::TouchPath, ui.reticle_mode == ShellReticleMode::Always),
+        (UiAction::ToggleDnd, "Do Not Disturb", if ui.notifications.dnd_enabled { "DND Active" } else { "All Alerts" }, IconKind::Bell, ui.notifications.dnd_enabled),
+    ];
+    for &(act, lbl, val, ic, is_active) in tiles.iter() {
+        let Some((idx, t)) = find_target_by_action(targets, act) else {
+            continue;
+        };
+        let pressed = cap == Some(idx);
+        let focused = k_focus == Some(idx);
+        let bg = if pressed { pal.accent_soft } else if is_active { pal.accent } else { pal.base1 };
+        let fg = if pressed { pal.accent } else if is_active { pal.on_accent } else { pal.text0 };
+        let sub_fg = if pressed { pal.text1 } else if is_active { pal.accent_soft } else { pal.text1 };
+        draw_elevated_card(surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_L, bg, pressed, focused, pal);
+        let badge_bg = if is_active && !pressed { pal.border_focus } else { pal.surface_alt };
+        fill_rounded_rect(surf, t.x as usize + 24, t.y as usize + 42, 68, 68, 22, badge_bg);
+        draw_icon(surf, t.x as usize + 38, t.y as usize + 56, 40, ic, fg);
+        draw_string_aa(surf, t.x as usize + 114, t.y as usize + 40, lbl, fg, bg, sc);
+        draw_string_aa(surf, t.x as usize + 114, t.y as usize + 90, val, sub_fg, bg, 2);
+    }
 
-    // Bottom clean actions (`targets[10]`, `targets[11]`)
-    let chk = targets[10];
-    draw_pill_button(
-        surf, chk.x as usize, chk.y as usize, chk.w as usize, chk.h as usize, RADIUS_M,
-        chk.label, ButtonRole::Secondary, cap == Some(10), k_focus == Some(10), sc, pal,
-    );
-    let set = targets[11];
-    draw_pill_button(
-        surf, set.x as usize, set.y as usize, set.w as usize, set.h as usize, RADIUS_M,
-        set.label, ButtonRole::Primary, cap == Some(11), k_focus == Some(11), sc, pal,
-    );
+    // AIS Policy Banner (`CycleAisMode`) + 1-Tap Kill Switch (`ToggleAisKillSwitch`)
+    let ais = ui.notifications.ais_mode;
+    if let Some((idx, p_card)) = find_target_by_action(targets, UiAction::CycleAisMode) {
+        let pressed = cap == Some(idx);
+        let card_bg = if ais == AisSafetyMode::Killed { pal.alert } else { pal.base1 };
+        let fg = if ais == AisSafetyMode::Killed && !pressed { pal.on_accent } else { pal.text0 };
+        let sub = if ais == AisSafetyMode::Killed && !pressed { pal.on_accent } else { pal.text1 };
+        draw_elevated_card(
+            surf, p_card.x as usize, p_card.y as usize, p_card.w as usize, p_card.h as usize,
+            RADIUS_L, card_bg, pressed, k_focus == Some(idx), pal,
+        );
+        fill_rounded_rect(surf, p_card.x as usize + 24, p_card.y as usize + 48, 68, 68, 22, pal.surface_alt);
+        draw_icon(surf, p_card.x as usize + 38, p_card.y as usize + 62, 40, IconKind::Shield, pal.accent);
+        draw_string_aa(surf, p_card.x as usize + 112, p_card.y as usize + 40, "AIS Safety Policy", fg, card_bg, sc);
+        draw_string_aa(surf, p_card.x as usize + 112, p_card.y as usize + 94, ais.label(), sub, card_bg, 2);
+    }
+    if let Some((idx, k_btn)) = find_target_by_action(targets, UiAction::ToggleAisKillSwitch) {
+        let lbl = if ais == AisSafetyMode::Killed { "Restore AIS" } else { "Kill Switch" };
+        let role = if ais == AisSafetyMode::Killed { ButtonRole::Primary } else { ButtonRole::Destructive };
+        draw_pill_button(
+            surf, k_btn.x as usize, k_btn.y as usize, k_btn.w as usize, k_btn.h as usize,
+            RADIUS_L, lbl, role, cap == Some(idx), k_focus == Some(idx), 2, pal,
+        );
+    }
+
+    // Honest Unavailable Brightness control card
+    if let Some((idx, br)) = find_target_by_action(targets, UiAction::ShowUnavailable("Brightness control requires panel backlight driver")) {
+        draw_elevated_card(
+            surf, br.x as usize, br.y as usize, br.w as usize, br.h as usize, RADIUS_L, pal.base1,
+            cap == Some(idx), k_focus == Some(idx), pal,
+        );
+        draw_string_aa(surf, br.x as usize + 28, br.y as usize + 28, "Display Brightness", pal.text0, pal.base1, sc);
+        draw_pill_badge(surf, br.x as usize + 740, br.y as usize + 24, 42, "Driver Pending", pal.surface_alt, pal.text1, 2);
+        fill_rounded_rect(surf, br.x as usize + 28, br.y as usize + 90, 952, 42, 21, pal.disabled_bg);
+        fill_rounded_rect(surf, br.x as usize + 36, br.y as usize + 98, 26, 26, 13, pal.disabled_fg);
+        draw_string_aa(surf, br.x as usize + 28, br.y as usize + 146, "Panel backlight PWM driver not active in RAM boot", pal.text1, pal.base1, 2);
+    }
+
+    // Honest connectivity / sound unavailability card
+    if let Some((_, conn)) = find_target_by_action(targets, UiAction::ShowUnavailable("Wi-Fi, Bluetooth & Audio unavailable (no driver)")) {
+        fill_rounded_rect(surf, conn.x as usize, conn.y as usize, conn.w as usize, conn.h as usize, RADIUS_L, pal.surface_alt);
+        draw_string_aa(surf, conn.x as usize + 28, conn.y as usize + 28, "Connectivity & Audio", pal.text0, pal.surface_alt, sc);
+        draw_pill_badge(surf, conn.x as usize + 28, conn.y as usize + 84, 52, "Wi-Fi: Unavailable", pal.disabled_bg, pal.disabled_fg, 2);
+        draw_pill_badge(surf, conn.x as usize + 356, conn.y as usize + 84, 52, "Bluetooth: Unavailable", pal.disabled_bg, pal.disabled_fg, 2);
+        draw_pill_badge(surf, conn.x as usize + 730, conn.y as usize + 84, 52, "Audio: N/A", pal.disabled_bg, pal.disabled_fg, 2);
+    }
+
+    // Bottom clean actions
+    if let Some((idx, chk)) = find_target_by_action(targets, UiAction::ReprobeTouchIc) {
+        draw_pill_button(
+            surf, chk.x as usize, chk.y as usize, chk.w as usize, chk.h as usize, RADIUS_M,
+            chk.label, ButtonRole::Secondary, cap == Some(idx), k_focus == Some(idx), sc, pal,
+        );
+    }
+    if let Some((idx, set)) = find_target_by_action(targets, UiAction::OpenScreen(ShellScreen::Settings)) {
+        draw_pill_button(
+            surf, set.x as usize, set.y as usize, set.w as usize, set.h as usize, RADIUS_M,
+            set.label, ButtonRole::Primary, cap == Some(idx), k_focus == Some(idx), sc, pal,
+        );
+    }
 }
 
 fn render_grouped_row<S: PixelSurface + ?Sized>(
@@ -2004,13 +2572,14 @@ pub fn render_shell_frame<S: PixelSurface + ?Sized>(
     surf.fill_rect(0, 0, HANOIP_WIDTH, HANOIP_HEIGHT, pal.base0);
 
     render_status_only(surf, ui, snap);
-    let targets = screen_layout_targets(ui.screen);
+    let targets = layout_targets(ui);
     let t_slice = targets.slice();
 
     match ui.screen {
         ShellScreen::Home => render_home_screen(surf, ui, snap, t_slice, &pal),
         ShellScreen::AppLauncher => render_app_launcher(surf, ui, t_slice, &pal),
         ShellScreen::QuickSettings => render_quick_settings(surf, ui, snap, t_slice, &pal),
+        ShellScreen::Notifications => render_notifications_screen(surf, ui, t_slice, &pal),
         ShellScreen::Settings => render_settings(surf, ui, t_slice, &pal),
         ShellScreen::AboutDevice => render_about(surf, ui, snap, t_slice, &pal),
         ShellScreen::HardwareDiagnostics => render_diagnostics(surf, ui, snap, t_slice, &pal),
@@ -2063,6 +2632,9 @@ pub fn render_status_only<S: PixelSurface + ?Sized>(
         snap.touch_ap_ready,
         ui.screen == ShellScreen::Home,
         ui.theme.short_label(),
+        ui.notifications.unread_visible_count(),
+        ui.notifications.dnd_enabled,
+        ui.notifications.ais_mode,
         &pal,
     );
 }

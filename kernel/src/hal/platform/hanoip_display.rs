@@ -2294,6 +2294,21 @@ pub fn run_interactive_display_loop() -> ! {
             }
         }
 
+        ui_state.clock_sec = current_second as u32;
+        if hw_initialized {
+            let boot_snap = collect_system_snapshot(current_second as u32, timer_live);
+            let before_cnt = ui_state.notifications.visible_count();
+            ui_state.notifications.sync_real_system_state(
+                boot_snap.touch_ap_ready,
+                boot_snap.display_verified,
+                boot_snap.ufs_ro_guard,
+                current_second as u32,
+            );
+            if ui_state.notifications.visible_count() != before_cnt {
+                ui_state.full_dirty = true;
+            }
+        }
+
         let keys = unsafe { get_key_levels() };
         let tp_snap = super::ilitek_tddi::get_report();
         let tp_sig = (

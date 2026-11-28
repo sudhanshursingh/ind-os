@@ -360,6 +360,7 @@ pub enum AppIconKind {
     TouchLab,
     Diagnostics,
     Home,
+    Notifications,
 }
 
 /// Renders rich rounded-squircle App Icons with coordinated inner geometric glyphs.
@@ -381,6 +382,7 @@ pub fn draw_app_icon<S: PixelSurface + ?Sized>(
         AppIconKind::DisplayLab => (0xFFC9_6E18, 0xFFFF_FFFF, 0xFFFF_E2B8),
         AppIconKind::Diagnostics => (0xFF2B_3040, 0xFF9C_A6FF, 0xFF4C_D9A6),
         AppIconKind::Home => (pal.accent_soft, pal.accent, pal.saffron),
+        AppIconKind::Notifications => (0xFF5C_3CD9, 0xFFFF_FFFF, pal.saffron),
     };
 
     fill_rounded_rect(surf, x, y, size, size, rad, bg);
@@ -460,6 +462,14 @@ pub fn draw_app_icon<S: PixelSurface + ?Sized>(
             fill_rounded_rect(surf, ix + inner / 3, iy + inner / 2, inner / 3, inner / 2, 6, hi);
             fill_rounded_rect(surf, ix - 4, iy + inner / 4, inner + 8, t, t / 2, fg);
         }
+        AppIconKind::Notifications => {
+            let dome_w = (inner * 3) / 5;
+            let dome_h = (inner * 3) / 5;
+            fill_rounded_rect(surf, x + (size - dome_w) / 2, iy + 2, dome_w, dome_h, dome_w / 2, fg);
+            fill_rounded_rect(surf, ix + 4, iy + dome_h - 4, inner - 8, (inner / 5).max(8), 4, fg);
+            let dot = (inner / 4).max(10);
+            fill_rounded_rect(surf, x + (size - dot) / 2, iy + dome_h + (inner / 8).max(4), dot, dot, dot / 2, hi);
+        }
     }
 }
 
@@ -477,6 +487,8 @@ pub enum IconKind {
     ThemeSunMoon,
     ChevronRight,
     ChevronDown,
+    Bell,
+    Shield,
 }
 
 /// Renders crisp geometric system icons aligned cleanly inside `(x, y, size, size)`.
@@ -577,6 +589,18 @@ pub fn draw_icon<S: PixelSurface + ?Sized>(
             surf.fill_rect(x + 3, cy - 2, s / 6, 4, color);
             surf.fill_rect(x + s - s / 6 - 3, cy - 2, s / 6, 4, color);
         }
+        IconKind::Bell => {
+            let dw = (s / 2).max(10);
+            fill_rounded_rect(surf, cx - dw / 2, y + 4, dw, dw, dw / 2, color);
+            fill_rounded_rect(surf, x + s / 6, y + dw + 2, (s * 2) / 3, u, u / 2, color);
+            fill_rounded_rect(surf, cx - u, y + dw + u + 4, u * 2, u * 2, u, color);
+        }
+        IconKind::Shield => {
+            let sw = (s * 2) / 3;
+            let sh = (s * 2) / 3;
+            draw_border(surf, cx - sw / 2, y + s / 6, sw, sh, u, color);
+            fill_rounded_rect(surf, cx - sw / 4, cy - sh / 6, sw / 2, sh / 2, sw / 6, color);
+        }
     }
 }
 
@@ -642,6 +666,8 @@ mod tests {
             IconKind::TouchPath,
             IconKind::InfoBadge,
             IconKind::ThemeSunMoon,
+            IconKind::Bell,
+            IconKind::Shield,
         ];
         for icon in icons {
             let mut canvas = TestCanvas {
@@ -666,6 +692,7 @@ mod tests {
             AppIconKind::TouchLab,
             AppIconKind::Diagnostics,
             AppIconKind::Home,
+            AppIconKind::Notifications,
         ];
         for a in app_icons {
             let mut canvas = TestCanvas {

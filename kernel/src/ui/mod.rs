@@ -12,11 +12,17 @@
 
 pub mod components;
 pub mod font;
+pub mod notifications;
 pub mod shell;
 pub mod tokens;
 
 pub use components::PixelSurface;
 pub use font::{measure_str_px, AppIconKind, IconKind};
+pub use notifications::{
+    AisSafetyMode, ConsentReceiptEntry, NotifError, NotifPriority, NotificationEntry,
+    NotificationManager, ShadeViewTab, CAP_NOTIFY_POST, CAP_NOTIFY_READ, CAP_NOTIFY_RULE_WRITE,
+    CAP_QUICK_SETTINGS_WRITE,
+};
 pub use shell::{
     IndosShellState, ShellRefreshKind, ShellScreen, SystemSnapshot, UiAction, UiRole, UiTarget,
     MAX_UI_TARGETS,

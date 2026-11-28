@@ -7,6 +7,7 @@
 use crate::ui::font::{
     char_advance_px, draw_icon, draw_prop_char_aa, measure_str_px, IconKind,
 };
+use crate::ui::notifications::AisSafetyMode;
 use crate::ui::tokens::{
     ThemePalette, HANOIP_WIDTH, NAV_BAR_H, NAV_BAR_Y, PUNCH_HOLE_X0, PUNCH_HOLE_X1,
     SCREEN_MARGIN_X, STATUS_BAR_H,
@@ -386,32 +387,52 @@ pub fn draw_status_bar<S: PixelSurface + ?Sized>(
     touch_ready: bool,
     on_home: bool,
     theme_short: &str,
+    unread_notifs: usize,
+    dnd_enabled: bool,
+    ais_mode: AisSafetyMode,
     pal: &ThemePalette,
 ) {
     surf.fill_rect(0, 0, HANOIP_WIDTH, STATUS_BAR_H, pal.status_bar_bg);
 
     let mut clk_buf = [0u8; 8];
+    let mut cnt_buf = [0u8; 20];
     let clk = if timer_live {
         format_mmss(uptime_sec, &mut clk_buf)
     } else {
         "00:00"
     };
 
-    // Left of punch-hole (`x = 36..440`): show clean time outside Home, quiet brand mark on Home
-    if on_home {
+    // Left of punch-hole (`x = 36..440`): clock/brand + optional quiet unread notification pill
+    let badge_x = if on_home {
         fill_rounded_rect(surf, SCREEN_MARGIN_X, 24, 14, 14, 7, pal.saffron);
         draw_string_aa(surf, SCREEN_MARGIN_X + 24, 18, "Ind OS", pal.text0, pal.status_bar_bg, 2);
+        180usize
     } else {
         draw_string_aa(surf, SCREEN_MARGIN_X, 18, clk, pal.text0, pal.status_bar_bg, 2);
+        156usize
+    };
+
+    if unread_notifs > 0 {
+        let cnt_str = format_u64_buf(unread_notifs as u64, &mut cnt_buf);
+        let bw = draw_pill_badge(surf, badge_x, 15, 34, cnt_str, pal.saffron_soft, pal.saffron, 2);
+        let _ = bw;
+    } else if dnd_enabled {
+        draw_pill_badge(surf, badge_x, 15, 34, "DND", pal.surface_alt, pal.text1, 2);
     }
 
     // Center camera cutout clearance (`460..620`) explicitly clean
     let _ = (PUNCH_HOLE_X0, PUNCH_HOLE_X1);
 
-    // Right of punch-hole (`x = 640..1044`): quiet active status dot + pull chevron
-    let dot_col = if touch_ready { pal.ok } else { pal.warn };
-    fill_rounded_rect(surf, 760, 26, 12, 12, 6, dot_col);
-    draw_string_aa(surf, 784, 18, theme_short, pal.text1, pal.status_bar_bg, 2);
+    // Right of punch-hole (`x = 640..1044`): quiet active status dots + theme short name + pull chevron
+    let touch_dot = if touch_ready { pal.ok } else { pal.warn };
+    let ais_dot = match ais_mode {
+        AisSafetyMode::Active => pal.accent,
+        AisSafetyMode::Restricted => pal.warn,
+        AisSafetyMode::Killed => pal.alert,
+    };
+    fill_rounded_rect(surf, 670, 26, 12, 12, 6, ais_dot);
+    fill_rounded_rect(surf, 700, 26, 12, 12, 6, touch_dot);
+    draw_string_aa(surf, 730, 18, theme_short, pal.text1, pal.status_bar_bg, 2);
     draw_icon(surf, 996, 16, 32, IconKind::ChevronDown, pal.text1);
 }
 

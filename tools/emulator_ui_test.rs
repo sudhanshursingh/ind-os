@@ -1168,3 +1168,241 @@ mod ux01_shell_acceptance {
         assert!(hit_test_targets(touch_t.slice(), clr_btn.center().0, clr_btn.center().1).is_some());
     }
 }
+
+#[cfg(test)]
+mod ux02_notifications_and_controls {
+    use crate::hanoip_display::{
+        collect_system_snapshot, dispatch_shell_harness_event, HardwareScreenPainter,
+        HANOIP_PANEL_HEIGHT, HANOIP_PANEL_WIDTH,
+    };
+    use crate::touch_controller_core::{
+        reset_telemetry_for_test, KernelTouchAction, KernelTouchControllerHarness, KernelTouchPoint,
+        SIMULATED_TOUCH_ID,
+    };
+    use crate::ui::shell::{layout_targets, render_shell_frame, UX_SWIPE_THRESHOLD_PX};
+    use crate::ui::{
+        AisSafetyMode, IndosShellState, NotifError, NotifPriority, ShadeViewTab, ShellScreen,
+        UiAction, UiTarget, CAP_NOTIFY_POST, CAP_NOTIFY_RULE_WRITE, CAP_QUICK_SETTINGS_WRITE,
+        PUNCH_HOLE_X0, PUNCH_HOLE_X1, STATUS_BAR_H, TOUCH_TARGET_MIN_H,
+    };
+
+    const FB_PIXELS: usize = HANOIP_PANEL_WIDTH * HANOIP_PANEL_HEIGHT;
+
+    fn alloc_fb() -> Vec<u32> {
+        vec![0u32; FB_PIXELS]
+    }
+
+    fn render_full(fb: &mut [u32], ui: &IndosShellState, sec: u32) {
+        let snap = collect_system_snapshot(sec, true);
+        unsafe {
+            let mut painter =
+                HardwareScreenPainter::from_host_buffer(fb, HANOIP_PANEL_WIDTH, HANOIP_PANEL_HEIGHT);
+            render_shell_frame(&mut painter, ui, &snap);
+            assert_eq!(painter.oob_attempts, 0, "OOB write on {:?}", ui.screen);
+        }
+    }
+
+    fn inject_pts(
+        harness: &mut KernelTouchControllerHarness,
+        ui: &mut IndosShellState,
+        seq: &[(u32, u32, KernelTouchAction)],
+    ) {
+        for &(x, y, action) in seq {
+            harness
+                .post_event(KernelTouchPoint {
+                    id: SIMULATED_TOUCH_ID,
+                    x,
+                    y,
+                    pressure: if action == KernelTouchAction::Up { 0 } else { 128 },
+                    action,
+                })
+                .expect("post event");
+        }
+        while let Some(ev) = harness.pop_event() {
+            let _ = dispatch_shell_harness_event(ui, ev);
+        }
+    }
+
+    fn tap_target(
+        harness: &mut KernelTouchControllerHarness,
+        ui: &mut IndosShellState,
+        t: UiTarget,
+    ) {
+        let (cx, cy) = t.center();
+        inject_pts(
+            harness,
+            ui,
+            &[(cx, cy, KernelTouchAction::Down), (cx, cy, KernelTouchAction::Up)],
+        );
+    }
+
+    fn assert_layout_clean(ui: &IndosShellState, fb: &mut [u32]) {
+        let tlist = layout_targets(ui);
+        let targets = tlist.slice();
+        for (i, &t) in targets.iter().enumerate() {
+            assert!(t.h as usize >= TOUCH_TARGET_MIN_H, "target {} height {} < min", t.label, t.h);
+            assert!(
+                t.x as usize + t.w as usize <= HANOIP_PANEL_WIDTH
+                    && t.y as usize + t.h as usize <= HANOIP_PANEL_HEIGHT,
+                "target {} out of bounds",
+                t.label
+            );
+            for (j, &o) in targets.iter().enumerate() {
+                if i != j {
+                    let ov = t.x < o.x + o.w && t.x + t.w > o.x && t.y < o.y + o.h && t.y + t.h > o.y;
+                    assert!(!ov, "overlap {} vs {} on {:?}/{:?}", t.label, o.label, ui.screen, ui.notifications.active_tab);
+                }
+            }
+        }
+        render_full(fb, ui, 42);
+        let bar_bg = ui.theme.palette().status_bar_bg;
+        for py in 12usize..52usize {
+            for px in PUNCH_HOLE_X0..PUNCH_HOLE_X1 {
+                assert_eq!(fb[py * HANOIP_PANEL_WIDTH + px], bar_bg);
+            }
+        }
+    }
+
+    #[test]
+    fn ux02_notification_capability_dnd_rules_and_receipt_survival_via_ui() {
+        reset_telemetry_for_test();
+        let mut harness = KernelTouchControllerHarness::new();
+        let mut ui = IndosShellState::new();
+        let mut fb = alloc_fb();
+
+        // Capability gates (`INV-NC-001`, `INV-DISCIPLINE-001`, `INV-QS-002`)
+        assert_eq!(
+            ui.notifications.post(0, "ind.test", "Test", NotifPriority::Normal, 1, "T", "B", None),
+            Err(NotifError::MissingPostCapability)
+        );
+        assert_eq!(ui.notifications.toggle_dnd(0), Err(NotifError::MissingWriteCapability));
+        assert_eq!(
+            ui.notifications.set_app_muted("ind.app.spam", true, 0),
+            Err(NotifError::MissingRuleCapability)
+        );
+
+        // User mutes an app: Normal blocked, Critical bypasses (`INV-DISCIPLINE-002`)
+        ui.notifications
+            .set_app_muted("ind.app.noisy", true, CAP_NOTIFY_RULE_WRITE)
+            .unwrap();
+        assert_eq!(
+            ui.notifications.post(CAP_NOTIFY_POST, "ind.app.noisy", "Noisy", NotifPriority::Normal, 5, "Ad", "Skip", None),
+            Err(NotifError::BlockedByUserRule)
+        );
+        let crit_id = ui
+            .notifications
+            .post(CAP_NOTIFY_POST, "ind.app.noisy", "Noisy", NotifPriority::Critical, 6, "Emergency", "Safety alert", None)
+            .unwrap();
+        assert!(crit_id >= 1);
+
+        // Post system events cleanly + sync edge once
+        ui.notifications.sync_real_system_state(true, true, true, 10);
+        ui.notifications.sync_real_system_state(true, true, true, 11); // idempotent on unchanged state
+        assert_eq!(ui.notifications.unread_visible_count(), 3); // Critical + Storage Guard + Touch Input (Display is Silent)
+        assert_eq!(ui.notifications.active_receipt_count(), 2); // Storage Guard + Touch Input receipts
+
+        // Render & inspect all shade tabs + Notifications screen cleanly
+        ui.screen = ShellScreen::Notifications;
+        assert_layout_clean(&ui, &mut fb);
+
+        ui.screen = ShellScreen::QuickSettings;
+        for tab in [
+            ShadeViewTab::QuickControls,
+            ShadeViewTab::Notifications,
+            ShadeViewTab::ConsentReceipts,
+        ] {
+            ui.notifications.active_tab = tab;
+            assert_layout_clean(&ui, &mut fb);
+        }
+
+        // Open Notifications tab & dismiss all visible notifications -> receipts MUST survive (`INV-NC-003`)
+        ui.notifications.active_tab = ShadeViewTab::Notifications;
+        let clr_t = layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::ClearAllNotifs)
+            .copied()
+            .expect("Clear Visible button");
+        tap_target(&mut harness, &mut ui, clr_t);
+        assert_eq!(ui.notifications.visible_count(), 0);
+        assert_eq!(ui.notifications.active_receipt_count(), 2, "Consent receipts must survive notice dismissal");
+
+        // Switch to ConsentReceipts tab & acknowledge one receipt
+        let rcpt_tab = layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::SetShadeTab(ShadeViewTab::ConsentReceipts))
+            .copied()
+            .expect("Receipts tab");
+        tap_target(&mut harness, &mut ui, rcpt_tab);
+        let ack_btn = layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| matches!(t.action, UiAction::DismissReceipt(_)))
+            .copied()
+            .expect("Ack receipt button");
+        tap_target(&mut harness, &mut ui, ack_btn);
+        assert_eq!(ui.notifications.active_receipt_count(), 1);
+    }
+
+    #[test]
+    fn ux02_two_gesture_ais_kill_switch_and_dnd_sync() {
+        reset_telemetry_for_test();
+        let mut harness = KernelTouchControllerHarness::new();
+        let mut ui = IndosShellState::new();
+        let mut fb_active = alloc_fb();
+        let mut fb_killed = alloc_fb();
+
+        assert_eq!(ui.notifications.ais_mode, AisSafetyMode::Active);
+        render_full(&mut fb_active, &ui, 20);
+
+        // Gesture 1: Swipe down from Status Bar anywhere -> opens Quick Settings
+        inject_pts(
+            &mut harness,
+            &mut ui,
+            &[
+                (200, (STATUS_BAR_H / 2) as u32, KernelTouchAction::Down),
+                (200, (STATUS_BAR_H as u32) + UX_SWIPE_THRESHOLD_PX + 40, KernelTouchAction::Up),
+            ],
+        );
+        assert_eq!(ui.screen, ShellScreen::QuickSettings);
+        assert_eq!(ui.notifications.active_tab, ShadeViewTab::QuickControls);
+
+        // Gesture 2: Single tap AIS Kill Switch (`<= 2` gestures total per INV-AISKILL-001)
+        let kill_btn = layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::ToggleAisKillSwitch)
+            .copied()
+            .expect("Kill Switch button");
+        tap_target(&mut harness, &mut ui, kill_btn);
+        assert_eq!(ui.notifications.ais_mode, AisSafetyMode::Killed);
+        assert!(ui.notifications.visible_count() >= 1);
+        assert!(ui.notifications.active_receipt_count() >= 1);
+
+        // Enable DND too and verify Critical alert still passes while Normal mutes (`CAP_QUICK_SETTINGS_WRITE`)
+        let vis_before_dnd = ui.notifications.visible_count();
+        let dnd_btn = layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::ToggleDnd)
+            .copied()
+            .expect("DND button");
+        tap_target(&mut harness, &mut ui, dnd_btn);
+        assert!(ui.notifications.dnd_enabled);
+        let _ = ui.notifications.post(CAP_NOTIFY_POST, "ind.test", "Test", NotifPriority::Normal, 21, "Muted", "Suppressed by DND", None);
+        assert_eq!(ui.notifications.visible_count(), vis_before_dnd, "Normal priority suppressed during DND");
+        let _ = ui.notifications.post(CAP_NOTIFY_POST, "ind.test", "Test", NotifPriority::Critical, 22, "Emergency", "Critical bypass", None);
+        assert_eq!(ui.notifications.visible_count(), vis_before_dnd + 1, "Critical bypasses DND");
+        let _ = CAP_QUICK_SETTINGS_WRITE;
+
+        ui.navigate_home();
+        render_full(&mut fb_killed, &ui, 20);
+        // Status bar AIS dot (`x=675, y=31`) & DND pill must visually reflect killed state on Home
+        assert_ne!(
+            fb_active[31 * HANOIP_PANEL_WIDTH + 675],
+            fb_killed[31 * HANOIP_PANEL_WIDTH + 675],
+            "Status bar AIS safety indicator must reflect Kill Switch state"
+        );
+    }
+}
