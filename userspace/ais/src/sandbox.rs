@@ -7,8 +7,8 @@
 
 use crate::loader::SignedModelLoader;
 use crate::types::{
-    InferenceConfig, InferenceError, ModelLoadError, ModelManifest, SandboxStatus,
-    CAP_AIS_INFER,
+    AisSafetyMode, InferenceConfig, InferenceError, ModelLoadError, ModelManifest, SandboxStatus,
+    CAP_AIS_ADMIN, CAP_AIS_INFER,
 };
 
 pub const MAX_WORKSPACE_BYTES: usize = 4096;
@@ -18,6 +18,7 @@ pub struct ModelRuntimeSandbox {
     config: InferenceConfig,
     active_manifest: Option<ModelManifest>,
     status: SandboxStatus,
+    safety_mode: AisSafetyMode,
     allocated_bytes: usize,
     workspace: [u8; MAX_WORKSPACE_BYTES],
 }
@@ -28,9 +29,34 @@ impl ModelRuntimeSandbox {
             config,
             active_manifest: None,
             status: SandboxStatus::Uninitialized,
+            safety_mode: AisSafetyMode::Active,
             allocated_bytes: 0,
             workspace: [0u8; MAX_WORKSPACE_BYTES],
         }
+    }
+
+    pub fn safety_mode(&self) -> AisSafetyMode {
+        self.safety_mode
+    }
+
+    /// Binds kernel/UI `AisSafetyMode` transitions into the AIS sandbox (`DEBT-04`).
+    pub fn set_safety_mode(&mut self, mode: AisSafetyMode, caller_cap: u32) -> Result<(), InferenceError> {
+        if (caller_cap & CAP_AIS_ADMIN) == 0 {
+            return Err(InferenceError::PermissionDenied);
+        }
+        self.safety_mode = mode;
+        if mode == AisSafetyMode::Killed {
+            self.workspace = [0u8; MAX_WORKSPACE_BYTES];
+            self.allocated_bytes = 0;
+            self.status = SandboxStatus::Killed;
+        } else if self.status == SandboxStatus::Killed {
+            self.status = if self.active_manifest.is_some() {
+                SandboxStatus::ModelLoaded
+            } else {
+                SandboxStatus::Uninitialized
+            };
+        }
+        Ok(())
     }
 
     pub fn status(&self) -> SandboxStatus {
@@ -73,6 +99,9 @@ impl ModelRuntimeSandbox {
         caller_cap: u32,
         tick_budget: u32,
     ) -> Result<usize, InferenceError> {
+        if self.safety_mode == AisSafetyMode::Killed {
+            return Err(InferenceError::KillSwitchEngaged);
+        }
         if (caller_cap & CAP_AIS_INFER) == 0 {
             return Err(InferenceError::PermissionDenied);
         }

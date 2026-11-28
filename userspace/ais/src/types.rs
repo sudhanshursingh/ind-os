@@ -9,6 +9,13 @@ pub const CAP_AIS_INFER: u32 = 0x20;
 pub const CAP_AIS_ADMIN: u32 = 0x40;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AisSafetyMode {
+    Active = 0,
+    Restricted = 1,
+    Killed = 2,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HardwareTier {
     Budget,   // <= 6 GB RAM
     Standard, // 6 GB - 12 GB RAM
@@ -57,6 +64,7 @@ pub enum InferenceError {
     MemoryQuotaExceeded,
     PermissionDenied,
     BufferOverflow,
+    KillSwitchEngaged,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,4 +74,5 @@ pub enum SandboxStatus {
     Inferring,
     Idle,
     QuotaViolated,
+    Killed,
 }

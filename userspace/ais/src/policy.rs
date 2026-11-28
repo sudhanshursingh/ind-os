@@ -161,4 +161,29 @@ impl PolicyRegistry {
     pub fn evaluate(&self, category: ActionCategory, action_code: u32) -> bool {
         self.simulate_evaluation(category, action_code).would_allow
     }
+
+    /// Evaluates standing policy while respecting ENF AIS kill-switch state (`DEBT-04`).
+    pub fn evaluate_with_safety_mode(
+        &self,
+        category: ActionCategory,
+        action_code: u32,
+        safety_mode: crate::types::AisSafetyMode,
+    ) -> DryRunReport {
+        if safety_mode == crate::types::AisSafetyMode::Killed {
+            return DryRunReport {
+                would_allow: false,
+                firing_rule_id: None,
+                needs_consent: false,
+                conflicts_detected: 0,
+            };
+        }
+        let mut rep = self.simulate_evaluation(category, action_code);
+        if safety_mode == crate::types::AisSafetyMode::Restricted
+            && matches!(category, ActionCategory::DeviceControl | ActionCategory::NetworkTransfer)
+        {
+            rep.would_allow = false;
+            rep.needs_consent = true;
+        }
+        rep
+    }
 }

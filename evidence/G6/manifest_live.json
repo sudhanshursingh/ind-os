@@ -1,0 +1,44 @@
+{
+  "gate": "GATE-G6",
+  "phase": "Phase 6 \u2014 AIS + ENF + Consent (Live Host & Cross-Target Verification)",
+  "timestamp_utc": "2026-11-28T21:16:23Z",
+  "status": "HOST_AND_CROSS_COMPILE_VERIFIED",
+  "external_blockers": {
+    "PEN-008": "Signed production LLM weights are not bundled in ais/models/ (empty directory); sandbox loader validates signed manifest hash contracts against test payloads.",
+    "DEBT-04_device_aisd": "aisd ARM64 EL0 live hardware execution on Moto G60 awaits PEN-008 weights & Phase 9."
+  },
+  "files": {
+    "docs/evidence/gate-g6-audit-report.md": {
+      "bytes": 10649,
+      "sha256": "609c03d99db65b838bc7e59bfcd374f12dfc57b26700c67ec117321a4573150d"
+    },
+    "docs/evidence/G6-live-revalidation.md": {
+      "bytes": 2618,
+      "sha256": "580ca3dc1e2b23c9dfd24eeee92a64fa41121672c2b591151d34cef32d120b5d"
+    },
+    "userspace/ais/src/lib.rs": {
+      "bytes": 7667,
+      "sha256": "1296ea3106fe9de3f50a30b51a09ba786ba554ea8573dd46bac4df13492d0fd9"
+    },
+    "userspace/ais/src/sandbox.rs": {
+      "bytes": 5129,
+      "sha256": "8c8f88f72df7680dd7146ba91f92eef2d559d1ffb5eceebb3915e09b546be865"
+    },
+    "userspace/ais/src/policy.rs": {
+      "bytes": 5592,
+      "sha256": "fef8dfebd50223864acb1048254c5552ce1087ac2331a91a40793c3647d15f41"
+    },
+    "userspace/ais/src/intent.rs": {
+      "bytes": 4324,
+      "sha256": "8f9e120fccc2b04bcc726e087951878767b0e4fb2c3eab132323acd85a562c02"
+    },
+    "userspace/ais/src/memory.rs": {
+      "bytes": 8906,
+      "sha256": "f113c72b2e9e451857af2cee3dec15b6663137f2475d2469bbe16a265812be95"
+    },
+    "userspace/ais/src/quality.rs": {
+      "bytes": 2775,
+      "sha256": "fe261401343717bfdb27697913f9ee0f5200564ccd1942a8833134f5274dfb1c"
+    }
+  }
+}

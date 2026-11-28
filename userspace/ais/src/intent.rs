@@ -36,6 +36,7 @@ pub enum IntentError {
     UnrecognizedIntent,
     UnregisteredSchema,
     PreRoutingLogFailed,
+    KillSwitchEngaged,
 }
 
 pub struct IntentBroker {
@@ -113,5 +114,25 @@ impl IntentBroker {
         };
 
         Ok(proposal)
+    }
+
+    /// Executes `process_intent` behind the active `AisSafetyMode` ENF execution gate (`DEBT-04`).
+    pub fn process_intent_guarded(
+        &mut self,
+        source: IntentSource,
+        intent_text: &str,
+        log_bus: &mut LogBus,
+        safety_mode: crate::types::AisSafetyMode,
+    ) -> Result<TypedProposal, IntentError> {
+        if safety_mode == crate::types::AisSafetyMode::Killed {
+            return Err(IntentError::KillSwitchEngaged);
+        }
+        let prop = self.process_intent(source, intent_text, log_bus)?;
+        if safety_mode == crate::types::AisSafetyMode::Restricted
+            && matches!(prop.category, ActionCategory::DeviceControl | ActionCategory::NetworkTransfer)
+        {
+            return Err(IntentError::KillSwitchEngaged);
+        }
+        Ok(prop)
     }
 }

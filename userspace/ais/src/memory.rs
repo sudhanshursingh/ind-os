@@ -258,4 +258,27 @@ impl PersonalMemoryStore {
         }
         purged
     }
+
+    /// Cryptographically wipes all stored items and zeroes the master key (`DEBT-04` / `INV-MEM-002`).
+    pub fn cryptographic_zeroize_all(&mut self) -> usize {
+        let mut wiped = 0;
+        for i in 0..self.count {
+            if let Some(ref mut it) = self.items[i] {
+                it.value_bytes = [0u8; MAX_MEMORY_VAL_LEN];
+                it.value_len = 0;
+                it.key_salt = 0;
+                it.auth_tag = 0;
+                if it.status != MemoryStatus::Tombstoned {
+                    it.status = MemoryStatus::Tombstoned;
+                    wiped += 1;
+                }
+            }
+        }
+        self.master_key = [0u8; 32];
+        wiped
+    }
+
+    pub fn is_master_key_zeroed(&self) -> bool {
+        self.master_key.iter().all(|&b| b == 0)
+    }
 }
