@@ -1,1 +1,0 @@
-hardware-compatibility-matrix.md
