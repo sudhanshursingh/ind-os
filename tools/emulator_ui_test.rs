@@ -1606,3 +1606,223 @@ mod ux03_settings_and_personalization {
         assert!(!ui.settings.high_contrast());
     }
 }
+
+#[cfg(test)]
+mod ux04_application_architecture_and_lifecycle {
+    use crate::hanoip_display::{
+        collect_system_snapshot, dispatch_shell_harness_event, HardwareScreenPainter,
+        HANOIP_PANEL_HEIGHT, HANOIP_PANEL_WIDTH,
+    };
+    use crate::touch_controller_core::{
+        reset_telemetry_for_test, KernelTouchAction, KernelTouchControllerHarness, KernelTouchPoint,
+        SIMULATED_TOUCH_ID,
+    };
+    use crate::ui::shell::{layout_targets, render_shell_frame, ALL_SHELL_SCREENS};
+    use crate::ui::{
+        AppLifecycleState, AppSlot, IndosShellState, ShellScreen, UiAction, UiTarget, WhyEvent,
+        WhyFilter, MAX_WHY_EVENTS, PUNCH_HOLE_X0, PUNCH_HOLE_X1, TOUCH_TARGET_MIN_H,
+    };
+
+    const FB_PIXELS: usize = HANOIP_PANEL_WIDTH * HANOIP_PANEL_HEIGHT;
+
+    fn alloc_fb() -> Vec<u32> {
+        vec![0u32; FB_PIXELS]
+    }
+
+    fn render_full(fb: &mut [u32], ui: &IndosShellState, sec: u32) {
+        let snap = collect_system_snapshot(sec, true);
+        unsafe {
+            let mut painter =
+                HardwareScreenPainter::from_host_buffer(fb, HANOIP_PANEL_WIDTH, HANOIP_PANEL_HEIGHT);
+            render_shell_frame(&mut painter, ui, &snap);
+            assert_eq!(painter.oob_attempts, 0);
+        }
+    }
+
+    fn tap_target(
+        harness: &mut KernelTouchControllerHarness,
+        ui: &mut IndosShellState,
+        t: UiTarget,
+    ) {
+        let (cx, cy) = t.center();
+        for action in [KernelTouchAction::Down, KernelTouchAction::Up] {
+            harness
+                .post_event(KernelTouchPoint {
+                    id: SIMULATED_TOUCH_ID,
+                    x: cx,
+                    y: cy,
+                    pressure: if action == KernelTouchAction::Up { 0 } else { 128 },
+                    action,
+                })
+                .expect("post event");
+        }
+        while let Some(ev) = harness.pop_event() {
+            let _ = dispatch_shell_harness_event(ui, ev);
+        }
+    }
+
+    #[test]
+    fn ux04_all_12_screens_geometry_and_notes_why_lifecycle_recents() {
+        reset_telemetry_for_test();
+        let mut harness = KernelTouchControllerHarness::new();
+        let mut ui = IndosShellState::new();
+        let mut fb = alloc_fb();
+
+        ui.runtime.sync_boot_causes(true, true, 5);
+        for &scr in ALL_SHELL_SCREENS.iter() {
+            let mut probe = IndosShellState::new();
+            probe.runtime.sync_boot_causes(true, true, 5);
+            probe.navigate_to(ShellScreen::NotesApp);
+            probe.navigate_to(ShellScreen::WhyExplorer);
+            probe.screen = scr;
+            let tlist = layout_targets(&probe);
+            let targets = tlist.slice();
+            for (i, &t) in targets.iter().enumerate() {
+                assert!(t.h as usize >= TOUCH_TARGET_MIN_H, "small target {} on {:?}", t.label, scr);
+                for (j, &o) in targets.iter().enumerate() {
+                    if i != j {
+                        let ov = t.x < o.x + o.w && t.x + t.w > o.x && t.y < o.y + o.h && t.y + t.h > o.y;
+                        assert!(!ov, "overlap {} vs {} on {:?}", t.label, o.label, scr);
+                    }
+                }
+            }
+            render_full(&mut fb, &probe, 12);
+            let bar_bg = probe.settings.effective_palette().status_bar_bg;
+            for py in 12usize..52usize {
+                for px in PUNCH_HOLE_X0..PUNCH_HOLE_X1 {
+                    assert_eq!(fb[py * HANOIP_PANEL_WIDTH + px], bar_bg);
+                }
+            }
+        }
+
+        // Launch Notes from AppLauncher, edit via tactile chips, save CRC32C
+        ui.navigate_to(ShellScreen::AppLauncher);
+        let notes_icon = layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::OpenApp(AppSlot::Notes))
+            .copied()
+            .expect("Notes icon in launcher");
+        tap_target(&mut harness, &mut ui, notes_icon);
+        assert_eq!(ui.screen, ShellScreen::NotesApp);
+        assert_eq!(ui.runtime.instance(AppSlot::Notes).state, AppLifecycleState::Foreground);
+
+        let touch_chip = layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::NoteInsert(" Touch"))
+            .copied()
+            .expect("Touch composer chip");
+        tap_target(&mut harness, &mut ui, touch_chip);
+        assert!(ui.runtime.notes.dirty);
+        assert!(ui.runtime.notes.active().text().contains("Touch"));
+
+        let save_btn = layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::NoteSave)
+            .copied()
+            .expect("Save CRC32C");
+        tap_target(&mut harness, &mut ui, save_btn);
+        assert!(!ui.runtime.notes.dirty);
+        assert!(ui.runtime.notes.active().verify_crc());
+
+        // Switch via AppLauncher into WhyExplorer -> Notes cleanly preserved in Background
+        ui.navigate_to(ShellScreen::AppLauncher);
+        let why_icon = layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::OpenApp(AppSlot::WhyExplorer))
+            .copied()
+            .expect("WhyExplorer icon");
+        tap_target(&mut harness, &mut ui, why_icon);
+        assert_eq!(ui.screen, ShellScreen::WhyExplorer);
+        assert_eq!(ui.runtime.instance(AppSlot::Notes).state, AppLifecycleState::Background);
+        assert_eq!(ui.runtime.instance(AppSlot::WhyExplorer).state, AppLifecycleState::Foreground);
+
+        // Open Recents -> pin Notes, suspend WhyExplorer, clear unpinned -> pinned Notes survives!
+        ui.navigate_to(ShellScreen::Recents);
+        assert!(ui.runtime.recents_count() >= 2);
+        let pin_notes = layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::ToggleAppPin(AppSlot::Notes))
+            .copied()
+            .expect("Pin Notes");
+        tap_target(&mut harness, &mut ui, pin_notes);
+        assert!(ui.runtime.instance(AppSlot::Notes).pinned);
+
+        let sus_why = layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::SuspendApp(AppSlot::WhyExplorer))
+            .copied()
+            .expect("Suspend WhyExplorer");
+        tap_target(&mut harness, &mut ui, sus_why);
+        assert_eq!(ui.runtime.instance(AppSlot::WhyExplorer).state, AppLifecycleState::Suspended);
+
+        let clear_unpinned = layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::ClearUnpinnedTasks)
+            .copied()
+            .expect("Clear Unpinned");
+        tap_target(&mut harness, &mut ui, clear_unpinned);
+        assert_eq!(ui.runtime.instance(AppSlot::WhyExplorer).state, AppLifecycleState::Terminated);
+        assert_eq!(ui.runtime.instance(AppSlot::Notes).state, AppLifecycleState::Background);
+
+        // 1-tap Resume Notes from Recents -> verified document preserved!
+        let resume_notes = layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::OpenApp(AppSlot::Notes))
+            .copied()
+            .expect("Resume Notes card");
+        tap_target(&mut harness, &mut ui, resume_notes);
+        assert_eq!(ui.screen, ShellScreen::NotesApp);
+        assert_eq!(ui.runtime.instance(AppSlot::Notes).state, AppLifecycleState::Foreground);
+        assert!(ui.runtime.notes.active().text().contains("Touch"));
+        assert!(ui.runtime.notes.active().verify_crc());
+    }
+
+    #[test]
+    fn ux04_isolated_app_fault_recovery_and_why_causal_filter() {
+        reset_telemetry_for_test();
+        let mut harness = KernelTouchControllerHarness::new();
+        let mut ui = IndosShellState::new();
+        ui.runtime.sync_boot_causes(true, true, 1);
+
+        // Open DisplayLab, then switch to Notes and trigger isolated fault
+        ui.navigate_to(ShellScreen::DisplayTest);
+        ui.navigate_to(ShellScreen::NotesApp);
+        let fault_btn = layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::SimulateAppFault(AppSlot::Notes))
+            .copied()
+            .expect("Fault Isolate Test button");
+        tap_target(&mut harness, &mut ui, fault_btn);
+
+        assert_eq!(ui.screen, ShellScreen::Recents);
+        assert_eq!(ui.runtime.instance(AppSlot::Notes).state, AppLifecycleState::Terminated);
+        assert_eq!(ui.runtime.instance(AppSlot::Notes).crash_count, 1);
+        assert_eq!(ui.runtime.instance(AppSlot::DisplayLab).state, AppLifecycleState::Background);
+        assert!(ui.notifications.unread_visible_count() >= 1);
+
+        // Verify WhyExplorer captured causal chain & filter works
+        ui.navigate_to(ShellScreen::WhyExplorer);
+        assert_eq!(ui.runtime.why_filter, WhyFilter::All);
+        let filter_btn = layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::CycleWhyFilter)
+            .copied()
+            .expect("Cycle Why filter");
+        tap_target(&mut harness, &mut ui, filter_btn); // All -> System
+        tap_target(&mut harness, &mut ui, filter_btn); // System -> Security
+        assert_eq!(ui.runtime.why_filter, WhyFilter::Security);
+        let mut evs = [WhyEvent::empty(); MAX_WHY_EVENTS];
+        let cnt = ui.runtime.collect_why_events(&mut evs);
+        assert!(cnt >= 1 && evs[0].action == "Fault Contained");
+    }
+}

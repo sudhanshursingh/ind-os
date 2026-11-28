@@ -4,6 +4,10 @@
 //! directional edge/bar swipes, dirty-rect partial redraws, and hardware truthfulness) while
 //! elevating all 8 screens to a clean, calm, consumer-grade mobile OS visual standard.
 
+use crate::ui::app_runtime::{
+    AppLifecycleState, AppRuntimeEngine, AppSlot, WhyEvent, APP_ALL_CAPS, CAP_APP_NOTES_WRITE,
+    MAX_APPS, MAX_WHY_EVENTS,
+};
 use crate::ui::components::{
     draw_border, draw_elevated_card, draw_line_segment, draw_mono_string, draw_navigation_bar,
     draw_pill_badge, draw_pill_button, draw_pointer_reticle, draw_rounded_ring, draw_status_bar,
@@ -25,7 +29,7 @@ use crate::ui::tokens::{
     SCREEN_MARGIN_X, STATUS_BAR_H,
 };
 
-pub const MAX_UI_TARGETS: usize = 24;
+pub const MAX_UI_TARGETS: usize = 28;
 pub const NAV_STACK_DEPTH: usize = 16;
 pub const TOUCH_TRACE_CAP: usize = 48;
 pub const UX_SWIPE_THRESHOLD_PX: u32 = 96;
@@ -38,6 +42,9 @@ pub enum ShellScreen {
     QuickSettings,
     Notifications,
     Settings,
+    Recents,
+    NotesApp,
+    WhyExplorer,
     AboutDevice,
     HardwareDiagnostics,
     DisplayTest,
@@ -52,6 +59,9 @@ impl ShellScreen {
             Self::QuickSettings => "Controls",
             Self::Notifications => "Notifs",
             Self::Settings => "Settings",
+            Self::Recents => "Recents",
+            Self::NotesApp => "Notes",
+            Self::WhyExplorer => "Why",
             Self::AboutDevice => "About",
             Self::HardwareDiagnostics => "Diagnostics",
             Self::DisplayTest => "Display",
@@ -66,6 +76,9 @@ impl ShellScreen {
             (LocaleId::Hindi, Self::QuickSettings) => "Tvarit",
             (LocaleId::Hindi, Self::Notifications) => "Suchana",
             (LocaleId::Hindi, Self::Settings) => "Vyavastha",
+            (LocaleId::Hindi, Self::Recents) => "Hal Hi",
+            (LocaleId::Hindi, Self::NotesApp) => "Tippani",
+            (LocaleId::Hindi, Self::WhyExplorer) => "Kyon Vivaran",
             (LocaleId::Hindi, Self::AboutDevice) => "Ind OS Parichay",
             (LocaleId::Hindi, Self::HardwareDiagnostics) => "Developer Diagnostics",
             (LocaleId::Hindi, Self::DisplayTest) => "Display Lab",
@@ -75,6 +88,9 @@ impl ShellScreen {
             (LocaleId::Tamil, Self::QuickSettings) => "Viraivu",
             (LocaleId::Tamil, Self::Notifications) => "Arivippugal",
             (LocaleId::Tamil, Self::Settings) => "Amaippu",
+            (LocaleId::Tamil, Self::Recents) => "Samibam",
+            (LocaleId::Tamil, Self::NotesApp) => "Kurippugal",
+            (LocaleId::Tamil, Self::WhyExplorer) => "En Vilakkam",
             (LocaleId::Tamil, Self::AboutDevice) => "Ind OS Vivaram",
             (LocaleId::Tamil, Self::HardwareDiagnostics) => "Developer Diagnostics",
             (LocaleId::Tamil, Self::DisplayTest) => "Thirai Lab",
@@ -84,6 +100,9 @@ impl ShellScreen {
             (_, Self::QuickSettings) => "Quick Settings",
             (_, Self::Notifications) => "Notifications",
             (_, Self::Settings) => "Settings",
+            (_, Self::Recents) => "Recent Apps",
+            (_, Self::NotesApp) => "Notes",
+            (_, Self::WhyExplorer) => "Why Explorer",
             (_, Self::AboutDevice) => "About Ind OS",
             (_, Self::HardwareDiagnostics) => "Developer Diagnostics",
             (_, Self::DisplayTest) => "Display Lab",
@@ -92,12 +111,15 @@ impl ShellScreen {
     }
 }
 
-pub const ALL_SHELL_SCREENS: [ShellScreen; 9] = [
+pub const ALL_SHELL_SCREENS: [ShellScreen; 12] = [
     ShellScreen::Home,
     ShellScreen::AppLauncher,
     ShellScreen::QuickSettings,
     ShellScreen::Notifications,
     ShellScreen::Settings,
+    ShellScreen::Recents,
+    ShellScreen::NotesApp,
+    ShellScreen::WhyExplorer,
     ShellScreen::AboutDevice,
     ShellScreen::HardwareDiagnostics,
     ShellScreen::DisplayTest,
@@ -107,6 +129,7 @@ pub const ALL_SHELL_SCREENS: [ShellScreen; 9] = [
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UiAction {
     OpenScreen(ShellScreen),
+    OpenApp(AppSlot),
     NavBack,
     NavHome,
     ToggleLauncher,
@@ -130,6 +153,17 @@ pub enum UiAction {
     DismissNotif(u32),
     ClearAllNotifs,
     DismissReceipt(u32),
+    ToggleAppPin(AppSlot),
+    SuspendApp(AppSlot),
+    CloseRecentsTask(AppSlot),
+    ClearUnpinnedTasks,
+    SimulateAppFault(AppSlot),
+    NoteInsert(&'static str),
+    NoteBackspace,
+    NoteClear,
+    NoteSave,
+    NoteNextDoc,
+    CycleWhyFilter,
     ReprobeTouchIc,
     NextDisplayPattern,
     PrevDisplayPattern,
@@ -379,6 +413,33 @@ pub struct TraceSample {
     pub is_real_finger: bool,
 }
 
+pub const fn screen_to_app_slot(screen: ShellScreen) -> Option<AppSlot> {
+    match screen {
+        ShellScreen::NotesApp => Some(AppSlot::Notes),
+        ShellScreen::WhyExplorer => Some(AppSlot::WhyExplorer),
+        ShellScreen::TouchTest => Some(AppSlot::TouchStudio),
+        ShellScreen::DisplayTest => Some(AppSlot::DisplayLab),
+        ShellScreen::Notifications => Some(AppSlot::Notifications),
+        ShellScreen::Settings => Some(AppSlot::Settings),
+        ShellScreen::AboutDevice => Some(AppSlot::AboutDevice),
+        ShellScreen::HardwareDiagnostics => Some(AppSlot::Diagnostics),
+        ShellScreen::Home | ShellScreen::AppLauncher | ShellScreen::QuickSettings | ShellScreen::Recents => None,
+    }
+}
+
+pub const fn app_slot_to_screen(slot: AppSlot) -> ShellScreen {
+    match slot {
+        AppSlot::Notes => ShellScreen::NotesApp,
+        AppSlot::WhyExplorer => ShellScreen::WhyExplorer,
+        AppSlot::TouchStudio => ShellScreen::TouchTest,
+        AppSlot::DisplayLab => ShellScreen::DisplayTest,
+        AppSlot::Notifications => ShellScreen::Notifications,
+        AppSlot::Settings => ShellScreen::Settings,
+        AppSlot::AboutDevice => ShellScreen::AboutDevice,
+        AppSlot::Diagnostics => ShellScreen::HardwareDiagnostics,
+    }
+}
+
 pub struct IndosShellState {
     pub screen: ShellScreen,
     pub prev_screen: ShellScreen,
@@ -387,6 +448,7 @@ pub struct IndosShellState {
     pub settings: SystemSettingsStore,
     pub settings_category: SettingsCategory,
     pub notifications: NotificationManager,
+    pub runtime: AppRuntimeEngine,
     pub clock_sec: u32,
     pub display_pattern: u8,
     pub pointer_x: u32,
@@ -420,6 +482,7 @@ impl IndosShellState {
             settings: SystemSettingsStore::new(),
             settings_category: SettingsCategory::Root,
             notifications: NotificationManager::new(),
+            runtime: AppRuntimeEngine::new(),
             clock_sec: 0,
             display_pattern: 0,
             pointer_x: (HANOIP_WIDTH as u32) / 2,
@@ -474,6 +537,14 @@ impl IndosShellState {
         self.settings.reduced_motion()
     }
 
+    pub fn sync_runtime_screen(&mut self) {
+        if let Some(slot) = screen_to_app_slot(self.screen) {
+            let _ = self.runtime.focus_app(APP_ALL_CAPS, slot, self.clock_sec);
+        } else {
+            self.runtime.move_foreground_to_background();
+        }
+    }
+
     pub fn mark_region_dirty(&mut self, r: DirtyRect) {
         self.dirty_rect = Some(match self.dirty_rect {
             Some(prev) => prev.union(r),
@@ -499,6 +570,7 @@ impl IndosShellState {
         }
         self.prev_screen = self.screen;
         self.screen = next;
+        self.sync_runtime_screen();
         self.focus_idx = 0;
         self.captured_target_idx = None;
         self.transition_frames = if self.settings.reduced_motion() { 0 } else { 1 };
@@ -529,6 +601,7 @@ impl IndosShellState {
             self.screen = ShellScreen::Home;
             self.status_banner = "Home";
         }
+        self.sync_runtime_screen();
         self.focus_idx = 0;
         self.captured_target_idx = None;
         self.transition_frames = if self.settings.reduced_motion() { 0 } else { 1 };
@@ -539,6 +612,7 @@ impl IndosShellState {
         self.prev_screen = self.screen;
         self.screen = ShellScreen::Home;
         self.settings_category = SettingsCategory::Root;
+        self.sync_runtime_screen();
         self.nav_depth = 0;
         self.focus_idx = 0;
         self.captured_target_idx = None;
@@ -827,16 +901,35 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                 });
                 next_id += 1;
             }
-            // Row 3 (`targets[10]`): Notifications (`y = 1132`)
+            // Row 3 (`targets[10..=12]`): Notifications, Notes, Why Explorer (`y = 1132`)
+            let row3 = [
+                ("Notifications", UiAction::OpenScreen(ShellScreen::Notifications)),
+                ("Notes", UiAction::OpenApp(AppSlot::Notes)),
+                ("Why Explorer", UiAction::OpenApp(AppSlot::WhyExplorer)),
+            ];
+            for (i, &(lbl, act)) in row3.iter().enumerate() {
+                t.push(UiTarget {
+                    id: next_id,
+                    x: gx[i],
+                    y: 1132,
+                    w: 312,
+                    h: 248,
+                    label: lbl,
+                    role: UiRole::SecondaryCard,
+                    action: act,
+                });
+                next_id += 1;
+            }
+            // Row 4 (`targets[13]`): Recents & Task Switcher (`y = 1480`)
             t.push(UiTarget {
                 id: next_id,
-                x: gx[0],
-                y: 1132,
-                w: 312,
-                h: 248,
-                label: "Notifications",
-                role: UiRole::SecondaryCard,
-                action: UiAction::OpenScreen(ShellScreen::Notifications),
+                x: 48,
+                y: 1480,
+                w: 984,
+                h: 112,
+                label: "Recent Apps & Task Switcher",
+                role: UiRole::PrimaryCard,
+                action: UiAction::OpenScreen(ShellScreen::Recents),
             });
             let _ = next_id;
         }
@@ -1149,6 +1242,169 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
             }
             let _ = next_id;
         }
+        ShellScreen::Recents => {
+            t.push(UiTarget {
+                id: next_id,
+                x: mx,
+                y: 204,
+                w: col_w,
+                h: 72,
+                label: "All Apps",
+                role: UiRole::SecondaryCard,
+                action: UiAction::OpenScreen(ShellScreen::AppLauncher),
+            });
+            next_id += 1;
+            t.push(UiTarget {
+                id: next_id,
+                x: col2_x,
+                y: 204,
+                w: col_w,
+                h: 72,
+                label: "Clear Unpinned",
+                role: UiRole::ActionBtn,
+                action: UiAction::ClearUnpinnedTasks,
+            });
+            next_id += 1;
+
+            let mut slots = [AppSlot::Notes; MAX_APPS];
+            let cnt = ui.runtime.collect_recents(&mut slots).min(4);
+            for i in 0..cnt {
+                let slot = slots[i];
+                let ry = 304 + (i as u32) * 244;
+                t.push(UiTarget {
+                    id: next_id,
+                    x: mx,
+                    y: ry,
+                    w: 640,
+                    h: 224,
+                    label: ui.runtime.instance(slot).manifest.title,
+                    role: UiRole::PrimaryCard,
+                    action: UiAction::OpenApp(slot),
+                });
+                next_id += 1;
+                t.push(UiTarget {
+                    id: next_id,
+                    x: mx + 656,
+                    y: ry,
+                    w: 168,
+                    h: 104,
+                    label: "Pin",
+                    role: UiRole::ActionBtn,
+                    action: UiAction::ToggleAppPin(slot),
+                });
+                next_id += 1;
+                t.push(UiTarget {
+                    id: next_id,
+                    x: mx + 840,
+                    y: ry,
+                    w: 168,
+                    h: 104,
+                    label: "Close",
+                    role: UiRole::ActionBtn,
+                    action: UiAction::CloseRecentsTask(slot),
+                });
+                next_id += 1;
+                t.push(UiTarget {
+                    id: next_id,
+                    x: mx + 656,
+                    y: ry + 120,
+                    w: 352,
+                    h: 104,
+                    label: "Suspend",
+                    role: UiRole::SecondaryCard,
+                    action: UiAction::SuspendApp(slot),
+                });
+                next_id += 1;
+            }
+            let _ = next_id;
+        }
+        ShellScreen::NotesApp => {
+            let hdr = [
+                (mx, 320u32, "Next Note", UiAction::NoteNextDoc),
+                (mx + 340, 320, "Save CRC32C", UiAction::NoteSave),
+                (mx + 680, 328, "Clear Note", UiAction::NoteClear),
+            ];
+            for &(hx, hw, lbl, act) in hdr.iter() {
+                t.push(UiTarget {
+                    id: next_id,
+                    x: hx,
+                    y: 204,
+                    w: hw,
+                    h: 72,
+                    label: lbl,
+                    role: UiRole::ActionBtn,
+                    action: act,
+                });
+                next_id += 1;
+            }
+            let chips = [
+                (mx, 708u32, "OK", UiAction::NoteInsert(" OK")),
+                (mx + 343, 708, "Touch", UiAction::NoteInsert(" Touch")),
+                (mx + 686, 708, "Build", UiAction::NoteInsert(" Build")),
+                (mx, 828, "Verify", UiAction::NoteInsert(" Verify")),
+                (mx + 343, 828, "Sep -", UiAction::NoteInsert(" -")),
+                (mx + 686, 828, "Backspace", UiAction::NoteBackspace),
+            ];
+            for &(cx, cy, lbl, act) in chips.iter() {
+                t.push(UiTarget {
+                    id: next_id,
+                    x: cx,
+                    y: cy,
+                    w: 322,
+                    h: 96,
+                    label: lbl,
+                    role: UiRole::SecondaryCard,
+                    action: act,
+                });
+                next_id += 1;
+            }
+            t.push(UiTarget {
+                id: next_id,
+                x: mx,
+                y: 956,
+                w: col_w,
+                h: 96,
+                label: "Recent Apps",
+                role: UiRole::SecondaryCard,
+                action: UiAction::OpenScreen(ShellScreen::Recents),
+            });
+            next_id += 1;
+            t.push(UiTarget {
+                id: next_id,
+                x: col2_x,
+                y: 956,
+                w: col_w,
+                h: 96,
+                label: "Fault Isolate Test",
+                role: UiRole::ActionBtn,
+                action: UiAction::SimulateAppFault(AppSlot::Notes),
+            });
+            let _ = next_id;
+        }
+        ShellScreen::WhyExplorer => {
+            t.push(UiTarget {
+                id: next_id,
+                x: mx,
+                y: 204,
+                w: col_w,
+                h: 72,
+                label: "Filter Timeline",
+                role: UiRole::ActionBtn,
+                action: UiAction::CycleWhyFilter,
+            });
+            next_id += 1;
+            t.push(UiTarget {
+                id: next_id,
+                x: col2_x,
+                y: 204,
+                w: col_w,
+                h: 72,
+                label: "Privacy Consents",
+                role: UiRole::SecondaryCard,
+                action: UiAction::OpenScreen(ShellScreen::Settings),
+            });
+            let _ = next_id;
+        }
         ShellScreen::AboutDevice => {
             t.push(UiTarget {
                 id: next_id,
@@ -1378,6 +1634,13 @@ pub fn execute_ui_action(
                     summary,
                     Some(summary),
                 );
+                ui.runtime.record_why(
+                    ui.clock_sec,
+                    crate::ui::app_runtime::WhyCategory::Security,
+                    "Privacy Settings",
+                    summary,
+                    scope.label(),
+                );
                 ui.status_banner = summary;
             }
             ui.full_dirty = true;
@@ -1436,6 +1699,13 @@ pub fn execute_ui_action(
                 AisSafetyMode::Restricted => "AIS policy: Restricted",
                 AisSafetyMode::Killed => "AIS kill switch engaged",
             };
+            ui.runtime.record_why(
+                ui.clock_sec,
+                crate::ui::app_runtime::WhyCategory::Security,
+                "AIS Policy",
+                ui.status_banner,
+                "Updated from Quick Controls",
+            );
             ui.full_dirty = true;
         }
         UiAction::ToggleAisKillSwitch => {
@@ -1445,6 +1715,13 @@ pub fn execute_ui_action(
             } else {
                 "AIS restored to Active"
             };
+            ui.runtime.record_why(
+                ui.clock_sec,
+                crate::ui::app_runtime::WhyCategory::Security,
+                "AIS Kill Switch",
+                ui.status_banner,
+                "Manual hardware/shade kill switch",
+            );
             ui.full_dirty = true;
         }
         UiAction::MarkNotifRead(id) => {
@@ -1469,6 +1746,88 @@ pub fn execute_ui_action(
         UiAction::DismissReceipt(rid) => {
             let _ = ui.notifications.dismiss_receipt(rid);
             ui.status_banner = "Consent receipt acknowledged";
+            ui.full_dirty = true;
+        }
+        UiAction::OpenApp(slot) => {
+            let scr = app_slot_to_screen(slot);
+            ui.navigate_to(scr);
+            ui.status_banner = scr.title(ui.locale());
+        }
+        UiAction::ToggleAppPin(slot) => {
+            if let Ok(pinned) = ui.runtime.toggle_pin(APP_ALL_CAPS, slot) {
+                ui.status_banner = if pinned { "App pinned in Recents" } else { "App unpinned" };
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::SuspendApp(slot) => {
+            let _ = ui.runtime.suspend_app(APP_ALL_CAPS, slot, ui.clock_sec);
+            ui.status_banner = "App suspended cleanly";
+            ui.full_dirty = true;
+        }
+        UiAction::CloseRecentsTask(slot) => {
+            let _ = ui.runtime.terminate_app(APP_ALL_CAPS, slot, ui.clock_sec);
+            ui.focus_idx = 0;
+            ui.captured_target_idx = None;
+            ui.status_banner = "Task closed";
+            ui.full_dirty = true;
+        }
+        UiAction::ClearUnpinnedTasks => {
+            let closed = ui.runtime.clear_all_unpinned(APP_ALL_CAPS, ui.clock_sec).unwrap_or(0);
+            ui.focus_idx = 0;
+            ui.captured_target_idx = None;
+            ui.status_banner = if closed > 0 {
+                "Cleared unpinned tasks"
+            } else {
+                "Pinned tasks retained"
+            };
+            ui.full_dirty = true;
+        }
+        UiAction::SimulateAppFault(slot) => {
+            let title = ui.runtime.contain_app_fault(slot, ui.clock_sec, "Isolated runtime exception");
+            let _ = ui.notifications.post(
+                crate::ui::notifications::CAP_NOTIFY_POST,
+                "ind.sys.runtime",
+                title,
+                crate::ui::notifications::NotifPriority::High,
+                ui.clock_sec,
+                "App stopped safely",
+                "Fault contained; sibling apps unaffected",
+                Some("Crash containment isolated task"),
+            );
+            ui.screen = ShellScreen::Recents;
+            ui.focus_idx = 0;
+            ui.captured_target_idx = None;
+            ui.status_banner = "App fault contained";
+            ui.full_dirty = true;
+        }
+        UiAction::NoteInsert(txt) => {
+            let _ = ui.runtime.notes.append_str(CAP_APP_NOTES_WRITE, txt);
+            ui.status_banner = "Edited RAM note";
+            ui.full_dirty = true;
+        }
+        UiAction::NoteBackspace => {
+            let _ = ui.runtime.notes.backspace(CAP_APP_NOTES_WRITE);
+            ui.status_banner = "Character removed";
+            ui.full_dirty = true;
+        }
+        UiAction::NoteClear => {
+            let _ = ui.runtime.notes.clear_active(CAP_APP_NOTES_WRITE);
+            ui.status_banner = "Note cleared";
+            ui.full_dirty = true;
+        }
+        UiAction::NoteSave => {
+            let _ = ui.runtime.notes.save_active(CAP_APP_NOTES_WRITE);
+            ui.status_banner = "Saved with CRC32C";
+            ui.full_dirty = true;
+        }
+        UiAction::NoteNextDoc => {
+            ui.runtime.notes.next_doc();
+            ui.status_banner = ui.runtime.notes.active().title;
+            ui.full_dirty = true;
+        }
+        UiAction::CycleWhyFilter => {
+            ui.runtime.why_filter = ui.runtime.why_filter.next();
+            ui.status_banner = ui.runtime.why_filter.label();
             ui.full_dirty = true;
         }
         UiAction::ReprobeTouchIc => {
@@ -1974,7 +2333,7 @@ fn render_app_launcher<S: PixelSurface + ?Sized>(
     targets: &[UiTarget],
     pal: &ThemePalette,
 ) {
-    render_screen_title(surf, ui.screen.title(ui.locale()), Some("7 Ind OS utilities ready"), ui, pal);
+    render_screen_title(surf, ui.screen.title(ui.locale()), Some("9 Ind OS apps & tools ready"), ui, pal);
 
     draw_string_aa(surf, 48, 286, "System & Personalization", pal.text1, pal.base0, 2);
     surf.fill_rect(48, 330, CONTENT_W - 24, 1, pal.border_subtle);
@@ -1986,6 +2345,9 @@ fn render_app_launcher<S: PixelSurface + ?Sized>(
         AppIconKind::TouchLab,
         AppIconKind::DisplayLab,
         AppIconKind::Diagnostics,
+        AppIconKind::Notifications,
+        AppIconKind::Notes,
+        AppIconKind::WhyExplorer,
     ];
 
     let cap = ui.captured_target_idx;
@@ -2028,10 +2390,13 @@ fn render_app_launcher<S: PixelSurface + ?Sized>(
         );
     }
 
-    draw_string_aa(surf, 48, 1060, "Inbox & Experience", pal.text1, pal.base0, 2);
+    draw_string_aa(surf, 48, 1060, "Inbox & Workspace Apps", pal.text1, pal.base0, 2);
     surf.fill_rect(48, 1104, CONTENT_W - 24, 1, pal.border_subtle);
-    if targets.len() > 10 {
-        let idx = 10usize;
+    for i in 0..3 {
+        let idx = 10 + i;
+        if idx >= targets.len() {
+            break;
+        }
         let t = targets[idx];
         let pressed = cap == Some(idx);
         let focused = k_focus == Some(idx);
@@ -2040,17 +2405,283 @@ fn render_app_launcher<S: PixelSurface + ?Sized>(
         }
         let ix = t.x as usize + (t.w as usize - 132) / 2;
         let iy = t.y as usize + 22;
-        draw_app_icon(surf, ix, iy, 132, AppIconKind::Notifications, pal);
-        let unread = ui.notifications.unread_visible_count();
-        if unread > 0 {
-            let mut nb = [0u8; 40];
-            let badge = format_count_label("", unread, "", &mut nb);
-            draw_pill_badge(surf, ix + 96, iy - 6, 36, badge, pal.saffron, pal.on_accent, 2);
+        draw_app_icon(surf, ix, iy, 132, icons[6 + i], pal);
+        if i == 0 {
+            let unread = ui.notifications.unread_visible_count();
+            if unread > 0 {
+                let mut nb = [0u8; 40];
+                let badge = format_count_label("", unread, "", &mut nb);
+                draw_pill_badge(surf, ix + 96, iy - 6, 36, badge, pal.saffron, pal.on_accent, 2);
+            }
         }
         draw_string_centered_aa(
             surf, t.x as usize, iy + 148, t.w as usize, 48, t.label, pal.text0,
             if pressed { pal.accent_soft } else { pal.base0 }, 2,
         );
+    }
+
+    if let Some((idx, rec)) = find_target_by_action(targets, UiAction::OpenScreen(ShellScreen::Recents)) {
+        let pressed = cap == Some(idx);
+        let focused = k_focus == Some(idx);
+        draw_elevated_card(
+            surf, rec.x as usize, rec.y as usize, rec.w as usize, rec.h as usize,
+            RADIUS_L, pal.base1, pressed, focused, pal,
+        );
+        draw_app_icon(surf, rec.x as usize + 24, rec.y as usize + 18, 76, AppIconKind::Recents, pal);
+        let mut rbuf = [0u8; 40];
+        let rlbl = format_count_label("Active tasks: ", ui.runtime.recents_count(), "", &mut rbuf);
+        let bg = if pressed { pal.accent_soft } else { pal.base1 };
+        draw_string_aa(surf, rec.x as usize + 124, rec.y as usize + 26, rec.label, pal.text0, bg, ui.text_scale().body_scale());
+        draw_string_aa(surf, rec.x as usize + 124, rec.y as usize + 66, rlbl, pal.text1, bg, 2);
+        draw_icon(surf, rec.x as usize + rec.w as usize - 54, rec.y as usize + 42, 26, IconKind::ChevronRight, pal.accent);
+    }
+}
+
+fn render_recents<S: PixelSurface + ?Sized>(
+    surf: &mut S,
+    ui: &IndosShellState,
+    targets: &[UiTarget],
+    pal: &ThemePalette,
+) {
+    let mut sub_buf = [0u8; 40];
+    let sub = format_count_label("Active tasks: ", ui.runtime.recents_count(), " (1-tap resume)", &mut sub_buf);
+    render_screen_title(surf, ui.screen.title(ui.locale()), Some(sub), ui, pal);
+
+    let sc = ui.text_scale().body_scale();
+    let cap = ui.captured_target_idx;
+    let k_focus = if ui.pointer_k58 { Some(ui.focus_idx) } else { None };
+
+    if let Some((idx, all)) = find_target_by_action(targets, UiAction::OpenScreen(ShellScreen::AppLauncher)) {
+        draw_pill_button(
+            surf, all.x as usize, all.y as usize, all.w as usize, all.h as usize, RADIUS_M,
+            "All Apps", ButtonRole::Secondary, cap == Some(idx), k_focus == Some(idx), 2, pal,
+        );
+    }
+    if let Some((idx, clr)) = find_target_by_action(targets, UiAction::ClearUnpinnedTasks) {
+        draw_pill_button(
+            surf, clr.x as usize, clr.y as usize, clr.w as usize, clr.h as usize, RADIUS_M,
+            "Clear Unpinned", ButtonRole::Primary, cap == Some(idx), k_focus == Some(idx), 2, pal,
+        );
+    }
+
+    let mut slots = [AppSlot::Notes; MAX_APPS];
+    let cnt = ui.runtime.collect_recents(&mut slots).min(4);
+    if cnt == 0 {
+        draw_elevated_card(surf, SCREEN_MARGIN_X, 320, CONTENT_W, 220, RADIUS_L, pal.base1, false, false, pal);
+        draw_string_aa(surf, SCREEN_MARGIN_X + 36, 376, "No background or active apps", pal.text0, pal.base1, sc);
+        draw_string_aa(surf, SCREEN_MARGIN_X + 36, 436, "Open Notes, Why Explorer, or Tools to build preserved tasks", pal.text1, pal.base1, 2);
+        return;
+    }
+
+    for i in 0..cnt {
+        let slot = slots[i];
+        let inst = ui.runtime.instance(slot);
+        let Some((c_idx, card)) = find_target_by_action(targets, UiAction::OpenApp(slot)) else {
+            continue;
+        };
+        let pressed = cap == Some(c_idx);
+        let focused = k_focus == Some(c_idx);
+        let bg = if pressed { pal.accent_soft } else { pal.base1 };
+        draw_elevated_card(surf, card.x as usize, card.y as usize, card.w as usize, card.h as usize, RADIUS_L, pal.base1, pressed, focused, pal);
+
+        let st_bg = match inst.state {
+            AppLifecycleState::Foreground => pal.ok,
+            AppLifecycleState::Background => pal.accent,
+            AppLifecycleState::Suspended => pal.saffron,
+            _ => pal.disabled_bg,
+        };
+        draw_pill_badge(surf, card.x as usize + 28, card.y as usize + 24, 38, inst.state.label(), st_bg, pal.on_accent, 2);
+        if inst.pinned {
+            draw_pill_badge(surf, card.x as usize + 250, card.y as usize + 24, 38, "Pinned", pal.saffron_soft, pal.saffron, 2);
+        }
+        draw_string_aa(surf, card.x as usize + 28, card.y as usize + 84, inst.manifest.title, pal.text0, bg, sc);
+        draw_string_aa(surf, card.x as usize + 28, card.y as usize + 136, inst.manifest.app_id, pal.text1, bg, 2);
+        let mut kb_buf = [0u8; 40];
+        let kb_lbl = format_count_label("Footprint: ", inst.manifest.static_footprint_kb as usize, " KB (Offline)", &mut kb_buf);
+        draw_string_aa(surf, card.x as usize + 28, card.y as usize + 174, kb_lbl, pal.text1, bg, 2);
+
+        if let Some((p_idx, pin_b)) = find_target_by_action(targets, UiAction::ToggleAppPin(slot)) {
+            let lbl = if inst.pinned { "Unpin" } else { "Pin" };
+            draw_pill_button(
+                surf, pin_b.x as usize, pin_b.y as usize, pin_b.w as usize, pin_b.h as usize, RADIUS_M,
+                lbl, if inst.pinned { ButtonRole::Primary } else { ButtonRole::Secondary },
+                cap == Some(p_idx), k_focus == Some(p_idx), 2, pal,
+            );
+        }
+        if let Some((x_idx, cls_b)) = find_target_by_action(targets, UiAction::CloseRecentsTask(slot)) {
+            draw_pill_button(
+                surf, cls_b.x as usize, cls_b.y as usize, cls_b.w as usize, cls_b.h as usize, RADIUS_M,
+                "Close", ButtonRole::Destructive, cap == Some(x_idx), k_focus == Some(x_idx), 2, pal,
+            );
+        }
+        if let Some((s_idx, sus_b)) = find_target_by_action(targets, UiAction::SuspendApp(slot)) {
+            let lbl = if inst.state == AppLifecycleState::Suspended { "Suspended" } else { "Suspend" };
+            draw_pill_button(
+                surf, sus_b.x as usize, sus_b.y as usize, sus_b.w as usize, sus_b.h as usize, RADIUS_M,
+                lbl, ButtonRole::Secondary, cap == Some(s_idx), k_focus == Some(s_idx), 2, pal,
+            );
+        }
+    }
+}
+
+fn render_notes_app<S: PixelSurface + ?Sized>(
+    surf: &mut S,
+    ui: &IndosShellState,
+    targets: &[UiTarget],
+    pal: &ThemePalette,
+) {
+    let doc = ui.runtime.notes.active();
+    render_screen_title(surf, doc.title, Some(ui.status_banner), ui, pal);
+
+    let sc = ui.text_scale().body_scale();
+    let cap = ui.captured_target_idx;
+    let k_focus = if ui.pointer_k58 { Some(ui.focus_idx) } else { None };
+
+    for &(act, role) in [
+        (UiAction::NoteNextDoc, ButtonRole::Secondary),
+        (UiAction::NoteSave, ButtonRole::Primary),
+        (UiAction::NoteClear, ButtonRole::Secondary),
+    ].iter() {
+        if let Some((idx, t)) = find_target_by_action(targets, act) {
+            draw_pill_button(
+                surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_M,
+                t.label, role, cap == Some(idx), k_focus == Some(idx), 2, pal,
+            );
+        }
+    }
+
+    // Document Workspace Card (`y = 300..680`)
+    draw_elevated_card(surf, SCREEN_MARGIN_X, 300, CONTENT_W, 380, RADIUS_L, pal.base1, false, false, pal);
+    let mut crc_buf = [0u8; 10];
+    let crc_hex = format_hex32_buf(doc.current_crc32c() as u64, &mut crc_buf);
+    let status_lbl = if ui.runtime.notes.dirty {
+        "Unsaved edits (RAM)"
+    } else if doc.verify_crc() {
+        "CRC32C Verified"
+    } else {
+        "CRC32C Mismatch"
+    };
+    let st_bg = if ui.runtime.notes.dirty {
+        pal.saffron_soft
+    } else if doc.verify_crc() {
+        pal.accent_soft
+    } else {
+        pal.alert
+    };
+    let st_fg = if ui.runtime.notes.dirty {
+        pal.saffron
+    } else if doc.verify_crc() {
+        pal.accent
+    } else {
+        pal.on_accent
+    };
+    draw_pill_badge(surf, SCREEN_MARGIN_X + 28, 326, 44, status_lbl, st_bg, st_fg, 2);
+    draw_mono_string(surf, 600, 336, "CRC32C:", pal.text1, 2);
+    draw_mono_string(surf, 760, 336, crc_hex, pal.accent, 2);
+
+    let txt = doc.text();
+    if txt.is_empty() {
+        draw_string_aa(surf, SCREEN_MARGIN_X + 32, 430, "Tap key chips below to compose...", pal.text1, pal.base1, sc);
+    } else {
+        let bytes = txt.as_bytes();
+        let line_cap = 38usize;
+        for row in 0..3 {
+            let start = row * line_cap;
+            if start >= bytes.len() {
+                break;
+            }
+            let end = (start + line_cap).min(bytes.len());
+            if let Ok(seg) = core::str::from_utf8(&bytes[start..end]) {
+                draw_string_aa(surf, SCREEN_MARGIN_X + 32, 412 + row * 56, seg, pal.text0, pal.base1, sc);
+            }
+        }
+    }
+    let mut len_buf = [0u8; 40];
+    let len_lbl = format_count_label("Bytes: ", doc.len, "/128 (Preserved across backgrounding)", &mut len_buf);
+    draw_string_aa(surf, SCREEN_MARGIN_X + 32, 620, len_lbl, pal.text1, pal.base1, 2);
+
+    // Tactile composer chips (`targets[7..=12]`)
+    for (idx, t) in targets.iter().enumerate() {
+        match t.action {
+            UiAction::NoteInsert(_) | UiAction::NoteBackspace => {
+                draw_pill_button(
+                    surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_M,
+                    t.label, ButtonRole::Secondary, cap == Some(idx), k_focus == Some(idx), 2, pal,
+                );
+            }
+            UiAction::OpenScreen(ShellScreen::Recents) => {
+                draw_pill_button(
+                    surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_M,
+                    t.label, ButtonRole::Primary, cap == Some(idx), k_focus == Some(idx), 2, pal,
+                );
+            }
+            UiAction::SimulateAppFault(_) => {
+                draw_pill_button(
+                    surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_M,
+                    t.label, ButtonRole::Destructive, cap == Some(idx), k_focus == Some(idx), 2, pal,
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
+fn render_why_explorer<S: PixelSurface + ?Sized>(
+    surf: &mut S,
+    ui: &IndosShellState,
+    targets: &[UiTarget],
+    pal: &ThemePalette,
+) {
+    render_screen_title(surf, ui.screen.title(ui.locale()), Some("Causal decision & provenance timeline"), ui, pal);
+
+    let sc = ui.text_scale().body_scale();
+    let cap = ui.captured_target_idx;
+    let k_focus = if ui.pointer_k58 { Some(ui.focus_idx) } else { None };
+
+    if let Some((idx, f_btn)) = find_target_by_action(targets, UiAction::CycleWhyFilter) {
+        let lbl = match ui.runtime.why_filter {
+            crate::ui::app_runtime::WhyFilter::All => "Filter: All",
+            crate::ui::app_runtime::WhyFilter::System => "Filter: System",
+            crate::ui::app_runtime::WhyFilter::Security => "Filter: Security",
+            crate::ui::app_runtime::WhyFilter::Apps => "Filter: Apps",
+        };
+        draw_pill_button(
+            surf, f_btn.x as usize, f_btn.y as usize, f_btn.w as usize, f_btn.h as usize, RADIUS_M,
+            lbl, ButtonRole::Primary, cap == Some(idx), k_focus == Some(idx), 2, pal,
+        );
+    }
+    if let Some((idx, s_btn)) = find_target_by_action(targets, UiAction::OpenScreen(ShellScreen::Settings)) {
+        draw_pill_button(
+            surf, s_btn.x as usize, s_btn.y as usize, s_btn.w as usize, s_btn.h as usize, RADIUS_M,
+            "Privacy Settings", ButtonRole::Secondary, cap == Some(idx), k_focus == Some(idx), 2, pal,
+        );
+    }
+
+    let mut events = [WhyEvent::empty(); MAX_WHY_EVENTS];
+    let cnt = ui.runtime.collect_why_events(&mut events).min(9);
+    if cnt == 0 {
+        draw_elevated_card(surf, SCREEN_MARGIN_X, 320, CONTENT_W, 200, RADIUS_L, pal.base1, false, false, pal);
+        draw_string_aa(surf, SCREEN_MARGIN_X + 36, 376, "No matching causal events", pal.text0, pal.base1, sc);
+        draw_string_aa(surf, SCREEN_MARGIN_X + 36, 436, "OS boot guards, consents & lifecycle transitions appear here", pal.text1, pal.base1, 2);
+        return;
+    }
+
+    for i in 0..cnt {
+        let ev = events[i];
+        let ry = 304 + i * 204;
+        draw_elevated_card(surf, SCREEN_MARGIN_X, ry, CONTENT_W, 184, RADIUS_L, pal.base1, false, false, pal);
+        let cat_bg = match ev.category {
+            crate::ui::app_runtime::WhyCategory::Security => pal.alert,
+            crate::ui::app_runtime::WhyCategory::System => pal.accent,
+            crate::ui::app_runtime::WhyCategory::Apps => pal.saffron,
+        };
+        draw_pill_badge(surf, SCREEN_MARGIN_X + 28, ry + 18, 34, ev.category.label(), cat_bg, pal.on_accent, 2);
+        draw_pill_badge(surf, SCREEN_MARGIN_X + 220, ry + 18, 34, ev.actor, pal.surface_alt, pal.text0, 2);
+        let mut tbuf = [0u8; 40];
+        let t_lbl = format_count_label("T+", ev.timestamp_sec as usize, "s", &mut tbuf);
+        draw_string_aa(surf, SCREEN_MARGIN_X + CONTENT_W - 140, ry + 24, t_lbl, pal.text1, pal.base1, 2);
+        draw_string_aa(surf, SCREEN_MARGIN_X + 28, ry + 72, ev.action, pal.text0, pal.base1, sc);
+        draw_string_aa(surf, SCREEN_MARGIN_X + 28, ry + 124, ev.cause, pal.text1, pal.base1, 2);
     }
 }
 
@@ -2915,6 +3546,9 @@ pub fn render_shell_frame<S: PixelSurface + ?Sized>(
         ShellScreen::QuickSettings => render_quick_settings(surf, ui, snap, t_slice, &pal),
         ShellScreen::Notifications => render_notifications_screen(surf, ui, t_slice, &pal),
         ShellScreen::Settings => render_settings(surf, ui, t_slice, &pal),
+        ShellScreen::Recents => render_recents(surf, ui, t_slice, &pal),
+        ShellScreen::NotesApp => render_notes_app(surf, ui, t_slice, &pal),
+        ShellScreen::WhyExplorer => render_why_explorer(surf, ui, t_slice, &pal),
         ShellScreen::AboutDevice => render_about(surf, ui, snap, t_slice, &pal),
         ShellScreen::HardwareDiagnostics => render_diagnostics(surf, ui, snap, t_slice, &pal),
         ShellScreen::DisplayTest => render_display_test(surf, ui, t_slice, &pal),

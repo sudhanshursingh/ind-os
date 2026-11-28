@@ -10,12 +10,20 @@
 #![forbid(unsafe_code)]
 #![allow(unused_imports, dead_code)]
 
+pub mod app_runtime;
 pub mod components;
 pub mod font;
 pub mod notifications;
 pub mod settings_store;
 pub mod shell;
 pub mod tokens;
+
+pub use app_runtime::{
+    AppClass, AppInstance, AppLifecycleState, AppManifest, AppRuntimeEngine, AppRuntimeError,
+    AppSlot, NoteDocument, NotesAppState, WhyCategory, WhyEvent, WhyFilter, APP_ALL_CAPS,
+    CAP_APP_LAUNCH, CAP_APP_NOTES_WRITE, CAP_APP_RECENTS, CAP_APP_SUSPEND, CAP_APP_TERMINATE,
+    CAP_APP_WHY_READ, MAX_APPS, MAX_WHY_EVENTS,
+};
 
 pub use components::PixelSurface;
 pub use font::{measure_str_px, AppIconKind, IconKind};

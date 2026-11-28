@@ -361,6 +361,9 @@ pub enum AppIconKind {
     Diagnostics,
     Home,
     Notifications,
+    Notes,
+    WhyExplorer,
+    Recents,
 }
 
 /// Renders rich rounded-squircle App Icons with coordinated inner geometric glyphs.
@@ -383,6 +386,9 @@ pub fn draw_app_icon<S: PixelSurface + ?Sized>(
         AppIconKind::Diagnostics => (0xFF2B_3040, 0xFF9C_A6FF, 0xFF4C_D9A6),
         AppIconKind::Home => (pal.accent_soft, pal.accent, pal.saffron),
         AppIconKind::Notifications => (0xFF5C_3CD9, 0xFFFF_FFFF, pal.saffron),
+        AppIconKind::Notes => (0xFFD9_8A16, 0xFFFF_FFFF, 0xFFFF_EECC),
+        AppIconKind::WhyExplorer => (0xFF22_6B9E, 0xFFFF_FFFF, 0xFF9E_EAFF),
+        AppIconKind::Recents => (0xFF4B_3FA3, 0xFFFF_FFFF, pal.saffron),
     };
 
     fill_rounded_rect(surf, x, y, size, size, rad, bg);
@@ -469,6 +475,25 @@ pub fn draw_app_icon<S: PixelSurface + ?Sized>(
             fill_rounded_rect(surf, ix + 4, iy + dome_h - 4, inner - 8, (inner / 5).max(8), 4, fg);
             let dot = (inner / 4).max(10);
             fill_rounded_rect(surf, x + (size - dot) / 2, iy + dome_h + (inner / 8).max(4), dot, dot, dot / 2, hi);
+        }
+        AppIconKind::Notes => {
+            fill_rounded_rect(surf, ix + 2, iy + 4, inner - 4, (inner / 5).max(8), 4, hi);
+            let lh = (inner / 6).max(6);
+            fill_rounded_rect(surf, ix + 4, iy + inner / 3, inner - 8, lh, 3, fg);
+            fill_rounded_rect(surf, ix + 4, iy + (inner * 5) / 8, (inner * 3) / 4, lh, 3, fg);
+            fill_rounded_rect(surf, ix + 4, iy + (inner * 5) / 6, inner / 2, lh, 3, fg);
+        }
+        AppIconKind::WhyExplorer => {
+            let st = (inner / 6).max(7);
+            fill_rounded_rect(surf, ix + 4, iy + 4, st, inner - 8, st / 2, fg);
+            fill_rounded_rect(surf, ix + 10, iy + inner / 4, inner - 14, st, st / 2, hi);
+            fill_rounded_rect(surf, ix + 10, iy + (inner * 2) / 3, (inner * 2) / 3, st, st / 2, fg);
+        }
+        AppIconKind::Recents => {
+            let cw = (inner * 3) / 4;
+            let ch = (inner * 3) / 4;
+            fill_rounded_rect(surf, ix, iy, cw, ch, 12, hi);
+            fill_rounded_rect(surf, ix + inner - cw, iy + inner - ch, cw, ch, 12, fg);
         }
     }
 }
@@ -693,6 +718,9 @@ mod tests {
             AppIconKind::Diagnostics,
             AppIconKind::Home,
             AppIconKind::Notifications,
+            AppIconKind::Notes,
+            AppIconKind::WhyExplorer,
+            AppIconKind::Recents,
         ];
         for a in app_icons {
             let mut canvas = TestCanvas {

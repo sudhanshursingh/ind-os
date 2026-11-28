@@ -2304,6 +2304,11 @@ pub fn run_interactive_display_loop() -> ! {
                 boot_snap.ufs_ro_guard,
                 current_second as u32,
             );
+            ui_state.runtime.sync_boot_causes(
+                boot_snap.touch_ap_ready,
+                boot_snap.ufs_ro_guard,
+                current_second as u32,
+            );
             if ui_state.notifications.visible_count() != before_cnt {
                 ui_state.full_dirty = true;
             }
