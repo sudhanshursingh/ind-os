@@ -1,0 +1,17 @@
+{
+  "gate": "G4",
+  "phase": "Phase 4 \u2014 VFS, Driver Framework, SMP & HAL (Live Revalidation)",
+  "timestamp_utc": "2026-11-28T21:04:45Z",
+  "status": "LIVE_QEMU_VERIFIED",
+  "purged_efe308b_note": "Historical manifest.json/test_result.json preserved; purged SP-24..31-validation.md and golden-boot-sp31.log remain unrestored (DEBT-10).",
+  "criteria": {
+    "G4-01_user_mode_drivers_and_virtio_mmio": "PASS (Stages 72..83 + 32-slot HW VirtIO-MMIO + attached blk/net)",
+    "G4-02_indfs_power_cut_fsck": "PASS (Stages 66..71 on MemBlockDevice; block DMA backing noted as open)",
+    "G4-03_smp_and_psci_probe": "PASS (-smp 1/2/4 + PSCI v1.1 HVC probe; secondary EL1 spin-up modeled in CpuManager)",
+    "G4-04_telemetry_readonly_req_krn_113": "PASS (Stages 95..99 + EPERM verified)",
+    "G4-05_hal_traits_100pct": "PASS (Stages 100..101 7/7 conformance)",
+    "G4-06_workspace_decoupling_req_arch_101": "PASS (kernel isolated via Cargo.toml; crate named aarch64-indk)",
+    "G4-07_live_cntpct_and_baselines": "PASS (Stage 102 live cntpct_el0 + SP-31 tables)",
+    "G4-08_def_sunset_dec001_reconfirmed": "PASS"
+  }
+}

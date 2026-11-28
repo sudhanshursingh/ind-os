@@ -110,3 +110,46 @@ pub extern "C" fn handle_lower_el_irq(ctx: &mut crate::task::UserContext) {
         }
     }
 }
+
+/// Read-only PSCI probe for QEMU virt guests entered at EL1 (`HVC` conduit).
+/// Returns `Some((psci_version, cpu0_affinity_state))` when PSCI HVC is active.
+pub fn probe_qemu_psci() -> Option<(u32, i32)> {
+    if PLATFORM == "hanoip" {
+        return None;
+    }
+    // SAFETY: INDK_ENTRY_CURRENT_EL is written once during boot assembly prior to Rust entry.
+    let entry_el = unsafe { INDK_ENTRY_CURRENT_EL };
+    if entry_el != 0x04 {
+        return None;
+    }
+
+    let ver_raw: i64;
+    // SAFETY: Executing PSCI_VERSION (0x8400_0000) via HVC #0 in QEMU virt EL1 guest.
+    unsafe {
+        core::arch::asm!(
+            "hvc #0",
+            inout("x0") 0x8400_0000_u64 => ver_raw,
+            out("x1") _,
+            out("x2") _,
+            out("x3") _,
+            options(nomem, nostack)
+        );
+    }
+    if ver_raw < 0 {
+        return None;
+    }
+
+    let aff_state: i64;
+    // SAFETY: Executing PSCI_AFFINITY_INFO (0xC400_0004) for CPU 0 via HVC #0.
+    unsafe {
+        core::arch::asm!(
+            "hvc #0",
+            inout("x0") 0xC400_0004_u64 => aff_state,
+            in("x1") 0_u64,
+            in("x2") 0_u64,
+            out("x3") _,
+            options(nomem, nostack)
+        );
+    }
+    Some((ver_raw as u32, aff_state as i32))
+}

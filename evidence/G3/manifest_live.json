@@ -1,0 +1,12 @@
+{
+  "gate": "GATE-G3",
+  "phase": "Phase 3 \u2014 The Security Spine (Live Revalidation incl. DEBT-03)",
+  "timestamp_utc": "2026-11-28T21:04:45Z",
+  "status": "LIVE_QEMU_AND_HOST_VERIFIED",
+  "files": {
+    "docs/evidence/GATE-G3-AUDIT.md": "116ea06ecce87c7fa5a626ac5ae8f86a308f74157115db50812d11b7397a4c44",
+    "docs/evidence/G3-live-revalidation.md": "80bc4d01017e96c95f4cce6c7c27bdba89067c7a7a5aacd7a9027f6bb4399443",
+    "docs/DECISIONS/gate-G3-dec001-review.md": "7d9cb99be412322a80895fc28afb4d4bf64620fe1f49f0202c8e80536e6181a2",
+    "evidence/G4/qemu_g4_live.log": "92ab03a0fc426cb73bb9af449f7117229db302b534df032b04f7a8d09123c556"
+  }
+}

@@ -1,0 +1,48 @@
+# Gate G2 Live-Derived Pattern Spec (SP-10..SP-15, Dual-Granule 16KB/4KB IndK)
+# Derived from live Docker QEMU 11.0.3 serial output. Purged efe308b golden-boot-sp15.log remains unrestored (DEBT-10).
+[STAGE:16_CPU_FEATURE_PROBE] Probing ARM64 CPU memory capabilities and granules
+[INFO ] cpu: ARM64 CPU feature probe PASSED: TGran16 (Kernel) and TGran4 (User) verified
+[VERIFY:CPU_FEATURE_PROBE_OK]
+[STAGE:16B_KERNEL_PAGE_TABLES] Kernel 16KB translation regime (TTBR1_EL1) initialized
+[VERIFY:TTBR1_16K_TRANSLATION_OK]
+[VERIFY:MMU_ON]
+[INFO ] mmu: Hardware Dual-Granule MMU ONLINE: TG1=16KB (TTBR1_EL1), TG0=4KB (TTBR0_EL1)
+[STAGE:16C_SLAB_ALLOCATOR] Sub-page slab allocator initialized
+[STAGE:17_USERS_4KB_MMU] Per-process 4KB userspace address space & security bounds verified
+[VERIFY:TTBR0_4K_TRANSLATION_OK]
+[STAGE:17B_CROSS_GRANULE_IPC] Cross-granule shared memory mapping verified
+[VERIFY:CROSS_GRANULE_IPC_OK]
+[STAGE:17C_ASID_CONTEXT_SWITCH] ASID context switching verified
+[VERIFY:ASID_SWITCH_OK]
+[VERIFY:PERMISSION_FAULT_OK]
+[VERIFY:UNMAP_TLB_INVALIDATION_OK]
+[VERIFY:NULL_TRAP_OK]
+[TEST] Dual-Granule MMU Hardening Suite: 100% PASSED (Categories A..F)
+[STAGE:18_VIRTUAL_MEMORY_READY] Sprint SP-10 Native Dual-Granule Memory Milestone REACHED
+[STAGE:19_PROCESS_SUBSYSTEM_INIT] Process abstraction & INDBIN loader initialized
+[INFO ] proc: INV-MEM-001 verified: Loader rejected executable targeting NULL trap zone
+[STAGE:20_USER_MODE_HELLO] Executing first user-mode process in EL0
+Hello from Ind OS User Mode (EL0)!
+[INFO ] proc: Process 1 exited cleanly with status 0
+[VERIFY:USER_EL0_OK]
+[STAGE:21_SYSCALL_DISPATCH_READY] Sprint SP-11 Processes & Loading Milestone REACHED
+[STAGE:22_SCHEDULER_INIT] Preemptive priority scheduler initialized
+[STAGE:23_PREEMPTIVE_MULTITASKING] Concurrent user processes scheduled & preempted
+[ALPHA] Process 1 completed successfully, exiting.
+[BETA]  Process 2 completed successfully, exiting.
+re:^\[INFO \] sched: Multitasking verified: [1-9][0-9]* context switches, [1-9][0-9]* preemptions
+[STAGE:24_SCHEDULER_READY] Sprint SP-12 Preemptive Scheduler Milestone REACHED
+[STAGE:25_CAPABILITY_INIT] Capability system initialized & invariants verified
+[STAGE:26_IPC_RENDEZVOUS] Cross-process synchronous IPC & capability delegation verified
+[STAGE:27_IPC_READY] Sprint SP-13 IPC & Capability System Milestone REACHED
+[STAGE:28_OBJECT_MODEL_INIT] Typed Kernel Object Tables initialized
+[STAGE:29_OBJECT_LIFECYCLE] Object reference counting, type isolation, and Anti-ABA generational recycling verified
+[INFO ] object: Anti-ABA generational recycling and use-after-free rejection validated (INV-OBJ-001 PASSED)
+[STAGE:30_OBJECT_MODEL_READY] Sprint SP-14 Kernel Object Model Milestone REACHED
+[STAGE:31_STRESS_SOAK_TESTS] Process storm, memory pressure, and address-space isolation soak verified
+[INFO ] stress: Process reclamation soak passed: 8/8 processes deterministically destroyed
+[INFO ] stress: Memory pressure soak passed: 64/64 frames allocated & reclaimed, zero leaks (INV-STRESS-002 PASSED)
+[INFO ] stress: Address space separation proven: cross-boundary access generates translation fault (INV-STRESS-003 PASSED)
+[STAGE:32_LOCK_DISCIPLINE_AUDIT] Lock hierarchy, deadlock-freedom, and irqsave discipline verified
+[INFO ] sync: Strict lock hierarchy and IRQ-safe discipline validated (INV-STRESS-004 PASSED)
+[STAGE:33_GATE_G2_READY] Gate G2 Multitasking Kernel & Sprint SP-15 Milestone REACHED

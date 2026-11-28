@@ -1,0 +1,53 @@
+# Gate G4 Live-Derived Pattern Spec (SP-24..SP-31, VFS/IndFS/Drivers/VirtIO-MMIO/SMP/OOM/Telemetry/HAL)
+# Derived from live Docker QEMU 11.0.3 serial output. Purged efe308b golden-boot-sp31.log remains unrestored (DEBT-10).
+[STAGE:62_VFS_CORE_INIT] VFS core vnode pool and root mount table initialized
+[STAGE:63_VFS_PATH_RESOLUTION] Hierarchical path canonicalization and isolation verified (INV-VFS-002)
+[STAGE:64_VFS_CAPABILITY_FILE_ACCESS] File operations strictly capability-mediated (REQ-KRN-106, INV-VFS-001)
+[STAGE:65_VFS_CORE_READY] Sprint SP-24 VFS Core Milestone REACHED
+[STAGE:66_TMPFS_INIT] In-memory temporary filesystem mounted at /tmp
+[STAGE:67_INDFS_CORE_INIT] IndFS superblock, block device, and journal initialized
+[STAGE:68_INDFS_JOURNAL_WAL] Write-Ahead Logging transactions, atomic commit, and checkpointing verified (INV-FS-002)
+[STAGE:69_INDFS_CHECKSUM_BITROT] End-to-end CRC32C block checksum and silent bitrot detection verified (INV-FS-001)
+[STAGE:70_INDFS_CRASH_FSCK_RECOVERY] Simulated mid-write crash, dirty unmount, and fsck journal replay verified (INV-FS-002)
+[INFO ] fs: fsck crash recovery verified: 2 replayed, 1 discarded, clean state restored (INV-FS-002 PASSED)
+[STAGE:71_STORAGE_SUBSYSTEM_READY] Sprint SP-25 tmpfs & IndFS Storage Milestone REACHED
+[STAGE:72_DEVICE_MANAGER_INIT] Device Manager online, peripheral registration and discovery verified
+re:^\[INFO \] drv: QEMU VirtIO-MMIO hardware scan: 32 slots verified \(magic 0x74726976\), active_devices=[0-9]+, blk=[0-9]+, net=[0-9]+, vendor=0x[0-9A-F]+$
+[STAGE:73_USER_MODE_DRIVER_REGISTRATION] Driver capability binding and unprivileged access rejection verified (INV-DRV-001)
+[STAGE:74_IRQ_BROKER_DELIVERY] Hardware IRQ masking, IPC delivery, and authenticated IRQ_ACK verified (INV-DRV-002)
+[STAGE:75_DMA_IOMMU_ISOLATION] IOMMU-isolated DMA window allocation, bounds checking, and violation rejection verified (INV-DRV-003)
+[STAGE:76_DRIVER_PROTOCOL_IPC] Register-based Driver Protocol over IPC request/response lifecycle verified (REQ-KRN-107)
+[STAGE:77_DRIVER_FRAMEWORK_READY] Sprint SP-26 User-Mode Driver Framework Milestone REACHED
+[STAGE:78_REF_VIRTIO_BLK_INIT] User-mode VirtIO block driver initialized, sector I/O verified over IPC
+[STAGE:79_REF_VIRTIO_NET_INIT] User-mode VirtIO net driver initialized, MAC address configured, packet Tx/Rx verified
+[STAGE:80_REF_FRAMEBUFFER_INIT] User-mode Framebuffer display driver initialized, 1024x768x32bpp dirty rect flush verified
+[STAGE:81_REF_INPUT_INIT] User-mode Input driver initialized, key & mouse event ring buffer verified
+[STAGE:82_REF_DRIVERS_ISOLATION] Multi-driver concurrency and zero kernel privilege verified (INV-DRV-001, INV-DRV-002, INV-DRV-003)
+[STAGE:83_REFERENCE_DRIVERS_READY] Sprint SP-27 User-Mode Reference Drivers Milestone REACHED
+[STAGE:84_SMP_CORE_TOPOLOGY] SMP core topology discovered, CPU 0 primary initialized
+re:^\[INFO \] smp: PSCI hardware firmware probe: version [0-9]+\.[0-9]+, CPU 0 affinity_info=[0-9-]+ \(HVC conduit\)$
+[STAGE:85_SMP_SECONDARY_BRINGUP] Secondary cores (Cores 1..3) brought up into Online state (INV-SMP-001, REQ-KRN-109)
+[STAGE:86_SMP_PER_CPU_QUEUES] Decentralized per-CPU run queues and local priority scheduling verified (INV-SMP-002)
+[STAGE:87_SMP_AFFINITY_DISPATCH] Task affinity constraints strictly enforced across core boundaries (REQ-KRN-109)
+[STAGE:88_SMP_IPI_MESSAGING] Inter-Processor Interrupts (Reschedule, TLB flush) via GIC SGIs verified (INV-SMP-003)
+[STAGE:89_SMP_SUBSYSTEM_READY] Sprint SP-28 Symmetric Multi-Processing (SMP) Milestone REACHED
+[STAGE:90_MEM_PRESSURE_MONITOR] Multi-tier memory pressure detection & monotonic threshold transitions verified (INV-OOM-002)
+[STAGE:91_CACHE_RECLAMATION] Voluntary and involuntary cache/vnode reclamation callbacks verified (INV-OOM-002)
+[STAGE:92_SWAP_DECISION_SPIKE] Swap decision spike: swap to flash disallowed (DEF/PEN) to preserve real-time bounds and prevent flash wear
+[STAGE:93_DETERMINISTIC_OOM_POLICY] Deterministic, algorithmic, non-model-controlled OOM victim selection and immunity verified (INV-OOM-001)
+[STAGE:94_OOM_SUBSYSTEM_READY] Sprint SP-29 Memory Pressure & Deterministic OOM Milestone REACHED
+[STAGE:95_TELEMETRY_BUFFER_INIT] Kernel Telemetry ring buffer initialized, capacity and sequential indices verified
+[STAGE:96_TELEMETRY_EVENT_LOGGING] Scheduler, IPC, memory, and security events logged with monotonic sequence numbering
+[STAGE:97_TELEMETRY_READONLY_ENFORCEMENT] Userspace write-attempt denial verified: EPERM strictly returned on unprivileged write (REQ-KRN-113)
+[STAGE:98_TELEMETRY_AIS_CONSUMPTION] Simulated AIS daemon reading telemetry stream in FIFO order verified
+[STAGE:99_TELEMETRY_API_READY] Sprint SP-30 Kernel Telemetry API v1 Milestone REACHED
+[STAGE:100_HAL_SKELETON_INIT] Hardware Abstraction Layer (HAL) initialized and conformance test suite executed
+[INFO ] hal: HAL Conformance Test Suite PASSED: 7/7 architectural tests verified (REQ-HAL-101, REQ-HAL-104)
+[STAGE:101_HAL_DRIVER_BINDING] 100% of reference drivers bound through HAL trait interfaces
+[STAGE:102_PERF_BASELINES_RECORDED] Performance baselines measured and recorded as denominators for Phase 8/9/9.5 budgets
+re:^\s*- Live Entry->Stage102 Elapsed \(QEMU\):\s+[0-9]+ us \([0-9]+ ticks
+re:^\s*- Live KObject 1000-Lookup Cycle:\s+[0-9]+ us \([0-9]+ ticks\)$
+re:^\s*- Live IndFS MemBlock 256KB R/W\+CRC32C:\s+[0-9]+\.[0-9]+ MB/s
+[STAGE:103_DEF_SUNSET_REVIEW] DEF-001 and DEF-002 sunset reviews held and ratified; DEC-001 re-examined
+[STAGE:104_SP31_HAL_READY] Sprint SP-31 HAL Skeleton, Workspace Decoupling, and Performance Baselines REACHED
+[STAGE:105_GATE_G4_RATIFIED] Gate G4 Hard-Stop Cleared: Phase 4 Storage, Drivers, SMP & Telemetry RATIFIED

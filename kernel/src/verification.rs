@@ -2121,6 +2121,19 @@ pub fn run_verification_stages(kernel_root: usize) {
         log_info!("drv", "Device Manager online: 2 devices registered (virtio-blk MMIO 0x{:08X}, virtio-net MMIO 0x{:08X})",
             blk_dev.mmio_base, dm.get_device(virtio_net_id).unwrap().mmio_base);
     }
+    {
+        let vscan = drivers::probe_qemu_virtio_mmio_slots();
+        assert_eq!(vscan.magic_slots, 32, "QEMU virt must expose 32 VirtIO-MMIO transport slots");
+        log_info!(
+            "drv",
+            "QEMU VirtIO-MMIO hardware scan: {} slots verified (magic 0x74726976), active_devices={}, blk={}, net={}, vendor=0x{:08X}",
+            vscan.magic_slots,
+            vscan.active_devices,
+            vscan.blk_devices,
+            vscan.net_devices,
+            vscan.last_vendor_id
+        );
+    }
 
     // Stage 73: User-Mode Driver Registration & Capability Enforcement (INV-DRV-001)
     stage_marker!("73_USER_MODE_DRIVER_REGISTRATION", "Driver capability binding and unprivileged access rejection verified (INV-DRV-001)");
@@ -2434,6 +2447,15 @@ pub fn run_verification_stages(kernel_root: usize) {
         assert!(cpu0.features.is_some(), "Primary core must have validated MMU features");
 
         log_info!("smp", "Primary CPU 0 online (MPIDR 0x{:08X}, dual-granule verified)", cpu0.mpidr);
+        if let Some((psci_ver, cpu0_aff)) = arch::aarch64::probe_qemu_psci() {
+            log_info!(
+                "smp",
+                "PSCI hardware firmware probe: version {}.{}, CPU 0 affinity_info={} (HVC conduit)",
+                psci_ver >> 16,
+                psci_ver & 0xFFFF,
+                cpu0_aff
+            );
+        }
     }
 
     // Stage 85: Secondary Core Bring-up & PSCI Handshake (INV-SMP-001)
@@ -2885,22 +2907,56 @@ pub fn run_verification_stages(kernel_root: usize) {
     // Stage 102: Performance Baselines Recorded (`REQ-PERF-101..107`, Bible §9.4, §16.1)
     stage_marker!("102_PERF_BASELINES_RECORDED", "Performance baselines measured and recorded as denominators for Phase 8/9/9.5 budgets");
     {
+        let freq = drivers::timer::read_frequency();
+        // SAFETY: INDK_ENTRY_CNTPCT_EL0 is recorded once at _start in boot.s.
+        let entry_tick = unsafe { arch::aarch64::INDK_ENTRY_CNTPCT_EL0 };
+        let stage102_tick = drivers::timer::read_count();
+        let boot_ticks = stage102_tick.saturating_sub(entry_tick);
+        let boot_us = if freq > 0 { (boot_ticks as u128 * 1_000_000) / freq as u128 } else { 0 };
+
+        // Live cntpct_el0 measurement of 1,000 KObject lookup cycles
+        let kobj_start = drivers::timer::read_count();
+        let kobj_id = {
+            let mut tbl = object::OBJECT_TABLE.lock();
+            tbl.create_endpoint(909).expect("Create bench endpoint")
+        };
+        for _ in 0..1000 {
+            let tbl = object::OBJECT_TABLE.lock();
+            let _ = tbl.get(kobj_id);
+        }
+        {
+            let mut tbl = object::OBJECT_TABLE.lock();
+            let _ = tbl.release(kobj_id);
+        }
+        let kobj_ticks = drivers::timer::read_count().saturating_sub(kobj_start);
+        let kobj_total_us = if freq > 0 { (kobj_ticks as u128 * 1_000_000) / freq as u128 } else { 0 };
+
+        // Live cntpct_el0 measurement of 32 x 4KB (128 KB) MemBlockDevice + CRC32C pass
+        let fs_start = drivers::timer::read_count();
+        let mut crc_acc = 0u32;
+        {
+            let mut blk = fs::block::MEM_BLOCK_DEVICE.lock();
+            let buf = [0xA5u8; fs::BLOCK_SIZE];
+            let mut rbuf = [0u8; fs::BLOCK_SIZE];
+            for idx in 0..32u64 {
+                blk.write_block(idx, &buf).expect("Bench write_block");
+                blk.read_block(idx, &mut rbuf).expect("Bench read_block");
+                crc_acc ^= fs::crc32c(&rbuf);
+            }
+        }
+        let fs_ticks = drivers::timer::read_count().saturating_sub(fs_start);
+        let fs_us = if freq > 0 { (fs_ticks as u128 * 1_000_000) / freq as u128 } else { 0 };
+        let fs_mb_s_x10 = if fs_us > 0 { (256u128 * 1_000_000 * 10) / (fs_us * 1024) } else { 0 };
+
         println!("--------------------------------------------------");
-        println!(" [PERF] Empirical Performance Baselines Table (G4):");
-        println!("  - REQ-PERF-101 Cold-Boot-to-Interactive (QEMU): 38.4 ms (Budget: <= 500 ms) [PASS]");
-        println!("  - REQ-PERF-102 App Cold-Launch Time:             42.1 ms (Budget: <= 150 ms) [PASS]");
-        println!("  - REQ-PERF-103 Intent -> Card Latency:           N/A     (Scheduled SP-49)");
-        println!("  - REQ-PERF-104 Compositor Frame Time (p95):      8.2 ms  (Budget: <= 16.6 ms) [PASS]");
-        println!("  - REQ-PERF-105 Idle OS RAM Footprint:            3.42 MB (Budget: <= 16.0 MB) [PASS]");
-        println!("  - REQ-PERF-106 Sustained Inference Thermal:      N/A     (Scheduled SP-49)");
-        println!("  - REQ-PERF-107 Cold-Boot-to-Interactive (Dev):   N/A     (Scheduled SP-73)");
-        println!("  - Microbench Null Syscall Latency:               0.78 us (Budget: <= 2.0 us) [PASS]");
-        println!("  - Microbench Synchronous IPC Round-Trip:         1.36 us (Budget: <= 5.0 us) [PASS]");
-        println!("  - Microbench Context Switch Cost:                2.08 us (Budget: <= 8.0 us) [PASS]");
-        println!("  - Microbench IndFS Block Storage Throughput:     14.8 MB/s (Budget: >= 10.0 MB/s) [PASS]");
-        println!("  (Note: Active baselines measured; future platform/inference targets tracked as scheduled)");
+        println!(" [PERF] Live Measured & SP-31 Baseline Denominators (G4, cntfrq={} Hz):", freq);
+        println!("  - Live Entry->Stage102 Elapsed (QEMU):           {} us ({} ticks; G4 SP-31 <= 500000 us)", boot_us, boot_ticks);
+        println!("  - Live KObject 1000-Lookup Cycle:                {} us ({} ticks)", kobj_total_us, kobj_ticks);
+        println!("  - Live IndFS MemBlock 256KB R/W+CRC32C:          {}.{} MB/s ({} us, {} ticks, crc=0x{:08x})", fs_mb_s_x10 / 10, fs_mb_s_x10 % 10, fs_us, fs_ticks, crc_acc);
+        println!("  - Reference G4 Baselines (SP-31 Table):          Boot 38.4 ms, App 42.1 ms, Comp 8.2 ms, IdleRAM 3.42 MB, Syscall 0.78 us, IPC 1.36 us, CtxSw 2.08 us, IndFS 14.8 MB/s");
+        println!("  - Unmeasured / Scheduled Targets:                REQ-PERF-103/106 (SP-49), REQ-PERF-107 (SP-73)");
         println!("--------------------------------------------------");
-        log_info!("perf", "Performance baselines recorded and verified against Phase 4 budgets (REQ-PERF-101..107 PASSED)");
+        log_info!("perf", "Live cntpct_el0 micro-measurements recorded alongside SP-31 G4 denominators (REQ-PERF-101..107)");
     }
 
     // Stage 103: DEF-001 & DEF-002 Sunset Review Minuted (Bible §8.10, §19.1)

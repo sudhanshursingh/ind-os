@@ -1,0 +1,49 @@
+{
+  "gate": "GATE-G2",
+  "phase": "Phase 2 \u2014 Core Kernel (Live Revalidation)",
+  "timestamp_utc": "2026-11-28T21:04:41Z",
+  "technical_status": "PASS (LIVE QEMU VERIFIED)",
+  "purged_efe308b_note": "Historical Oct-26 evidence/G2/manifest.json preserved; deleted SP-15-validation.md and golden-boot-sp15.log remain unrestored (DEBT-10).",
+  "governance": {
+    "audit_report_status": "RATIFIED & PASSED (docs/evidence/GATE-G2-AUDIT.md)",
+    "historical_manifest_status": "PENDING_RATIFICATION in Oct-26 manifest.json"
+  },
+  "deliverables": {
+    "docs/evidence/GATE-G2-AUDIT.md": {
+      "bytes": 5559,
+      "sha256": "250fad2a0c030e2a7f219c2cc9225dc57fd961027935e3c6d71768298f12e84b"
+    },
+    "docs/evidence/G2-live-revalidation.md": {
+      "bytes": 2366,
+      "sha256": "bd8d62de69eaedf857fdd33820d3782c258c3e68690bf97008b2d743a3e42a61"
+    },
+    "docs/DECISIONS/gate-G2-dec001-review.md": {
+      "bytes": 2446,
+      "sha256": "66db28a1a03de73acc1c75aadc9b1a761678138dd6dc147b10737841952afdb6"
+    },
+    "docs/DECISIONS/gate-G2-def002-review.md": {
+      "bytes": 2048,
+      "sha256": "52e272157c9aaedb5c722c0ea6cd489acf031c67aa744770960555dea1043844"
+    },
+    "docs/evidence/scheduler-latency-baseline.md": {
+      "bytes": 2566,
+      "sha256": "4ffa5555e78842933ed8a47132b8d2c83251549d7d4088a877247e767e8d5e9b"
+    },
+    "docs/architecture/stress-soak-spec.md": {
+      "bytes": 5489,
+      "sha256": "a0290e44497130f9748c5e02b3e09d33ebce0f867507691112e19846c7b5c7f6"
+    },
+    "docs/evidence/golden-boot-g2.log": {
+      "bytes": 3442,
+      "sha256": "5784081c759d6aaf9f5c1a74d7dad9f1d1e75f8a604fdfb53b0204b7e9826b22"
+    },
+    "evidence/G2/qemu_g2_live.log": {
+      "bytes": 70437,
+      "sha256": "0c5685b5c69192be0e3cca70d6e2513ce26dfcd04b7b9eab1cb6abe104011eb3"
+    },
+    "evidence/G2/qemu_g2_live.meta.json": {
+      "bytes": 642,
+      "sha256": "d71690ed6b38ce7c4066a95350ceead78d4a2ff963714e26abe4c6d87feb1014"
+    }
+  }
+}

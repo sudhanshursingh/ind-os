@@ -440,6 +440,9 @@ impl PageTableManager16K {
         self.map_page(PHYS_DIRECT_MAP + 0x0800_0000, 0x0800_0000, PageTableFlags::DEVICE_MMIO)?;
         self.map_page(PHYS_DIRECT_MAP + 0x0801_0000, 0x0801_0000, PageTableFlags::DEVICE_MMIO)?;
 
+        // 4b. QEMU virt VirtIO-MMIO transport aperture (0x0A00_0000 .. 0x0A00_4000, 32 x 512B slots)
+        self.map_page(PHYS_DIRECT_MAP + 0x0a00_0000, 0x0a00_0000, PageTableFlags::DEVICE_MMIO)?;
+
         // 5. Qualcomm SM7150 DRAM (0x8000_0000 .. 0x8800_0000: 128 MB)
         // Block 0 (0x8000_0000 .. 0x8200_0000: 32MB): Mapped via 16KB pages with strict W^X
         // (.text has PXN=0/UXN=1/RO, .rodata has PXN=1/UXN=1/RO, data/stack/heap has PXN=1/UXN=1/RW)
