@@ -4,6 +4,9 @@
 //! directional edge/bar swipes, dirty-rect partial redraws, and hardware truthfulness) while
 //! elevating all 8 screens to a clean, calm, consumer-grade mobile OS visual standard.
 
+use crate::ui::a11y::{
+    build_semantic_tree, next_zoom_preset, MagnifierViewport, SemanticTree, SwitchScannerState,
+};
 use crate::ui::app_runtime::{
     AppLifecycleState, AppRuntimeEngine, AppSlot, WhyEvent, APP_ALL_CAPS, CAP_APP_NOTES_WRITE,
     MAX_APPS, MAX_WHY_EVENTS,
@@ -141,6 +144,8 @@ pub enum UiAction {
     ToggleReducedMotion,
     SetSettingsCategory(SettingsCategory),
     ToggleHighContrast,
+    CycleMagnifier,
+    ToggleSwitchAccess,
     ToggleConsent(ConsentScope),
     VerifySettingsIntegrity,
     ResetSettingsDefaults,
@@ -449,6 +454,7 @@ pub struct IndosShellState {
     pub settings_category: SettingsCategory,
     pub notifications: NotificationManager,
     pub runtime: AppRuntimeEngine,
+    pub a11y_scanner: SwitchScannerState,
     pub clock_sec: u32,
     pub display_pattern: u8,
     pub pointer_x: u32,
@@ -483,6 +489,7 @@ impl IndosShellState {
             settings_category: SettingsCategory::Root,
             notifications: NotificationManager::new(),
             runtime: AppRuntimeEngine::new(),
+            a11y_scanner: SwitchScannerState::new(),
             clock_sec: 0,
             display_pattern: 0,
             pointer_x: (HANOIP_WIDTH as u32) / 2,
@@ -535,6 +542,19 @@ impl IndosShellState {
     #[inline]
     pub const fn reduced_motion(&self) -> bool {
         self.settings.reduced_motion()
+    }
+
+    pub const fn magnifier_viewport(&self) -> MagnifierViewport {
+        MagnifierViewport::from_focus(
+            self.settings.magnifier_percent(),
+            self.a11y_scanner.pan_focus_x,
+            self.a11y_scanner.pan_focus_y,
+        )
+    }
+
+    pub fn semantic_tree(&self) -> SemanticTree {
+        let targets = layout_targets(self);
+        build_semantic_tree(self, targets.slice())
     }
 
     pub fn sync_runtime_screen(&mut self) {
@@ -1200,8 +1220,10 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                     let a11y_rows = [
                         (316u32, "High Contrast Mode", UiAction::ToggleHighContrast),
                         (428u32, "Text Size", UiAction::CycleTextScale),
-                        (540u32, "Reduce Motion", UiAction::ToggleReducedMotion),
-                        (652u32, "Touch Indicator", UiAction::ToggleReticle),
+                        (540u32, "Screen Magnifier", UiAction::CycleMagnifier),
+                        (652u32, "Switch Access Scan", UiAction::ToggleSwitchAccess),
+                        (764u32, "Reduce Motion", UiAction::ToggleReducedMotion),
+                        (876u32, "Touch Indicator", UiAction::ToggleReticle),
                     ];
                     for &(ry, lbl, act) in a11y_rows.iter() {
                         t.push(UiTarget {
@@ -1621,6 +1643,40 @@ pub fn execute_ui_action(
             };
             ui.full_dirty = true;
         }
+        UiAction::CycleMagnifier => {
+            let next_z = next_zoom_preset(ui.settings.magnifier_percent());
+            let _ = ui.settings.set_magnifier_percent(STORE_ALL_CAPS, next_z);
+            ui.a11y_scanner.pan_focus_x = ui.pointer_x;
+            ui.a11y_scanner.pan_focus_y = ui.pointer_y;
+            ui.status_banner = match next_z {
+                100 => "Magnifier 100% (Off)",
+                150 => "Magnifier 150%",
+                200 => "Magnifier 200%",
+                300 => "Magnifier 300%",
+                _ => "Magnifier 400%",
+            };
+            ui.runtime.record_why(
+                ui.clock_sec,
+                crate::ui::app_runtime::WhyCategory::System,
+                "Accessibility",
+                ui.status_banner,
+                "Viewport zoom changed",
+            );
+            ui.full_dirty = true;
+        }
+        UiAction::ToggleSwitchAccess => {
+            let next_sw = !ui.settings.switch_scan_enabled();
+            let _ = ui.settings.set_switch_scan(STORE_ALL_CAPS, next_sw);
+            if next_sw {
+                ui.pointer_k58 = true;
+            }
+            ui.status_banner = if next_sw {
+                "Switch access scanning active"
+            } else {
+                "Switch access paused"
+            };
+            ui.full_dirty = true;
+        }
         UiAction::ToggleConsent(scope) => {
             if let Ok(granted) = ui.settings.toggle_consent(STORE_ALL_CAPS, scope, ui.clock_sec) {
                 let summary = if granted { "Consent granted" } else { "Consent revoked" };
@@ -1867,8 +1923,8 @@ pub fn handle_pointer_input(
     is_k58: bool,
     on_reprobe_touch: &mut dyn FnMut(),
 ) {
-    let px = raw_x.min((HANOIP_WIDTH - 1) as u32);
-    let py = raw_y.min((HANOIP_HEIGHT - 1) as u32);
+    let vp = ui.magnifier_viewport();
+    let (px, py) = vp.map_physical_to_logical(raw_x, raw_y);
 
     let prev_px = ui.pointer_x;
     let prev_py = ui.pointer_y;
@@ -2024,8 +2080,15 @@ pub fn handle_k58_step(ui: &mut IndosShellState) {
     ui.pointer_y = cy;
     ui.pointer_k58 = true;
     ui.status_banner = new_tgt.label;
-    ui.mark_region_dirty(target_dirty_rect(old_tgt).union(target_dirty_rect(new_tgt)));
-    ui.mark_region_dirty(reticle_dirty_rect(cx, cy));
+    let tree = build_semantic_tree(ui, t_slice);
+    ui.a11y_scanner.step_count = ui.a11y_scanner.step_count.saturating_add(1);
+    ui.a11y_scanner.update_announcement(&tree, ui.focus_idx);
+    if ui.settings.magnifier_percent() > 100 {
+        ui.full_dirty = true;
+    } else {
+        ui.mark_region_dirty(target_dirty_rect(old_tgt).union(target_dirty_rect(new_tgt)));
+        ui.mark_region_dirty(reticle_dirty_rect(cx, cy));
+    }
 }
 
 pub fn handle_k58_activate(ui: &mut IndosShellState, on_reprobe_touch: &mut dyn FnMut()) {
@@ -2036,6 +2099,7 @@ pub fn handle_k58_activate(ui: &mut IndosShellState, on_reprobe_touch: &mut dyn 
     }
     let tgt = t_slice[ui.focus_idx % t_slice.len()];
     ui.pointer_k58 = true;
+    ui.a11y_scanner.activation_count = ui.a11y_scanner.activation_count.saturating_add(1);
     execute_ui_action(ui, tgt.action, false, on_reprobe_touch);
 }
 
@@ -2047,7 +2111,12 @@ pub fn evaluate_shell_refresh(
     diag_changed: bool,
 ) -> ShellRefreshKind {
     let diag_live = ui.screen == ShellScreen::HardwareDiagnostics && second_changed && diag_changed;
-    if first_frame || ui.full_dirty || timer_changed || diag_live {
+    if first_frame
+        || ui.full_dirty
+        || timer_changed
+        || diag_live
+        || (ui.settings.magnifier_percent() > 100 && ui.dirty_rect.is_some())
+    {
         ui.full_dirty = false;
         ui.dirty_rect = None;
         return ShellRefreshKind::FullFrame;
@@ -3165,12 +3234,17 @@ fn render_settings<S: PixelSurface + ?Sized>(
             }
         }
         SettingsCategory::Accessibility => {
-            draw_elevated_card(surf, SCREEN_MARGIN_X, 316, CONTENT_W, 448, RADIUS_L, pal.base1, false, false, pal);
+            draw_elevated_card(surf, SCREEN_MARGIN_X, 316, CONTENT_W, 672, RADIUS_L, pal.base1, false, false, pal);
             let hc_val = if ui.settings.high_contrast() { "Enabled" } else { "Off" };
+            let mut zbuf = [0u8; 40];
+            let zoom_val = format_count_label("", ui.settings.magnifier_percent() as usize, "%", &mut zbuf);
+            let sw_val = if ui.settings.switch_scan_enabled() { "Scanning" } else { "Off" };
             let anim_v = if ui.reduced_motion() { "Reduced" } else { "Standard" };
             for &(act, val, div) in [
                 (UiAction::ToggleHighContrast, hc_val, true),
                 (UiAction::CycleTextScale, ui.text_scale().label(), true),
+                (UiAction::CycleMagnifier, zoom_val, true),
+                (UiAction::ToggleSwitchAccess, sw_val, true),
                 (UiAction::ToggleReducedMotion, anim_v, true),
                 (UiAction::ToggleReticle, ui.reticle_mode().label(), false),
             ].iter() {

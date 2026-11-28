@@ -214,13 +214,15 @@ pub struct ThemePalette {
 pub enum TextScale {
     Standard,
     Large,
+    ExtraLarge,
 }
 
 impl TextScale {
     pub const fn toggle(self) -> Self {
         match self {
             Self::Standard => Self::Large,
-            Self::Large => Self::Standard,
+            Self::Large => Self::ExtraLarge,
+            Self::ExtraLarge => Self::Standard,
         }
     }
 
@@ -228,13 +230,15 @@ impl TextScale {
         match self {
             Self::Standard => "Standard",
             Self::Large => "Large",
+            Self::ExtraLarge => "Extra Large",
         }
     }
 
     pub const fn short_label(self) -> &'static str {
         match self {
-            Self::Standard => "Standard",
+            Self::Standard => "Std",
             Self::Large => "Large",
+            Self::ExtraLarge => "XL",
         }
     }
 
@@ -242,13 +246,21 @@ impl TextScale {
         match self {
             Self::Standard => 2,
             Self::Large => 3,
+            Self::ExtraLarge => 4,
+        }
+    }
+
+    pub const fn caption_scale(self) -> usize {
+        match self {
+            Self::Standard | Self::Large => 2,
+            Self::ExtraLarge => 3,
         }
     }
 
     pub const fn heading_scale(self) -> usize {
         match self {
             Self::Standard => 3,
-            Self::Large => 4,
+            Self::Large | Self::ExtraLarge => 4,
         }
     }
 }

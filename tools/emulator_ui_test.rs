@@ -1826,3 +1826,314 @@ mod ux04_application_architecture_and_lifecycle {
         assert!(cnt >= 1 && evs[0].action == "Fault Contained");
     }
 }
+
+#[cfg(test)]
+mod ux05_accessibility_and_cross_system_quality {
+    use crate::hanoip_display::{
+        collect_system_snapshot, dispatch_shell_harness_event, HardwareScreenPainter,
+        HANOIP_PANEL_HEIGHT, HANOIP_PANEL_WIDTH,
+    };
+    use crate::touch_controller_core::{
+        reset_telemetry_for_test, KernelTouchAction, KernelTouchControllerHarness, KernelTouchPoint,
+        K58_EVENT_LONG_TAP_ID, K58_EVENT_SHORT_NEXT_ID, SIMULATED_TOUCH_ID,
+    };
+    use crate::ui::shell::{layout_targets, render_shell_frame, ALL_SHELL_SCREENS};
+    use crate::ui::{
+        clamp_zoom, IndosShellState, SettingsCategory, ShadeViewTab, ShellScreen, TextScale,
+        ThemeId, UiAction, UiTarget, PUNCH_HOLE_X0, PUNCH_HOLE_X1, STORE_ALL_CAPS,
+    };
+
+    const FB_PIXELS: usize = HANOIP_PANEL_WIDTH * HANOIP_PANEL_HEIGHT;
+
+    fn alloc_fb() -> Vec<u32> {
+        vec![0u32; FB_PIXELS]
+    }
+
+    fn render_full(fb: &mut [u32], ui: &IndosShellState, sec: u32) {
+        let snap = collect_system_snapshot(sec, true);
+        let vp = ui.magnifier_viewport();
+        unsafe {
+            let mut painter =
+                HardwareScreenPainter::from_host_buffer(fb, HANOIP_PANEL_WIDTH, HANOIP_PANEL_HEIGHT);
+            painter.set_viewport(vp.zoom_percent, vp.origin_x, vp.origin_y);
+            render_shell_frame(&mut painter, ui, &snap);
+            assert_eq!(painter.oob_attempts, 0, "OOB write at zoom {}%", vp.zoom_percent);
+        }
+    }
+
+    fn tap_target(
+        harness: &mut KernelTouchControllerHarness,
+        ui: &mut IndosShellState,
+        t: UiTarget,
+    ) {
+        let (cx, cy) = t.center();
+        for action in [KernelTouchAction::Down, KernelTouchAction::Up] {
+            harness
+                .post_event(KernelTouchPoint {
+                    id: SIMULATED_TOUCH_ID,
+                    x: cx,
+                    y: cy,
+                    pressure: if action == KernelTouchAction::Up { 0 } else { 128 },
+                    action,
+                })
+                .expect("post event");
+        }
+        while let Some(ev) = harness.pop_event() {
+            let _ = dispatch_shell_harness_event(ui, ev);
+        }
+    }
+
+    fn luma_approx(rgb: u32) -> u32 {
+        let r = (rgb >> 16) & 0xFF;
+        let g = (rgb >> 8) & 0xFF;
+        let b = rgb & 0xFF;
+        (r * 299 + g * 587 + b * 114) / 1000
+    }
+
+    #[test]
+    fn ux05_semantic_tree_completeness_and_theme_contrast_audit() {
+        for &scr in ALL_SHELL_SCREENS.iter() {
+            let mut ui = IndosShellState::new();
+            ui.screen = scr;
+            let targets = layout_targets(&ui);
+            let tree = ui.semantic_tree();
+            assert!(
+                tree.audit_complete(targets.slice().len()).is_ok(),
+                "Semantic tree incomplete on {:?}",
+                scr
+            );
+        }
+
+        for cat in [
+            SettingsCategory::Root,
+            SettingsCategory::Appearance,
+            SettingsCategory::Navigation,
+            SettingsCategory::Privacy,
+            SettingsCategory::Accessibility,
+            SettingsCategory::System,
+        ] {
+            let mut ui = IndosShellState::new();
+            ui.screen = ShellScreen::Settings;
+            ui.settings_category = cat;
+            let targets = layout_targets(&ui);
+            assert!(ui.semantic_tree().audit_complete(targets.slice().len()).is_ok());
+        }
+
+        for tab in [
+            ShadeViewTab::QuickControls,
+            ShadeViewTab::Notifications,
+            ShadeViewTab::ConsentReceipts,
+        ] {
+            let mut ui = IndosShellState::new();
+            ui.screen = ShellScreen::QuickSettings;
+            ui.notifications.active_tab = tab;
+            let targets = layout_targets(&ui);
+            assert!(ui.semantic_tree().audit_complete(targets.slice().len()).is_ok());
+        }
+
+        // Verify strong text/background luminance contrast across all 4 themes & High Contrast mode
+        let mut ui = IndosShellState::new();
+        for &th in [
+            ThemeId::LightCrisp,
+            ThemeId::IndigoDark,
+            ThemeId::OledBlack,
+            ThemeId::AmberNight,
+        ]
+        .iter()
+        {
+            ui.settings.set_theme(STORE_ALL_CAPS, th).unwrap();
+            let p = ui.settings.effective_palette();
+            assert!(
+                luma_approx(p.text0).abs_diff(luma_approx(p.base0)) >= 170,
+                "Insufficient primary contrast on {:?}",
+                th
+            );
+            assert!(
+                luma_approx(p.text0).abs_diff(luma_approx(p.base1)) >= 150,
+                "Insufficient card surface contrast on {:?}",
+                th
+            );
+        }
+    }
+
+    #[test]
+    fn ux05_magnifier_inverse_touch_three_tier_text_scale_and_switch_access() {
+        reset_telemetry_for_test();
+        let mut harness = KernelTouchControllerHarness::new();
+        let mut ui = IndosShellState::new();
+        let mut fb_std = alloc_fb();
+        let mut fb_lg = alloc_fb();
+        let mut fb_xl = alloc_fb();
+        let mut fb_zoom = alloc_fb();
+
+        // 1. Verify all 3 TextScale tiers (`Standard -> Large -> ExtraLarge`) render distinctly & safely
+        render_full(&mut fb_std, &ui, 15);
+        ui.settings.set_text_scale(STORE_ALL_CAPS, TextScale::Large).unwrap();
+        render_full(&mut fb_lg, &ui, 15);
+        ui.settings.set_text_scale(STORE_ALL_CAPS, TextScale::ExtraLarge).unwrap();
+        render_full(&mut fb_xl, &ui, 15);
+        assert_ne!(fb_std, fb_lg);
+        assert_ne!(fb_lg, fb_xl);
+
+        // Verify ExtraLarge across all 12 screens preserves punch-hole cutout & 0 OOB writes
+        for &scr in ALL_SHELL_SCREENS.iter() {
+            ui.screen = scr;
+            render_full(&mut fb_xl, &ui, 15);
+            let bar_bg = ui.settings.effective_palette().status_bar_bg;
+            for py in 12usize..52usize {
+                for px in PUNCH_HOLE_X0..PUNCH_HOLE_X1 {
+                    assert_eq!(fb_xl[py * HANOIP_PANEL_WIDTH + px], bar_bg);
+                }
+            }
+        }
+
+        // 2. Accessibility Settings -> cycle Magnifier `[100 -> 150 -> 200 -> 300 -> 400]` & Switch Access
+        assert_eq!(clamp_zoom(50), 100);
+        assert_eq!(clamp_zoom(900), 400);
+        ui.navigate_home();
+        ui.navigate_to(ShellScreen::Settings);
+        ui.settings_category = SettingsCategory::Accessibility;
+        let mag_row = layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::CycleMagnifier)
+            .copied()
+            .expect("Magnifier row");
+        tap_target(&mut harness, &mut ui, mag_row); // 100% -> 150%
+        // Second tap uses live physical coordinates of the zoomed Magnifier row at 150%
+        let vp150 = ui.magnifier_viewport();
+        let (mx, my) = mag_row.center();
+        let m_px = ((mx - vp150.origin_x) * (vp150.zoom_percent as u32)) / 100;
+        let m_py = ((my - vp150.origin_y) * (vp150.zoom_percent as u32)) / 100;
+        for action in [KernelTouchAction::Down, KernelTouchAction::Up] {
+            harness
+                .post_event(KernelTouchPoint {
+                    id: SIMULATED_TOUCH_ID,
+                    x: m_px,
+                    y: m_py,
+                    pressure: if action == KernelTouchAction::Up { 0 } else { 128 },
+                    action,
+                })
+                .expect("post 150% mag tap");
+        }
+        while let Some(ev) = harness.pop_event() {
+            let _ = dispatch_shell_harness_event(&mut ui, ev);
+        }
+        assert_eq!(ui.settings.magnifier_percent(), 200);
+
+        let vp200 = ui.magnifier_viewport();
+        let sw_row = layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::ToggleSwitchAccess)
+            .copied()
+            .expect("Switch access row");
+        let (sx, sy) = sw_row.center();
+        let sw_px = ((sx - vp200.origin_x) * (vp200.zoom_percent as u32)) / 100;
+        let sw_py = ((sy - vp200.origin_y) * (vp200.zoom_percent as u32)) / 100;
+        for action in [KernelTouchAction::Down, KernelTouchAction::Up] {
+            harness
+                .post_event(KernelTouchPoint {
+                    id: SIMULATED_TOUCH_ID,
+                    x: sw_px,
+                    y: sw_py,
+                    pressure: if action == KernelTouchAction::Up { 0 } else { 128 },
+                    action,
+                })
+                .expect("post 200% switch tap");
+        }
+        while let Some(ev) = harness.pop_event() {
+            let _ = dispatch_shell_harness_event(&mut ui, ev);
+        }
+        assert!(ui.settings.switch_scan_enabled());
+        assert!(ui.pointer_k58);
+
+        // 3. On Home at 200% zoom centered on Quick Controls target, tap PHYSICAL center & verify inverse map!
+        ui.navigate_home();
+        let home_targets = layout_targets(&ui);
+        let qc_idx = home_targets
+            .slice()
+            .iter()
+            .position(|t| t.action == UiAction::OpenScreen(ShellScreen::QuickSettings))
+            .expect("Quick Controls tile");
+        let qc_t = home_targets.slice()[qc_idx];
+        let (lcx, lcy) = qc_t.center();
+        ui.a11y_scanner.pan_focus_x = lcx;
+        ui.a11y_scanner.pan_focus_y = lcy;
+        render_full(&mut fb_zoom, &ui, 15);
+        assert_ne!(fb_zoom, fb_std, "Zoomed viewport framebuffer must differ from 100%");
+
+        let vp = ui.magnifier_viewport();
+        let phys_x = ((lcx - vp.origin_x) * (vp.zoom_percent as u32)) / 100;
+        let phys_y = ((lcy - vp.origin_y) * (vp.zoom_percent as u32)) / 100;
+        for action in [KernelTouchAction::Down, KernelTouchAction::Up] {
+            harness
+                .post_event(KernelTouchPoint {
+                    id: SIMULATED_TOUCH_ID,
+                    x: phys_x,
+                    y: phys_y,
+                    pressure: if action == KernelTouchAction::Up { 0 } else { 128 },
+                    action,
+                })
+                .expect("post zoomed touch");
+        }
+        while let Some(ev) = harness.pop_event() {
+            let _ = dispatch_shell_harness_event(&mut ui, ev);
+        }
+        assert_eq!(ui.screen, ShellScreen::QuickSettings, "Inverse touch map must activate zoomed widget");
+
+        // 4. Switch scan / K58 parity step & activate tracks semantic announcements
+        let prev_steps = ui.a11y_scanner.step_count;
+        let prev_acts = ui.a11y_scanner.activation_count;
+        let _ = dispatch_shell_harness_event(
+            &mut ui,
+            KernelTouchPoint {
+                id: K58_EVENT_SHORT_NEXT_ID,
+                x: 0,
+                y: 0,
+                pressure: 128,
+                action: KernelTouchAction::Move,
+            },
+        );
+        assert_eq!(ui.a11y_scanner.step_count, prev_steps + 1);
+        let _ = dispatch_shell_harness_event(
+            &mut ui,
+            KernelTouchPoint {
+                id: K58_EVENT_LONG_TAP_ID,
+                x: 0,
+                y: 0,
+                pressure: 255,
+                action: KernelTouchAction::Down,
+            },
+        );
+        assert_eq!(ui.a11y_scanner.activation_count, prev_acts + 1);
+    }
+
+    #[test]
+    fn ux05_wave2_frame_render_timing() {
+        let mut fb = alloc_fb();
+        let screens = [
+            ShellScreen::Home,
+            ShellScreen::QuickSettings,
+            ShellScreen::Notifications,
+            ShellScreen::Settings,
+            ShellScreen::Recents,
+            ShellScreen::NotesApp,
+            ShellScreen::WhyExplorer,
+        ];
+        for &scr in screens.iter() {
+            let mut ui = IndosShellState::new();
+            ui.runtime.sync_boot_causes(true, true, 1);
+            ui.notifications.sync_real_system_state(true, true, true, 1);
+            ui.navigate_to(ShellScreen::NotesApp);
+            ui.screen = scr;
+            let start = std::time::Instant::now();
+            for sec in 0..10u32 {
+                render_full(&mut fb, &ui, sec);
+            }
+            let avg_us = start.elapsed().as_micros() / 10;
+            println!("WAVE2_BENCH {:?} avg_us={}", scr, avg_us);
+            assert!(avg_us < 100_000, "render regression on {:?}", scr);
+        }
+    }
+}

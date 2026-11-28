@@ -157,6 +157,7 @@ const fn scale_code(s: TextScale) -> u64 {
     match s {
         TextScale::Standard => 1,
         TextScale::Large => 2,
+        TextScale::ExtraLarge => 3,
     }
 }
 

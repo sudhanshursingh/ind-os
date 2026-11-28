@@ -10,6 +10,7 @@
 #![forbid(unsafe_code)]
 #![allow(unused_imports, dead_code)]
 
+pub mod a11y;
 pub mod app_runtime;
 pub mod components;
 pub mod font;
@@ -17,6 +18,12 @@ pub mod notifications;
 pub mod settings_store;
 pub mod shell;
 pub mod tokens;
+
+pub use a11y::{
+    build_semantic_tree, clamp_zoom, next_zoom_preset, MagnifierViewport, SemanticNode,
+    SemanticRole, SemanticTree, SwitchScannerState, MAGNIFIER_MAX_PCT, MAGNIFIER_MIN_PCT,
+    MAX_SEMANTIC_NODES,
+};
 
 pub use app_runtime::{
     AppClass, AppInstance, AppLifecycleState, AppManifest, AppRuntimeEngine, AppRuntimeError,

@@ -119,6 +119,9 @@ pub struct HardwareScreenPainter {
     width: usize,
     height: usize,
     clip: Option<(usize, usize, usize, usize)>,
+    zoom_percent: u16,
+    view_ox: usize,
+    view_oy: usize,
     #[cfg(test)]
     pub writes: usize,
     #[cfg(test)]
@@ -133,6 +136,9 @@ impl HardwareScreenPainter {
             width: HANOIP_PANEL_WIDTH,
             height: HANOIP_PANEL_HEIGHT,
             clip: None,
+            zoom_percent: 100,
+            view_ox: 0,
+            view_oy: 0,
         }
     }
 
@@ -144,6 +150,9 @@ impl HardwareScreenPainter {
             width,
             height,
             clip: None,
+            zoom_percent: 100,
+            view_ox: 0,
+            view_oy: 0,
             writes: 0,
             oob_attempts: 0,
         }
@@ -153,30 +162,57 @@ impl HardwareScreenPainter {
         self.clip = clip;
     }
 
+    pub fn set_viewport(&mut self, zoom_percent: u16, origin_x: u32, origin_y: u32) {
+        self.zoom_percent = zoom_percent.clamp(100, 400);
+        self.view_ox = origin_x as usize;
+        self.view_oy = origin_y as usize;
+    }
+
     pub unsafe fn fill_rect(&mut self, x: usize, y: usize, w: usize, h: usize, color: u32) {
         if w == 0 || h == 0 {
             return;
         }
-        if x >= self.width || y >= self.height {
-            #[cfg(test)]
-            {
-                self.oob_attempts = self.oob_attempts.saturating_add(1);
+        let (mut sx, mut sy, mut x_end, mut y_end) = if self.zoom_percent <= 100 {
+            if x >= self.width || y >= self.height {
+                #[cfg(test)]
+                {
+                    self.oob_attempts = self.oob_attempts.saturating_add(1);
+                }
+                return;
             }
-            return;
-        }
-        let mut sx = x;
-        let mut sy = y;
-        let mut x_end = core::cmp::min(x.saturating_add(w), self.width);
-        let mut y_end = core::cmp::min(y.saturating_add(h), self.height);
+            (
+                x,
+                y,
+                core::cmp::min(x.saturating_add(w), self.width),
+                core::cmp::min(y.saturating_add(h), self.height),
+            )
+        } else {
+            let z = self.zoom_percent as isize;
+            let ox = self.view_ox as isize;
+            let oy = self.view_oy as isize;
+            let px0 = ((x as isize - ox) * z) / 100;
+            let py0 = ((y as isize - oy) * z) / 100;
+            let px1 = (((x + w) as isize - ox) * z) / 100;
+            let py1 = (((y + h) as isize - oy) * z) / 100;
+            if px1 <= 0 || py1 <= 0 || px0 >= self.width as isize || py0 >= self.height as isize {
+                return;
+            }
+            (
+                px0.max(0) as usize,
+                py0.max(0) as usize,
+                px1.min(self.width as isize) as usize,
+                py1.min(self.height as isize) as usize,
+            )
+        };
 
         if let Some((cx, cy, cw, ch)) = self.clip {
             sx = core::cmp::max(sx, cx);
             sy = core::cmp::max(sy, cy);
             x_end = core::cmp::min(x_end, cx.saturating_add(cw));
             y_end = core::cmp::min(y_end, cy.saturating_add(ch));
-            if sx >= x_end || sy >= y_end {
-                return;
-            }
+        }
+        if sx >= x_end || sy >= y_end {
+            return;
         }
 
         for row in sy..y_end {
@@ -2340,10 +2376,12 @@ pub fn run_interactive_display_loop() -> ! {
                 last_keys = keys;
                 last_tp_sig = tp_sig;
                 let snap = collect_system_snapshot(current_second as u32, timer_live);
+                let vp = ui_state.magnifier_viewport();
                 for &fb_addr in &[HANOIP_SPLASH_FB_PRIMARY, HANOIP_SPLASH_FB_SECONDARY] {
                     pet_watchdog();
                     let mut painter = HardwareScreenPainter::new(fb_addr);
                     painter.set_clip(None);
+                    painter.set_viewport(vp.zoom_percent, vp.origin_x, vp.origin_y);
                     crate::ui::shell::render_shell_frame(&mut painter, &ui_state, &snap);
                 }
             }
@@ -2352,13 +2390,19 @@ pub fn run_interactive_display_loop() -> ! {
                 last_keys = keys;
                 last_tp_sig = tp_sig;
                 let snap = collect_system_snapshot(current_second as u32, timer_live);
+                let vp = ui_state.magnifier_viewport();
                 for &fb_addr in &[HANOIP_SPLASH_FB_PRIMARY, HANOIP_SPLASH_FB_SECONDARY] {
                     pet_watchdog();
                     let mut painter = HardwareScreenPainter::new(fb_addr);
-                    if r == crate::ui::shell::DirtyRect::STATUS_BAR {
+                    painter.set_viewport(vp.zoom_percent, vp.origin_x, vp.origin_y);
+                    if r == crate::ui::shell::DirtyRect::STATUS_BAR && vp.zoom_percent <= 100 {
                         crate::ui::shell::render_status_only(&mut painter, &ui_state, &snap);
                     } else {
-                        painter.set_clip(Some((r.x, r.y, r.w, r.h)));
+                        if vp.zoom_percent <= 100 {
+                            painter.set_clip(Some((r.x, r.y, r.w, r.h)));
+                        } else {
+                            painter.set_clip(None);
+                        }
                         crate::ui::shell::render_shell_frame(&mut painter, &ui_state, &snap);
                     }
                 }
