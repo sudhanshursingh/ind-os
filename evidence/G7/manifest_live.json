@@ -1,0 +1,72 @@
+{
+  "gate": "GATE-G7",
+  "phase": "Phase 7 \u2014 Network + Updates (Live Host, Cross-Target & QEMU VirtIO Net Probe)",
+  "timestamp_utc": "2026-11-28T21:19:52Z",
+  "status": "HOST_AND_CROSS_COMPILE_VERIFIED",
+  "external_blockers": {
+    "DEC-004_rustls": "tls.rs provides TLS 1.3 record/handshake framing and structural pinning; external rustls AEAD library linkage deferred under offline workspace constraints.",
+    "hardware_radios": "Zero WCN3990 Wi-Fi/BT physical hardware drivers implemented (SP-86); UFS A/B flash writes blocked by INV-UFS-JRN-003 (Rule N-06)."
+  },
+  "files": {
+    "docs/evidence/gate-g7-audit-report.md": {
+      "bytes": 7689,
+      "sha256": "9856cbd348babe356bedf9c80e78d955855bb78946b28f53b5f4984d41792fa5"
+    },
+    "docs/evidence/G7-live-revalidation.md": {
+      "bytes": 3965,
+      "sha256": "78e997f93c9a560459d33d3e81475216d30a2f5368f77e0f0afc687aacb311f6"
+    },
+    "docs/DECISIONS/ADR-004-tls-crypto-posture.md": {
+      "bytes": 3164,
+      "sha256": "cd716ff639dc34e928a420216ca69720b8349351c190a49b93e68dde568b2bb7"
+    },
+    "docs/evidence/sbom-phase7.json": {
+      "bytes": 1774,
+      "sha256": "6097856cf5c59c66dde7d8e5136520c0bbbbd691f6bc4269d37775356dec8d49"
+    },
+    "docs/architecture/sbom-phase7.md": {
+      "bytes": 2982,
+      "sha256": "e88bdf7f763ddc9db7ce428f586dfdf7b29231064be380120d338ed5c9d0288f"
+    },
+    "userspace/net/src/lib.rs": {
+      "bytes": 15412,
+      "sha256": "424a64e44572a336479db3b9c6df33f858caaa8364dbfe90c0721e97341810cb"
+    },
+    "userspace/net/src/socket.rs": {
+      "bytes": 6457,
+      "sha256": "70300e8ddc78ecabfc2d2ef1d049888457f6ee5de602a26e96ccfe40c60068cb"
+    },
+    "userspace/net/src/tls.rs": {
+      "bytes": 8767,
+      "sha256": "a1994bd98bad16ed3f6647720b2df2fce287ec88a19eb471188f7b1d432dc1ad"
+    },
+    "userspace/net/src/firewall.rs": {
+      "bytes": 3752,
+      "sha256": "abe5bfc95321b9fe489ce04c6d5775b415eb5c71c13b42d7e37875547eea8267"
+    },
+    "userspace/net/src/update.rs": {
+      "bytes": 5339,
+      "sha256": "2954ec9d5a1715147e3be9f3c444a34df118f511539b7d15f745176ad8a70b84"
+    },
+    "userspace/net/src/ceremony.rs": {
+      "bytes": 3790,
+      "sha256": "84152e2c8d103a09a6593db3434dd67dbdcdac93c9b08eb3f002379f7cceae5c"
+    },
+    "userspace/net/src/sentinel.rs": {
+      "bytes": 5724,
+      "sha256": "a1863f5833f1fccf35281f134850769dd598879eb0d893ec90aa992fc4199e91"
+    },
+    "userspace/net/src/interop.rs": {
+      "bytes": 3781,
+      "sha256": "8c69571ce576bee8d0d6f13755f5b131773089850ee3bedd9ecf1d7e2d05794b"
+    },
+    "userspace/net/src/soak.rs": {
+      "bytes": 3406,
+      "sha256": "d74dc82bd058479abee40fac246ec0524ea18d2f1e0aa6373ff4209707da6b76"
+    },
+    "userspace/store/src/ab_update.rs": {
+      "bytes": 4020,
+      "sha256": "7302c7825d3b7c905a431adf8aeeabf86f9d005a1b6863d76f1207dca1a04c9c"
+    }
+  }
+}
