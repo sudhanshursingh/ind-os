@@ -16,6 +16,7 @@ RENDER_FAST_PATH_FILES = [
     "kernel/src/ui/tokens.rs",
     "kernel/src/ui/font.rs",
     "kernel/src/ui/notifications.rs",
+    "kernel/src/ui/settings_store.rs",
     "kernel/src/ui/components.rs",
     "kernel/src/ui/shell.rs",
 ]

@@ -15,6 +15,10 @@ use crate::ui::notifications::{
     AisSafetyMode, ConsentReceiptEntry, NotificationEntry, NotificationManager, ShadeViewTab,
     CAP_QUICK_SETTINGS_WRITE, MAX_NOTIFS, MAX_RECEIPTS,
 };
+use crate::ui::settings_store::{
+    ConsentScope, PersistencePosture, SettingsCategory, SystemSettingsStore, STORE_ALL_CAPS,
+};
+pub use crate::ui::settings_store::ShellReticleMode;
 use crate::ui::tokens::{
     LocaleId, TextScale, ThemeId, ThemePalette, CARD_GAP_PX, CONTENT_W, GUTTER_PX, HANOIP_HEIGHT,
     HANOIP_WIDTH, MAIN_CANVAS_Y, NAV_BAR_Y, RADIUS_L, RADIUS_M, RADIUS_S, RADIUS_XL,
@@ -112,6 +116,11 @@ pub enum UiAction {
     CycleLocale,
     ToggleReticle,
     ToggleReducedMotion,
+    SetSettingsCategory(SettingsCategory),
+    ToggleHighContrast,
+    ToggleConsent(ConsentScope),
+    VerifySettingsIntegrity,
+    ResetSettingsDefaults,
     SetShadeTab(ShadeViewTab),
     ToggleDnd,
     ToggleNotifGrouping,
@@ -170,28 +179,6 @@ pub enum PointerInputKind {
     Move,
     Up,
     Cancel,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ShellReticleMode {
-    Always,
-    PressOrKey,
-}
-
-impl ShellReticleMode {
-    pub const fn toggle(self) -> Self {
-        match self {
-            Self::Always => Self::PressOrKey,
-            Self::PressOrKey => Self::Always,
-        }
-    }
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Always => "Always On",
-            Self::PressOrKey => "Active Touch",
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -397,11 +384,8 @@ pub struct IndosShellState {
     pub prev_screen: ShellScreen,
     pub nav_stack: [ShellScreen; NAV_STACK_DEPTH],
     pub nav_depth: usize,
-    pub theme: ThemeId,
-    pub text_scale: TextScale,
-    pub locale: LocaleId,
-    pub reticle_mode: ShellReticleMode,
-    pub reduced_motion: bool,
+    pub settings: SystemSettingsStore,
+    pub settings_category: SettingsCategory,
     pub notifications: NotificationManager,
     pub clock_sec: u32,
     pub display_pattern: u8,
@@ -433,11 +417,8 @@ impl IndosShellState {
             prev_screen: ShellScreen::Home,
             nav_stack: [ShellScreen::Home; NAV_STACK_DEPTH],
             nav_depth: 0,
-            theme: ThemeId::LightCrisp,
-            text_scale: TextScale::Standard,
-            locale: LocaleId::English,
-            reticle_mode: ShellReticleMode::PressOrKey,
-            reduced_motion: false,
+            settings: SystemSettingsStore::new(),
+            settings_category: SettingsCategory::Root,
             notifications: NotificationManager::new(),
             clock_sec: 0,
             display_pattern: 0,
@@ -468,6 +449,31 @@ impl IndosShellState {
         }
     }
 
+    #[inline]
+    pub const fn theme(&self) -> ThemeId {
+        self.settings.theme()
+    }
+
+    #[inline]
+    pub const fn text_scale(&self) -> TextScale {
+        self.settings.text_scale()
+    }
+
+    #[inline]
+    pub const fn locale(&self) -> LocaleId {
+        self.settings.locale()
+    }
+
+    #[inline]
+    pub const fn reticle_mode(&self) -> ShellReticleMode {
+        self.settings.reticle_mode()
+    }
+
+    #[inline]
+    pub const fn reduced_motion(&self) -> bool {
+        self.settings.reduced_motion()
+    }
+
     pub fn mark_region_dirty(&mut self, r: DirtyRect) {
         self.dirty_rect = Some(match self.dirty_rect {
             Some(prev) => prev.union(r),
@@ -478,6 +484,9 @@ impl IndosShellState {
     pub fn navigate_to(&mut self, next: ShellScreen) {
         if self.screen == next {
             return;
+        }
+        if next == ShellScreen::Settings {
+            self.settings_category = SettingsCategory::Root;
         }
         if self.nav_depth < NAV_STACK_DEPTH {
             self.nav_stack[self.nav_depth] = self.screen;
@@ -492,11 +501,19 @@ impl IndosShellState {
         self.screen = next;
         self.focus_idx = 0;
         self.captured_target_idx = None;
-        self.transition_frames = if self.reduced_motion { 0 } else { 1 };
+        self.transition_frames = if self.settings.reduced_motion() { 0 } else { 1 };
         self.full_dirty = true;
     }
 
     pub fn navigate_back(&mut self) {
+        if self.screen == ShellScreen::Settings && self.settings_category != SettingsCategory::Root {
+            self.settings_category = SettingsCategory::Root;
+            self.focus_idx = 0;
+            self.captured_target_idx = None;
+            self.status_banner = "All Settings";
+            self.full_dirty = true;
+            return;
+        }
         if self.nav_depth > 0 {
             self.nav_depth -= 1;
             let parent = self.nav_stack[self.nav_depth];
@@ -514,18 +531,19 @@ impl IndosShellState {
         }
         self.focus_idx = 0;
         self.captured_target_idx = None;
-        self.transition_frames = if self.reduced_motion { 0 } else { 1 };
+        self.transition_frames = if self.settings.reduced_motion() { 0 } else { 1 };
         self.full_dirty = true;
     }
 
     pub fn navigate_home(&mut self) {
         self.prev_screen = self.screen;
         self.screen = ShellScreen::Home;
+        self.settings_category = SettingsCategory::Root;
         self.nav_depth = 0;
         self.focus_idx = 0;
         self.captured_target_idx = None;
         if self.prev_screen != ShellScreen::Home {
-            self.transition_frames = if self.reduced_motion { 0 } else { 1 };
+            self.transition_frames = if self.settings.reduced_motion() { 0 } else { 1 };
         }
         self.status_banner = "Welcome to Ind OS";
         self.full_dirty = true;
@@ -973,33 +991,161 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
             push_notif_list_targets(ui, &mut t, &mut next_id, 304);
         }
         ShellScreen::Settings => {
-            // Grouped rows (`y = 268..492`, `y = 576..912`, `y = 1000..1448`)
-            let groups = [
-                // Display & Appearance
-                (268u32, "Theme", UiAction::CycleTheme),
-                (380u32, "Text Size", UiAction::CycleTextScale),
-                // Interaction & Motion
-                (576u32, "Motion & Transitions", UiAction::ToggleReducedMotion),
-                (688u32, "Touch Indicator", UiAction::ToggleReticle),
-                (800u32, "Touch Canvas", UiAction::OpenScreen(ShellScreen::TouchTest)),
-                // System & Device
-                (1000u32, "Language", UiAction::CycleLocale),
-                (1112u32, "Display Calibration", UiAction::OpenScreen(ShellScreen::DisplayTest)),
-                (1224u32, "About Ind OS", UiAction::OpenScreen(ShellScreen::AboutDevice)),
-                (1336u32, "Developer Diagnostics", UiAction::OpenScreen(ShellScreen::HardwareDiagnostics)),
-            ];
-            for &(ry, lbl, act) in groups.iter() {
+            if ui.settings_category != SettingsCategory::Root {
                 t.push(UiTarget {
                     id: next_id,
                     x: mx,
-                    y: ry,
-                    w: cw,
-                    h: 112,
-                    label: lbl,
-                    role: UiRole::SecondaryCard,
-                    action: act,
+                    y: 204,
+                    w: 360,
+                    h: 72,
+                    label: "All Settings",
+                    role: UiRole::ActionBtn,
+                    action: UiAction::SetSettingsCategory(SettingsCategory::Root),
                 });
                 next_id += 1;
+            }
+            match ui.settings_category {
+                SettingsCategory::Root => {
+                    let root_rows = [
+                        (256u32, 108u32, "Appearance & Display", UiAction::SetSettingsCategory(SettingsCategory::Appearance)),
+                        (368u32, 108u32, "Navigation & Touch", UiAction::SetSettingsCategory(SettingsCategory::Navigation)),
+                        (480u32, 108u32, "Privacy & Consents", UiAction::SetSettingsCategory(SettingsCategory::Privacy)),
+                        (592u32, 108u32, "Accessibility", UiAction::SetSettingsCategory(SettingsCategory::Accessibility)),
+                        (704u32, 108u32, "System & Storage", UiAction::SetSettingsCategory(SettingsCategory::System)),
+                        (876u32, 112u32, "About Ind OS", UiAction::OpenScreen(ShellScreen::AboutDevice)),
+                        (988u32, 112u32, "Developer Details & Diagnostics", UiAction::OpenScreen(ShellScreen::HardwareDiagnostics)),
+                    ];
+                    for &(ry, rh, lbl, act) in root_rows.iter() {
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: mx,
+                            y: ry,
+                            w: cw,
+                            h: rh,
+                            label: lbl,
+                            role: UiRole::SecondaryCard,
+                            action: act,
+                        });
+                        next_id += 1;
+                    }
+                }
+                SettingsCategory::Appearance => {
+                    let themes = [
+                        ThemeId::LightCrisp,
+                        ThemeId::IndigoDark,
+                        ThemeId::OledBlack,
+                        ThemeId::AmberNight,
+                    ];
+                    for (idx, &th) in themes.iter().enumerate() {
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: if idx % 2 == 0 { mx } else { col2_x },
+                            y: 316 + ((idx / 2) as u32) * 116,
+                            w: col_w,
+                            h: 100,
+                            label: th.label(),
+                            role: UiRole::ActionBtn,
+                            action: UiAction::SelectTheme(th),
+                        });
+                        next_id += 1;
+                    }
+                    let app_rows = [
+                        (576u32, "Text Size", UiAction::CycleTextScale),
+                        (688u32, "High Contrast Mode", UiAction::ToggleHighContrast),
+                        (800u32, "Display Calibration", UiAction::OpenScreen(ShellScreen::DisplayTest)),
+                    ];
+                    for &(ry, lbl, act) in app_rows.iter() {
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: mx,
+                            y: ry,
+                            w: cw,
+                            h: 112,
+                            label: lbl,
+                            role: UiRole::SecondaryCard,
+                            action: act,
+                        });
+                        next_id += 1;
+                    }
+                }
+                SettingsCategory::Navigation => {
+                    let nav_rows = [
+                        (316u32, "Motion & Transitions", UiAction::ToggleReducedMotion),
+                        (428u32, "Touch Indicator", UiAction::ToggleReticle),
+                        (540u32, "Touch Studio Canvas", UiAction::OpenScreen(ShellScreen::TouchTest)),
+                    ];
+                    for &(ry, lbl, act) in nav_rows.iter() {
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: mx,
+                            y: ry,
+                            w: cw,
+                            h: 112,
+                            label: lbl,
+                            role: UiRole::SecondaryCard,
+                            action: act,
+                        });
+                        next_id += 1;
+                    }
+                }
+                SettingsCategory::Privacy => {
+                    for (idx, &scope) in ConsentScope::ALL.iter().enumerate() {
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: mx,
+                            y: 428 + (idx as u32) * 116,
+                            w: cw,
+                            h: 108,
+                            label: scope.label(),
+                            role: UiRole::ActionBtn,
+                            action: UiAction::ToggleConsent(scope),
+                        });
+                        next_id += 1;
+                    }
+                }
+                SettingsCategory::Accessibility => {
+                    let a11y_rows = [
+                        (316u32, "High Contrast Mode", UiAction::ToggleHighContrast),
+                        (428u32, "Text Size", UiAction::CycleTextScale),
+                        (540u32, "Reduce Motion", UiAction::ToggleReducedMotion),
+                        (652u32, "Touch Indicator", UiAction::ToggleReticle),
+                    ];
+                    for &(ry, lbl, act) in a11y_rows.iter() {
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: mx,
+                            y: ry,
+                            w: cw,
+                            h: 112,
+                            label: lbl,
+                            role: UiRole::SecondaryCard,
+                            action: act,
+                        });
+                        next_id += 1;
+                    }
+                }
+                SettingsCategory::System => {
+                    let sys_rows = [
+                        (316u32, "Language / Locale", UiAction::CycleLocale),
+                        (428u32, "Verify Integrity Checksum", UiAction::VerifySettingsIntegrity),
+                        (540u32, "Restore Factory Defaults", UiAction::ResetSettingsDefaults),
+                        (652u32, "About Ind OS", UiAction::OpenScreen(ShellScreen::AboutDevice)),
+                        (764u32, "Developer Diagnostics", UiAction::OpenScreen(ShellScreen::HardwareDiagnostics)),
+                    ];
+                    for &(ry, lbl, act) in sys_rows.iter() {
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: mx,
+                            y: ry,
+                            w: cw,
+                            h: 112,
+                            label: lbl,
+                            role: UiRole::SecondaryCard,
+                            action: act,
+                        });
+                        next_id += 1;
+                    }
+                }
             }
             let _ = next_id;
         }
@@ -1150,7 +1296,7 @@ pub fn execute_ui_action(
                 ui.mark_region_dirty(DirtyRect::STATUS_BAR);
             } else {
                 ui.navigate_to(next);
-                ui.status_banner = next.title(ui.locale);
+                ui.status_banner = next.title(ui.locale());
             }
         }
         UiAction::NavBack => ui.navigate_back(),
@@ -1164,37 +1310,89 @@ pub fn execute_ui_action(
             }
         }
         UiAction::CycleTheme => {
-            ui.theme = ui.theme.next();
-            ui.status_banner = ui.theme.label();
+            let next_t = ui.theme().next();
+            let _ = ui.settings.set_theme(STORE_ALL_CAPS, next_t);
+            ui.status_banner = ui.theme().label();
             ui.full_dirty = true;
         }
         UiAction::SelectTheme(t) => {
-            ui.theme = t;
-            ui.status_banner = ui.theme.label();
+            let _ = ui.settings.set_theme(STORE_ALL_CAPS, t);
+            ui.status_banner = ui.theme().label();
             ui.full_dirty = true;
         }
         UiAction::CycleTextScale => {
-            ui.text_scale = ui.text_scale.toggle();
-            ui.status_banner = ui.text_scale.label();
+            let next_s = ui.text_scale().toggle();
+            let _ = ui.settings.set_text_scale(STORE_ALL_CAPS, next_s);
+            ui.status_banner = ui.text_scale().label();
             ui.full_dirty = true;
         }
         UiAction::CycleLocale => {
-            ui.locale = ui.locale.next();
-            ui.status_banner = ui.locale.name();
+            let next_l = ui.locale().next();
+            let _ = ui.settings.set_locale(STORE_ALL_CAPS, next_l);
+            ui.status_banner = ui.locale().name();
             ui.full_dirty = true;
         }
         UiAction::ToggleReticle => {
-            ui.reticle_mode = ui.reticle_mode.toggle();
-            ui.status_banner = ui.reticle_mode.label();
+            let next_r = ui.reticle_mode().toggle();
+            let _ = ui.settings.set_reticle_mode(STORE_ALL_CAPS, next_r);
+            ui.status_banner = ui.reticle_mode().label();
             ui.full_dirty = true;
         }
         UiAction::ToggleReducedMotion => {
-            ui.reduced_motion = !ui.reduced_motion;
-            ui.status_banner = if ui.reduced_motion {
+            let next_m = !ui.reduced_motion();
+            let _ = ui.settings.set_reduced_motion(STORE_ALL_CAPS, next_m);
+            ui.status_banner = if next_m {
                 "Reduced motion enabled"
             } else {
                 "Standard 220ms animations"
             };
+            ui.full_dirty = true;
+        }
+        UiAction::SetSettingsCategory(cat) => {
+            ui.settings_category = cat;
+            ui.focus_idx = 0;
+            ui.captured_target_idx = None;
+            ui.status_banner = cat.title();
+            ui.full_dirty = true;
+        }
+        UiAction::ToggleHighContrast => {
+            let next_hc = !ui.settings.high_contrast();
+            let _ = ui.settings.set_high_contrast(STORE_ALL_CAPS, next_hc);
+            ui.status_banner = if next_hc {
+                "High contrast enabled"
+            } else {
+                "Standard palette contrast"
+            };
+            ui.full_dirty = true;
+        }
+        UiAction::ToggleConsent(scope) => {
+            if let Ok(granted) = ui.settings.toggle_consent(STORE_ALL_CAPS, scope, ui.clock_sec) {
+                let summary = if granted { "Consent granted" } else { "Consent revoked" };
+                let _ = ui.notifications.post(
+                    crate::ui::notifications::CAP_NOTIFY_POST,
+                    "ind.sys.privacy",
+                    "Privacy",
+                    crate::ui::notifications::NotifPriority::Normal,
+                    ui.clock_sec,
+                    scope.label(),
+                    summary,
+                    Some(summary),
+                );
+                ui.status_banner = summary;
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::VerifySettingsIntegrity => {
+            ui.status_banner = if ui.settings.verify_integrity() {
+                "Store checksum verified (FNV-1a OK)"
+            } else {
+                "Store checksum mismatch detected"
+            };
+            ui.full_dirty = true;
+        }
+        UiAction::ResetSettingsDefaults => {
+            let _ = ui.settings.restore_defaults(STORE_ALL_CAPS);
+            ui.status_banner = "Settings restored to defaults";
             ui.full_dirty = true;
         }
         UiAction::SetShadeTab(tab) => {
@@ -1316,7 +1514,7 @@ pub fn handle_pointer_input(
     let prev_px = ui.pointer_x;
     let prev_py = ui.pointer_y;
     let reticle_visible =
-        ui.reticle_mode == ShellReticleMode::Always || ui.pointer_down || is_k58;
+        ui.reticle_mode() == ShellReticleMode::Always || ui.pointer_down || is_k58;
     if reticle_visible && (prev_px != px || prev_py != py) {
         ui.mark_region_dirty(reticle_dirty_rect(prev_px, prev_py).union(reticle_dirty_rect(px, py)));
     }
@@ -1350,7 +1548,7 @@ pub fn handle_pointer_input(
             } else {
                 ui.active_stroke_open = false;
             }
-            if ui.reticle_mode == ShellReticleMode::PressOrKey {
+            if ui.reticle_mode() == ShellReticleMode::PressOrKey {
                 ui.mark_region_dirty(reticle_dirty_rect(px, py));
             }
         }
@@ -1542,7 +1740,7 @@ fn render_screen_title<S: PixelSurface + ?Sized>(
         title,
         pal.text0,
         pal.base0,
-        ui.text_scale.heading_scale(),
+        ui.text_scale().heading_scale(),
     );
     if let Some(sub) = subtitle {
         draw_string_aa(surf, SCREEN_MARGIN_X + 6, 184, sub, pal.text1, pal.base0, 2);
@@ -1592,7 +1790,7 @@ fn render_home_screen<S: PixelSurface + ?Sized>(
         2,
     );
 
-    let sc = ui.text_scale.body_scale();
+    let sc = ui.text_scale().body_scale();
     let cap = ui.captured_target_idx;
     let k_focus = if ui.pointer_k58 { Some(ui.focus_idx) } else { None };
 
@@ -1618,7 +1816,7 @@ fn render_home_screen<S: PixelSurface + ?Sized>(
     fill_rounded_rect(surf, tx + 24, ty, 34, 34, 17, pal.saffron);
     fill_rounded_rect(surf, tx + 48, ty, 34, 34, 17, pal.accent_soft);
     draw_string_aa(surf, tx, ty + 54, "Appearance", pal.text0, if p_t { pal.accent_soft } else { pal.base1 }, sc);
-    draw_string_aa(surf, tx, ty + 104, ui.theme.label(), pal.text1, if p_t { pal.accent_soft } else { pal.base1 }, 2);
+    draw_string_aa(surf, tx, ty + 104, ui.theme().label(), pal.text1, if p_t { pal.accent_soft } else { pal.base1 }, 2);
 
     let w_quick = targets[5];
     let p_q = cap == Some(5);
@@ -1776,7 +1974,7 @@ fn render_app_launcher<S: PixelSurface + ?Sized>(
     targets: &[UiTarget],
     pal: &ThemePalette,
 ) {
-    render_screen_title(surf, ui.screen.title(ui.locale), Some("7 Ind OS utilities ready"), ui, pal);
+    render_screen_title(surf, ui.screen.title(ui.locale()), Some("7 Ind OS utilities ready"), ui, pal);
 
     draw_string_aa(surf, 48, 286, "System & Personalization", pal.text1, pal.base0, 2);
     surf.fill_rect(48, 330, CONTENT_W - 24, 1, pal.border_subtle);
@@ -1863,7 +2061,7 @@ fn render_notif_panel<S: PixelSurface + ?Sized>(
     start_y: usize,
     pal: &ThemePalette,
 ) {
-    let sc = ui.text_scale.body_scale();
+    let sc = ui.text_scale().body_scale();
     let cap = ui.captured_target_idx;
     let k_focus = if ui.pointer_k58 { Some(ui.focus_idx) } else { None };
 
@@ -1968,7 +2166,7 @@ fn render_receipts_panel<S: PixelSurface + ?Sized>(
     start_y: usize,
     pal: &ThemePalette,
 ) {
-    let sc = ui.text_scale.body_scale();
+    let sc = ui.text_scale().body_scale();
     let cap = ui.captured_target_idx;
     let k_focus = if ui.pointer_k58 { Some(ui.focus_idx) } else { None };
     let mut recs = [ConsentReceiptEntry::empty(); MAX_RECEIPTS];
@@ -2023,7 +2221,7 @@ fn render_notifications_screen<S: PixelSurface + ?Sized>(
     targets: &[UiTarget],
     pal: &ThemePalette,
 ) {
-    render_screen_title(surf, ui.screen.title(ui.locale), Some(ui.status_banner), ui, pal);
+    render_screen_title(surf, ui.screen.title(ui.locale()), Some(ui.status_banner), ui, pal);
     let cap = ui.captured_target_idx;
     let k_focus = if ui.pointer_k58 { Some(ui.focus_idx) } else { None };
 
@@ -2055,9 +2253,9 @@ fn render_quick_settings<S: PixelSurface + ?Sized>(
 ) {
     // Centered grab handle pill
     fill_rounded_rect(surf, 500, 82, 80, 10, 5, pal.border_subtle);
-    render_screen_title(surf, ui.screen.title(ui.locale), Some(ui.status_banner), ui, pal);
+    render_screen_title(surf, ui.screen.title(ui.locale()), Some(ui.status_banner), ui, pal);
 
-    let sc = ui.text_scale.body_scale();
+    let sc = ui.text_scale().body_scale();
     let cap = ui.captured_target_idx;
     let k_focus = if ui.pointer_k58 { Some(ui.focus_idx) } else { None };
 
@@ -2096,9 +2294,9 @@ fn render_quick_settings<S: PixelSurface + ?Sized>(
 
     // 2x2 Quick Control Tiles (`targets[7..=10]`)
     let tiles = [
-        (UiAction::CycleTheme, "Theme", ui.theme.short_label(), IconKind::ThemeSunMoon, ui.theme != ThemeId::LightCrisp),
-        (UiAction::CycleTextScale, "Large Text", ui.text_scale.short_label(), IconKind::QuickSliders, ui.text_scale != TextScale::Standard),
-        (UiAction::ToggleReticle, "Touch Ring", ui.reticle_mode.label(), IconKind::TouchPath, ui.reticle_mode == ShellReticleMode::Always),
+        (UiAction::CycleTheme, "Theme", ui.theme().short_label(), IconKind::ThemeSunMoon, ui.theme() != ThemeId::LightCrisp),
+        (UiAction::CycleTextScale, "Large Text", ui.text_scale().short_label(), IconKind::QuickSliders, ui.text_scale() != TextScale::Standard),
+        (UiAction::ToggleReticle, "Touch Ring", ui.reticle_mode().label(), IconKind::TouchPath, ui.reticle_mode() == ShellReticleMode::Always),
         (UiAction::ToggleDnd, "Do Not Disturb", if ui.notifications.dnd_enabled { "DND Active" } else { "All Alerts" }, IconKind::Bell, ui.notifications.dnd_enabled),
     ];
     for &(act, lbl, val, ic, is_active) in tiles.iter() {
@@ -2213,35 +2411,171 @@ fn render_settings<S: PixelSurface + ?Sized>(
     targets: &[UiTarget],
     pal: &ThemePalette,
 ) {
-    render_screen_title(surf, ui.screen.title(ui.locale), Some("Appearance, interaction & device"), ui, pal);
+    let cat = ui.settings_category;
+    let title = if cat == SettingsCategory::Root {
+        ui.screen.title(ui.locale())
+    } else {
+        cat.title()
+    };
+    render_screen_title(surf, title, Some(cat.subtitle()), ui, pal);
 
-    let sc = ui.text_scale.body_scale();
+    let sc = ui.text_scale().body_scale();
     let cap = ui.captured_target_idx;
     let k_focus = if ui.pointer_k58 { Some(ui.focus_idx) } else { None };
 
-    // Section 1: Display & Appearance (`targets[4..=5]`)
-    draw_string_aa(surf, 52, 224, "Display & Appearance", pal.text1, pal.base0, 2);
-    draw_elevated_card(surf, SCREEN_MARGIN_X, 268, CONTENT_W, 224, RADIUS_L, pal.base1, false, false, pal);
-    render_grouped_row(surf, targets[4], ui.theme.short_label(), cap == Some(4), k_focus == Some(4), true, sc, pal);
-    render_grouped_row(surf, targets[5], ui.text_scale.label(), cap == Some(5), k_focus == Some(5), false, sc, pal);
+    // Top Integrity & Persistence Status Strip (`y = 204` on Root, right side of Back pill on Sub-views)
+    let int_ok = ui.settings.verify_integrity();
+    let int_bg = if int_ok { pal.surface_alt } else { pal.alert };
+    let int_fg = if int_ok { pal.ok } else { pal.on_accent };
+    let int_lbl = if int_ok { "FNV-1a OK - RAM-Only" } else { "Integrity Mismatch" };
+    if cat != SettingsCategory::Root {
+        if let Some((idx, back_t)) = find_target_by_action(targets, UiAction::SetSettingsCategory(SettingsCategory::Root)) {
+            draw_pill_button(
+                surf, back_t.x as usize, back_t.y as usize, back_t.w as usize, back_t.h as usize,
+                RADIUS_M, "< All Settings", ButtonRole::Secondary, cap == Some(idx), k_focus == Some(idx), 2, pal,
+            );
+        }
+        draw_pill_badge(surf, 636, 212, 52, int_lbl, int_bg, int_fg, 2);
+    } else {
+        draw_pill_badge(surf, 636, 118, 48, int_lbl, int_bg, int_fg, 2);
+    }
 
-    // Section 2: Navigation & Interaction (`targets[6..=8]`)
-    draw_string_aa(surf, 52, 532, "Navigation & Touch", pal.text1, pal.base0, 2);
-    draw_elevated_card(surf, SCREEN_MARGIN_X, 576, CONTENT_W, 336, RADIUS_L, pal.base1, false, false, pal);
-    let anim_v = if ui.reduced_motion { "Reduced" } else { "Standard 220ms" };
-    render_grouped_row(surf, targets[6], anim_v, cap == Some(6), k_focus == Some(6), true, sc, pal);
-    render_grouped_row(surf, targets[7], ui.reticle_mode.label(), cap == Some(7), k_focus == Some(7), true, sc, pal);
-    render_grouped_row(surf, targets[8], "Draw & test", cap == Some(8), k_focus == Some(8), false, sc, pal);
+    match cat {
+        SettingsCategory::Root => {
+            draw_elevated_card(surf, SCREEN_MARGIN_X, 256, CONTENT_W, 556, RADIUS_L, pal.base1, false, false, pal);
+            let mut app_buf = [0u8; 40];
+            let app_val = if ui.settings.high_contrast() { "High Contrast" } else { ui.theme().short_label() };
+            let priv_cnt = ui.settings.granted_consent_count();
+            let priv_val = format_count_label("", priv_cnt, "/4 Active", &mut app_buf);
+            let root_vals = [
+                (UiAction::SetSettingsCategory(SettingsCategory::Appearance), app_val, true),
+                (UiAction::SetSettingsCategory(SettingsCategory::Navigation), ui.reticle_mode().label(), true),
+                (UiAction::SetSettingsCategory(SettingsCategory::Privacy), priv_val, true),
+                (UiAction::SetSettingsCategory(SettingsCategory::Accessibility), ui.text_scale().label(), true),
+                (UiAction::SetSettingsCategory(SettingsCategory::System), ui.locale().name(), false),
+            ];
+            for &(act, val, div) in root_vals.iter() {
+                if let Some((idx, t)) = find_target_by_action(targets, act) {
+                    render_grouped_row(surf, t, val, cap == Some(idx), k_focus == Some(idx), div, sc, pal);
+                }
+            }
 
-    // Section 3: System (`targets[9..=12]`)
-    draw_string_aa(surf, 52, 956, "System & About", pal.text1, pal.base0, 2);
-    draw_elevated_card(surf, SCREEN_MARGIN_X, 1000, CONTENT_W, 448, RADIUS_L, pal.base1, false, false, pal);
-    render_grouped_row(surf, targets[9], ui.locale.name(), cap == Some(9), k_focus == Some(9), true, sc, pal);
-    render_grouped_row(surf, targets[10], "Color & grid", cap == Some(10), k_focus == Some(10), true, sc, pal);
-    render_grouped_row(surf, targets[11], "Moto G60", cap == Some(11), k_focus == Some(11), true, sc, pal);
-    render_grouped_row(surf, targets[12], "Engineering view", cap == Some(12), k_focus == Some(12), false, sc, pal);
+            draw_string_aa(surf, 52, 836, "Device & Engineering", pal.text1, pal.base0, 2);
+            draw_elevated_card(surf, SCREEN_MARGIN_X, 876, CONTENT_W, 224, RADIUS_L, pal.base1, false, false, pal);
+            if let Some((idx, t)) = find_target_by_action(targets, UiAction::OpenScreen(ShellScreen::AboutDevice)) {
+                render_grouped_row(surf, t, "Moto G60", cap == Some(idx), k_focus == Some(idx), true, sc, pal);
+            }
+            if let Some((idx, t)) = find_target_by_action(targets, UiAction::OpenScreen(ShellScreen::HardwareDiagnostics)) {
+                render_grouped_row(surf, t, "Isolated", cap == Some(idx), k_focus == Some(idx), false, sc, pal);
+            }
+        }
+        SettingsCategory::Appearance => {
+            for &th in [
+                ThemeId::LightCrisp,
+                ThemeId::IndigoDark,
+                ThemeId::OledBlack,
+                ThemeId::AmberNight,
+            ].iter() {
+                if let Some((idx, t)) = find_target_by_action(targets, UiAction::SelectTheme(th)) {
+                    let active = ui.theme() == th;
+                    draw_pill_button(
+                        surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_M,
+                        th.label(), if active { ButtonRole::Primary } else { ButtonRole::Secondary },
+                        cap == Some(idx), k_focus == Some(idx), 2, pal,
+                    );
+                }
+            }
+            draw_elevated_card(surf, SCREEN_MARGIN_X, 576, CONTENT_W, 336, RADIUS_L, pal.base1, false, false, pal);
+            let hc_val = if ui.settings.high_contrast() { "On" } else { "Off" };
+            for &(act, val, div) in [
+                (UiAction::CycleTextScale, ui.text_scale().label(), true),
+                (UiAction::ToggleHighContrast, hc_val, true),
+                (UiAction::OpenScreen(ShellScreen::DisplayTest), "Pattern grid", false),
+            ].iter() {
+                if let Some((idx, t)) = find_target_by_action(targets, act) {
+                    render_grouped_row(surf, t, val, cap == Some(idx), k_focus == Some(idx), div, sc, pal);
+                }
+            }
+        }
+        SettingsCategory::Navigation => {
+            draw_elevated_card(surf, SCREEN_MARGIN_X, 316, CONTENT_W, 336, RADIUS_L, pal.base1, false, false, pal);
+            let anim_v = if ui.reduced_motion() { "Reduced" } else { "Standard 220ms" };
+            for &(act, val, div) in [
+                (UiAction::ToggleReducedMotion, anim_v, true),
+                (UiAction::ToggleReticle, ui.reticle_mode().label(), true),
+                (UiAction::OpenScreen(ShellScreen::TouchTest), "Draw & verify", false),
+            ].iter() {
+                if let Some((idx, t)) = find_target_by_action(targets, act) {
+                    render_grouped_row(surf, t, val, cap == Some(idx), k_focus == Some(idx), div, sc, pal);
+                }
+            }
+        }
+        SettingsCategory::Privacy => {
+            draw_elevated_card(surf, SCREEN_MARGIN_X, 304, CONTENT_W, 96, RADIUS_L, pal.surface_alt, false, false, pal);
+            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 336, "Tap any permission below to grant or revoke immediately", pal.text0, pal.surface_alt, 2);
+            for &scope in ConsentScope::ALL.iter() {
+                if let Some((idx, t)) = find_target_by_action(targets, UiAction::ToggleConsent(scope)) {
+                    let granted = ui.settings.is_consent_granted(scope);
+                    let pressed = cap == Some(idx);
+                    let focused = k_focus == Some(idx);
+                    draw_elevated_card(surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_L, pal.base1, pressed, focused, pal);
+                    draw_string_aa(surf, t.x as usize + 30, t.y as usize + 36, scope.label(), pal.text0, if pressed { pal.accent_soft } else { pal.base1 }, sc);
+                    draw_pill_badge(
+                        surf,
+                        t.x as usize + t.w as usize - 230,
+                        t.y as usize + 28,
+                        52,
+                        if granted { "Granted" } else { "Revoked" },
+                        if granted { pal.accent } else { pal.alert },
+                        pal.on_accent,
+                        2,
+                    );
+                }
+            }
+        }
+        SettingsCategory::Accessibility => {
+            draw_elevated_card(surf, SCREEN_MARGIN_X, 316, CONTENT_W, 448, RADIUS_L, pal.base1, false, false, pal);
+            let hc_val = if ui.settings.high_contrast() { "Enabled" } else { "Off" };
+            let anim_v = if ui.reduced_motion() { "Reduced" } else { "Standard" };
+            for &(act, val, div) in [
+                (UiAction::ToggleHighContrast, hc_val, true),
+                (UiAction::CycleTextScale, ui.text_scale().label(), true),
+                (UiAction::ToggleReducedMotion, anim_v, true),
+                (UiAction::ToggleReticle, ui.reticle_mode().label(), false),
+            ].iter() {
+                if let Some((idx, t)) = find_target_by_action(targets, act) {
+                    render_grouped_row(surf, t, val, cap == Some(idx), k_focus == Some(idx), div, sc, pal);
+                }
+            }
+        }
+        SettingsCategory::System => {
+            draw_elevated_card(surf, SCREEN_MARGIN_X, 316, CONTENT_W, 560, RADIUS_L, pal.base1, false, false, pal);
+            let mut rbuf = [0u8; 40];
+            let rev_s = format_count_label("Rev #", ui.settings.revision() as usize, "", &mut rbuf);
+            for &(act, val, div) in [
+                (UiAction::CycleLocale, ui.locale().name(), true),
+                (UiAction::VerifySettingsIntegrity, rev_s, true),
+                (UiAction::ResetSettingsDefaults, "Factory safe", true),
+                (UiAction::OpenScreen(ShellScreen::AboutDevice), "Moto G60", true),
+                (UiAction::OpenScreen(ShellScreen::HardwareDiagnostics), "Isolated", false),
+            ].iter() {
+                if let Some((idx, t)) = find_target_by_action(targets, act) {
+                    render_grouped_row(surf, t, val, cap == Some(idx), k_focus == Some(idx), div, sc, pal);
+                }
+            }
 
-    draw_string_centered_aa(surf, 100, 1484, 880, 44, "Changes apply for the current session", pal.text1, pal.base0, 2);
+            // Honest Storage Posture Card (`INV-UFS-JRN-003` + checksum)
+            draw_elevated_card(surf, SCREEN_MARGIN_X, 912, CONTENT_W, 200, RADIUS_L, pal.surface_alt, false, false, pal);
+            let mut cbuf = [0u8; 20];
+            let c_hex = format_u64_buf(ui.settings.checksum(), &mut cbuf);
+            draw_string_aa(surf, SCREEN_MARGIN_X + 30, 944, "Persistence Posture", pal.text0, pal.surface_alt, sc);
+            draw_string_aa(surf, SCREEN_MARGIN_X + 30, 998, PersistencePosture::RamOnlyGuarded.detail_label(), pal.text1, pal.surface_alt, 2);
+            draw_mono_string(surf, SCREEN_MARGIN_X + 30, 1052, "FNV1A:", pal.text1, 2);
+            draw_mono_string(surf, SCREEN_MARGIN_X + 160, 1052, c_hex, pal.accent, 2);
+        }
+    }
+
+    draw_string_centered_aa(surf, 100, 1180, 880, 44, ui.status_banner, pal.text1, pal.base0, 2);
 }
 
 fn render_about<S: PixelSurface + ?Sized>(
@@ -2251,12 +2585,12 @@ fn render_about<S: PixelSurface + ?Sized>(
     targets: &[UiTarget],
     pal: &ThemePalette,
 ) {
-    render_screen_title(surf, ui.screen.title(ui.locale), None, ui, pal);
+    render_screen_title(surf, ui.screen.title(ui.locale()), None, ui, pal);
 
     // Centered clean product identity card (`y = 200..556`)
     draw_elevated_card(surf, SCREEN_MARGIN_X, 200, CONTENT_W, 356, RADIUS_XL, pal.base1, false, false, pal);
     draw_app_icon(surf, (HANOIP_WIDTH - 132) / 2, 240, 132, AppIconKind::AboutIndOs, pal);
-    draw_string_centered_aa(surf, 200, 388, 680, 56, "Ind OS", pal.text0, pal.base1, ui.text_scale.heading_scale());
+    draw_string_centered_aa(surf, 200, 388, 680, 56, "Ind OS", pal.text0, pal.base1, ui.text_scale().heading_scale());
     draw_pill_badge(surf, 434, 464, 44, "Version 0.1", pal.saffron_soft, pal.saffron, 2);
 
     // Grouped friendly hardware identity rows (`y = 596..1044`)
@@ -2287,7 +2621,7 @@ fn render_about<S: PixelSurface + ?Sized>(
     );
     draw_string_aa(
         surf, dev_btn.x as usize + 32, dev_btn.y as usize + 40, dev_btn.label,
-        pal.accent, if pressed { pal.accent_soft } else { pal.base1 }, ui.text_scale.body_scale(),
+        pal.accent, if pressed { pal.accent_soft } else { pal.base1 }, ui.text_scale().body_scale(),
     );
     draw_icon(surf, dev_btn.x as usize + dev_btn.w as usize - 54, dev_btn.y as usize + 44, 26, IconKind::ChevronRight, pal.accent);
 }
@@ -2407,7 +2741,7 @@ fn render_diagnostics<S: PixelSurface + ?Sized>(
     draw_mono_string(surf, 64, 1520, "FROZEN HAL:", pal.text1, 2);
     draw_mono_string(surf, 280, 1520, "geni_spi, ilitek_tddi, touch_core", pal.text1, 2);
 
-    let sc = ui.text_scale.body_scale();
+    let sc = ui.text_scale().body_scale();
     let cap = ui.captured_target_idx;
     let k_focus = if ui.pointer_k58 { Some(ui.focus_idx) } else { None };
     for idx in [4usize, 5usize] {
@@ -2426,7 +2760,7 @@ fn render_display_test<S: PixelSurface + ?Sized>(
     targets: &[UiTarget],
     pal: &ThemePalette,
 ) {
-    render_screen_title(surf, ui.screen.title(ui.locale), Some("Tap pattern or use buttons below"), ui, pal);
+    render_screen_title(surf, ui.screen.title(ui.locale()), Some("Tap pattern or use buttons below"), ui, pal);
 
     let t_vp = targets[4];
     let cx = t_vp.x as usize;
@@ -2484,7 +2818,7 @@ fn render_display_test<S: PixelSurface + ?Sized>(
     };
     draw_pill_badge(surf, ix + 24, iy + 24, 52, pat_lbl, pal.base1, pal.text0, 2);
 
-    let sc = ui.text_scale.body_scale();
+    let sc = ui.text_scale().body_scale();
     let cap = ui.captured_target_idx;
     let k_focus = if ui.pointer_k58 { Some(ui.focus_idx) } else { None };
     for idx in [5usize, 6usize] {
@@ -2503,7 +2837,7 @@ fn render_touch_test<S: PixelSurface + ?Sized>(
     targets: &[UiTarget],
     pal: &ThemePalette,
 ) {
-    render_screen_title(surf, ui.screen.title(ui.locale), Some("Draw continuously across canvas"), ui, pal);
+    render_screen_title(surf, ui.screen.title(ui.locale()), Some("Draw continuously across canvas"), ui, pal);
 
     let mut bx = [0u8; 20];
     let mut by = [0u8; 20];
@@ -2558,7 +2892,7 @@ fn render_touch_test<S: PixelSurface + ?Sized>(
     let k_focus = if ui.pointer_k58 { Some(ui.focus_idx) } else { None };
     draw_pill_button(
         surf, clr.x as usize, clr.y as usize, clr.w as usize, clr.h as usize, 52, clr.label,
-        ButtonRole::Secondary, cap == Some(5), k_focus == Some(5), ui.text_scale.body_scale(), pal,
+        ButtonRole::Secondary, cap == Some(5), k_focus == Some(5), ui.text_scale().body_scale(), pal,
     );
 }
 
@@ -2568,7 +2902,7 @@ pub fn render_shell_frame<S: PixelSurface + ?Sized>(
     ui: &IndosShellState,
     snap: &SystemSnapshot,
 ) {
-    let pal = ui.theme.palette();
+    let pal = ui.settings.effective_palette();
     surf.fill_rect(0, 0, HANOIP_WIDTH, HANOIP_HEIGHT, pal.base0);
 
     render_status_only(surf, ui, snap);
@@ -2607,7 +2941,7 @@ pub fn render_shell_frame<S: PixelSurface + ?Sized>(
         draw_rounded_ring(surf, f.x as usize, f.y as usize, f.w as usize, f.h as usize, RADIUS_M, 3, pal.border_focus);
     }
 
-    if ui.reticle_mode == ShellReticleMode::Always || ui.pointer_down || ui.pointer_k58 {
+    if ui.reticle_mode() == ShellReticleMode::Always || ui.pointer_down || ui.pointer_k58 {
         draw_pointer_reticle(
             surf,
             ui.pointer_x as usize,
@@ -2624,14 +2958,14 @@ pub fn render_status_only<S: PixelSurface + ?Sized>(
     ui: &IndosShellState,
     snap: &SystemSnapshot,
 ) {
-    let pal = ui.theme.palette();
+    let pal = ui.settings.effective_palette();
     draw_status_bar(
         surf,
         snap.uptime_sec,
         snap.timer_live,
         snap.touch_ap_ready,
         ui.screen == ShellScreen::Home,
-        ui.theme.short_label(),
+        ui.theme().short_label(),
         ui.notifications.unread_visible_count(),
         ui.notifications.dnd_enabled,
         ui.notifications.ais_mode,

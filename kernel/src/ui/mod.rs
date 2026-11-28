@@ -13,6 +13,7 @@
 pub mod components;
 pub mod font;
 pub mod notifications;
+pub mod settings_store;
 pub mod shell;
 pub mod tokens;
 
@@ -22,6 +23,11 @@ pub use notifications::{
     AisSafetyMode, ConsentReceiptEntry, NotifError, NotifPriority, NotificationEntry,
     NotificationManager, ShadeViewTab, CAP_NOTIFY_POST, CAP_NOTIFY_READ, CAP_NOTIFY_RULE_WRITE,
     CAP_QUICK_SETTINGS_WRITE,
+};
+pub use settings_store::{
+    ConsentRecord, ConsentScope, PersistencePosture, SettingsCategory, ShellReticleMode,
+    StoreError, SystemSettingsStore, CAP_CONSENT_ADMIN, CAP_STORE_ADMIN, CAP_STORE_READ,
+    CAP_STORE_WRITE, STORE_ALL_CAPS,
 };
 pub use shell::{
     IndosShellState, ShellRefreshKind, ShellScreen, SystemSnapshot, UiAction, UiRole, UiTarget,

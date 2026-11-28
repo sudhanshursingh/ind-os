@@ -859,7 +859,7 @@ mod ux01_shell_acceptance {
             assert!(writes >= FB_PIXELS);
 
             // Top center selfie camera punch-hole cutout (`x = 460..620`, `y = 12..52`) must contain zero text
-            let bar_bg = ui.theme.palette().status_bar_bg;
+            let bar_bg = ui.theme().palette().status_bar_bg;
             for py in 12usize..52usize {
                 for px in PUNCH_HOLE_X0..PUNCH_HOLE_X1 {
                     assert_eq!(
@@ -1034,9 +1034,9 @@ mod ux01_shell_acceptance {
         reset_telemetry_for_test();
         let mut harness = KernelTouchControllerHarness::new();
         let mut ui = IndosShellState::new();
-        assert_eq!(ui.theme, ThemeId::LightCrisp);
-        assert_eq!(ui.text_scale, TextScale::Standard);
-        assert_eq!(ui.locale, LocaleId::English);
+        assert_eq!(ui.theme(), ThemeId::LightCrisp);
+        assert_eq!(ui.text_scale(), TextScale::Standard);
+        assert_eq!(ui.locale(), LocaleId::English);
 
         let mut fbs = [alloc_fb(), alloc_fb(), alloc_fb(), alloc_fb()];
         let home_t = screen_layout_targets(ShellScreen::Home);
@@ -1047,7 +1047,7 @@ mod ux01_shell_acceptance {
             render_full(&mut fbs[i], &ui, 25);
             tap_target(&mut harness, &mut ui, theme_btn);
         }
-        assert_eq!(ui.theme, ThemeId::LightCrisp);
+        assert_eq!(ui.theme(), ThemeId::LightCrisp);
         assert_ne!(fbs[0], fbs[1], "IndigoDark theme must differ visually from LightCrisp");
         assert_ne!(fbs[1], fbs[2], "OledBlack theme must differ visually from IndigoDark");
         assert_ne!(fbs[2], fbs[3], "AmberNight theme must differ visually from OledBlack");
@@ -1065,7 +1065,7 @@ mod ux01_shell_acceptance {
             .copied()
             .expect("QuickSettings text scale");
         tap_target(&mut harness, &mut ui, text_btn);
-        assert_eq!(ui.text_scale, TextScale::Large);
+        assert_eq!(ui.text_scale(), TextScale::Large);
         ui.navigate_home();
 
         // K58 hardware short-press focus step + long-press activate -> navigates to target
@@ -1255,7 +1255,7 @@ mod ux02_notifications_and_controls {
             }
         }
         render_full(fb, ui, 42);
-        let bar_bg = ui.theme.palette().status_bar_bg;
+        let bar_bg = ui.theme().palette().status_bar_bg;
         for py in 12usize..52usize {
             for px in PUNCH_HOLE_X0..PUNCH_HOLE_X1 {
                 assert_eq!(fb[py * HANOIP_PANEL_WIDTH + px], bar_bg);
@@ -1404,5 +1404,205 @@ mod ux02_notifications_and_controls {
             fb_killed[31 * HANOIP_PANEL_WIDTH + 675],
             "Status bar AIS safety indicator must reflect Kill Switch state"
         );
+    }
+}
+
+#[cfg(test)]
+mod ux03_settings_and_personalization {
+    use crate::hanoip_display::{
+        collect_system_snapshot, dispatch_shell_harness_event, HardwareScreenPainter,
+        HANOIP_PANEL_HEIGHT, HANOIP_PANEL_WIDTH,
+    };
+    use crate::touch_controller_core::{
+        reset_telemetry_for_test, KernelTouchAction, KernelTouchControllerHarness, KernelTouchPoint,
+        SIMULATED_TOUCH_ID,
+    };
+    use crate::ui::shell::{layout_targets, render_shell_frame};
+    use crate::ui::{
+        ConsentScope, IndosShellState, PersistencePosture, SettingsCategory, ShellScreen,
+        StoreError, ThemeId, UiAction, UiTarget, CAP_STORE_READ, PUNCH_HOLE_X0, PUNCH_HOLE_X1,
+        TOUCH_TARGET_MIN_H,
+    };
+
+    const FB_PIXELS: usize = HANOIP_PANEL_WIDTH * HANOIP_PANEL_HEIGHT;
+
+    fn alloc_fb() -> Vec<u32> {
+        vec![0u32; FB_PIXELS]
+    }
+
+    fn render_full(fb: &mut [u32], ui: &IndosShellState, sec: u32) {
+        let snap = collect_system_snapshot(sec, true);
+        unsafe {
+            let mut painter =
+                HardwareScreenPainter::from_host_buffer(fb, HANOIP_PANEL_WIDTH, HANOIP_PANEL_HEIGHT);
+            render_shell_frame(&mut painter, ui, &snap);
+            assert_eq!(painter.oob_attempts, 0);
+        }
+    }
+
+    fn tap_target(
+        harness: &mut KernelTouchControllerHarness,
+        ui: &mut IndosShellState,
+        t: UiTarget,
+    ) {
+        let (cx, cy) = t.center();
+        for action in [KernelTouchAction::Down, KernelTouchAction::Up] {
+            harness
+                .post_event(KernelTouchPoint {
+                    id: SIMULATED_TOUCH_ID,
+                    x: cx,
+                    y: cy,
+                    pressure: if action == KernelTouchAction::Up { 0 } else { 128 },
+                    action,
+                })
+                .expect("post event");
+        }
+        while let Some(ev) = harness.pop_event() {
+            let _ = dispatch_shell_harness_event(ui, ev);
+        }
+    }
+
+    #[test]
+    fn ux03_all_settings_categories_geometry_and_two_tap_consent_revocation() {
+        reset_telemetry_for_test();
+        let mut harness = KernelTouchControllerHarness::new();
+        let mut ui = IndosShellState::new();
+        let mut fb = alloc_fb();
+
+        assert!(ui.settings.verify_integrity());
+        assert_eq!(ui.settings.persistence_posture(), PersistencePosture::RamOnlyGuarded);
+        assert_eq!(ui.settings.read_theme(0), Err(StoreError::MissingReadCapability));
+        assert_eq!(
+            ui.settings.set_theme(CAP_STORE_READ, ThemeId::AmberNight),
+            Err(StoreError::MissingWriteCapability)
+        );
+
+        ui.navigate_to(ShellScreen::Settings);
+        for cat in [
+            SettingsCategory::Root,
+            SettingsCategory::Appearance,
+            SettingsCategory::Navigation,
+            SettingsCategory::Privacy,
+            SettingsCategory::Accessibility,
+            SettingsCategory::System,
+        ] {
+            ui.settings_category = cat;
+            let tlist = layout_targets(&ui);
+            let targets = tlist.slice();
+            for (i, &t) in targets.iter().enumerate() {
+                assert!(t.h as usize >= TOUCH_TARGET_MIN_H, "target {} small in {:?}", t.label, cat);
+                for (j, &o) in targets.iter().enumerate() {
+                    if i != j {
+                        let ov = t.x < o.x + o.w && t.x + t.w > o.x && t.y < o.y + o.h && t.y + t.h > o.y;
+                        assert!(!ov, "overlap {} vs {} in {:?}", t.label, o.label, cat);
+                    }
+                }
+            }
+            render_full(&mut fb, &ui, 15);
+            let bar_bg = ui.settings.effective_palette().status_bar_bg;
+            for py in 12usize..52usize {
+                for px in PUNCH_HOLE_X0..PUNCH_HOLE_X1 {
+                    assert_eq!(fb[py * HANOIP_PANEL_WIDTH + px], bar_bg);
+                }
+            }
+        }
+
+        // REQ-UX-302: Revoke AIS consent from Settings Root in 2 taps (`<= 3` limit)
+        ui.settings_category = SettingsCategory::Root;
+        assert!(ui.settings.is_consent_granted(ConsentScope::AisAdvisory));
+        let rev_before = ui.settings.revision();
+
+        // Tap 1: open Privacy & Consents category
+        let priv_row = layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::SetSettingsCategory(SettingsCategory::Privacy))
+            .copied()
+            .expect("Privacy category row");
+        tap_target(&mut harness, &mut ui, priv_row);
+        assert_eq!(ui.settings_category, SettingsCategory::Privacy);
+
+        // Tap 2: revoke AIS Advisory permission immediately
+        let ais_consent_row = layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::ToggleConsent(ConsentScope::AisAdvisory))
+            .copied()
+            .expect("AIS consent row");
+        tap_target(&mut harness, &mut ui, ais_consent_row);
+        assert!(!ui.settings.is_consent_granted(ConsentScope::AisAdvisory));
+        assert!(ui.settings.revision() > rev_before);
+        assert!(ui.settings.verify_integrity());
+        assert!(ui.notifications.active_receipt_count() >= 1);
+    }
+
+    #[test]
+    fn ux03_personalization_sync_high_contrast_tamper_and_reset() {
+        reset_telemetry_for_test();
+        let mut harness = KernelTouchControllerHarness::new();
+        let mut ui = IndosShellState::new();
+        let mut fb_norm = alloc_fb();
+        let mut fb_hc = alloc_fb();
+
+        ui.navigate_to(ShellScreen::Settings);
+        let app_row = layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::SetSettingsCategory(SettingsCategory::Appearance))
+            .copied()
+            .expect("Appearance row");
+        tap_target(&mut harness, &mut ui, app_row);
+
+        // Direct theme selection synchronizes globally across shell & store
+        let oled_btn = layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::SelectTheme(ThemeId::OledBlack))
+            .copied()
+            .expect("OLED select");
+        tap_target(&mut harness, &mut ui, oled_btn);
+        assert_eq!(ui.theme(), ThemeId::OledBlack);
+
+        render_full(&mut fb_norm, &ui, 30);
+        let hc_row = layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::ToggleHighContrast)
+            .copied()
+            .expect("High contrast toggle");
+        tap_target(&mut harness, &mut ui, hc_row);
+        assert!(ui.settings.high_contrast());
+        render_full(&mut fb_hc, &ui, 30);
+        assert_ne!(fb_norm, fb_hc, "High contrast mode must alter rendered palette");
+
+        // Back button inside sub-category unwinds cleanly to Settings Root first
+        let back_btn = layout_targets(&ui).slice()[1];
+        tap_target(&mut harness, &mut ui, back_btn);
+        assert_eq!(ui.screen, ShellScreen::Settings);
+        assert_eq!(ui.settings_category, SettingsCategory::Root);
+
+        // Tamper detection + UI admin reset recovery (`System` category)
+        ui.settings.simulate_tamper_for_test();
+        assert!(!ui.settings.verify_integrity());
+        ui.settings_category = SettingsCategory::System;
+        let verify_row = layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::VerifySettingsIntegrity)
+            .copied()
+            .expect("Verify integrity row");
+        tap_target(&mut harness, &mut ui, verify_row);
+        assert!(ui.status_banner.contains("mismatch"));
+
+        let reset_row = layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::ResetSettingsDefaults)
+            .copied()
+            .expect("Reset defaults row");
+        tap_target(&mut harness, &mut ui, reset_row);
+        assert!(ui.settings.verify_integrity());
+        assert_eq!(ui.theme(), ThemeId::LightCrisp);
+        assert!(!ui.settings.high_contrast());
     }
 }
