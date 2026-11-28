@@ -22,6 +22,7 @@ use crate::ui::notifications::{
     AisSafetyMode, ConsentReceiptEntry, NotificationEntry, NotificationManager, ShadeViewTab,
     CAP_QUICK_SETTINGS_WRITE, MAX_NOTIFS, MAX_RECEIPTS,
 };
+use crate::ui::security::UiSecurityHooks;
 use crate::ui::settings_store::{
     ConsentScope, PersistencePosture, SettingsCategory, SystemSettingsStore, STORE_ALL_CAPS,
 };
@@ -476,10 +477,17 @@ pub struct IndosShellState {
     pub active_stroke_open: bool,
     pub dirty_rect: Option<DirtyRect>,
     pub full_dirty: bool,
+    pub security_hooks: UiSecurityHooks,
+    pub last_audit_seq: Option<u64>,
+    pub security_baseline_synced: bool,
 }
 
 impl IndosShellState {
     pub const fn new() -> Self {
+        Self::with_security_hooks(UiSecurityHooks::noop())
+    }
+
+    pub const fn with_security_hooks(security_hooks: UiSecurityHooks) -> Self {
         Self {
             screen: ShellScreen::Home,
             prev_screen: ShellScreen::Home,
@@ -516,7 +524,37 @@ impl IndosShellState {
             active_stroke_open: false,
             dirty_rect: None,
             full_dirty: true,
+            security_hooks,
+            last_audit_seq: None,
+            security_baseline_synced: false,
         }
+    }
+
+    pub fn bind_security_hooks(&mut self, hooks: UiSecurityHooks) {
+        self.security_hooks = hooks;
+        self.security_baseline_synced = false;
+    }
+
+    pub fn sync_security_baseline(&mut self) {
+        if self.security_baseline_synced {
+            return;
+        }
+        self.security_baseline_synced = true;
+        let res = (self.security_hooks.sync_baseline)(
+            self.settings.is_consent_granted(ConsentScope::TouchInput),
+            self.settings.is_consent_granted(ConsentScope::DisplayOverlay),
+            self.settings.is_consent_granted(ConsentScope::AisAdvisory),
+            self.settings.is_consent_granted(ConsentScope::DevDiagnostics),
+            self.notifications.ais_mode,
+            self.clock_sec,
+        );
+        if res.audit_seq.is_some() {
+            self.last_audit_seq = res.audit_seq;
+        }
+    }
+
+    pub fn audit_log_len(&self) -> usize {
+        (self.security_hooks.query_audit_count)()
     }
 
     #[inline]
@@ -1678,7 +1716,12 @@ pub fn execute_ui_action(
             ui.full_dirty = true;
         }
         UiAction::ToggleConsent(scope) => {
+            ui.sync_security_baseline();
             if let Ok(granted) = ui.settings.toggle_consent(STORE_ALL_CAPS, scope, ui.clock_sec) {
+                let sec = (ui.security_hooks.sync_consent)(scope, granted, ui.clock_sec);
+                if sec.audit_seq.is_some() {
+                    ui.last_audit_seq = sec.audit_seq;
+                }
                 let summary = if granted { "Consent granted" } else { "Consent revoked" };
                 let _ = ui.notifications.post(
                     crate::ui::notifications::CAP_NOTIFY_POST,
@@ -1690,6 +1733,7 @@ pub fn execute_ui_action(
                     summary,
                     Some(summary),
                 );
+                ui.notifications.attach_latest_receipt_audit_seq(sec.audit_seq);
                 ui.runtime.record_why(
                     ui.clock_sec,
                     crate::ui::app_runtime::WhyCategory::Security,
@@ -1710,8 +1754,14 @@ pub fn execute_ui_action(
             ui.full_dirty = true;
         }
         UiAction::ResetSettingsDefaults => {
-            let _ = ui.settings.restore_defaults(STORE_ALL_CAPS);
-            ui.status_banner = "Settings restored to defaults";
+            ui.sync_security_baseline();
+            if ui.settings.restore_defaults(STORE_ALL_CAPS).is_ok() {
+                let sec = (ui.security_hooks.sync_settings_reset)(ui.clock_sec);
+                if sec.audit_seq.is_some() {
+                    ui.last_audit_seq = sec.audit_seq;
+                }
+                ui.status_banner = "Settings restored to defaults";
+            }
             ui.full_dirty = true;
         }
         UiAction::SetShadeTab(tab) => {
@@ -1747,9 +1797,15 @@ pub fn execute_ui_action(
             ui.full_dirty = true;
         }
         UiAction::CycleAisMode => {
+            ui.sync_security_baseline();
             let _ = ui
                 .notifications
                 .cycle_ais_mode(ui.clock_sec, CAP_QUICK_SETTINGS_WRITE);
+            let sec = (ui.security_hooks.sync_ais_mode)(ui.notifications.ais_mode, false, ui.clock_sec);
+            if sec.audit_seq.is_some() {
+                ui.last_audit_seq = sec.audit_seq;
+            }
+            ui.notifications.attach_latest_receipt_audit_seq(sec.audit_seq);
             ui.status_banner = match ui.notifications.ais_mode {
                 AisSafetyMode::Active => "AIS policy: Active",
                 AisSafetyMode::Restricted => "AIS policy: Restricted",
@@ -1765,7 +1821,13 @@ pub fn execute_ui_action(
             ui.full_dirty = true;
         }
         UiAction::ToggleAisKillSwitch => {
+            ui.sync_security_baseline();
             let mode = ui.notifications.toggle_kill_switch(ui.clock_sec);
+            let sec = (ui.security_hooks.sync_ais_mode)(mode, true, ui.clock_sec);
+            if sec.audit_seq.is_some() {
+                ui.last_audit_seq = sec.audit_seq;
+            }
+            ui.notifications.attach_latest_receipt_audit_seq(sec.audit_seq);
             ui.status_banner = if mode == AisSafetyMode::Killed {
                 "AIS kill switch active"
             } else {
@@ -2896,11 +2958,17 @@ fn render_receipts_panel<S: PixelSurface + ?Sized>(
         draw_pill_badge(surf, SCREEN_MARGIN_X + 28, ry + 18, 34, rid_lbl, pal.accent_soft, pal.accent, 2);
         draw_pill_badge(surf, SCREEN_MARGIN_X + 240, ry + 18, 34, rec.app_label, pal.surface_alt, pal.text0, 2);
         draw_string_aa(surf, SCREEN_MARGIN_X + 28, ry + 72, rec.summary_str(), pal.text0, pal.base1, 2);
+        let mut abuf = [0u8; 40];
+        let audit_note = if let Some(seq) = rec.kernel_audit_seq {
+            format_count_label("Kernel Audit seq #", seq as usize, " (SHA-256)", &mut abuf)
+        } else {
+            "Audit record preserved across notice dismiss"
+        };
         draw_string_aa(
             surf,
             SCREEN_MARGIN_X + 28,
             ry + 118,
-            "Audit record preserved across notice dismiss",
+            audit_note,
             pal.text1,
             pal.base1,
             2,
@@ -3212,7 +3280,14 @@ fn render_settings<S: PixelSurface + ?Sized>(
         }
         SettingsCategory::Privacy => {
             draw_elevated_card(surf, SCREEN_MARGIN_X, 304, CONTENT_W, 96, RADIUS_L, pal.surface_alt, false, false, pal);
-            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 336, "Tap any permission below to grant or revoke immediately", pal.text0, pal.surface_alt, 2);
+            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 336, "Tap any permission to mediate via kernel broker", pal.text0, pal.surface_alt, 2);
+            let mut sbuf = [0u8; 40];
+            let sec_badge = if let Some(seq) = ui.last_audit_seq {
+                format_count_label("Audit #", seq as usize, "", &mut sbuf)
+            } else {
+                "Security Spine"
+            };
+            draw_pill_badge(surf, SCREEN_MARGIN_X + CONTENT_W - 224, 328, 48, sec_badge, pal.accent_soft, pal.accent, 2);
             for &scope in ConsentScope::ALL.iter() {
                 if let Some((idx, t)) = find_target_by_action(targets, UiAction::ToggleConsent(scope)) {
                     let granted = ui.settings.is_consent_granted(scope);

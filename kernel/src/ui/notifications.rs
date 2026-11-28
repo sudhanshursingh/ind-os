@@ -152,6 +152,7 @@ pub struct ConsentReceiptEntry {
     pub summary: [u8; MAX_RECEIPT_SUMMARY],
     pub summary_len: usize,
     pub timestamp_sec: u32,
+    pub kernel_audit_seq: Option<u64>,
     pub viewed: bool,
     pub dismissed: bool,
 }
@@ -165,6 +166,7 @@ impl ConsentReceiptEntry {
             summary: [0; MAX_RECEIPT_SUMMARY],
             summary_len: 0,
             timestamp_sec: 0,
+            kernel_audit_seq: None,
             viewed: false,
             dismissed: false,
         }
@@ -356,6 +358,7 @@ impl NotificationManager {
             summary: s_buf,
             summary_len: s_len,
             timestamp_sec,
+            kernel_audit_seq: None,
             viewed: false,
             dismissed: false,
         };
@@ -428,6 +431,27 @@ impl NotificationManager {
             }
         }
         Err(NotifError::NotFound)
+    }
+
+    pub fn attach_latest_receipt_audit_seq(&mut self, audit_seq: Option<u64>) {
+        let Some(seq) = audit_seq else {
+            return;
+        };
+        let mut latest_slot: Option<usize> = None;
+        let mut highest_id = 0u32;
+        for (idx, slot) in self.receipts.iter().enumerate() {
+            if let Some(r) = slot {
+                if !r.dismissed && r.receipt_id >= highest_id {
+                    highest_id = r.receipt_id;
+                    latest_slot = Some(idx);
+                }
+            }
+        }
+        if let Some(idx) = latest_slot {
+            if let Some(ref mut r) = self.receipts[idx] {
+                r.kernel_audit_seq = Some(seq);
+            }
+        }
     }
 
     pub fn toggle_dnd(&mut self, caps: u64) -> Result<bool, NotifError> {

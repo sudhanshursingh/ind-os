@@ -52,6 +52,6 @@
 
 ## 3. Authorized Post-`SP-01/03` Dependency Queue (Do Not Start Yet)
 
-1. **`SP-20` / `SP-21` Security Spine Alignment on `hanoip`:** Wire `kernel/src/ui/` consent grants/revocations & AIS kill-switch state transitions directly through kernel [AUDIT_LOG](file:///Users/dhan/IndOS/kernel/src/audit/log.rs) and [CONSENT_BROKER](file:///Users/dhan/IndOS/kernel/src/consent/broker.rs) (`DEBT-03`).
-2. **`DEF-001` / `SP-60` EL0 `uxd` Transition:** Add capability-checked shared scanout + input ring syscalls (`SYS_SHM_MAP`, `SYS_FB_PRESENT`, `SYS_INPUT_POLL`) over `map_cross_granule_shared` and host `userspace/ux` in isolated EL0 (`DEBT-01`), validated on restored QEMU CI first.
+1. **`SP-20` / `SP-21` Security Spine Alignment on `hanoip` (`IMPLEMENTED / HOST VERIFIED; HW & QEMU re-run pending`):** `kernel/src/ui/` consent grants/revocations, settings reset, & AIS mode/kill-switch transitions now mediate through kernel [AUDIT_LOG](file:///Users/dhan/IndOS/kernel/src/audit/log.rs) and [CONSENT_BROKER](file:///Users/dhan/IndOS/kernel/src/consent/broker.rs) via `KERNEL_UI_SECURITY_HOOKS` (`ui_bridge.rs`, `DEBT-03` code resolved).
+2. **Next Pending Gate Item (QEMU Blocked -> Needs Host QEMU Install First):** Close `SP-01` / `Gate G0` live QEMU verification (`Phase 1..5`), then decide **`DEF-001` / `SP-60` EL0 `uxd` Transition** (`SYS_SHM_MAP`, `SYS_FB_PRESENT`, `SYS_INPUT_POLL`, `DEBT-01`) vs hardware/userspace tracks based on empirical Gate G0 evidence.
 3. **`Gate G8` Formal Closure & `SP-80` PMIC Bring-up:** Present signed `gate-G8-dec001-review.md` and begin read-only Qualcomm `PM7150`/`SPMI` discovery (`SP-80`).

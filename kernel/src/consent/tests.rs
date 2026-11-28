@@ -165,6 +165,12 @@ pub fn test_con_006_revocation_invalidates_outstanding_consent() {
     log_info!("consent", "Test 6 Passed: Capability revocation invalidates outstanding consent (INV-CON-001)");
 }
 
+/// Test 7: UI Security Spine Alignment (`DEBT-03` — `ConsentBroker` + `AuditLog` mediation)
+pub fn test_con_007_ui_security_spine_alignment() {
+    crate::consent::ui_bridge::run_ui_bridge_invariant_checks();
+    log_info!("consent", "Test 7 Passed: UI privacy consent & AIS kill-switch Security Spine alignment verified (DEBT-03)");
+}
+
 /// Master dispatcher executing all focused SP-21 Consent Broker v1 invariant test suites
 pub fn run_consent_tests() {
     log_info!("consent", "==================================================");
@@ -175,6 +181,7 @@ pub fn run_consent_tests() {
     test_con_004_one_time_scoped_authorization();
     test_con_005_isolated_surface_anti_spoofing();
     test_con_006_revocation_invalidates_outstanding_consent();
-    log_info!("consent", "All focused SP-21 Consent Broker v1 tests PASSED (6/6 invariant suites successful)");
+    test_con_007_ui_security_spine_alignment();
+    log_info!("consent", "All focused SP-21 Consent Broker v1 tests PASSED (7/7 invariant suites successful)");
     log_info!("consent", "==================================================");
 }

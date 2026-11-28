@@ -1,7 +1,7 @@
 //! Consent Broker Implementation (Consent Broker v1)
 //! Compliant with Bible §8.9 (SP-21), §10, §14 and Invariant INV-CON-001.
 
-use crate::audit::{AuditEventType, AUDIT_LOG};
+use crate::audit::{AuditEventType, AuditLog, AUDIT_LOG};
 use crate::capability::rights::CapRights;
 use crate::consent::record::{ConsentDecision, ConsentRecord};
 use crate::consent::surface::IsolatedSurface;
@@ -28,6 +28,33 @@ impl ConsentBroker {
         }
     }
 
+    fn find_record_idx(&self, consent_id: u64) -> Option<usize> {
+        for i in 0..self.count {
+            if self.records[i].consent_id == consent_id {
+                return Some(i);
+            }
+        }
+        None
+    }
+
+    /// Reclaims a completed, inactive slot when the bounded table is full, preferring records for the same target.
+    fn find_reclaimable_slot(&self, pid: ProcessId, resource_id: u32, current_time: u64) -> Option<usize> {
+        let mut fallback = None;
+        for i in 0..self.count {
+            let r = &self.records[i];
+            let inactive = r.decision != ConsentDecision::Pending && !r.is_valid_at(current_time);
+            if inactive {
+                if r.requesting_pid == pid && r.resource_id == resource_id {
+                    return Some(i);
+                }
+                if fallback.is_none() {
+                    fallback = Some(i);
+                }
+            }
+        }
+        fallback
+    }
+
     /// Requests standard user consent for a sensitive resource access, activating the isolated display plane
     pub fn request_consent(
         &mut self,
@@ -50,9 +77,39 @@ impl ConsentBroker {
         is_one_time: bool,
         max_uses: u32,
     ) -> Result<u64, &'static str> {
-        if self.count >= MAX_CONSENT_RECORDS {
-            return Err("Consent record capacity exceeded");
-        }
+        let mut audit = AUDIT_LOG.lock();
+        self.request_consent_scoped_with_audit(
+            &mut audit,
+            requesting_pid,
+            resource_id,
+            requested_rights,
+            timestamp,
+            timeout_duration,
+            is_one_time,
+            max_uses,
+        )
+    }
+
+    /// Deterministic scoped consent request accepting an explicit `AuditLog` reference (avoids lock inversion).
+    pub fn request_consent_scoped_with_audit(
+        &mut self,
+        audit: &mut AuditLog,
+        requesting_pid: ProcessId,
+        resource_id: u32,
+        requested_rights: CapRights,
+        timestamp: u64,
+        timeout_duration: u64,
+        is_one_time: bool,
+        max_uses: u32,
+    ) -> Result<u64, &'static str> {
+        let slot_idx = if self.count < MAX_CONSENT_RECORDS {
+            let idx = self.count;
+            self.count += 1;
+            idx
+        } else {
+            self.find_reclaimable_slot(requesting_pid, resource_id, timestamp)
+                .ok_or("Consent record capacity exceeded")?
+        };
 
         // Activate isolated hardware surface and preempt user input
         self.surface.activate()?;
@@ -60,19 +117,15 @@ impl ConsentBroker {
         let consent_id = self.next_id;
         self.next_id += 1;
 
-        // Log PolicyConsentRequired event in cryptographic audit log
-        let audit_seq = {
-            let mut audit = AUDIT_LOG.lock();
-            audit
-                .record(
-                    AuditEventType::PolicyConsentRequired,
-                    requesting_pid,
-                    resource_id,
-                    requested_rights,
-                    timestamp,
-                )
-                .unwrap_or(0)
-        };
+        let audit_seq = audit
+            .record(
+                AuditEventType::PolicyConsentRequired,
+                requesting_pid,
+                resource_id,
+                requested_rights,
+                timestamp,
+            )
+            .unwrap_or(0);
 
         let expiration = if timeout_duration > 0 {
             timestamp.saturating_add(timeout_duration)
@@ -95,9 +148,7 @@ impl ConsentBroker {
             max_uses: if is_one_time && max_uses == 0 { 1 } else { max_uses },
         };
 
-        self.records[self.count] = record;
-        self.count += 1;
-
+        self.records[slot_idx] = record;
         Ok(consent_id)
     }
 
@@ -109,18 +160,20 @@ impl ConsentBroker {
         granted_rights: CapRights,
         timestamp: u64,
     ) -> Result<ConsentRecord, &'static str> {
-        let mut found_idx = None;
-        for i in 0..self.count {
-            if self.records[i].consent_id == consent_id {
-                found_idx = Some(i);
-                break;
-            }
-        }
+        let mut audit = AUDIT_LOG.lock();
+        self.submit_decision_with_audit(&mut audit, consent_id, decision, granted_rights, timestamp)
+    }
 
-        let idx = match found_idx {
-            Some(i) => i,
-            None => return Err("Consent ID not found"),
-        };
+    /// Deterministic user-decision handler accepting an explicit `AuditLog` reference.
+    pub fn submit_decision_with_audit(
+        &mut self,
+        audit: &mut AuditLog,
+        consent_id: u64,
+        decision: ConsentDecision,
+        granted_rights: CapRights,
+        timestamp: u64,
+    ) -> Result<ConsentRecord, &'static str> {
+        let idx = self.find_record_idx(consent_id).ok_or("Consent ID not found")?;
 
         if self.records[idx].decision != ConsentDecision::Pending {
             return Err("Consent request is already completed");
@@ -133,24 +186,20 @@ impl ConsentBroker {
             CapRights::NONE
         };
 
-        // If granted, record capability grant or policy allow in audit log
-        let audit_seq = {
-            let mut audit = AUDIT_LOG.lock();
-            let event = if decision == ConsentDecision::Granted {
-                AuditEventType::CapabilityGrant
-            } else {
-                AuditEventType::PolicyDeny
-            };
-            audit
-                .record(
-                    event,
-                    self.records[idx].requesting_pid,
-                    self.records[idx].resource_id,
-                    self.records[idx].granted_rights,
-                    timestamp,
-                )
-                .unwrap_or(0)
+        let event = if decision == ConsentDecision::Granted {
+            AuditEventType::CapabilityGrant
+        } else {
+            AuditEventType::PolicyDeny
         };
+        let audit_seq = audit
+            .record(
+                event,
+                self.records[idx].requesting_pid,
+                self.records[idx].resource_id,
+                self.records[idx].granted_rights,
+                timestamp,
+            )
+            .unwrap_or(0);
 
         self.records[idx].audit_seq = audit_seq;
 
@@ -162,18 +211,18 @@ impl ConsentBroker {
 
     /// Handles expiration / timeout for a pending consent request (fails closed)
     pub fn handle_timeout(&mut self, consent_id: u64, current_time: u64) -> Result<(), &'static str> {
-        let mut found_idx = None;
-        for i in 0..self.count {
-            if self.records[i].consent_id == consent_id {
-                found_idx = Some(i);
-                break;
-            }
-        }
+        let mut audit = AUDIT_LOG.lock();
+        self.handle_timeout_with_audit(&mut audit, consent_id, current_time)
+    }
 
-        let idx = match found_idx {
-            Some(i) => i,
-            None => return Err("Consent ID not found"),
-        };
+    /// Deterministic timeout handler accepting an explicit `AuditLog` reference.
+    pub fn handle_timeout_with_audit(
+        &mut self,
+        audit: &mut AuditLog,
+        consent_id: u64,
+        current_time: u64,
+    ) -> Result<(), &'static str> {
+        let idx = self.find_record_idx(consent_id).ok_or("Consent ID not found")?;
 
         if self.records[idx].decision != ConsentDecision::Pending {
             return Err("Consent request is not pending");
@@ -182,8 +231,7 @@ impl ConsentBroker {
         self.records[idx].decision = ConsentDecision::TimedOut;
         self.records[idx].granted_rights = CapRights::NONE;
 
-        // Log PolicyDeny in audit log
-        let _ = AUDIT_LOG.lock().record(
+        let _ = audit.record(
             AuditEventType::PolicyDeny,
             self.records[idx].requesting_pid,
             self.records[idx].resource_id,
@@ -191,25 +239,13 @@ impl ConsentBroker {
             current_time,
         );
 
-        // Deactivate prompt surface
         self.surface.deactivate();
         Ok(())
     }
 
     /// Consumes a consent permission for a one-time or scoped request
     pub fn consume_consent(&mut self, consent_id: u64, current_time: u64) -> Result<CapRights, &'static str> {
-        let mut found_idx = None;
-        for i in 0..self.count {
-            if self.records[i].consent_id == consent_id {
-                found_idx = Some(i);
-                break;
-            }
-        }
-
-        let idx = match found_idx {
-            Some(i) => i,
-            None => return Err("Consent ID not found"),
-        };
+        let idx = self.find_record_idx(consent_id).ok_or("Consent ID not found")?;
 
         if !self.records[idx].is_valid_at(current_time) {
             return Err("Consent is invalid, expired, exhausted, or not granted");
@@ -226,6 +262,18 @@ impl ConsentBroker {
         resource_id: u32,
         timestamp: u64,
     ) -> usize {
+        let mut audit = AUDIT_LOG.lock();
+        self.revoke_consent_for_resource_with_audit(&mut audit, pid, resource_id, timestamp)
+    }
+
+    /// Deterministic revocation handler accepting an explicit `AuditLog` reference.
+    pub fn revoke_consent_for_resource_with_audit(
+        &mut self,
+        audit: &mut AuditLog,
+        pid: ProcessId,
+        resource_id: u32,
+        timestamp: u64,
+    ) -> usize {
         let mut revoked_count = 0;
         for i in 0..self.count {
             if self.records[i].requesting_pid == pid && self.records[i].resource_id == resource_id {
@@ -234,7 +282,7 @@ impl ConsentBroker {
                     self.records[i].granted_rights = CapRights::NONE;
                     revoked_count += 1;
 
-                    let _ = AUDIT_LOG.lock().record(
+                    let _ = audit.record(
                         AuditEventType::CapabilityRevoke,
                         pid,
                         resource_id,
@@ -250,6 +298,33 @@ impl ConsentBroker {
         }
 
         revoked_count
+    }
+
+    /// Returns whether any record (active or completed) exists for the given subject/resource pair.
+    pub fn has_record_for(&self, pid: ProcessId, resource_id: u32) -> bool {
+        for i in 0..self.count {
+            if self.records[i].requesting_pid == pid && self.records[i].resource_id == resource_id {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Queries the active granted `CapRights` bitmap for `(pid, resource_id)` at `current_time`.
+    pub fn query_granted_rights(
+        &self,
+        pid: ProcessId,
+        resource_id: u32,
+        current_time: u64,
+    ) -> CapRights {
+        let mut eff = CapRights::NONE;
+        for i in 0..self.count {
+            let r = &self.records[i];
+            if r.requesting_pid == pid && r.resource_id == resource_id && r.is_valid_at(current_time) {
+                eff = eff.union(r.granted_rights);
+            }
+        }
+        eff
     }
 
     /// Checks if a valid consent grant exists for a given subject and resource
@@ -293,11 +368,6 @@ impl ConsentBroker {
 
     /// Retrieves a record by consent_id
     pub fn get_record(&self, consent_id: u64) -> Option<&ConsentRecord> {
-        for i in 0..self.count {
-            if self.records[i].consent_id == consent_id {
-                return Some(&self.records[i]);
-            }
-        }
-        None
+        self.find_record_idx(consent_id).map(|idx| &self.records[idx])
     }
 }

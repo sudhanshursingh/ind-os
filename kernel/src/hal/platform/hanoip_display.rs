@@ -2282,7 +2282,10 @@ pub fn run_interactive_display_loop() -> ! {
     let mut last_keys = (1u32, 1u32, 1u32);
     let mut last_tp_sig = (0u32, 0u32, 0u32);
     let mut first_frame = true;
-    let mut ui_state = crate::ui::IndosShellState::new();
+    let mut ui_state = crate::ui::IndosShellState::with_security_hooks(
+        crate::consent::KERNEL_UI_SECURITY_HOOKS,
+    );
+    ui_state.sync_security_baseline();
 
     // Render clean Frame 0 BEFORE probing platform buses so UI appears immediately.
     let mut touch_harness = KernelTouchControllerHarness::new();

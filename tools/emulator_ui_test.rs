@@ -2136,4 +2136,75 @@ mod ux05_accessibility_and_cross_system_quality {
             assert!(avg_us < 100_000, "render regression on {:?}", scr);
         }
     }
+
+    #[test]
+    fn sp20_sp21_security_hooks_attach_audit_seq_and_render_receipts() {
+        use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+        static BASE_CALLS: AtomicU32 = AtomicU32::new(0);
+        static CONSENT_CALLS: AtomicU32 = AtomicU32::new(0);
+        static AIS_CALLS: AtomicU32 = AtomicU32::new(0);
+        static RESET_CALLS: AtomicU32 = AtomicU32::new(0);
+        static NEXT_SEQ: AtomicU64 = AtomicU64::new(10);
+
+        fn mock_base(_: bool, _: bool, _: bool, _: bool, _: crate::ui::AisSafetyMode, _: u32) -> crate::ui::UiSecuritySyncResult {
+            BASE_CALLS.fetch_add(1, Ordering::SeqCst);
+            let s = NEXT_SEQ.fetch_add(1, Ordering::SeqCst);
+            crate::ui::UiSecuritySyncResult { audit_seq: Some(s), consent_id: Some(1), broker_active: true }
+        }
+        fn mock_consent(_: crate::ui::ConsentScope, _: bool, _: u32) -> crate::ui::UiSecuritySyncResult {
+            CONSENT_CALLS.fetch_add(1, Ordering::SeqCst);
+            let s = NEXT_SEQ.fetch_add(1, Ordering::SeqCst);
+            crate::ui::UiSecuritySyncResult { audit_seq: Some(s), consent_id: None, broker_active: true }
+        }
+        fn mock_ais(_: crate::ui::AisSafetyMode, _: bool, _: u32) -> crate::ui::UiSecuritySyncResult {
+            AIS_CALLS.fetch_add(1, Ordering::SeqCst);
+            let s = NEXT_SEQ.fetch_add(1, Ordering::SeqCst);
+            crate::ui::UiSecuritySyncResult { audit_seq: Some(s), consent_id: Some(2), broker_active: true }
+        }
+        fn mock_reset(_: u32) -> crate::ui::UiSecuritySyncResult {
+            RESET_CALLS.fetch_add(1, Ordering::SeqCst);
+            let s = NEXT_SEQ.fetch_add(1, Ordering::SeqCst);
+            crate::ui::UiSecuritySyncResult { audit_seq: Some(s), consent_id: Some(3), broker_active: true }
+        }
+        fn mock_len() -> usize {
+            NEXT_SEQ.load(Ordering::SeqCst) as usize
+        }
+
+        let hooks = crate::ui::UiSecurityHooks {
+            sync_baseline: mock_base,
+            sync_consent: mock_consent,
+            sync_ais_mode: mock_ais,
+            sync_settings_reset: mock_reset,
+            query_audit_count: mock_len,
+        };
+        let mut ui = IndosShellState::with_security_hooks(hooks);
+        let mut noop_reprobe = || {};
+        ui.clock_sec = 42;
+        crate::ui::shell::execute_ui_action(
+            &mut ui,
+            crate::ui::UiAction::ToggleConsent(crate::ui::ConsentScope::TouchInput),
+            false,
+            &mut noop_reprobe,
+        );
+        crate::ui::shell::execute_ui_action(&mut ui, crate::ui::UiAction::ToggleAisKillSwitch, false, &mut noop_reprobe);
+        crate::ui::shell::execute_ui_action(&mut ui, crate::ui::UiAction::ResetSettingsDefaults, false, &mut noop_reprobe);
+
+        assert_eq!(BASE_CALLS.load(Ordering::SeqCst), 1);
+        assert_eq!(CONSENT_CALLS.load(Ordering::SeqCst), 1);
+        assert_eq!(AIS_CALLS.load(Ordering::SeqCst), 1);
+        assert_eq!(RESET_CALLS.load(Ordering::SeqCst), 1);
+        assert!(ui.last_audit_seq.is_some());
+        assert!(ui.audit_log_len() >= 10);
+
+        let mut recs = [crate::ui::ConsentReceiptEntry::empty(); crate::ui::notifications::MAX_RECEIPTS];
+        let n = ui.notifications.collect_active_receipts(&mut recs);
+        assert!(n >= 2);
+        assert!(recs[0].kernel_audit_seq.is_some());
+        assert!(recs[1].kernel_audit_seq.is_some());
+
+        ui.navigate_to(ShellScreen::QuickSettings);
+        ui.notifications.active_tab = crate::ui::ShadeViewTab::ConsentReceipts;
+        let mut fb = alloc_fb();
+        render_full(&mut fb, &ui, 42);
+    }
 }

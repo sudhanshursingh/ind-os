@@ -14,6 +14,7 @@ pub mod app_runtime;
 pub mod components;
 pub mod font;
 pub mod notifications;
+pub mod security;
 pub mod settings_store;
 pub mod shell;
 pub mod tokens;
@@ -38,6 +39,7 @@ pub use notifications::{
     NotificationManager, ShadeViewTab, CAP_NOTIFY_POST, CAP_NOTIFY_READ, CAP_NOTIFY_RULE_WRITE,
     CAP_QUICK_SETTINGS_WRITE,
 };
+pub use security::{UiSecurityHooks, UiSecuritySyncResult};
 pub use settings_store::{
     ConsentRecord, ConsentScope, PersistencePosture, SettingsCategory, ShellReticleMode,
     StoreError, SystemSettingsStore, CAP_CONSENT_ADMIN, CAP_STORE_ADMIN, CAP_STORE_READ,
