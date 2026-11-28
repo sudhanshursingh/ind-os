@@ -43,13 +43,31 @@ def verify_gate_g5():
     print(" Target: Phase 5 Ratification (Developer OS v0.1) ")
     print("==================================================")
 
-    # 1. Deliverables Presence Check
-    print("[CHECK 1/6] Verifying Gate G5 deliverable presence...")
+    # 1. Deliverables & Sub-Verifier Presence Check (list all missing purged prerequisites explicitly)
+    print("[CHECK 1/6] Verifying Gate G5 deliverable and sub-verifier presence...")
+    required_subverifiers = [f"ci/verify_sp{sp}.py" for sp in range(32, 41)]
+    missing_docs = []
+    missing_scripts = []
     for rel_path in REQUIRED_G5_FILES:
         if not os.path.exists(rel_path):
-            print(f"❌ FAIL: Required Gate G5 file missing: {rel_path}")
-            sys.exit(1)
-        print(f"  ✓ Found {rel_path}")
+            missing_docs.append(rel_path)
+            print(f"  ! MISSING PREREQUISITE: {rel_path} (purged in efe308b)")
+        else:
+            print(f"  ✓ Found {rel_path}")
+    for script_path in required_subverifiers:
+        if not os.path.exists(script_path):
+            missing_scripts.append(script_path)
+            print(f"  ! MISSING PREREQUISITE: {script_path} (purged in efe308b)")
+        else:
+            print(f"  ✓ Found {script_path}")
+    if missing_docs or missing_scripts:
+        print(
+            f"\n⚠️  BLOCKED / MISSING PREREQUISITE: {len(missing_docs)} report(s) and "
+            f"{len(missing_scripts)} sub-verifier(s) were purged in efe308b (see DEBT-10). "
+            "Gate G5 remains PARTIAL/DISPUTED per docs/audits/UPDATED_SPRINT_STATUS.md pending "
+            "genuine EL0 userspace verification (not kernel/src/userspace/ mirrors)."
+        )
+        sys.exit(2)
 
     # 2. Package & Reproducibility Check (G5-03: clean build to release in <= 30 min)
     print("\n[CHECK 2/6] Verifying release package build reproducibility (G5-03)...")

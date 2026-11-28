@@ -39,13 +39,22 @@ def verify_gate_g4():
     print(" Phase: Phase 4 (Storage, Drivers, SMP & HAL)     ")
     print("==================================================")
 
-    # 1. Deliverables Presence Check
+    # 1. Deliverables Presence Check (list all missing purged prerequisites explicitly)
     print("[CHECK 1/8] Verifying Gate G4 documentation and evidence deliverables...")
+    missing = []
     for rel_path in REQUIRED_G4_FILES:
         if not os.path.exists(rel_path):
-            print(f"❌ FAIL: Required Gate G4 file missing: {rel_path}")
-            sys.exit(1)
-        print(f"  ✓ Found {rel_path}")
+            missing.append(rel_path)
+            print(f"  ! MISSING PREREQUISITE: {rel_path} (purged in efe308b)")
+        else:
+            print(f"  ✓ Found {rel_path}")
+    if missing:
+        print(
+            f"\n⚠️  BLOCKED / MISSING PREREQUISITE: {len(missing)} required Gate G4 deliverable(s) "
+            "were purged in efe308b; historical SHA-256 digests are recorded in evidence/G4/manifest.json. "
+            "Do not fabricate or promote historical Gate G4 status without live QEMU re-verification."
+        )
+        sys.exit(2)
 
     # 2. G4-01: User-Mode Driver Suite Verification
     print("\n[CHECK 2/8] Validating G4-01: User-mode driver suite (storage, input, display)...")

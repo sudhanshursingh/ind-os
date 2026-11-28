@@ -8,6 +8,7 @@ Validates:
 3. Every boot produces a full deterministic serial log saved into evidence/G1/cold_boots/.
 """
 
+import hashlib
 import sys
 import os
 import shutil
@@ -21,19 +22,73 @@ from golden_log_comparator import compare_logs
 
 BOOT_COUNT = 20
 MAX_BOOT_BUDGET_SECS = 0.500  # 500 ms budget (REQ-KRN-101)
+PASS_RC = 0
+FAIL_RC = 1
+BLOCKED_RC = 2
 
-def run_cold_boot_matrix(kernel_elf: str, golden_path: str, output_dir: str) -> bool:
+
+def sha256_file(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        while chunk := fh.read(65536):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def check_prerequisites(kernel_elf: str, golden_path: str, runner_script: str = "./tools/run_qemu.sh") -> tuple[list[str], str | None]:
+    """Identify all missing artifacts/tooling upfront without silently substituting references."""
+    issues = []
+
+    if not os.path.isfile(kernel_elf) or os.path.getsize(kernel_elf) == 0:
+        issues.append(f"MISSING PREREQUISITE: Kernel ELF not found or empty at '{kernel_elf}'.")
+
+    if not os.path.isfile(golden_path) or os.path.getsize(golden_path) == 0:
+        note = " (purged in efe308b; do not fabricate or substitute)" if golden_path == "docs/evidence/golden-boot-sp09.log" else ""
+        issues.append(f"MISSING PREREQUISITE: Golden pattern file not found at '{golden_path}'{note}.")
+
+    emu_reason = None
+    if not os.path.isfile(runner_script):
+        issues.append(f"MISSING PREREQUISITE: QEMU launcher script missing at '{runner_script}'.")
+    else:
+        with tempfile.TemporaryDirectory(prefix="indos_emu_probe_") as tmpd:
+            probe_meta = os.path.join(tmpd, "probe.meta.json")
+            res = subprocess.run(
+                ["bash", runner_script, "--check", "--meta", probe_meta],
+                capture_output=True,
+                text=True,
+            )
+            if res.returncode != 0:
+                if os.path.isfile(probe_meta):
+                    try:
+                        with open(probe_meta, "r", encoding="utf-8") as mf:
+                            emu_reason = json.load(mf).get("launch_error")
+                    except Exception:
+                        emu_reason = None
+                detail = emu_reason or (res.stderr.strip() or f"exit {res.returncode}")
+                issues.append(f"BLOCKED (QEMU UNAVAILABLE, rc={res.returncode}): {detail}.")
+
+    return issues, emu_reason
+
+
+def run_cold_boot_matrix(kernel_elf: str, golden_path: str, output_dir: str, runner_script: str = "./tools/run_qemu.sh") -> int:
     print("==================================================")
     print(f" Ind OS Cold-Boot Matrix Test Suite (N={BOOT_COUNT})       ")
     print(" Target: Gate G1 Exit Criteria & REQ-KRN-101      ")
     print("==================================================")
 
-    if not os.path.isfile(kernel_elf):
-        print(f"❌ Cold-boot matrix FAILED: kernel missing at {kernel_elf}")
-        return False
-    if not os.path.isfile(golden_path):
-        print(f"❌ Cold-boot matrix FAILED: golden reference log missing at {golden_path}")
-        return False
+    prereq_issues, _ = check_prerequisites(kernel_elf, golden_path, runner_script)
+    if prereq_issues:
+        print("Prerequisite Check:")
+        for issue in prereq_issues:
+            print(f"  - {issue}")
+        print("--------------------------------------------------")
+        print(" Verdict: BLOCKED / MISSING PREREQUISITE (exit code 2)")
+        print("==================================================")
+        return BLOCKED_RC
+
+    bin_candidate = kernel_elf + ".bin"
+    effective_target = bin_candidate if (not kernel_elf.endswith(".bin") and os.path.isfile(bin_candidate) and os.path.getsize(bin_candidate) > 0) else kernel_elf
+    expected_target_sha = sha256_file(effective_target)
 
     with open(golden_path, "r", encoding="utf-8") as gf:
         golden_patterns = [line.rstrip("\n") for line in gf if line.strip() and not line.startswith("#")]
@@ -51,7 +106,8 @@ def run_cold_boot_matrix(kernel_elf: str, golden_path: str, output_dir: str) -> 
 
             # Run headless QEMU into isolated temp paths to prevent stale-log reuse.
             cmd = [
-                "./tools/run_qemu.sh",
+                "bash",
+                runner_script,
                 "--kernel", kernel_elf,
                 "--log", boot_log_file,
                 "--meta", boot_meta_file,
@@ -63,24 +119,33 @@ def run_cold_boot_matrix(kernel_elf: str, golden_path: str, output_dir: str) -> 
             res = subprocess.run(cmd, capture_output=True, text=True, env=env)
             elapsed = time.perf_counter() - start_time
 
-            if res.returncode != 0:
-                print(f"❌ Boot #{i:02d}: QEMU launcher exited non-zero ({res.returncode})")
-                failures.append((i, f"QEMU runner exit {res.returncode}"))
-                if res.returncode in (125, 126, 127):
-                    print("❌ Emulator unavailable / failed to launch; aborting cold-boot matrix.")
-                    return False
-                continue
+            if res.returncode in (125, 126, 127):
+                print(f"❌ Boot #{i:02d}: Emulator unavailable / failed to launch (rc={res.returncode}).")
+                print(" Verdict: BLOCKED (exit code 2)")
+                return BLOCKED_RC
 
             if not os.path.isfile(boot_meta_file):
-                print(f"❌ Boot #{i:02d}: Missing runner metadata")
-                failures.append((i, "Missing runner metadata"))
+                print(f"❌ Boot #{i:02d}: Missing runner metadata (rc={res.returncode})")
+                failures.append((i, f"Missing runner metadata (rc={res.returncode})"))
                 continue
 
             with open(boot_meta_file, "r", encoding="utf-8") as mf:
                 meta = json.load(mf)
+            if not meta.get("emulator_available", False):
+                print(f"❌ Boot #{i:02d}: Emulator reported unavailable.")
+                return BLOCKED_RC
             if meta.get("run_nonce") != nonce or not meta.get("qemu_invoked"):
                 print(f"❌ Boot #{i:02d}: Runner nonce/invocation mismatch")
                 failures.append((i, "Invalid runner invocation metadata"))
+                continue
+            if meta.get("supplied_target_sha256") != expected_target_sha:
+                print(f"❌ Boot #{i:02d}: Wrong target SHA-256 executed by QEMU")
+                failures.append((i, "Target SHA-256 mismatch"))
+                continue
+
+            if res.returncode != 0:
+                print(f"❌ Boot #{i:02d}: QEMU execution failed (rc={res.returncode})")
+                failures.append((i, f"QEMU exit {res.returncode}"))
                 continue
 
             # Read strictly the freshly captured staging log
@@ -108,8 +173,8 @@ def run_cold_boot_matrix(kernel_elf: str, golden_path: str, output_dir: str) -> 
         print(f"• Successful Boots:      {pass_count}/{BOOT_COUNT} ({pass_count/BOOT_COUNT*100:.1f}%)")
 
         if failures:
-            print(f"❌ Cold-boot matrix FAILED with {len(failures)} failures.")
-            return False
+            print(f"❌ Cold-boot matrix FAILED (boot regression) with {len(failures)} failures.")
+            return FAIL_RC
 
         os.makedirs(output_dir, exist_ok=True)
         for i, src_log in staged_logs:
@@ -146,12 +211,11 @@ def run_cold_boot_matrix(kernel_elf: str, golden_path: str, output_dir: str) -> 
     print("==================================================")
     print(f" ✅ COLD-BOOT MATRIX PASSED (20/20 COLD BOOTS GREEN)")
     print("==================================================")
-    return True
+    return PASS_RC
 
 if __name__ == "__main__":
     kernel = sys.argv[1] if len(sys.argv) > 1 else "kernel/target/aarch64-unknown-none/debug/indk"
     golden = sys.argv[2] if len(sys.argv) > 2 else "docs/evidence/golden-boot-sp09.log"
     out_dir = sys.argv[3] if len(sys.argv) > 3 else "evidence/G1/cold_boots"
 
-    if not run_cold_boot_matrix(kernel, golden, out_dir):
-        sys.exit(1)
+    sys.exit(run_cold_boot_matrix(kernel, golden, out_dir))

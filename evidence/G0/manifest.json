@@ -8,33 +8,45 @@
     "REQ-QA-201",
     "REQ-QA-202"
   ],
-  "debt_item": "DEBT-06",
-  "title": "Gate G0 Foundation Verification Pack (SP-03 CI Fixed; SP-01 Host QEMU Blocked)",
-  "timestamp_utc": "2026-11-28T16:29:35Z",
-  "baseline_commit": "2bbc531250bae1092c51cd10d0ccaefab3d5aa55",
+  "debt_items": [
+    "DEBT-06",
+    "DEBT-10"
+  ],
+  "title": "Gate G0 Foundation Verification Pack & Purged Historical Prerequisite Reconciliation",
+  "timestamp_utc": "2026-11-28T16:50:05Z",
+  "initial_capture_commit": "2bbc531250bae1092c51cd10d0ccaefab3d5aa55",
+  "sp01_sp03_commit": "d59dbfa1d4e06acb1f11f1a00f2e709cb4ae52fa",
   "status": "PARTIAL_BLOCKED",
   "substatuses": {
     "sp03_ci_harness_remediation": "PASS",
     "sp03_corrupt_boot_selftest": "PASS",
     "sp03_corrupt_boot_live_qemu": "BLOCKED",
+    "cold_boot_matrix_classification": "BLOCKED_MISSING_PREREQUISITE",
+    "gate_g2_g4_g5_purged_ref_classification": "BLOCKED_MISSING_PREREQUISITE",
     "sp01_host_qemu_availability": "BLOCKED"
   },
   "blocker": {
     "host": "Darwin 27.2.0 arm64 / macOS 27.2.1 (26B131)",
-    "native_qemu": "qemu-system-aarch64 not installed; brew and /opt/homebrew absent; /opt root:wheel; sudo -n true fails (password required)",
-    "docker_qemu": "docker 29.9.2 installed, daemon socket /Users/dhan/.docker/run/docker.sock not running"
+    "homebrew": "brew and /opt/homebrew absent (/opt owned by root:wheel)",
+    "native_qemu": "qemu-system-aarch64 absent; sudo -n true fails (password required; admin permission needed)",
+    "docker_qemu": "docker 29.9.2 installed, daemon socket /Users/dhan/.docker/run/docker.sock unavailable (admin/user startup required)"
+  },
+  "captured_build_artifacts_2bbc531": {
+    "kernel/target/aarch64-unknown-none/debug/indk": "393e82e0ab341423f6c5f010abc919d18889609b43c4b7fc5f11e84c11f74d4f",
+    "kernel/target/aarch64-unknown-none/debug/indk.bin": "74a6400f5552b1ccb90ba82ff305f260f533c48262ad6b01d865ba8fc652d1b5",
+    "target/indos-hanoip-boot.img": "0452b179f87fb104eddceb216b7b7771d7c4fff0937b9ce92a795bfaab097d7b"
   },
   "file_hashes": {
-    "tools/run_qemu.sh": "b2e5611785c15871fae484e1ed27e396a3db4dbd7a9aac8b411358e3cdbd0996",
+    "tools/run_qemu.sh": "9ef7441b5e741ad0d157ac639159647f4ed60239fdd05d1c43fd3d3d5a37ff02",
     "tools/bootstrap.sh": "373c25564c631441ab229363591a18a9de25de4c31c98274b67bda6e413aa26a",
     "tools/Containerfile": "541b8dd17bdabc79914612b77382a033c13a3bc8ae718bf44fa0179e3927748b",
     "ci/test_corrupt_boot.py": "606ab6beffd81e3d7004e63c842fd5c911cc74c8ec9298c9433d04486bcb7205",
-    "ci/cold_boot_matrix.py": "6c76101e5a5bd0cf04b95219298b49dc2342bd57f6ff6eec2bde84731914ef9b",
+    "ci/cold_boot_matrix.py": "a74abf71badcde6fa37161e9a83a389281d555214a1035dfe75b01b419e8d805",
     "ci/verify_dual_granule_qemu.py": "51088ecd1f18a1385edfd6ff439f323255030bcef16d0123be663d0b305736b5",
     "ci/run_qemu_test.py": "d133a49489e55658906049c76e84aa0d591f13f64e26af8d4d7eb0b8e8600488",
-    "kernel/target/aarch64-unknown-none/debug/indk": "393e82e0ab341423f6c5f010abc919d18889609b43c4b7fc5f11e84c11f74d4f",
-    "kernel/target/aarch64-unknown-none/debug/indk.bin": "74a6400f5552b1ccb90ba82ff305f260f533c48262ad6b01d865ba8fc652d1b5",
-    "target/indos-hanoip-boot.img": "0452b179f87fb104eddceb216b7b7771d7c4fff0937b9ce92a795bfaab097d7b",
+    "ci/verify_g2.py": "39e4b09be4fd4efc8b4316d0db533bee2675e10be95ee342b4ab4c105336e1a7",
+    "ci/verify_g4.py": "59e4dcb643b22a23838481042ca8f88ec09621b62b669e7c4af43a28fd2d8bd4",
+    "ci/verify_g5.py": "b66093931bd415ab7ce6ceeb341bfd7101822f330b15d305763af34e2a1117bf",
     "tools/hanoip_assets/hanoip.dtb": "e22b4dbf87da80cea78ce5ef435a6d8769244802428d73c35312967462b39f0e",
     "kernel/src/hal/platform/geni_spi.rs": "15320baec43af609168f7ba0b8fe7693dca97fee931fed4b076822082dda237b",
     "kernel/src/hal/platform/ilitek_tddi.rs": "48505431b577132d5537564c8037ec9b9e2afafc68632e35ae9a3cac6381fa5d",
@@ -45,6 +57,6 @@
     "evidence/G0/corrupt_boot_selftest.log": "fb4f78bf7595e1021b997f55c78b9af544ef0c389a1ff9d64a1655728f2ad0ff",
     "evidence/G0/corrupt_boot_report.json": "b5bb52cfb573df2c1492b6ca986b751ce752639db3ffea66ae65ca87736a058a",
     "evidence/G0/run_qemu_probe.meta.json": "d9c9e3716052f0354af49b70f3d29716110930dd02d2ba034f39d646377eb4a0",
-    "evidence/G0/verification_summary.md": "75ad32ff8327e69483897cfb9825df3180c95df7c46b157e8c93c2d639abbe4c"
+    "evidence/G0/verification_summary.md": "2272b733e919710e906292d979553e34681c12d0e789458353c88821142caba4"
   }
 }

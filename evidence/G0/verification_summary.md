@@ -1,20 +1,20 @@
-# Gate G0 Verification Summary (`SP-01` / `SP-03` Remediation)
+# Gate G0 Verification Summary (`SP-01` / `SP-03` Remediation & Missing Evidence Investigation)
 
-**Sprint References:** `SP-01` (Toolchain & Environment), `SP-03` (Evidence & Test Harness), `Gate G0`, `REQ-QA-201`, `REQ-QA-202`, `DEBT-06`  
-**Captured Timestamp (UTC):** `2026-11-28T16:29:35Z`  
-**Baseline Commit (prior to SP-01/SP-03 commit):** `2bbc531250bae1092c51cd10d0ccaefab3d5aa55` (`main`)  
+**Sprint References:** `SP-01` (Toolchain & Environment), `SP-03` (Evidence & Test Harness), `Gate G0`, `REQ-QA-201`, `REQ-QA-202`, `DEBT-06`, `DEBT-10`  
+**Initial Capture Timestamp (UTC):** `2026-11-28T16:29:35Z` (at `2bbc531250bae1092c51cd10d0ccaefab3d5aa55`; `SP-01`/`SP-03` commit: `d59dbfa1d4e06acb1f11f1a00f2e709cb4ae52fa`)  
+**Follow-Up Verification Timestamp (UTC):** `2026-11-28T16:50:05Z`  
 **Host Environment:** `Darwin Sudhanshus-MacBook-Pro.local 27.2.0 Darwin Kernel Version 27.2.0: Thu Oct 15 00:02:46 PDT 2026; root:xnu-13432.41.4~25/RELEASE_ARM64_T6000 arm64` (`macOS 27.2.1`, `BuildVersion 26B131`)  
-**Emulator Availability:** `NONE` — `qemu-system-aarch64` missing on `PATH`; `brew` and `/opt/homebrew` absent (`/opt` owned by `root:wheel`, `sudo -n true` exits `1: sudo: a password is required`); `/usr/local/bin/docker` (`Docker version 29.9.2`) daemon not running (`unix:///Users/dhan/.docker/run/docker.sock` missing).
+**Emulator Availability Blocker (`SP-01`):** `NONE` — Homebrew (`brew`, `/opt/homebrew`) absent; native `qemu-system-aarch64` absent; `/opt` is owned by `root:wheel` and `sudo -n true` exits `1` (`sudo: a password is required`); `/usr/local/bin/docker` (`Docker version 29.9.2`) is installed cleanly, **but the Docker daemon socket `unix:///Users/dhan/.docker/run/docker.sock` is unavailable** (`connect: no such file or directory`). Admin permission is required to install QEMU or start the Docker daemon.
 
 ---
 
-## 1. Source & Frozen Artifacts Recorded (SHA-256)
+## 1. Source, Kernel Capture & Frozen Asset Digests (SHA-256)
 
 | Artifact | Path | SHA-256 | Notes |
 |---|---|---|---|
-| Kernel ELF (`indk`) | `kernel/target/aarch64-unknown-none/debug/indk` | `393e82e0ab341423f6c5f010abc919d18889609b43c4b7fc5f11e84c11f74d4f` | `9,952,080 B` |
-| Kernel BIN (`indk.bin`) | `kernel/target/aarch64-unknown-none/debug/indk.bin` | `74a6400f5552b1ccb90ba82ff305f260f533c48262ad6b01d865ba8fc652d1b5` | Effective raw binary tested |
-| Moto G60 Boot Image | `target/indos-hanoip-boot.img` | `0452b179f87fb104eddceb216b7b7771d7c4fff0937b9ce92a795bfaab097d7b` | Boot packaging verified |
+| Kernel ELF (`indk`, `2bbc531` capture) | `kernel/target/aarch64-unknown-none/debug/indk` | `393e82e0ab341423f6c5f010abc919d18889609b43c4b7fc5f11e84c11f74d4f` | Pre-`d59dbfa` build tested in `corrupt_boot_report.json` (`d59dbfa` rebuild updates embedded `GIT_SHA` -> `527a622...`) |
+| Kernel BIN (`indk.bin`, `2bbc531` capture) | `kernel/target/aarch64-unknown-none/debug/indk.bin` | `74a6400f5552b1ccb90ba82ff305f260f533c48262ad6b01d865ba8fc652d1b5` | Pre-`d59dbfa` effective binary (`d59dbfa` rebuild -> `bc93972...`) |
+| Moto G60 Boot Image (`2bbc531` capture) | `target/indos-hanoip-boot.img` | `0452b179f87fb104eddceb216b7b7771d7c4fff0937b9ce92a795bfaab097d7b` | Pre-`d59dbfa` build (`d59dbfa` rebuild -> `149d4b0...`) |
 | Moto G60 Source DTB | `tools/hanoip_assets/hanoip.dtb` | `e22b4dbf87da80cea78ce5ef435a6d8769244802428d73c35312967462b39f0e` | `343,054 B`, FDT magic `0xd00dfeed` |
 | Frozen Touch HAL | `kernel/src/hal/platform/geni_spi.rs` | `15320baec43af609168f7ba0b8fe7693dca97fee931fed4b076822082dda237b` | Untouched |
 | Frozen Touch HAL | `kernel/src/hal/platform/ilitek_tddi.rs` | `48505431b577132d5537564c8037ec9b9e2afafc68632e35ae9a3cac681fa5d` | Untouched |
@@ -24,26 +24,23 @@
 
 ---
 
-## 2. SP-01 / SP-03 Verification Results (Pre-Commit Capture + Honest Classification)
+## 2. Missing Historical Artifact Investigation (`efe308b` Purge Provenance)
 
-| Check / Test | Command Executed | Exit Code | Expected | Observed | Verdict |
-|---|---|---|---|---|---|
-| Environment & Toolchain Probe | `./tools/bootstrap.sh` + system audit ([environment_check.log](file:///Users/dhan/IndOS/evidence/G0/environment_check.log)) | `0` *(bootstrap)* / `1` *(sudo)* | Rust `1.82.0` + Python 3 + Clang + QEMU check | Python `3.13.17`, Apple clang `21.0.0`, `rustc 1.82.0`, `cargo 1.82.0` OK; `qemu-system-aarch64` missing; `/opt/homebrew` & `brew` missing; `sudo -n true` requires password; Docker daemon stopped | **`PARTIAL / BLOCKED`** |
-| Corrupt-Boot Anti-False-Positive Self-Test | `python3 ci/test_corrupt_boot.py --self-test` ([corrupt_boot_selftest.log](file:///Users/dhan/IndOS/evidence/G0/corrupt_boot_selftest.log)) | `0` | Exit `2` on `missing_127`/`stale_127`; exit `1` on `launch_fail_125`, `wrong_sha`, `no_log`, `boot_leaked`; exit `0` on `genuine_reject` | All 7 deterministic scenarios matched exact expected exit codes (`2, 2, 1, 1, 1, 1, 0`) | **`PASS`** |
-| Live Corrupt-Boot Rejection Suite | `python3 ci/test_corrupt_boot.py --report evidence/G0/corrupt_boot_report.json` ([corrupt_boot_report.json](file:///Users/dhan/IndOS/evidence/G0/corrupt_boot_report.json)) | `2` | Fail loudly / report `BLOCKED` (`exit 2`) when emulator absent (never fake `PASS`) | All 3 cases (`corrupt_dtb_badmagic`, `corrupt_kernel_elf`, `corrupt_kernel_bin`) reported `BLOCKED` with `qemu_invoked: false`, exit `127`, suite exit `2` | **`BLOCKED`** *(Fail-loud behavior VERIFIED)* |
-| QEMU Runner Negative Probe | `./tools/run_qemu.sh --kernel kernel/target/aarch64-unknown-none/debug/indk --log /tmp/indos_g0_probe.log --meta evidence/G0/run_qemu_probe.meta.json` ([run_qemu_probe.meta.json](file:///Users/dhan/IndOS/evidence/G0/run_qemu_probe.meta.json)) | `127` | Non-zero exit (`127`), no stale log kept, explicit metadata JSON | Exited `127`, `/tmp/indos_g0_probe.log` absent, metadata recorded `"emulator_available": false`, `"qemu_invoked": false` | **`BLOCKED`** *(Runner integrity VERIFIED)* |
-| Test Harness Self-Test | `make test-harness` | `0` | Positive + negative golden comparator + unified diff checks pass | All checks passed (`exit 0`) | **`PASS`** |
-| Dual-Granule QEMU Gate | `python3 ci/verify_dual_granule_qemu.py` | `127` | Live QEMU session or fail loudly without corrupting `docs/evidence/` | Exited `127` cleanly after building images; historical `docs/evidence/DEF-MMU-002-*` logs preserved intact | **`BLOCKED`** |
-| Cold-Boot Matrix Harness | `python3 ci/cold_boot_matrix.py` | `1` | Fail loudly if golden reference missing / QEMU missing | Exited `1` (`golden reference log missing at docs/evidence/golden-boot-sp09.log`) | **`FAIL / BLOCKED`** |
+All four missing artifact paths surfaced during post-`d59dbfa` verification (plus sibling deliverables) exist in Git prior to `efe308b` (`2026-11-05`, `"refactor: purge all mock hardware drivers, fake UI theater, and synthetic sprint artifacts"`), where they were **intentionally purged**:
+
+| Missing Artifact | Origin Commit | Purged In | Preserved Hash / Suitability Finding | Recovery Decision |
+|---|---|---|---|---|
+| `docs/evidence/golden-boot-sp09.log` | `8ec54c9` (Oct 26) | `efe308b` | SHA `4de28604...` matches `evidence/SP-09/manifest.json` & historical Oct-26 `evidence/G1/cold_boots/boot_01..20.log`. **Unsuitable for current kernel:** expects legacy `[INFO ] mm: Discovered RAM base:` whereas current `kernel/src/verification.rs:64` prints `Allocator window base:`. | **Do not restore / do not substitute.** `ci/cold_boot_matrix.py` explicitly classifies missing ref + missing QEMU as `BLOCKED / MISSING PREREQUISITE` (`exit 2`). |
+| `docs/evidence/SP-15-validation.md` *(and `golden-boot-sp15.log`)* | `032c5fe` (Oct 26) | `efe308b` | `efe308b~1` blobs match `evidence/G2/manifest.json` (`9b25a568...`, `ecda6bc9...`). Historical Oct-26 prose/log cannot ratify Gate G2 without live QEMU re-execution. | **Do not restore.** `ci/verify_g2.py` lists all missing items and exits `2` (`BLOCKED / MISSING PREREQUISITE`) without regenerating `evidence/G2/manifest.json`. |
+| `docs/evidence/golden-boot-sp31.log` *(and `SP-24..31-validation.md`)* | `b4e5e3e` (Oct 27) | `efe308b` | `efe308b~1` blobs match `evidence/G4/manifest.json` (`55f1c37d...`, 8 validation reports). Purged intentionally in `efe308b`. | **Do not restore.** `ci/verify_g4.py` lists all 9 missing items and exits `2` (`BLOCKED / MISSING PREREQUISITE`) without overwriting `evidence/G4/`. |
+| `docs/evidence/SP-32-validation.md` *(and `SP-33..40-validation.md`, `ci/verify_sp32..40.py`)* | `4986a93`..`29d5cf0` (Oct 27) | `efe308b` | `efe308b~1` blobs match `evidence/G5/manifest.json`; tested kernel-side mirrors (`kernel/src/userspace/`) rather than true EL0 processes. `Gate G5` is explicitly `PARTIAL / DISPUTED` (`UPDATED_SPRINT_STATUS.md`, `DEBT-10`). | **Do not restore.** `ci/verify_g5.py` lists all 18 missing items and exits `2` (`BLOCKED / MISSING PREREQUISITE`), keeping `G5` `PARTIAL/DISPUTED`. |
 
 ---
 
-## 3. Gate G0 Determination & Remaining Blockers
+## 3. `SP-01` / `SP-03` & Harness Classification Summary
 
-1. **What Is Fixed (`SP-03` Harness Integrity):**
-   - `tools/run_qemu.sh` no longer swallows child failures with `sys.exit(0)`, deletes stale `--log`/`--meta` before execution, updates the default stop pattern from stale `'SP61_SHELL2_READY'` to `'Kernel initialization complete. Entering runtime.'`, matches markers across chunk reads, and emits verifiable JSON metadata (`run_nonce`, `emulator_available`, `qemu_invoked`, `supplied_target_sha256`, `supplied_dtb_sha256`, `qemu_returncode`).
-   - `ci/test_corrupt_boot.py` no longer skips failure on `exit 127` or reads pre-existing `evidence/G1/` logs; it isolates all inputs/logs in a temporary directory, tests genuine corrupt DTB (`0xdeadbeef`), corrupt ELF (`0xdeadbeef`), and truncated/zeroed binary derived from verified source artifacts, enforces runner metadata + SHA-256 + nonce matching, distinguishes `BLOCKED (2)` from `FAIL (1)`, and passes its 7-case `--self-test`.
-   - `ci/cold_boot_matrix.py` and `ci/verify_dual_granule_qemu.py` run QEMU into isolated staging directories and abort cleanly on missing QEMU without reading or deleting tracked historical logs.
-2. **What Remains Blocked (`SP-01` & Live `Gate G0` QEMU Proof):**
-   - Host administrator action is required either to install Homebrew + `qemu` (`qemu-system-aarch64`) natively on macOS ARM64 or to start Docker Desktop and build `tools/Containerfile` (`indos-qemu`).
-   - Until a live emulator is available, `Gate G0` and `SP-01` remain **`PARTIAL / BLOCKED`** and live QEMU boot verification (`make qemu-boot`, `ci/test_corrupt_boot.py` exit `0`, `ci/verify_dual_granule_qemu.py` exit `0`) cannot pass.
+- [tools/run_qemu.sh](file:///Users/dhan/IndOS/tools/run_qemu.sh): Exits `127` when emulator/daemon absent, deletes pre-existing logs/metadata, supports `--check`, `--meta`, `--no-bin-fallback`, and propagates real QEMU exit codes.
+- [ci/test_corrupt_boot.py](file:///Users/dhan/IndOS/ci/test_corrupt_boot.py): `7/7` `--self-test` traps pass (`exit 0`); live execution returns `BLOCKED` (`exit 2`, [corrupt_boot_report.json](file:///Users/dhan/IndOS/evidence/G0/corrupt_boot_report.json)).
+- [ci/cold_boot_matrix.py](file:///Users/dhan/IndOS/ci/cold_boot_matrix.py): Audits `kernel_elf`, `golden_path`, and `./tools/run_qemu.sh --check` upfront; returns `exit 2` (`BLOCKED / MISSING PREREQUISITE`) cleanly when prerequisites are absent and `exit 1` (`FAIL`) only for actual QEMU runtime boot regressions.
+- [ci/verify_g2.py](file:///Users/dhan/IndOS/ci/verify_g2.py), [ci/verify_g4.py](file:///Users/dhan/IndOS/ci/verify_g4.py), [ci/verify_g5.py](file:///Users/dhan/IndOS/ci/verify_g5.py): Report all missing `efe308b`-purged deliverables/sub-verifiers explicitly with `exit 2` (`BLOCKED / MISSING PREREQUISITE`) rather than ambiguous `exit 1` failure or fake gate ratification.
+- `SP-01` and `Gate G0` remain **`PARTIAL / BLOCKED`** until an administrator installs native `qemu-system-aarch64` via Homebrew or starts Docker Desktop and builds `tools/Containerfile` (`indos-qemu`).

@@ -8,6 +8,7 @@
 #   --timeout <seconds> (default: 15)
 #   --smp <cores> (default: 1)
 #   --no-bin-fallback (do not auto-swap ELF -> ELF.bin)
+#   --check (probe emulator availability without booting a kernel; exit 0/125/127)
 
 set -euo pipefail
 
@@ -17,6 +18,7 @@ META_PATH=""
 TIMEOUT_SECS=15
 SMP_CORES=1
 ALLOW_BIN_FALLBACK=1
+CHECK_ONLY=0
 EXTRA_ARGS=()
 
 while [[ $# -gt 0 ]]; do
@@ -43,6 +45,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --no-bin-fallback)
             ALLOW_BIN_FALLBACK=0
+            shift
+            ;;
+        --check)
+            CHECK_ONLY=1
             shift
             ;;
         *)
@@ -98,21 +104,23 @@ with open(meta_path, "w", encoding="utf-8") as fh:
 PY
 }
 
-if [[ -z "$KERNEL_PATH" ]]; then
-    DEFAULT_KERNEL="kernel/target/aarch64-unknown-none/debug/indk"
-    if [[ -f "$DEFAULT_KERNEL" ]]; then
-        KERNEL_PATH="$DEFAULT_KERNEL"
-    else
-        echo "❌ ERROR: --kernel <path> is required and default $DEFAULT_KERNEL not found." >&2
-        write_early_meta "0" "none" "" "2" "kernel argument missing and default not found"
+if [[ "$CHECK_ONLY" -eq 0 ]]; then
+    if [[ -z "$KERNEL_PATH" ]]; then
+        DEFAULT_KERNEL="kernel/target/aarch64-unknown-none/debug/indk"
+        if [[ -f "$DEFAULT_KERNEL" ]]; then
+            KERNEL_PATH="$DEFAULT_KERNEL"
+        else
+            echo "❌ ERROR: --kernel <path> is required and default $DEFAULT_KERNEL not found." >&2
+            write_early_meta "0" "none" "" "2" "kernel argument missing and default not found"
+            exit 2
+        fi
+    fi
+
+    if [[ ! -f "$KERNEL_PATH" ]]; then
+        echo "❌ ERROR: Kernel image not found: $KERNEL_PATH" >&2
+        write_early_meta "0" "none" "" "2" "kernel file not found: $KERNEL_PATH"
         exit 2
     fi
-fi
-
-if [[ ! -f "$KERNEL_PATH" ]]; then
-    echo "❌ ERROR: Kernel image not found: $KERNEL_PATH" >&2
-    write_early_meta "0" "none" "" "2" "kernel file not found: $KERNEL_PATH"
-    exit 2
 fi
 
 WORKSPACE_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -141,6 +149,12 @@ else
     echo "Please use tools/Containerfile or install QEMU system aarch64." >&2
     write_early_meta "0" "none" "" "127" "neither qemu-system-aarch64 nor running docker daemon found"
     exit 127
+fi
+
+if [[ "$CHECK_ONLY" -eq 1 ]]; then
+    write_early_meta "1" "$EMULATOR_MODE" "$EMULATOR_BIN" "0" ""
+    echo "✅ QEMU emulator available ($EMULATOR_MODE: $EMULATOR_BIN)"
+    exit 0
 fi
 
 TARGET_IMAGE="$KERNEL_PATH"

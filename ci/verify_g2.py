@@ -45,13 +45,22 @@ def verify_gate_g2():
     print(" Target: Gate G2 (Phase 2 Core Kernel Exit)       ")
     print("==================================================")
 
-    # 1. Deliverables Presence Check
+    # 1. Deliverables Presence Check (list all missing purged prerequisites explicitly)
     print("[CHECK 1/8] Verifying Gate G2 documentation & audit deliverables...")
+    missing = []
     for rel_path in REQUIRED_G2_FILES:
         if not os.path.exists(rel_path):
-            print(f"❌ FAIL: Required Gate G2 deliverable missing: {rel_path}")
-            sys.exit(1)
-        print(f"  ✓ Found {rel_path}")
+            missing.append(rel_path)
+            print(f"  ! MISSING PREREQUISITE: {rel_path} (purged in efe308b)")
+        else:
+            print(f"  ✓ Found {rel_path}")
+    if missing:
+        print(
+            f"\n⚠️  BLOCKED / MISSING PREREQUISITE: {len(missing)} required Gate G2 deliverable(s) "
+            "were purged in efe308b; historical SHA-256 digests are recorded in evidence/G2/manifest.json. "
+            "Do not fabricate or promote historical Gate G2 status without live QEMU re-verification."
+        )
+        sys.exit(2)
 
     # 2. DEC-001 & DEF-002 Reviews
     print("\n[CHECK 2/8] Validating DEC-001 & DEF-002 minuted decisions...")
