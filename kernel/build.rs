@@ -33,4 +33,13 @@ fn main() {
     println!("cargo:rustc-env=INDK_GIT_HASH={}{}", git_hash, git_dirty);
     println!("cargo:rustc-env=INDK_TARGET_ARCH=aarch64");
     println!("cargo:rustc-env=INDK_PLATFORM={}", platform);
+
+    println!("cargo::rustc-check-cfg=cfg(has_el0_testsuite)");
+    let manifest_dir = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    let el0_ts = manifest_dir.join("../target/el0/testsuite.indbin");
+    println!("cargo:rerun-if-changed=../target/el0/testsuite.indbin");
+    if let Ok(canon) = el0_ts.canonicalize() {
+        println!("cargo:rustc-cfg=has_el0_testsuite");
+        println!("cargo:rustc-env=INDOS_EL0_TESTSUITE_BIN={}", canon.display());
+    }
 }

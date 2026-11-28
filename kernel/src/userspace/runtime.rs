@@ -222,4 +222,39 @@ pub fn launch_autonomous_runtime() {
         "SP-42 Persistent Init and Generic Process Lifecycle verified successfully"
     );
 
+    #[cfg(has_el0_testsuite)]
+    run_standalone_el0_testsuite();
+}
+
+#[cfg(has_el0_testsuite)]
+fn run_standalone_el0_testsuite() {
+    static EL0_TESTSUITE_INDBIN: &[u8] = include_bytes!(env!("INDOS_EL0_TESTSUITE_BIN"));
+    println!();
+    println!("==================================================");
+    println!(" [STAGE:152_EL0_TESTSUITE] Executing Standalone EL0 `indus-testsuite` INDBIN...");
+    println!("  Binary Size:  {} bytes (all 8 Phase 5 crates)", EL0_TESTSUITE_INDBIN.len());
+
+    let baseline_caps = NAMESPACE_REGISTRY.lock().total_active_capabilities();
+    let baseline_reaped = PROCESS_MANAGER.lock().total_reaped();
+
+    let pid = spawn_process("testsuite-el0", EL0_TESTSUITE_INDBIN, Priority::Interactive, None)
+        .expect("Spawn standalone EL0 testsuite INDBIN");
+    let (switches, preempts, yields, _hints) = task::run_scheduler();
+    let status = PROCESS_MANAGER.lock().reap_any(pid).expect("Reap standalone EL0 testsuite");
+    assert_eq!(status, 0, "Standalone EL0 indus-testsuite exited with non-zero status {}", status);
+
+    assert_eq!(
+        NAMESPACE_REGISTRY.lock().total_active_capabilities(),
+        baseline_caps,
+        "Standalone EL0 testsuite leaked capabilities"
+    );
+    assert_eq!(PROCESS_MANAGER.lock().pending_reap_count(), 0);
+    assert_eq!(PROCESS_MANAGER.lock().total_reaped(), baseline_reaped + 1);
+
+    println!(
+        "  [EL0] Process PID {} (`testsuite-el0`) exited CLEAN (status 0, {} switches, {} preempts, {} yields)",
+        pid, switches, preempts, yields
+    );
+    println!("[STAGE:152_EL0_TESTSUITE_PASS] Standalone EL0 Userspace Verification PASSED");
+    println!("==================================================");
 }

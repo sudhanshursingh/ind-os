@@ -80,3 +80,35 @@ impl InitSubsystem {
         self.graph.resolve_order(order)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_inv_init_001_topological_order_and_cycle_rejection() {
+        let mut init = InitSubsystem::new();
+        init.load_baseline().unwrap();
+        let mut order = [""; MAX_SERVICES];
+        let n = init.resolve_startup_order(&mut order).unwrap();
+        assert_eq!(n, BASELINE_MANIFESTS.len());
+
+        let mut cyc = DependencyGraph::new();
+        let a = ServiceManifest::new("svc_a", "/bin/a", Runlevel::CoreSecurity, RestartPolicy::OnFailure, 2, 10, 100, 1, &["svc_b"]);
+        let b = ServiceManifest::new("svc_b", "/bin/b", Runlevel::CoreSecurity, RestartPolicy::OnFailure, 2, 10, 100, 1, &["svc_a"]);
+        cyc.add_service(a).unwrap();
+        cyc.add_service(b).unwrap();
+        assert_eq!(cyc.resolve_order(&mut order), Err(InitError::DependencyCycleDetected));
+    }
+
+    #[test]
+    fn test_inv_init_002_crash_exponential_backoff_and_max_retries() {
+        let m = ServiceManifest::new("devmgr", "/bin/devmgr", Runlevel::SystemServices, RestartPolicy::OnFailure, 2, 50, 200, 1, &[]);
+        let mut sup = ServiceSupervisor::new();
+        let idx = sup.register(m).unwrap();
+        sup.start(idx, 10).unwrap();
+        assert_eq!(sup.handle_crash(idx, -11).unwrap(), ServiceState::BackingOff);
+        assert_eq!(sup.handle_crash(idx, -11).unwrap(), ServiceState::BackingOff);
+        assert_eq!(sup.handle_crash(idx, -11).unwrap(), ServiceState::Dead);
+    }
+}

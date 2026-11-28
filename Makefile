@@ -1,4 +1,4 @@
-.PHONY: all bootstrap check clean test-harness perf-check kernel kernel-hanoip kernel-hanoip-mmudiag qemu-boot verify-dual-granule-qemu
+.PHONY: all bootstrap check clean test-harness perf-check el0-userspace kernel kernel-hanoip kernel-hanoip-mmudiag qemu-boot verify-dual-granule-qemu
 
 KERNEL_ELF = kernel/target/aarch64-unknown-none/debug/indk
 KERNEL_BIN = $(KERNEL_ELF).bin
@@ -10,7 +10,11 @@ bootstrap:
 	@echo "Running Ind OS toolchain bootstrap..."
 	@./tools/bootstrap.sh
 
-kernel:
+el0-userspace:
+	@echo "Building standalone ARM64 EL0 userspace INDBIN payloads..."
+	@python3 tools/build_el0_userspace.py
+
+kernel: el0-userspace
 	@echo "Building IndK ARM64 microkernel (QEMU virt)..."
 	@cd kernel && cargo build --target aarch64-unknown-none --target-dir target
 	@if [ -n "$(LLVM_OBJCOPY)" ]; then \

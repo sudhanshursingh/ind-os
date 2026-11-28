@@ -1,0 +1,17 @@
+# Gate G5 Live-Derived Pattern Spec (SP-32..SP-40 + Standalone ARM64 EL0 `indus-testsuite`)
+# Keeps purged efe308b SP-32..40-validation.md / ci/verify_sp*.py unrestored (DEBT-10).
+[STAGE:106_INIT_SERVICE_MANIFESTS] Declarative service manifests, runlevels, and capability grants verified
+[STAGE:110_SP32_INIT_READY] Sprint SP-32 Userspace Init (PID 1) Milestone REACHED
+[STAGE:115_SP33_CORE_LIBS_READY] Sprint SP-33 Core Libraries (REQ-USE-202) Milestone REACHED
+[STAGE:120_SP34_DEVMGR_READY] Sprint SP-34 Device Manager & Hotplug Events (REQ-USE-203) Milestone REACHED
+[STAGE:125_SP35_SHELL_READY] Sprint SP-35 Shell v1 (Interactive Dogfood) Milestone REACHED
+[STAGE:130_SP36_LOGGING_READY] Sprint SP-36 Logging & Diagnostics (REQ-USE-204) Milestone REACHED
+[STAGE:135_SP37_STORE_READY] Sprint SP-37 Settings & Consent Store (REQ-USE-206) Milestone REACHED
+[STAGE:140_SP38_DEVX_READY] Sprint SP-38 Developer Experience Milestone REACHED
+[STAGE:145_SP39_QA_READY] Sprint SP-39 Integration Test Suite v1 Milestone REACHED
+[STAGE:150_SP40_QUALITY_READY] Sprint SP-40 Quality & Packaging Milestone REACHED
+[STAGE:151_GATE_G5_RATIFIED] Gate G5 Hard-Stop Audit Cleared & Developer OS v0.1 RATIFIED
+[STAGE:152_EL0_TESTSUITE] Executing Standalone EL0 `indus-testsuite` INDBIN...
+[EL0:TESTSUITE] Standalone indus-testsuite 5/5 Journeys + 100-Cycle Soak PASS
+[INFO ] proc: User process issued sys_exit(status: 0)
+[STAGE:152_EL0_TESTSUITE_PASS] Standalone EL0 Userspace Verification PASSED

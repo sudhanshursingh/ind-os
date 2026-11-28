@@ -33,3 +33,23 @@ impl ShellSession {
         PipelineEngine::execute_pipeline(&stages, count, output)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_inv_sh_001_002_parse_pipeline_and_builtins() {
+        let mut out = [0u8; 512];
+        let n = ShellSession::execute_line("echo \"indos dogfood\" | cat", &mut out).unwrap();
+        assert_eq!(core::str::from_utf8(&out[..n]).unwrap(), "indos dogfood\n");
+
+        let nv = ShellSession::execute_line("version", &mut out).unwrap();
+        assert!(core::str::from_utf8(&out[..nv]).unwrap().contains("Ind OS"));
+
+        assert_eq!(ShellParser::parse_command("   "), Err(ParseError::EmptyLine));
+        assert_eq!(ShellParser::parse_command("echo \"unclosed"), Err(ParseError::UnclosedQuote));
+        let mut stages = [CommandInvocation::empty(); MAX_PIPELINE_STAGES];
+        assert_eq!(ShellParser::parse_pipeline("ls | | cat", &mut stages), Err(ParseError::InvalidPipelineSyntax));
+    }
+}

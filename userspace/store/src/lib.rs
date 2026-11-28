@@ -27,3 +27,25 @@ pub use types::{
     ConsentRecord, ConsentState, SettingEntry, StoreError, CAP_STORE_ADMIN, CAP_STORE_READ,
     MAX_CONSENTS, MAX_KEY_LEN, MAX_SETTINGS,
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_inv_str_001_002_tamper_and_ab_update_rollback() {
+        let mut store = SettingsAndConsentStore::new();
+        assert_eq!(store.set_setting("k", 1, CAP_STORE_READ), Err(StoreError::PermissionDenied));
+        store.set_setting("sec.enforce", 42, CAP_STORE_ADMIN).unwrap();
+        assert_eq!(store.get_setting("sec.enforce", CAP_STORE_READ).unwrap(), 42);
+
+        store.simulate_tamper_setting("sec.enforce", 99);
+        assert_eq!(store.get_setting("sec.enforce", CAP_STORE_READ), Err(StoreError::IntegrityViolation));
+
+        let mut ab = AbUpdateEngine::new();
+        assert_eq!(ab.active_slot(), SlotId::SlotA);
+        ab.stage_payload(CAP_STORAGE_ADMIN, SlotId::SlotB, 0xCAFE, 0xCAFE).unwrap();
+        ab.activate_slot(CAP_STORAGE_ADMIN, SlotId::SlotB).unwrap();
+        assert_eq!(ab.active_slot(), SlotId::SlotB);
+    }
+}
