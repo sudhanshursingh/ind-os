@@ -1,0 +1,15 @@
+# Gate G8 Independent Reproduction Commands (REQ-QA-201 / §27.3)
+# Run from IndOS repository root:
+
+cargo test --lib --manifest-path userspace/ux/Cargo.toml
+make perf-check
+make check
+cargo check --target aarch64-unknown-none
+python3 ci/check_zero_ambient_authority.py
+python3 ci/check_unsafe_budget.py
+make kernel
+make kernel-hanoip
+
+# Shortest path to live QEMU serial capture (requires qemu-system-aarch64 or running indos-qemu Docker image):
+# macOS: brew install qemu && make qemu-boot
+# Linux/Docker: start dockerd, ensure indos-qemu image exists, then run: make qemu-boot

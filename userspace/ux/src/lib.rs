@@ -34,29 +34,42 @@ pub use app_framework_ext::{
 };
 pub mod accessibility;
 pub use accessibility::{
-    A11yError, A11yNode, A11yRole, AccessibilitySubsystem, MagnifierService, ScreenReaderEngine,
-    SwitchAccessEngine, MAX_A11Y_NODES, MAX_ZOOM_PERCENT, MIN_ZOOM_PERCENT,
+    A11yAction, A11yError, A11yEvent, A11yIpcBus, A11yIpcMessage, A11yNode, A11yRect, A11yRole,
+    AccessibilitySubsystem, MagnifierService, ScreenReaderEngine, SpeechAnnouncement,
+    SpeechLanguage, SwitchAccessEngine, SwitchAction, SwitchMode, DEFAULT_AUTO_SCAN_MS,
+    MAX_A11Y_NODES, MAX_IPC_EVENTS, MAX_SPEECH_TOKENS, MAX_ZOOM_PERCENT, MIN_ZOOM_PERCENT,
+    SCREEN_HEIGHT, SCREEN_WIDTH, SWITCH_DEBOUNCE_MS,
 };
 pub mod proactive_ui;
 pub use proactive_ui::{
-    AggressivenessDial, ProactiveError, ProactiveSuggestion, ProactiveUiEngine, MAX_SUGGESTIONS,
+    confidence_band_phrase, AggressivenessDial, ProactiveError, ProactiveSuggestion,
+    ProactiveUiEngine, SuggestionProvenance, SuggestionState, VisualStyleMetadata, WhyReceipt,
+    DEFAULT_SNOOZE_DURATION_MS, MANDATORY_SUGGESTION_WATERMARK, MAX_SUGGESTIONS, MAX_WHY_RECEIPTS,
+    SEMANTIC_PROPOSAL_PREFIX, TOK_SUGGESTION_ACCENT_HEX, TOK_SUGGESTION_ACCENT_TOKEN,
 };
 pub mod core_apps;
 pub use core_apps::{
-    CoreAppDescriptor, CoreAppError, CoreAppsSuite, CORE_APPS_COUNT,
+    CausalSource, CausalTimelineEntry, CoreAppDescriptor, CoreAppError, CoreAppsSuite, FilesApp,
+    IndFileEntry, NotesApp, SettingsApp, TerminalApp, WhyExplorerApp, CORE_APPS_COUNT,
+    CORE_CAP_NETWORK, CORE_CAP_READ, CORE_CAP_WRITE, KERNEL_CAP_STORE_ADMIN, MAX_CAUSAL_ENTRIES,
+    MAX_FILE_BODY_LEN, MAX_IND_FILES, MAX_SETTINGS_REVOCATION_STEPS,
 };
 pub mod perf_budget;
 pub use perf_budget::{
-    PerfBudgetAuditor, PerfBudgetError, PerfBudgetRecord, MAX_APP_MEMORY_KB, MAX_COLD_START_MS,
-    MAX_FRAME_TIME_US,
+    compute_percentile_stats, AppBudgetProfile, BaselineTargets, MetricStats, PerfBudgetAuditor,
+    PerfBudgetError, PerfBudgetRecord, MAX_APP_MEMORY_KB, MAX_COLD_START_MS, MAX_FRAME_SAMPLES,
+    MAX_FRAME_TIME_US, MAX_REGRESSION_PERCENT, TARGET_120HZ_FRAME_TIME_US,
 };
 pub mod ux_validation;
 pub use ux_validation::{
-    PersonaTaskResult, UxValidationError, UxValidationHarness, MAX_PERSONA_TASKS,
+    FrictionItem, FrictionSeverity, PersonaTaskResult, UxValidationError, UxValidationHarness,
+    MAX_FRICTION_ITEMS, MAX_PERSONA_TASKS,
 };
 pub mod polish;
 pub use polish::{
-    AdversarialUiHarness, PolishSecurityError, EXPECTED_CONSENT_BROKER_MAGIC,
+    AdversarialAuditSummary, AdversarialUiHarness, PolishSecurityError,
+    EXPECTED_CONSENT_BROKER_MAGIC, TOK_COLOR_ACCENT, TOK_COLOR_ALERT, TOK_COLOR_BASE_0,
+    TOK_COLOR_BASE_1, TOK_COLOR_OK, TOK_MOTION_DURATION_MS,
 };
 pub mod shell_hw;
 pub use shell_hw::{

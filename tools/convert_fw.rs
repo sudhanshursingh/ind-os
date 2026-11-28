@@ -121,6 +121,7 @@ pub struct MemoryBlockDescriptor {
     pub block_id: u8,
     pub start_addr: u32,
     pub end_addr: u32,
+    pub target_addr: u32,
     pub length: usize,
 }
 
@@ -138,6 +139,7 @@ pub struct ConvertedFirmware {
 
 pub fn convert_intel_hex(hex_str: &str) -> Result<ConvertedFirmware, String> {
     let mut block_descs: Vec<MemoryBlockDescriptor> = Vec::new();
+    let mut b0_targets: Vec<(u8, u32)> = Vec::new();
     let mut ext_addr: u32 = 0;
     
     // Virtual sparse memory map up to 128KB (0x20000)
@@ -229,11 +231,20 @@ pub fn convert_intel_hex(hex_str: &str) -> Result<ConvertedFirmware, String> {
                     block_id,
                     start_addr: start,
                     end_addr: end,
+                    target_addr: start,
                     length: block_len,
                 });
             }
             0xB0 => {
-                // Custom Ilitek Target Configuration Descriptor (informative)
+                // Custom Ilitek Target Configuration Descriptor: [target_addr: 3 bytes BE][block_id: 1 byte]
+                // Verified against stock ilitek_tddi_fw_hex_convert (`:040000B002087002D0` -> Block 2 DLM 0x020870,
+                // `:040000B002067003D1` -> Block 3 TUNING DLM 0x020670).
+                if length != 4 {
+                    return Err(format!("Line {}: invalid 0xB0 record length {}", line_idx + 1, length));
+                }
+                let target_addr = ((payload[0] as u32) << 16) | ((payload[1] as u32) << 8) | (payload[2] as u32);
+                let block_id = payload[3];
+                b0_targets.push((block_id, target_addr));
             }
             other => {
                 return Err(format!("Line {}: unsupported record type {:#02X}", line_idx + 1, other));
@@ -246,14 +257,34 @@ pub fn convert_intel_hex(hex_str: &str) -> Result<ConvertedFirmware, String> {
         return Err(format!("Expected 4 block descriptors, found {}", block_descs.len()));
     }
 
-    // Verify non-overlapping regions
+    // Apply Tag 0xB0 target IRAM/DLM relocations (matched by block_id)
+    for (bid, tgt) in &b0_targets {
+        let mut matched = false;
+        for desc in &mut block_descs {
+            if desc.block_id == *bid {
+                desc.target_addr = *tgt;
+                matched = true;
+            }
+        }
+        if !matched {
+            return Err(format!("0xB0 relocation references unknown block_id {}", bid));
+        }
+    }
+
+    // Verify non-overlapping source HEX regions AND non-overlapping target IRAM/DLM regions
     for i in 0..block_descs.len() {
         for j in (i + 1)..block_descs.len() {
             let b1 = &block_descs[i];
             let b2 = &block_descs[j];
             if !(b1.end_addr < b2.start_addr || b2.end_addr < b1.start_addr) {
-                return Err(format!("Overlapping blocks detected: Block {} ({:#06X}..{:#06X}) and Block {} ({:#06X}..{:#06X})",
+                return Err(format!("Overlapping HEX blocks detected: Block {} ({:#06X}..{:#06X}) and Block {} ({:#06X}..{:#06X})",
                     b1.block_id, b1.start_addr, b1.end_addr, b2.block_id, b2.start_addr, b2.end_addr));
+            }
+            let b1_tgt_end = b1.target_addr + (b1.length as u32) - 1;
+            let b2_tgt_end = b2.target_addr + (b2.length as u32) - 1;
+            if !(b1_tgt_end < b2.target_addr || b2_tgt_end < b1.target_addr) {
+                return Err(format!("Overlapping target blocks detected: Block {} ({:#06X}..{:#06X}) and Block {} ({:#06X}..{:#06X})",
+                    b1.block_id, b1.target_addr, b1_tgt_end, b2.block_id, b2.target_addr, b2_tgt_end));
             }
         }
     }
@@ -346,8 +377,10 @@ fn main() {
 
     println!("  ✓ Parsed 4 non-overlapping blocks:");
     for (desc, data) in &fw.blocks {
-        println!("    Block {}: target={:#06X}..{:#06X}, len={} bytes",
-            desc.block_id, desc.start_addr, desc.end_addr, data.len());
+        println!("    Block {}: hex={:#08X}..{:#08X} -> target={:#08X}..{:#08X}, len={} bytes (CRC={:#010X})",
+            desc.block_id, desc.start_addr, desc.end_addr,
+            desc.target_addr, desc.target_addr + (data.len() as u32) - 1,
+            data.len(), crc32_mpeg2(&data[..data.len() - 4]));
     }
 
     println!("Step 4: Validating firmware metadata and AP CRC...");
@@ -396,7 +429,7 @@ fn main() {
     for (desc, data) in &fw.blocks {
         let mut desc_bytes = [0u8; 16];
         desc_bytes[0..4].copy_from_slice(&(desc.block_id as u32).to_le_bytes());
-        desc_bytes[4..8].copy_from_slice(&desc.start_addr.to_le_bytes());
+        desc_bytes[4..8].copy_from_slice(&desc.target_addr.to_le_bytes());
         desc_bytes[8..12].copy_from_slice(&(data.len() as u32).to_le_bytes());
         desc_bytes[12..16].copy_from_slice(&cur_offset.to_le_bytes());
         out_file.write_all(&desc_bytes).expect("Failed to write block descriptor");
@@ -409,17 +442,17 @@ fn main() {
 
     println!("  ✓ Generated {:?} ({} bytes).", out_bin_path, 32 + 64 + EXPECTED_TOTAL_PAYLOAD);
 
-    // Also emit a compile-time Rust module with static byte array
     let out_rs_path = Path::new("kernel/src/hal/touch/firmware_asset.rs");
-    let mut rs_file = File::create(out_rs_path).expect("Failed to create firmware_asset.rs");
-    writeln!(rs_file, "//! Automatically generated from stock FW_ILITEK_TDDI_TM.bin by tools/convert_fw.rs").unwrap();
-    writeln!(rs_file, "//! Total payload: {} bytes across {} blocks. AP CRC: {:#08X}\n", EXPECTED_TOTAL_PAYLOAD, fw.blocks.len(), EXPECTED_AP_CRC).unwrap();
-    writeln!(rs_file, "pub static FIRMWARE_CONTAINER_RAW: &[u8] = include_bytes!(\"../../../../tools/hanoip_assets/FW_ILITEK_TDDI_TM_BLOCKED.bin\");\n").unwrap();
-    writeln!(rs_file, "pub const FIRMWARE_TOTAL_PAYLOAD: usize = {};", EXPECTED_TOTAL_PAYLOAD).unwrap();
-    writeln!(rs_file, "pub const FIRMWARE_EXPECTED_CRC: u32 = {:#08X};", EXPECTED_AP_CRC).unwrap();
-    writeln!(rs_file, "pub const FIRMWARE_CORE_VERSION: u32 = {:#08X};", fw.core_version).unwrap();
-    writeln!(rs_file, "pub const FIRMWARE_PROTOCOL_VERSION: u32 = {:#08X};", fw.protocol_version).unwrap();
-
-    println!("  ✓ Generated {:?}", out_rs_path);
+    if out_rs_path.parent().map_or(false, |p| p.is_dir()) {
+        let mut rs_file = File::create(out_rs_path).expect("Failed to create firmware_asset.rs");
+        writeln!(rs_file, "//! Automatically generated from stock FW_ILITEK_TDDI_TM.bin by tools/convert_fw.rs").unwrap();
+        writeln!(rs_file, "//! Total payload: {} bytes across {} blocks. AP CRC: {:#08X}\n", EXPECTED_TOTAL_PAYLOAD, fw.blocks.len(), EXPECTED_AP_CRC).unwrap();
+        writeln!(rs_file, "pub static FIRMWARE_CONTAINER_RAW: &[u8] = include_bytes!(\"../../../../tools/hanoip_assets/FW_ILITEK_TDDI_TM_BLOCKED.bin\");\n").unwrap();
+        writeln!(rs_file, "pub const FIRMWARE_TOTAL_PAYLOAD: usize = {};", EXPECTED_TOTAL_PAYLOAD).unwrap();
+        writeln!(rs_file, "pub const FIRMWARE_EXPECTED_CRC: u32 = {:#08X};", EXPECTED_AP_CRC).unwrap();
+        writeln!(rs_file, "pub const FIRMWARE_CORE_VERSION: u32 = {:#08X};", fw.core_version).unwrap();
+        writeln!(rs_file, "pub const FIRMWARE_PROTOCOL_VERSION: u32 = {:#08X};", fw.protocol_version).unwrap();
+        println!("  ✓ Generated {:?}", out_rs_path);
+    }
     println!("\nSUCCESS: All firmware conversion and validation tasks completed.");
 }

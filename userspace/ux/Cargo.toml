@@ -17,3 +17,6 @@ path = "src/main.rs"
 [dependencies]
 libindus = { path = "../libindus" }
 indus-logd = { path = "../logd" }
+indus-store = { path = "../store" }
+indus-shell = { path = "../shell" }
+indus-edit = { path = "../edit" }

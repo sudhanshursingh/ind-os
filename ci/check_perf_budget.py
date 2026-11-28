@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+"""
+Ind OS CI Performance Budget & Zero-Heap Render Fast-Path Gate (SP-67).
+Standards: Bible §8.14.3 (SP-67), §16.3-16.4, REQ-PERF-101..105, INV-COMP-002.
+"""
+
+import os
+import re
+import subprocess
+import sys
+
+RENDER_FAST_PATH_FILES = [
+    "userspace/ux/src/compositor.rs",
+    "userspace/ux/src/perf_budget.rs",
+]
+
+FORBIDDEN_ALLOC_PATTERNS = [
+    (re.compile(r"\bextern\s+crate\s+alloc\b"), "extern crate alloc"),
+    (re.compile(r"\balloc::"), "alloc crate usage"),
+    (re.compile(r"\bVec::<|\bVec::new\b|\bBox::new\b|\bString::from\b|\bString::new\b"), "heap collection"),
+    (re.compile(r"\bunsafe\b"), "unsafe block in UX perf/render module (Rule N-04)"),
+]
+
+
+def verify_static_fast_path():
+    print("==================================================")
+    print(" Ind OS SP-67 Zero-Heap Render & Budget CI Gate   ")
+    print(" Target: INV-COMP-002, REQ-PERF-101..105          ")
+    print("==================================================")
+
+    for path in RENDER_FAST_PATH_FILES:
+        if not os.path.isfile(path):
+            print(f"FAIL: Missing required module {path}")
+            return False
+        with open(path, "r", encoding="utf-8") as fh:
+            for idx, line in enumerate(fh, start=1):
+                stripped = line.strip()
+                if stripped.startswith("//") or stripped.startswith("/*") or stripped.startswith("*"):
+                    continue
+                for pattern, reason in FORBIDDEN_ALLOC_PATTERNS:
+                    if pattern.search(stripped):
+                        print(f"FAIL: {path}:{idx}: forbidden {reason} -> {stripped}")
+                        return False
+    print("[OK] Static INV-COMP-002 / Rule N-04 scan passed (zero heap/alloc/unsafe in compositor & perf_budget).")
+    return True
+
+
+def run_cmd(cmd, label):
+    print(f"[RUN] {label}: {' '.join(cmd)}")
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.stdout:
+        print(proc.stdout.strip())
+    if proc.returncode != 0:
+        if proc.stderr:
+            print(proc.stderr.strip(), file=sys.stderr)
+        print(f"FAIL: {label} exited with code {proc.returncode}")
+        return False
+    print(f"[OK] {label} passed.")
+    return True
+
+
+def main():
+    if not verify_static_fast_path():
+        sys.exit(1)
+
+    if not run_cmd(
+        ["cargo", "test", "--lib", "--manifest-path", "userspace/ux/Cargo.toml", "perf_budget::tests"],
+        "SP-67 Performance Budget Unit Tests",
+    ):
+        sys.exit(1)
+
+    if not run_cmd(
+        ["cargo", "check", "--target", "aarch64-unknown-none", "--manifest-path", "userspace/ux/Cargo.toml"],
+        "SP-67 aarch64-unknown-none Check",
+    ):
+        sys.exit(1)
+
+    print("PASS: All SP-67 CI performance & zero-heap checks verified.")
+
+
+if __name__ == "__main__":
+    main()

@@ -43,19 +43,19 @@ pub fn init_timer(hz: u64) {
     // Disable timer before reprogramming
     // SAFETY: Disabling CNTP_CTL_EL0 ensures atomic reload of timer parameters.
     unsafe {
-        asm!("msr cntp_ctl_el0, {}", in(reg) 0u64, options(nomem, nostack));
+        asm!("msr cntp_ctl_el0, {}", "isb", in(reg) 0u64, options(nomem, nostack));
     }
 
     // Set initial down-counter value
     // SAFETY: Loading CNTP_TVAL_EL0 programs the compare value relative to CNTPCT_EL0.
     unsafe {
-        asm!("msr cntp_tval_el0, {}", in(reg) interval, options(nomem, nostack));
+        asm!("msr cntp_tval_el0, {}", "isb", in(reg) interval, options(nomem, nostack));
     }
 
     // Enable timer with interrupt unmasked (ENABLE=1, IMASK=0)
-    // SAFETY: Enabling physical timer activates IRQ 30 assertion on countdown expiry.
+    // SAFETY: Enabling physical timer activates timer IRQ assertion on countdown expiry.
     unsafe {
-        asm!("msr cntp_ctl_el0, {}", in(reg) 1u64, options(nomem, nostack));
+        asm!("msr cntp_ctl_el0, {}", "isb", in(reg) 1u64, options(nomem, nostack));
     }
 }
 
@@ -63,16 +63,16 @@ pub fn init_timer(hz: u64) {
 #[inline]
 pub fn reload_timer() {
     let interval = TIMER_INTERVAL.load(Ordering::Relaxed);
-    // SAFETY: Writing CNTP_TVAL_EL0 resets countdown and de-asserts timer interrupt line.
+    // SAFETY: Writing CNTP_TVAL_EL0 resets countdown and ISB ensures line de-asserts before EOI.
     unsafe {
-        asm!("msr cntp_tval_el0, {}", in(reg) interval, options(nomem, nostack));
+        asm!("msr cntp_tval_el0, {}", "isb", in(reg) interval, options(nomem, nostack));
     }
 }
 
 /// Disables the physical timer
 pub fn disable_timer() {
-    // SAFETY: Clearing CNTP_CTL_EL0 deactivates timer and stops IRQ 30 generation.
+    // SAFETY: Clearing CNTP_CTL_EL0 deactivates timer and stops generation.
     unsafe {
-        asm!("msr cntp_ctl_el0, {}", in(reg) 0u64, options(nomem, nostack));
+        asm!("msr cntp_ctl_el0, {}", "isb", in(reg) 0u64, options(nomem, nostack));
     }
 }

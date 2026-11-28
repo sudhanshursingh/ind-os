@@ -84,12 +84,22 @@ impl PageFrameAllocator {
 
     /// Mark an explicit physical memory range as reserved/unavailable
     pub fn mark_reserved(&mut self, start_addr: usize, size: usize) {
-        if size == 0 {
+        if size == 0 || self.total_frames == 0 {
             return;
         }
-        let end_addr = start_addr + size;
-        let start_idx = self.addr_to_frame_idx(start_addr).unwrap_or(0);
-        let end_idx = self.addr_to_frame_idx(end_addr + PAGE_SIZE - 1).unwrap_or(self.total_frames);
+        let ram_end = self.ram_base.saturating_add(self.total_frames.saturating_mul(PAGE_SIZE));
+        let req_end = start_addr.saturating_add(size);
+        let clip_start = core::cmp::max(start_addr, self.ram_base);
+        let clip_end = core::cmp::min(req_end, ram_end);
+        if clip_start >= clip_end {
+            return;
+        }
+
+        let start_idx = (clip_start - self.ram_base) / PAGE_SIZE;
+        let end_idx = core::cmp::min(
+            ((clip_end - self.ram_base).saturating_add(PAGE_SIZE - 1)) / PAGE_SIZE,
+            self.total_frames,
+        );
 
         for idx in start_idx..end_idx {
             let word = idx / 64;
@@ -167,5 +177,35 @@ impl PageFrameAllocator {
         } else {
             true
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_mark_reserved_clips_disjoint_and_overlapping_ranges() {
+        let mut alloc = PageFrameAllocator::new();
+        // 16 MB pool at 0x8000_0000 .. 0x8100_0000 (1024 frames)
+        alloc.init(0x8000_0000, 16 * 1024 * 1024);
+        assert_eq!(alloc.total_frames(), 1024);
+        assert_eq!(alloc.allocated_frames(), 0);
+
+        // Disjoint range completely ABOVE pool (e.g. 0x9c00_0000 cont_splash_region) must reserve 0 frames
+        alloc.mark_reserved(0x9c00_0000, 0x0170_0000);
+        assert_eq!(alloc.allocated_frames(), 0);
+
+        // Disjoint range completely BELOW pool must reserve 0 frames
+        alloc.mark_reserved(0x4000_0000, 0x1000_0000);
+        assert_eq!(alloc.allocated_frames(), 0);
+
+        // Partial overlap at upper tail (0x80f0_0000 .. 0x8200_0000 -> clips to 1 MB = 64 frames)
+        alloc.mark_reserved(0x80f0_0000, 0x0110_0000);
+        assert_eq!(alloc.allocated_frames(), 64);
+
+        // Partial overlap at lower head (0x7f00_0000 .. 0x8008_0000 -> clips to 512 KB = 32 frames)
+        alloc.mark_reserved(0x7f00_0000, 0x0108_0000);
+        assert_eq!(alloc.allocated_frames(), 96);
     }
 }

@@ -1,0 +1,14 @@
+{
+  "sprint": "SP-67",
+  "milestone": "Performance Budget Enforcement & Zero-Heap Render CI Gate (REQ-PERF-101..105, INV-COMP-002)",
+  "phase": "Phase 8: UX Shell & App Framework",
+  "target_gate": "Gate G8",
+  "status": "PASSED & VERIFIED",
+  "invariants_verified": [
+    "INV-PERF-001",
+    "INV-PERF-002",
+    "INV-PERF-003",
+    "INV-COMP-002"
+  ],
+  "validation_report_sha256": "ff510aa0ce9a46b7902044cf3245b8916e43ee5db36c1ebe314d7bfb403c4ed1"
+}

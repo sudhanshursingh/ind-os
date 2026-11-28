@@ -175,3 +175,33 @@ impl IndicImeEngine {
         Ok(devanagari_bytes.len())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_inv_intent_ui_001_002_003_state_machine_and_ime() {
+        let mut ui = IntentUiEngine::new();
+        let iid = ui.create_intent("open settings");
+        assert_eq!(ui.session_state(), Some(IntentState::Drafting));
+
+        let card = ui.generate_proposal(iid, "Open Settings", 0x04, 1).unwrap();
+        assert_eq!(card.required_cap, 0x04);
+        assert_eq!(ui.execute_intent(iid), Err(IntentError::ConsentRequired));
+
+        ui.record_consent(iid, true).unwrap();
+        ui.execute_intent(iid).unwrap();
+        let receipt = ui.generate_explanation_receipt(iid, "Opened Settings").unwrap();
+        assert_eq!(receipt.intent_id, iid);
+        assert_eq!(ui.session_state(), Some(IntentState::ReceiptGenerated));
+
+        let mut buf = [0u8; 32];
+        let n = IndicImeEngine::transliterate_to_devanagari("namaste", &mut buf).unwrap();
+        assert_eq!(core::str::from_utf8(&buf[..n]).unwrap(), "नमस्ते");
+        assert_eq!(
+            IndicImeEngine::transliterate_to_devanagari("namaste", &mut [0u8; 4]),
+            Err(IntentError::BufferOverflow)
+        );
+    }
+}

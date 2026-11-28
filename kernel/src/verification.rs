@@ -21,11 +21,11 @@ pub fn run_early_bootstrap(dtb_addr: usize) -> (usize, arch::aarch64::CpuFeature
     println!(" [BOOT] Device Tree Blob at: 0x{:08x}", dtb_addr);
 
     if dtb_addr != 0 {
-        // SAFETY: Valid DTB address passed by bootloader.
+        // SAFETY: Valid DTB address check before parser initialization.
         let (magic, totalsize) = unsafe {
             let ptr = dtb_addr as *const u32;
-            let m = u32::from_be(*ptr);
-            let sz = u32::from_be(*ptr.add(1));
+            let m = u32::from_be(core::ptr::read_unaligned(ptr));
+            let sz = u32::from_be(core::ptr::read_unaligned(ptr.add(1)));
             (m, sz)
         };
 
@@ -33,22 +33,35 @@ pub fn run_early_bootstrap(dtb_addr: usize) -> (usize, arch::aarch64::CpuFeature
             println!(" [BOOT] DTB magic 0xd00dfeed verified (INV-BOOT-003).");
             log_info!("dtb", "DTB header verified (magic 0xd00dfeed, size {} bytes)", totalsize);
         } else {
-            println!(" [BOOT] External DTB has non-standard magic; using built-in hardware topology.");
+            println!(" [BOOT] External DTB has non-standard magic (0x{:08x}); fallback active.", magic);
         }
     } else {
-        println!(" [BOOT] Built-in hardware memory topology active (Moto G60 Snapdragon 732G).");
+        println!(" [BOOT] No external DTB pointer passed; SP-70A safe fallback active.");
     }
 
     log_warn!("sched", "Preemptive multitasking disabled (scheduled for Phase 2)");
     log_trace!("uart", "Early console FIFO ready");
 
-    // Stage 06: Memory Discovery via DTB
-    stage_marker!("06_MEMORY_DISCOVERY", "Discovering physical RAM topology from DTB");
+    // Stage 06: Memory & Hardware Inventory Discovery via DTB
+    stage_marker!("06_MEMORY_DISCOVERY", "Discovering physical RAM & MMIO topology from DTB");
     let mem_region = match mm::init_memory(dtb_addr) {
         Ok(r) => r,
         Err(e) => panic!("Failed to parse DTB memory node: {:?}", e),
     };
-    log_info!("mm", "Discovered RAM base: 0x{:08x}, size: {} MB", mem_region.base, mem_region.size / (1024 * 1024));
+    {
+        let inv = mm::HARDWARE_INVENTORY.lock();
+        log_info!(
+            "dtb",
+            "Inventory: status={:?}, source={:?}, banks={}, total_ram={} MB, reserved={}, mmio={}",
+            inv.dtb_status,
+            inv.memory_source,
+            inv.dtb.ram_bank_count,
+            inv.dtb.total_ram_bytes / (1024 * 1024),
+            inv.dtb.reserved_count,
+            inv.dtb.mmio_count
+        );
+    }
+    log_info!("mm", "Allocator window base: 0x{:08x}, size: {} MB", mem_region.base, mem_region.size / (1024 * 1024));
 
     // Stage 07: Page Frame Allocator Initialization & Self-Test
     stage_marker!("07_FRAME_ALLOCATOR", "Page frame allocator initialized with bitmap");
@@ -215,6 +228,25 @@ pub fn run_early_bootstrap(dtb_addr: usize) -> (usize, arch::aarch64::CpuFeature
     // Map Kernel Identity (lower RAM, DTB, UART, GIC, SM7150 DRAM via 32MB blocks, MMIO apertures, FB)
     kernel_pt_mgr.map_kernel_identity().expect("Failed to map kernel identity regions");
     log_info!("mmu", "Kernel identity and peripheral apertures mapped (32MB L2 DRAM & SimpleFB blocks)");
+
+    // SP-71B..76: Runtime-DTB-validated DEVICE_MMIO mappings (16KB, PXN+UXN, non-aliasing)
+    if PLATFORM == "hanoip" {
+        let dtb_gic = {
+            let inv = mm::HARDWARE_INVENTORY.lock();
+            inv.dtb.gic
+        };
+        drivers::gicv3::map_gicv3_from_dtb(&mut kernel_pt_mgr, dtb_gic);
+
+        // SP-73: Active Wrap0 SE3 UART (0x0088_C000, 16KB)
+        let _ = kernel_pt_mgr.map_device_mmio_region(0x0088_C000, 0x4000);
+        // SP-74: GCC UFS GDSC/CBCR page (0x0017_7000..0x0017_7FFF inside 0x0017_4000..0x0017_8000)
+        let _ = kernel_pt_mgr.map_device_mmio_region(0x0017_4000, 0x4000);
+        // SP-74: Qualcomm UFSHCI (0x01D8_4000) + UFS PHY (0x01D8_7000) + UFS ICE (0x01D9_0000..0x01D9_8000)
+        let _ = kernel_pt_mgr.map_device_mmio_region(0x01D8_4000, 0x1_4000);
+        // SP-76: Qualcomm MDSS MDP (0x0AE0_0000, 16KB RO id) + MDSS DSI0/PHY0/PLL0 (0x0AE9_4000, 16KB)
+        let _ = kernel_pt_mgr.map_device_mmio_region(0x0AE0_0000, 0x4000);
+        let _ = kernel_pt_mgr.map_device_mmio_region(0x0AE9_4000, 0x4000);
+    }
 
     // Test 16KB Kernel Page Mapping
     let test_virt_kernel = 0xFFFF_8000_3FFC_0000;

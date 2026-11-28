@@ -236,3 +236,50 @@ impl AppFrameworkEngine {
         self.grant_count
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_inv_app_001_002_003_sandbox_manifests_and_revocation() {
+        let mut fw = AppFrameworkEngine::new();
+        let bad_manifest = AppManifest {
+            app_id: "org.indos.bad",
+            display_name: "Bad",
+            declared_caps: 0x01,
+            justification: "",
+        };
+        assert_eq!(fw.validate_manifest(&bad_manifest), Err(AppFrameworkError::InvalidManifest));
+
+        let m_src = AppManifest {
+            app_id: "org.indos.files",
+            display_name: "Files",
+            declared_caps: 0x03,
+            justification: "Read and write files",
+        };
+        let m_dst = AppManifest {
+            app_id: "org.indos.notes",
+            display_name: "Notes",
+            declared_caps: 0x02,
+            justification: "Write notes",
+        };
+
+        // Undeclared capability escalation denied
+        assert_eq!(fw.spawn_app(&m_dst, 0x01), Err(AppFrameworkError::UndeclaredCapability));
+
+        let p_src = fw.spawn_app(&m_src, 0x03).unwrap();
+        let p_dst = fw.spawn_app(&m_dst, 0x02).unwrap();
+
+        let mut grant = fw.create_user_grant(p_src, p_dst, 0x01).unwrap();
+        assert_eq!(fw.apply_user_grant(&mut grant, false), Err(AppFrameworkError::UnconfirmedGrant));
+        fw.apply_user_grant(&mut grant, true).unwrap();
+        assert_eq!(fw.grant_count(), 1);
+        assert_eq!(fw.find_app(p_dst).unwrap().active_caps & 0x01, 0x01);
+
+        // Exiting/cleaning up grantor revokes transferred capabilities cleanly
+        fw.cleanup_process(p_src);
+        assert_eq!(fw.grant_count(), 0);
+        assert_eq!(fw.find_app(p_dst).unwrap().active_caps & 0x01, 0);
+    }
+}

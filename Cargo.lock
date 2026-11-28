@@ -79,7 +79,10 @@ dependencies = [
 name = "indus-ux"
 version = "0.1.0"
 dependencies = [
+ "indus-edit",
  "indus-logd",
+ "indus-shell",
+ "indus-store",
  "libindus",
 ]
 

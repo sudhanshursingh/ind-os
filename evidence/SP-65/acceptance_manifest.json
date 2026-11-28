@@ -1,0 +1,14 @@
+{
+  "sprint": "SP-65",
+  "milestone": "Proactive Engine UI, 4-Mode Aggressiveness Dial & Why-Receipts (REQ-AI-106)",
+  "phase": "Phase 8: UX Shell & App Framework",
+  "target_gate": "Gate G8",
+  "status": "PASSED & VERIFIED",
+  "invariants_verified": [
+    "INV-PROACTIVE-001",
+    "INV-PROACTIVE-002",
+    "INV-PROACTIVE-003",
+    "INV-SHELL2-001"
+  ],
+  "validation_report_sha256": "7131e66f4300be2a70709e1b2bf730127f23c00790304bc437e9d9e480257463"
+}

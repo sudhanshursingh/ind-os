@@ -155,3 +155,41 @@ impl ShellV2Engine {
         self.app_count
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_inv_shell2_001_002_003_notifications_and_intent_bar() {
+        let mut shell = ShellV2Engine::new();
+        assert_eq!(shell.app_count(), 5);
+
+        let sys_id = shell
+            .post_notification(NotificationSource::System, "Update", "OTA Ready")
+            .unwrap();
+        let ais_id = shell
+            .post_notification(NotificationSource::AisSuggestion, "Battery", "Switch to 60Hz")
+            .unwrap();
+
+        assert!(!shell.active_notifications()[0].unwrap().is_ais_distinct);
+        assert!(shell.active_notifications()[1].unwrap().is_ais_distinct);
+
+        shell.snooze_notification(ais_id).unwrap();
+        assert_eq!(
+            shell.active_notifications()[1].unwrap().action_taken,
+            Some(NotificationAction::Snooze)
+        );
+
+        shell.dismiss_notification(sys_id).unwrap();
+        assert_eq!(shell.notification_count(), 1);
+        assert_eq!(
+            shell.dismiss_notification(999),
+            Err(ShellError::NotificationNotFound)
+        );
+
+        assert!(shell.submit_intent_query("open files").is_ok());
+        let long_q = "01234567890123456789012345678901234567890123456789012345678901234";
+        assert_eq!(shell.submit_intent_query(long_q), Err(ShellError::QueryTooLong));
+    }
+}

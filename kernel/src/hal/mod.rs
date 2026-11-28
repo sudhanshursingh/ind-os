@@ -22,8 +22,8 @@ pub use platform::hanoip_display::{
 };
 
 pub use platform::touch_controller_core::{
-    KernelTouchAction, KernelTouchControllerHarness, KernelTouchError, KernelTouchPoint,
-    KERNEL_HANOIP_GENI_I2C1_BASE, KERNEL_TOUCH_I2C_SLAVE_ADDR, KERNEL_TOUCH_QUEUE_CAPACITY,
+    AppScreen, KernelTouchAction, KernelTouchControllerHarness, KernelTouchError,
+    KernelTouchPoint, PointerEvent, PointerKind, PointerSource, KERNEL_TOUCH_QUEUE_CAPACITY,
 };
 
 use crate::sync::Spinlock;

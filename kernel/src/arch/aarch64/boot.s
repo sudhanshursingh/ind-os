@@ -28,10 +28,14 @@ _start:
 .Lreal_start:
     /* Preserve DTB pointer passed in x0 by bootloader / QEMU */
     mov x19, x0
+    /* Capture actual bootloader entry CurrentEL (x20) and cold-boot CNTPCT_EL0 (x23) */
+    mrs x20, CurrentEL
+    mrs x23, cntpct_el0
+    mov x21, xzr
+    mov x22, xzr
 
     /* Check current Exception Level (CurrentEL[3:2]) */
-    mrs x1, CurrentEL
-    lsr x1, x1, #2
+    lsr x1, x20, #2
     cmp x1, #1
     b.eq .Lin_el1
     cmp x1, #2
@@ -41,6 +45,14 @@ _start:
     b .Lemergency_halt
 
 .Ldrop_from_el2:
+    /* Read-only capture of ICC_SRE_EL2 if GICv3 sysreg feature is advertised */
+    mrs x2, id_aa64pfr0_el1
+    ubfx x2, x2, #24, #4
+    cbz x2, .Lskip_el2_sre_read
+    mrs x21, s3_4_c12_c9_5
+    mov x22, #1
+.Lskip_el2_sre_read:
+
     /* Configure HCR_EL2: Bit 31 (RW) = 1 (AArch64 execution state for EL1) */
     mov x2, #(1 << 31)
     msr hcr_el2, x2
@@ -95,6 +107,16 @@ _start:
     b .Lclear_bss_loop
 
 .Lclear_bss_done:
+    /* Record entry CurrentEL, entry CNTPCT_EL0, and read-only ICC_SRE_EL2 after BSS clear */
+    ldr x1, =INDK_ENTRY_CURRENT_EL
+    str x20, [x1]
+    ldr x1, =INDK_ENTRY_CNTPCT_EL0
+    str x23, [x1]
+    ldr x1, =INDK_ENTRY_ICC_SRE_EL2
+    str x21, [x1]
+    ldr x1, =INDK_ENTRY_ICC_SRE_EL2_VALID
+    str x22, [x1]
+
     /* Restore DTB pointer from x19 */
     mov x0, x19
     cbz x0, .Lpass_null_dtb

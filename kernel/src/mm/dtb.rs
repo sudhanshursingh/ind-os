@@ -1,59 +1,698 @@
-//! Pure no_std Devicetree Blob (DTB / FDT) Parser for IndK
+//! Pure no_std Devicetree Blob (DTB / FDT) Parser & Hardware Discovery Inventory for IndK
 //! Conforms to Devicetree Specification v0.4 without external dependencies (Rule N-01).
+//! Strictly read-only discovery: performs zero MMIO reads/writes and zero allocations.
 
-const FDT_MAGIC: u32 = 0xd00dfeed;
+const FDT_MAGIC: u32 = 0xd00d_feed;
+const FDT_HEADER_SIZE: usize = 40;
+const MAX_DTB_SIZE: usize = 16 * 1024 * 1024; // 16 MB upper safety bound
+const MAX_DTB_DEPTH: usize = 16;
 
 // FDT Structure Block Tokens
-const FDT_BEGIN_NODE: u32 = 0x00000001;
-const FDT_END_NODE: u32   = 0x00000002;
-const FDT_PROP: u32       = 0x00000003;
-const FDT_NOP: u32        = 0x00000004;
-const FDT_END: u32        = 0x00000009;
+const FDT_BEGIN_NODE: u32 = 0x0000_0001;
+const FDT_END_NODE: u32 = 0x0000_0002;
+const FDT_PROP: u32 = 0x0000_0003;
+const FDT_NOP: u32 = 0x0000_0004;
+const FDT_END: u32 = 0x0000_0009;
 
-#[derive(Debug, Clone, Copy)]
+pub const MAX_RAM_BANKS: usize = 16;
+pub const MAX_RESERVED_REGIONS: usize = 32;
+pub const MAX_MMIO_DEVICES: usize = 64;
+pub const MAX_GICR_REGIONS: usize = 4;
+pub const MAX_DTB_CPUS: usize = 16;
+pub const MAX_TIMER_INT_WORDS: usize = 16;
+pub const MAX_DTB_BUS_NODES: usize = 16;
+pub const MAX_DTB_TOUCH_CANDIDATES: usize = 8;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DtbBusNode {
+    pub compat: [u8; 28],
+    pub compat_len: u8,
+    pub node_name: [u8; 24],
+    pub node_name_len: u8,
+    pub base: u64,
+    pub size: u64,
+    pub status_ok: bool,
+    pub irq_word0: u32,
+    pub irq_word1: u32,
+    pub irq_word2: u32,
+    pub irq_words: u8,
+}
+
+impl DtbBusNode {
+    pub const fn empty() -> Self {
+        Self {
+            compat: [0; 28],
+            compat_len: 0,
+            node_name: [0; 24],
+            node_name_len: 0,
+            base: 0,
+            size: 0,
+            status_ok: false,
+            irq_word0: 0,
+            irq_word1: 0,
+            irq_word2: 0,
+            irq_words: 0,
+        }
+    }
+
+    pub fn compat_str(&self) -> &str {
+        core::str::from_utf8(&self.compat[..self.compat_len as usize]).unwrap_or("")
+    }
+
+    pub fn name_str(&self) -> &str {
+        core::str::from_utf8(&self.node_name[..self.node_name_len as usize]).unwrap_or("")
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DtbTouchCandidate {
+    pub node_name: [u8; 24],
+    pub node_name_len: u8,
+    pub compat: [u8; 32],
+    pub compat_len: u8,
+    pub parent_name: [u8; 24],
+    pub parent_name_len: u8,
+    pub parent_bus_base: u64,
+    pub reg_addr: u64,
+    pub status_ok: bool,
+    pub pinctrl_match: bool,
+    pub irq_word0: u32,
+    pub irq_word1: u32,
+    pub irq_word2: u32,
+    pub irq_words: u8,
+    pub reset_gpio: u32,
+    pub irq_gpio: u32,
+    pub has_reset_gpio: bool,
+    pub has_irq_gpio: bool,
+}
+
+impl DtbTouchCandidate {
+    pub const fn empty() -> Self {
+        Self {
+            node_name: [0; 24],
+            node_name_len: 0,
+            compat: [0; 32],
+            compat_len: 0,
+            parent_name: [0; 24],
+            parent_name_len: 0,
+            parent_bus_base: 0,
+            reg_addr: 0,
+            status_ok: false,
+            pinctrl_match: false,
+            irq_word0: 0,
+            irq_word1: 0,
+            irq_word2: 0,
+            irq_words: 0,
+            reset_gpio: 0,
+            irq_gpio: 0,
+            has_reset_gpio: false,
+            has_irq_gpio: false,
+        }
+    }
+
+    pub fn node_str(&self) -> &str {
+        core::str::from_utf8(&self.node_name[..self.node_name_len as usize]).unwrap_or("")
+    }
+
+    pub fn compat_str(&self) -> &str {
+        core::str::from_utf8(&self.compat[..self.compat_len as usize]).unwrap_or("")
+    }
+
+    pub fn parent_str(&self) -> &str {
+        core::str::from_utf8(&self.parent_name[..self.parent_name_len as usize]).unwrap_or("")
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DtbGicRegion {
+    pub base: u64,
+    pub size: u64,
+}
+
+impl DtbGicRegion {
+    pub const fn empty() -> Self {
+        Self { base: 0, size: 0 }
+    }
+
+    pub fn end(&self) -> Option<u64> {
+        self.base.checked_add(self.size)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DtbGicInfo {
+    pub found: bool,
+    pub status_ok: bool,
+    pub gicd_base: u64,
+    pub gicd_size: u64,
+    pub gicr_regions: [DtbGicRegion; MAX_GICR_REGIONS],
+    pub gicr_region_count: usize,
+    pub redistributor_stride: u64,
+    pub dt_redistributor_regions: u32,
+    pub interrupt_cells: u32,
+    pub has_interrupt_cells: bool,
+    pub phandle: u32,
+    pub range_error: Option<DtbError>,
+}
+
+impl DtbGicInfo {
+    pub const fn empty() -> Self {
+        Self {
+            found: false,
+            status_ok: false,
+            gicd_base: 0,
+            gicd_size: 0,
+            gicr_regions: [DtbGicRegion::empty(); MAX_GICR_REGIONS],
+            gicr_region_count: 0,
+            redistributor_stride: 0,
+            dt_redistributor_regions: 0,
+            interrupt_cells: 0,
+            has_interrupt_cells: false,
+            phandle: 0,
+            range_error: None,
+        }
+    }
+
+    pub fn gicd_end(&self) -> Option<u64> {
+        self.gicd_base.checked_add(self.gicd_size)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DtbTimerInfo {
+    pub found: bool,
+    pub clock_frequency_hz: u32,
+    pub raw_interrupt_words: [u32; MAX_TIMER_INT_WORDS],
+    pub raw_interrupt_word_count: usize,
+    pub has_interrupt_parent: bool,
+    pub interrupt_parent_phandle: u32,
+}
+
+impl DtbTimerInfo {
+    pub const fn empty() -> Self {
+        Self {
+            found: false,
+            clock_frequency_hz: 0,
+            raw_interrupt_words: [0; MAX_TIMER_INT_WORDS],
+            raw_interrupt_word_count: 0,
+            has_interrupt_parent: false,
+            interrupt_parent_phandle: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PhysicalMemoryRegion {
     pub base: usize,
     pub size: usize,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DtbError {
+    NullPointer,
     InvalidMagic(u32),
+    TruncatedHeader,
+    InvalidTotalSize,
+    InvalidOffsets,
     CorruptedHeader,
     StructureMalformed,
     MemoryNodeNotFound,
+    InvalidMemoryRegion,
+    ArithmeticOverflow,
+    OverlappingRegions,
 }
 
-/// Minimal Devicetree Blob reader
-pub struct DtbParser {
-    base_ptr: *const u8,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RamDiscoveryStatus {
+    Populated,
+    PlaceholderZero,
+    NotFound,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DtbRamBank {
+    pub base: u64,
+    pub size: u64,
+}
+
+impl DtbRamBank {
+    pub const fn empty() -> Self {
+        Self { base: 0, size: 0 }
+    }
+
+    pub fn end(&self) -> Option<u64> {
+        self.base.checked_add(self.size)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DtbReservedRegion {
+    pub base: u64,
+    pub size: u64,
+    pub no_map: bool,
+    pub reusable: bool,
+    pub from_memreserve: bool,
+    pub label: [u8; 24],
+    pub label_len: u8,
+}
+
+impl DtbReservedRegion {
+    pub const fn empty() -> Self {
+        Self {
+            base: 0,
+            size: 0,
+            no_map: false,
+            reusable: false,
+            from_memreserve: false,
+            label: [0; 24],
+            label_len: 0,
+        }
+    }
+
+    pub fn end(&self) -> Option<u64> {
+        self.base.checked_add(self.size)
+    }
+
+    pub fn label_str(&self) -> &str {
+        core::str::from_utf8(&self.label[..self.label_len as usize]).unwrap_or("")
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MmioCategory {
+    Gic,
+    Pdc,
+    Timer,
+    Tlmm,
+    Display,
+    TouchOrBus,
+    Uart,
+    Storage,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DtbMmioDevice {
+    pub category: MmioCategory,
+    pub base: u64,
+    pub size: u64,
+    pub aux_base: u64,
+    pub aux_size: u64,
+    pub status_ok: bool,
+    pub compat: [u8; 32],
+    pub compat_len: u8,
+}
+
+impl DtbMmioDevice {
+    pub const fn empty() -> Self {
+        Self {
+            category: MmioCategory::Uart,
+            base: 0,
+            size: 0,
+            aux_base: 0,
+            aux_size: 0,
+            status_ok: false,
+            compat: [0; 32],
+            compat_len: 0,
+        }
+    }
+
+    pub fn compat_str(&self) -> &str {
+        core::str::from_utf8(&self.compat[..self.compat_len as usize]).unwrap_or("")
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct DtbInventory {
+    pub totalsize: usize,
+    pub version: u32,
+    pub last_comp_version: u32,
+    pub ram_status: RamDiscoveryStatus,
+    pub ram_banks: [DtbRamBank; MAX_RAM_BANKS],
+    pub ram_bank_count: usize,
+    pub total_ram_bytes: u64,
+    pub reserved_regions: [DtbReservedRegion; MAX_RESERVED_REGIONS],
+    pub reserved_count: usize,
+    pub memreserve_count: usize,
+    pub total_reserved_static_bytes: u64,
+    pub dynamic_reserved_count: usize,
+    pub dynamic_reserved_bytes: u64,
+    pub mmio_devices: [DtbMmioDevice; MAX_MMIO_DEVICES],
+    pub mmio_count: usize,
+    pub has_touch_pinctrl: bool,
+    pub timer_clock_hz: u32,
+    pub gic: DtbGicInfo,
+    pub timer: DtbTimerInfo,
+    pub cpu_mpidrs: [u64; MAX_DTB_CPUS],
+    pub cpu_count: usize,
+    pub root_interrupt_parent: u32,
+    pub ts_active_phandle: u32,
+    pub bus_nodes: [DtbBusNode; MAX_DTB_BUS_NODES],
+    pub bus_node_count: usize,
+    pub touch_candidates: [DtbTouchCandidate; MAX_DTB_TOUCH_CANDIDATES],
+    pub touch_candidate_count: usize,
+}
+
+impl DtbInventory {
+    pub const fn empty() -> Self {
+        Self {
+            totalsize: 0,
+            version: 0,
+            last_comp_version: 0,
+            ram_status: RamDiscoveryStatus::NotFound,
+            ram_banks: [DtbRamBank::empty(); MAX_RAM_BANKS],
+            ram_bank_count: 0,
+            total_ram_bytes: 0,
+            reserved_regions: [DtbReservedRegion::empty(); MAX_RESERVED_REGIONS],
+            reserved_count: 0,
+            memreserve_count: 0,
+            total_reserved_static_bytes: 0,
+            dynamic_reserved_count: 0,
+            dynamic_reserved_bytes: 0,
+            mmio_devices: [DtbMmioDevice::empty(); MAX_MMIO_DEVICES],
+            mmio_count: 0,
+            has_touch_pinctrl: false,
+            timer_clock_hz: 0,
+            gic: DtbGicInfo::empty(),
+            timer: DtbTimerInfo::empty(),
+            cpu_mpidrs: [0; MAX_DTB_CPUS],
+            cpu_count: 0,
+            root_interrupt_parent: 0,
+            ts_active_phandle: 0,
+            bus_nodes: [DtbBusNode::empty(); MAX_DTB_BUS_NODES],
+            bus_node_count: 0,
+            touch_candidates: [DtbTouchCandidate::empty(); MAX_DTB_TOUCH_CANDIDATES],
+            touch_candidate_count: 0,
+        }
+    }
+
+    pub fn clear(&mut self) {
+        *self = Self::empty();
+    }
+
+    pub fn find_first_by_category(&self, category: MmioCategory) -> Option<&DtbMmioDevice> {
+        let mut i = 0;
+        while i < self.mmio_count {
+            if self.mmio_devices[i].category == category {
+                return Some(&self.mmio_devices[i]);
+            }
+            i += 1;
+        }
+        None
+    }
+
+    pub fn find_first_active_or_any(&self, category: MmioCategory) -> Option<&DtbMmioDevice> {
+        let mut i = 0;
+        while i < self.mmio_count {
+            if self.mmio_devices[i].category == category && self.mmio_devices[i].status_ok {
+                return Some(&self.mmio_devices[i]);
+            }
+            i += 1;
+        }
+        self.find_first_by_category(category)
+    }
+
+    pub fn count_overlapping_reserved(&self, start: u64, end: u64) -> usize {
+        if start >= end {
+            return 0;
+        }
+        let mut count = 0;
+        let mut i = 0;
+        while i < self.reserved_count {
+            let r = &self.reserved_regions[i];
+            if let Some(r_end) = r.end() {
+                if ranges_overlap(start, end, r.base, r_end) {
+                    count += 1;
+                }
+            }
+            i += 1;
+        }
+        count
+    }
+
+    pub fn first_overlapping_reserved(&self, start: u64, end: u64) -> Option<&DtbReservedRegion> {
+        if start >= end {
+            return None;
+        }
+        let mut i = 0;
+        while i < self.reserved_count {
+            let r = &self.reserved_regions[i];
+            if let Some(r_end) = r.end() {
+                if ranges_overlap(start, end, r.base, r_end) {
+                    return Some(r);
+                }
+            }
+            i += 1;
+        }
+        None
+    }
+
+    pub fn lowest_reserved_above(&self, min_addr: u64, max_addr: u64) -> Option<u64> {
+        let mut best: Option<u64> = None;
+        let mut i = 0;
+        while i < self.reserved_count {
+            let r = &self.reserved_regions[i];
+            if let Some(r_end) = r.end() {
+                if r_end > min_addr && r.base < max_addr {
+                    let candidate = if r.base < min_addr { min_addr } else { r.base };
+                    best = Some(match best {
+                        Some(cur) if cur < candidate => cur,
+                        _ => candidate,
+                    });
+                }
+            }
+            i += 1;
+        }
+        best
+    }
+}
+
+#[inline]
+pub fn ranges_overlap(a_start: u64, a_end: u64, b_start: u64, b_end: u64) -> bool {
+    a_start < b_end && b_start < a_end
+}
+
+#[derive(Clone, Copy)]
+struct NodeFrame {
+    is_root: bool,
+    is_memory: bool,
+    is_reserved_root: bool,
+    is_reserved_child: bool,
+    is_cpus_root: bool,
+    is_cpu_node: bool,
+    is_soc_or_child: bool,
+    self_addr_cells: u32,
+    self_size_cells: u32,
+    child_addr_cells: u32,
+    child_size_cells: u32,
+    name: [u8; 32],
+    name_len: u8,
+    compat: [u8; 32],
+    compat_len: u8,
+    has_compat: bool,
+    status_ok: bool,
+    no_map: bool,
+    reusable: bool,
+    has_reg: bool,
+    reg_base: u64,
+    reg_size: u64,
+    reg_aux_base: u64,
+    reg_aux_size: u64,
+    reg_bytes_offset: usize,
+    reg_bytes_len: usize,
+    dyn_size: u64,
+    timer_freq: u32,
+    gic_stride: u64,
+    dt_redist_regions: u32,
+    interrupt_cells: u32,
+    has_interrupt_cells: bool,
+    phandle: u32,
+    has_int_parent: bool,
+    int_parent: u32,
+    timer_words: [u32; MAX_TIMER_INT_WORDS],
+    timer_word_count: usize,
+    cpu_mpidr: u64,
+    has_cpu_mpidr: bool,
+    parent_name: [u8; 24],
+    parent_name_len: u8,
+    parent_bus_base: u64,
+    parent_is_bus: bool,
+    is_bus_controller: bool,
+    is_pinctrl_subtree: bool,
+    compat_touch_hint: bool,
+    pinctrl_0: u32,
+    reset_gpio: u32,
+    irq_gpio: u32,
+    has_reset_gpio: bool,
+    has_irq_gpio: bool,
+}
+
+impl NodeFrame {
+    const fn empty() -> Self {
+        Self {
+            is_root: false,
+            is_memory: false,
+            is_reserved_root: false,
+            is_reserved_child: false,
+            is_cpus_root: false,
+            is_cpu_node: false,
+            is_soc_or_child: false,
+            self_addr_cells: 2,
+            self_size_cells: 1,
+            child_addr_cells: 2,
+            child_size_cells: 1,
+            name: [0; 32],
+            name_len: 0,
+            compat: [0; 32],
+            compat_len: 0,
+            has_compat: false,
+            status_ok: true,
+            no_map: false,
+            reusable: false,
+            has_reg: false,
+            reg_base: 0,
+            reg_size: 0,
+            reg_aux_base: 0,
+            reg_aux_size: 0,
+            reg_bytes_offset: 0,
+            reg_bytes_len: 0,
+            dyn_size: 0,
+            timer_freq: 0,
+            gic_stride: 0,
+            dt_redist_regions: 0,
+            interrupt_cells: 0,
+            has_interrupt_cells: false,
+            phandle: 0,
+            has_int_parent: false,
+            int_parent: 0,
+            timer_words: [0; MAX_TIMER_INT_WORDS],
+            timer_word_count: 0,
+            cpu_mpidr: 0,
+            has_cpu_mpidr: false,
+            parent_name: [0; 24],
+            parent_name_len: 0,
+            parent_bus_base: 0,
+            parent_is_bus: false,
+            is_bus_controller: false,
+            is_pinctrl_subtree: false,
+            compat_touch_hint: false,
+            pinctrl_0: 0,
+            reset_gpio: 0,
+            irq_gpio: 0,
+            has_reset_gpio: false,
+            has_irq_gpio: false,
+        }
+    }
+}
+
+/// Pure, bounded Devicetree Blob reader
+pub struct DtbParser<'a> {
+    data: &'a [u8],
     totalsize: usize,
     struct_offset: usize,
+    struct_size: usize,
     strings_offset: usize,
+    strings_size: usize,
+    mem_rsvmap_offset: usize,
+    version: u32,
+    last_comp_version: u32,
 }
 
-impl DtbParser {
-    /// Construct a DTB parser from a raw physical memory pointer
+impl<'a> DtbParser<'a> {
+    /// Construct a DTB parser from a physical memory pointer after strict header validation.
     pub unsafe fn from_raw(dtb_ptr: usize) -> Result<Self, DtbError> {
+        if dtb_ptr == 0 {
+            return Err(DtbError::NullPointer);
+        }
+        if (dtb_ptr & 3) != 0 {
+            return Err(DtbError::CorruptedHeader);
+        }
+
         let ptr = dtb_ptr as *const u8;
-        let magic = u32::from_be(*(ptr as *const u32));
+        let magic = u32::from_be(core::ptr::read_unaligned(ptr as *const u32));
         if magic != FDT_MAGIC {
             return Err(DtbError::InvalidMagic(magic));
         }
 
-        let totalsize = u32::from_be(*(ptr.add(4) as *const u32)) as usize;
-        let struct_offset = u32::from_be(*(ptr.add(8) as *const u32)) as usize;
-        let strings_offset = u32::from_be(*(ptr.add(12) as *const u32)) as usize;
+        let totalsize = u32::from_be(core::ptr::read_unaligned(ptr.add(4) as *const u32)) as usize;
+        if totalsize < FDT_HEADER_SIZE || totalsize > MAX_DTB_SIZE {
+            return Err(DtbError::InvalidTotalSize);
+        }
 
-        if struct_offset >= totalsize || strings_offset >= totalsize {
+        let slice = core::slice::from_raw_parts(ptr, totalsize);
+        Self::from_bytes(slice)
+    }
+
+    /// Construct a DTB parser directly from an immutable byte slice (host-testable & bounds-checked).
+    pub fn from_bytes(data: &'a [u8]) -> Result<Self, DtbError> {
+        if data.len() < FDT_HEADER_SIZE {
+            return Err(DtbError::TruncatedHeader);
+        }
+
+        let magic = read_be32(data, 0)?;
+        if magic != FDT_MAGIC {
+            return Err(DtbError::InvalidMagic(magic));
+        }
+
+        let totalsize = read_be32(data, 4)? as usize;
+        if totalsize < FDT_HEADER_SIZE || totalsize > MAX_DTB_SIZE || totalsize > data.len() {
+            return Err(DtbError::InvalidTotalSize);
+        }
+
+        let struct_offset = read_be32(data, 8)? as usize;
+        let strings_offset = read_be32(data, 12)? as usize;
+        let mem_rsvmap_offset = read_be32(data, 16)? as usize;
+        let version = read_be32(data, 20)?;
+        let last_comp_version = read_be32(data, 24)?;
+        let strings_size = read_be32(data, 32)? as usize;
+        let struct_size = read_be32(data, 36)? as usize;
+
+        if version < 16 || last_comp_version > version || last_comp_version > 17 {
             return Err(DtbError::CorruptedHeader);
         }
 
+        if struct_offset < FDT_HEADER_SIZE
+            || (struct_offset & 3) != 0
+            || struct_size < 4
+        {
+            return Err(DtbError::InvalidOffsets);
+        }
+        let struct_end = struct_offset
+            .checked_add(struct_size)
+            .ok_or(DtbError::ArithmeticOverflow)?;
+        if struct_end > totalsize {
+            return Err(DtbError::InvalidOffsets);
+        }
+
+        if strings_offset < FDT_HEADER_SIZE {
+            return Err(DtbError::InvalidOffsets);
+        }
+        let strings_end = strings_offset
+            .checked_add(strings_size)
+            .ok_or(DtbError::ArithmeticOverflow)?;
+        if strings_end > totalsize {
+            return Err(DtbError::InvalidOffsets);
+        }
+
+        if mem_rsvmap_offset < FDT_HEADER_SIZE || (mem_rsvmap_offset & 3) != 0 {
+            return Err(DtbError::InvalidOffsets);
+        }
+        let rsv_min_end = mem_rsvmap_offset
+            .checked_add(16)
+            .ok_or(DtbError::ArithmeticOverflow)?;
+        if rsv_min_end > totalsize {
+            return Err(DtbError::InvalidOffsets);
+        }
+
         Ok(Self {
-            base_ptr: ptr,
+            data: &data[..totalsize],
             totalsize,
             struct_offset,
+            struct_size,
             strings_offset,
+            strings_size,
+            mem_rsvmap_offset,
+            version,
+            last_comp_version,
         })
     }
 
@@ -61,82 +700,1550 @@ impl DtbParser {
         self.totalsize
     }
 
-    /// Read a string from the DTB strings block at the specified offset
-    unsafe fn get_string(&self, name_offset: usize) -> &str {
-        let start = self.base_ptr.add(self.strings_offset + name_offset);
+    fn get_string(&self, name_offset: usize) -> Result<&'a str, DtbError> {
+        if name_offset >= self.strings_size {
+            return Err(DtbError::StructureMalformed);
+        }
+        let abs_start = self
+            .strings_offset
+            .checked_add(name_offset)
+            .ok_or(DtbError::ArithmeticOverflow)?;
+        let abs_end = self.strings_offset + self.strings_size;
+        let sub = &self.data[abs_start..abs_end];
         let mut len = 0;
-        while *start.add(len) != 0 {
+        while len < sub.len() && sub[len] != 0 {
             len += 1;
         }
-        let slice = core::slice::from_raw_parts(start, len);
-        core::str::from_utf8(slice).unwrap_or("")
+        if len == sub.len() {
+            return Err(DtbError::StructureMalformed);
+        }
+        core::str::from_utf8(&sub[..len]).map_err(|_| DtbError::StructureMalformed)
     }
 
-    /// Discover physical RAM bounds by parsing the `/memory` node
-    pub fn discover_memory(&self) -> Result<PhysicalMemoryRegion, DtbError> {
-        unsafe {
-            let mut cursor = self.struct_offset;
-            let mut is_memory_node = false;
-            let mut found_region: Option<PhysicalMemoryRegion> = None;
+    /// Populate full hardware memory, reserved-memory, and MMIO discovery inventory without allocating.
+    pub fn discover_inventory_into(&self, inv: &mut DtbInventory) -> Result<(), DtbError> {
+        inv.clear();
+        inv.totalsize = self.totalsize;
+        inv.version = self.version;
+        inv.last_comp_version = self.last_comp_version;
 
-            while cursor + 4 <= self.totalsize {
-                let token = u32::from_be(core::ptr::read_unaligned(self.base_ptr.add(cursor) as *const u32));
-                cursor += 4;
+        // 1. Parse /memreserve/ table strictly within bounds
+        let mut rsv_cur = self.mem_rsvmap_offset;
+        let mut terminated = false;
+        while let Some(next_end) = rsv_cur.checked_add(16) {
+            if next_end > self.totalsize {
+                break;
+            }
+            let addr = read_be64(self.data, rsv_cur)?;
+            let size = read_be64(self.data, rsv_cur + 8)?;
+            rsv_cur = next_end;
+            if addr == 0 && size == 0 {
+                terminated = true;
+                break;
+            }
+            if addr.checked_add(size).is_none() {
+                return Err(DtbError::ArithmeticOverflow);
+            }
+            if size == 0 {
+                return Err(DtbError::InvalidMemoryRegion);
+            }
+            if inv.reserved_count < MAX_RESERVED_REGIONS {
+                let mut reg = DtbReservedRegion::empty();
+                reg.base = addr;
+                reg.size = size;
+                reg.no_map = true;
+                reg.from_memreserve = true;
+                copy_bytes(&mut reg.label, &mut reg.label_len, b"memreserve");
+                inv.reserved_regions[inv.reserved_count] = reg;
+                inv.reserved_count += 1;
+            }
+            inv.memreserve_count += 1;
+            inv.total_reserved_static_bytes = inv
+                .total_reserved_static_bytes
+                .checked_add(size)
+                .ok_or(DtbError::ArithmeticOverflow)?;
+        }
+        if !terminated {
+            return Err(DtbError::StructureMalformed);
+        }
 
-                match token {
-                    FDT_BEGIN_NODE => {
-                        // Node name is null-terminated string, padded to 4 bytes
-                        let name_start = self.base_ptr.add(cursor);
-                        let mut name_len = 0;
-                        while *name_start.add(name_len) != 0 {
-                            name_len += 1;
-                        }
-                        let name_slice = core::slice::from_raw_parts(name_start, name_len);
-                        let name = core::str::from_utf8(name_slice).unwrap_or("");
-                        cursor += (name_len + 1 + 3) & !3; // Align to 4 bytes
+        // 2. Walk FDT structure block with explicit node stack
+        let struct_end = self.struct_offset + self.struct_size;
+        let mut cursor = self.struct_offset;
+        let mut stack = [NodeFrame::empty(); MAX_DTB_DEPTH];
+        let mut depth: usize = 0;
+        let mut saw_end = false;
+        let mut saw_memory_node = false;
+        let mut saw_zero_placeholder = false;
 
-                        if name.starts_with("memory@") || name == "memory" {
-                            is_memory_node = true;
-                        } else if !name.is_empty() {
-                            is_memory_node = false;
+        while cursor + 4 <= struct_end {
+            let token = read_be32(self.data, cursor)?;
+            cursor += 4;
+
+            match token {
+                FDT_BEGIN_NODE => {
+                    if depth >= MAX_DTB_DEPTH {
+                        return Err(DtbError::StructureMalformed);
+                    }
+                    let name = read_cstr(self.data, cursor, struct_end)?;
+                    let padded = align4_checked(name.len() + 1)?;
+                    cursor = cursor.checked_add(padded).ok_or(DtbError::ArithmeticOverflow)?;
+                    if cursor > struct_end {
+                        return Err(DtbError::StructureMalformed);
+                    }
+
+                    let mut frame = NodeFrame::empty();
+                    if depth == 0 {
+                        frame.is_root = true;
+                        frame.self_addr_cells = 2;
+                        frame.self_size_cells = 1;
+                        frame.child_addr_cells = 2;
+                        frame.child_size_cells = 1;
+                    } else {
+                        let parent = &stack[depth - 1];
+                        frame.self_addr_cells = parent.child_addr_cells;
+                        frame.self_size_cells = parent.child_size_cells;
+                        frame.child_addr_cells = 2;
+                        frame.child_size_cells = 1;
+                        frame.parent_bus_base = parent.reg_base;
+                        frame.parent_is_bus = parent.is_bus_controller;
+                        frame.is_pinctrl_subtree =
+                            parent.is_pinctrl_subtree || name.starts_with("pinctrl");
+                        let plen = parent.name_len as usize;
+                        copy_bytes(
+                            &mut frame.parent_name,
+                            &mut frame.parent_name_len,
+                            &parent.name[..plen],
+                        );
+
+                        if parent.is_root && (name == "memory" || name.starts_with("memory@")) {
+                            frame.is_memory = true;
+                            saw_memory_node = true;
+                        } else if parent.is_root && name == "reserved-memory" {
+                            frame.is_reserved_root = true;
+                        } else if parent.is_reserved_root {
+                            frame.is_reserved_child = true;
+                        } else if parent.is_root && name == "cpus" {
+                            frame.is_cpus_root = true;
+                        } else if parent.is_cpus_root && (name == "cpu" || name.starts_with("cpu@")) {
+                            frame.is_cpu_node = true;
+                        } else if (parent.is_root
+                            && name != "chosen"
+                            && name != "aliases"
+                            && !name.starts_with("__"))
+                            || parent.is_soc_or_child
+                        {
+                            frame.is_soc_or_child = true;
                         }
                     }
-                    FDT_END_NODE => {
-                        if is_memory_node && found_region.is_some() {
-                            return Ok(found_region.unwrap());
-                        }
-                        is_memory_node = false;
+
+                    if name.starts_with("pmx_ts") || name == "ts_active" {
+                        inv.has_touch_pinctrl = true;
                     }
-                    FDT_PROP => {
-                        let prop_len = u32::from_be(core::ptr::read_unaligned(self.base_ptr.add(cursor) as *const u32)) as usize;
-                        let name_offset = u32::from_be(core::ptr::read_unaligned(self.base_ptr.add(cursor + 4) as *const u32)) as usize;
-                        cursor += 8;
+                    copy_bytes(&mut frame.name, &mut frame.name_len, name.as_bytes());
+                    stack[depth] = frame;
+                    depth += 1;
+                }
+                FDT_END_NODE => {
+                    if depth == 0 {
+                        return Err(DtbError::StructureMalformed);
+                    }
+                    depth -= 1;
+                    let frame = &stack[depth];
 
-                        let prop_name = self.get_string(name_offset);
-                        let val_ptr = self.base_ptr.add(cursor);
-                        cursor += (prop_len + 3) & !3; // Align to 4 bytes
+                    if frame.is_reserved_child {
+                        if frame.has_reg {
+                            if inv.reserved_count < MAX_RESERVED_REGIONS {
+                                let mut r = DtbReservedRegion::empty();
+                                r.base = frame.reg_base;
+                                r.size = frame.reg_size;
+                                r.no_map = frame.no_map;
+                                r.reusable = frame.reusable;
+                                let copy_len = frame.name_len as usize;
+                                copy_bytes(&mut r.label, &mut r.label_len, &frame.name[..copy_len]);
+                                inv.reserved_regions[inv.reserved_count] = r;
+                                inv.reserved_count += 1;
+                            }
+                            inv.total_reserved_static_bytes = inv
+                                .total_reserved_static_bytes
+                                .checked_add(frame.reg_size)
+                                .ok_or(DtbError::ArithmeticOverflow)?;
+                        } else if frame.dyn_size > 0 {
+                            inv.dynamic_reserved_count += 1;
+                            inv.dynamic_reserved_bytes = inv
+                                .dynamic_reserved_bytes
+                                .checked_add(frame.dyn_size)
+                                .ok_or(DtbError::ArithmeticOverflow)?;
+                        }
+                    } else if frame.is_cpu_node {
+                        if frame.has_cpu_mpidr && inv.cpu_count < MAX_DTB_CPUS {
+                            inv.cpu_mpidrs[inv.cpu_count] = frame.cpu_mpidr;
+                            inv.cpu_count += 1;
+                        }
+                    } else if frame.is_soc_or_child {
+                        if frame.timer_freq != 0 && inv.timer_clock_hz == 0 {
+                            inv.timer_clock_hz = frame.timer_freq;
+                        }
+                        let name_s = core::str::from_utf8(&frame.name[..frame.name_len as usize]).unwrap_or("");
+                        let compat_s = core::str::from_utf8(&frame.compat[..frame.compat_len as usize]).unwrap_or("");
 
-                        if is_memory_node {
-                            if prop_name == "device_type" {
-                                let dev_type = core::str::from_utf8(core::slice::from_raw_parts(val_ptr, prop_len.saturating_sub(1))).unwrap_or("");
-                                if dev_type == "memory" {
-                                    is_memory_node = true;
+                        if frame.has_compat && compat_s == "arm,gic-v3" && !inv.gic.found {
+                            let mut gic = DtbGicInfo::empty();
+                            gic.found = true;
+                            gic.status_ok = frame.status_ok;
+                            gic.redistributor_stride = frame.gic_stride;
+                            gic.dt_redistributor_regions = if frame.dt_redist_regions > 0 {
+                                frame.dt_redist_regions
+                            } else {
+                                1
+                            };
+                            gic.interrupt_cells = frame.interrupt_cells;
+                            gic.has_interrupt_cells = frame.has_interrupt_cells;
+                            gic.phandle = frame.phandle;
+
+                            if frame.reg_bytes_len > 0 {
+                                let reg_slice = &self.data[frame.reg_bytes_offset..frame.reg_bytes_offset + frame.reg_bytes_len];
+                                if let Err(e) = parse_gic_reg_tuples(
+                                    reg_slice,
+                                    frame.self_addr_cells,
+                                    frame.self_size_cells,
+                                    gic.dt_redistributor_regions,
+                                    &mut gic,
+                                ) {
+                                    gic.range_error = Some(e);
                                 }
-                            } else if prop_name == "reg" && prop_len >= 16 {
-                                // In QEMU virt AArch64: #address-cells = 2 (8 bytes), #size-cells = 2 (8 bytes)
-                                let base = u64::from_be(core::ptr::read_unaligned(val_ptr as *const u64)) as usize;
-                                let size = u64::from_be(core::ptr::read_unaligned(val_ptr.add(8) as *const u64)) as usize;
-                                found_region = Some(PhysicalMemoryRegion { base, size });
+                            } else {
+                                gic.range_error = Some(DtbError::InvalidMemoryRegion);
+                            }
+                            inv.gic = gic;
+                        }
+
+                        if frame.has_compat && compat_s == "arm,armv8-timer" && !inv.timer.found {
+                            inv.timer.found = true;
+                            inv.timer.clock_frequency_hz = frame.timer_freq;
+                            inv.timer.raw_interrupt_words = frame.timer_words;
+                            inv.timer.raw_interrupt_word_count = frame.timer_word_count;
+                            inv.timer.has_interrupt_parent = frame.has_int_parent;
+                            inv.timer.interrupt_parent_phandle = frame.int_parent;
+                        }
+
+                        if let Some(cat) = classify_mmio_node(
+                            name_s,
+                            compat_s,
+                            frame.has_compat,
+                        ) {
+                            if (frame.has_reg || cat == MmioCategory::Timer) && inv.mmio_count < MAX_MMIO_DEVICES {
+                                let mut dev = DtbMmioDevice::empty();
+                                dev.category = cat;
+                                dev.base = frame.reg_base;
+                                dev.size = frame.reg_size;
+                                dev.aux_base = frame.reg_aux_base;
+                                dev.aux_size = frame.reg_aux_size;
+                                dev.status_ok = frame.status_ok;
+                                if frame.has_compat {
+                                    let cl = frame.compat_len as usize;
+                                    copy_bytes(&mut dev.compat, &mut dev.compat_len, &frame.compat[..cl]);
+                                } else {
+                                    let nl = frame.name_len as usize;
+                                    copy_bytes(&mut dev.compat, &mut dev.compat_len, &frame.name[..nl]);
+                                }
+                                inv.mmio_devices[inv.mmio_count] = dev;
+                                inv.mmio_count += 1;
+                            }
+                        }
+
+                        if !frame.is_pinctrl_subtree
+                            && frame.has_compat
+                            && (compat_s == "qcom,i2c-geni"
+                                || compat_s == "qcom,spi-geni"
+                                || compat_s == "qcom,msm-geni-serial-hs"
+                                || compat_s == "qcom,ufshc"
+                                || compat_s == "gpio-keys"
+                                || compat_s == "qcom,qpnp-power-on")
+                        {
+                            let mut bus = DtbBusNode::empty();
+                            copy_bytes(
+                                &mut bus.compat,
+                                &mut bus.compat_len,
+                                &frame.compat[..frame.compat_len as usize],
+                            );
+                            copy_bytes(
+                                &mut bus.node_name,
+                                &mut bus.node_name_len,
+                                &frame.name[..frame.name_len as usize],
+                            );
+                            bus.base = frame.reg_base;
+                            bus.size = frame.reg_size;
+                            bus.status_ok = frame.status_ok;
+                            bus.irq_word0 = frame.timer_words[0];
+                            bus.irq_word1 = frame.timer_words[1];
+                            bus.irq_word2 = frame.timer_words[2];
+                            bus.irq_words = core::cmp::min(frame.timer_word_count, 3) as u8;
+                            if inv.bus_node_count < MAX_DTB_BUS_NODES {
+                                inv.bus_nodes[inv.bus_node_count] = bus;
+                                inv.bus_node_count += 1;
+                            } else if bus.status_ok {
+                                let mut slot = 0;
+                                while slot < MAX_DTB_BUS_NODES {
+                                    if !inv.bus_nodes[slot].status_ok {
+                                        inv.bus_nodes[slot] = bus;
+                                        break;
+                                    }
+                                    slot += 1;
+                                }
+                            }
+                        }
+
+                        let ts_pinctrl_match =
+                            inv.ts_active_phandle != 0 && frame.pinctrl_0 == inv.ts_active_phandle;
+                        let is_touch_candidate = !frame.is_pinctrl_subtree
+                            && (frame.compat_touch_hint
+                                || name_s.contains("touch")
+                                || name_s.contains("gpio_keys")
+                                || name_s.contains("gpio-keys")
+                                || ts_pinctrl_match
+                                || (frame.parent_is_bus && frame.status_ok));
+                        if is_touch_candidate {
+                            let mut tc = DtbTouchCandidate::empty();
+                            copy_bytes(
+                                &mut tc.node_name,
+                                &mut tc.node_name_len,
+                                &frame.name[..frame.name_len as usize],
+                            );
+                            if frame.has_compat {
+                                copy_bytes(
+                                    &mut tc.compat,
+                                    &mut tc.compat_len,
+                                    &frame.compat[..frame.compat_len as usize],
+                                );
+                            }
+                            copy_bytes(
+                                &mut tc.parent_name,
+                                &mut tc.parent_name_len,
+                                &frame.parent_name[..frame.parent_name_len as usize],
+                            );
+                            tc.parent_bus_base = frame.parent_bus_base;
+                            tc.reg_addr = frame.reg_base;
+                            tc.status_ok = frame.status_ok;
+                            tc.pinctrl_match = ts_pinctrl_match;
+                            tc.irq_word0 = frame.timer_words[0];
+                            tc.irq_word1 = frame.timer_words[1];
+                            tc.irq_word2 = frame.timer_words[2];
+                            tc.irq_words = core::cmp::min(frame.timer_word_count, 3) as u8;
+                            tc.reset_gpio = frame.reset_gpio;
+                            tc.irq_gpio = frame.irq_gpio;
+                            tc.has_reset_gpio = frame.has_reset_gpio;
+                            tc.has_irq_gpio = frame.has_irq_gpio;
+                            if inv.touch_candidate_count < MAX_DTB_TOUCH_CANDIDATES {
+                                inv.touch_candidates[inv.touch_candidate_count] = tc;
+                                inv.touch_candidate_count += 1;
+                            } else if tc.status_ok {
+                                let mut slot = 0;
+                                while slot < MAX_DTB_TOUCH_CANDIDATES {
+                                    if !inv.touch_candidates[slot].status_ok {
+                                        inv.touch_candidates[slot] = tc;
+                                        break;
+                                    }
+                                    slot += 1;
+                                }
                             }
                         }
                     }
-                    FDT_NOP => {}
-                    FDT_END => break,
-                    _ => return Err(DtbError::StructureMalformed),
                 }
+                FDT_PROP => {
+                    if depth == 0 || cursor + 8 > struct_end {
+                        return Err(DtbError::StructureMalformed);
+                    }
+                    let prop_len = read_be32(self.data, cursor)? as usize;
+                    let name_offset = read_be32(self.data, cursor + 4)? as usize;
+                    cursor += 8;
+
+                    let prop_name = self.get_string(name_offset)?;
+                    let padded = align4_checked(prop_len)?;
+                    let next_cur = cursor.checked_add(padded).ok_or(DtbError::ArithmeticOverflow)?;
+                    if next_cur > struct_end {
+                        return Err(DtbError::StructureMalformed);
+                    }
+                    let val = &self.data[cursor..cursor + prop_len];
+                    cursor = next_cur;
+
+                    let cur_idx = depth - 1;
+                    let cur = &mut stack[cur_idx];
+
+                    if prop_name == "#address-cells" && prop_len == 4 {
+                        cur.child_addr_cells = read_be32(val, 0)?;
+                    } else if prop_name == "#size-cells" && prop_len == 4 {
+                        cur.child_size_cells = read_be32(val, 0)?;
+                    } else if prop_name == "#interrupt-cells" && prop_len == 4 {
+                        cur.interrupt_cells = read_be32(val, 0)?;
+                        cur.has_interrupt_cells = true;
+                    } else if prop_name == "phandle" && prop_len == 4 {
+                        cur.phandle = read_be32(val, 0)?;
+                        if cur.is_pinctrl_subtree {
+                            let cur_name = core::str::from_utf8(&cur.name[..cur.name_len as usize])
+                                .unwrap_or("");
+                            if cur_name == "ts_active" {
+                                inv.ts_active_phandle = cur.phandle;
+                            }
+                        }
+                    } else if prop_name == "pinctrl-0" && prop_len >= 4 {
+                        cur.pinctrl_0 = read_be32(val, 0)?;
+                    } else if (prop_name == "reset-gpios"
+                        || prop_name == "touch,reset-gpio"
+                        || prop_name == "ilitek,reset-gpio"
+                        || prop_name == "reset-gpio")
+                        && prop_len >= 8
+                    {
+                        cur.reset_gpio = read_be32(val, 4)?;
+                        cur.has_reset_gpio = true;
+                    } else if (prop_name == "irq-gpios"
+                        || prop_name == "touch-gpios"
+                        || prop_name == "touch,irq-gpio"
+                        || prop_name == "ilitek,irq-gpio"
+                        || prop_name == "irq-gpio")
+                        && prop_len >= 8
+                    {
+                        cur.irq_gpio = read_be32(val, 4)?;
+                        cur.has_irq_gpio = true;
+                    } else if prop_name == "interrupt-parent" && prop_len == 4 {
+                        let ph = read_be32(val, 0)?;
+                        cur.int_parent = ph;
+                        cur.has_int_parent = true;
+                        if cur.is_root {
+                            inv.root_interrupt_parent = ph;
+                        }
+                    } else if prop_name == "redistributor-stride" {
+                        if prop_len == 8 {
+                            cur.gic_stride = read_be64(val, 0)?;
+                        } else if prop_len == 4 {
+                            cur.gic_stride = read_be32(val, 0)? as u64;
+                        }
+                    } else if prop_name == "#redistributor-regions" && prop_len == 4 {
+                        cur.dt_redist_regions = read_be32(val, 0)?;
+                    } else if prop_name == "interrupts" && cur.is_soc_or_child {
+                        let w_count = core::cmp::min(prop_len / 4, MAX_TIMER_INT_WORDS);
+                        let mut wi = 0;
+                        while wi < w_count {
+                            cur.timer_words[wi] = read_be32(val, wi * 4)?;
+                            wi += 1;
+                        }
+                        cur.timer_word_count = prop_len / 4;
+                    } else if prop_name == "compatible" && prop_len > 0 {
+                        let first_end = val.iter().position(|&b| b == 0).unwrap_or(val.len());
+                        copy_bytes(&mut cur.compat, &mut cur.compat_len, &val[..first_end]);
+                        cur.has_compat = true;
+                        let first_s = core::str::from_utf8(&val[..first_end]).unwrap_or("");
+                        if first_s == "qcom,i2c-geni" || first_s == "qcom,spi-geni" {
+                            cur.is_bus_controller = true;
+                        }
+                        if slice_contains_touch_or_key(val) {
+                            cur.compat_touch_hint = true;
+                        }
+                    } else if prop_name == "status" && prop_len > 0 {
+                        let s_end = val.iter().position(|&b| b == 0).unwrap_or(val.len());
+                        if let Ok(st) = core::str::from_utf8(&val[..s_end]) {
+                            cur.status_ok = st == "okay" || st == "ok";
+                        }
+                    } else if prop_name == "no-map" {
+                        cur.no_map = true;
+                    } else if prop_name == "reusable" {
+                        cur.reusable = true;
+                    } else if prop_name == "clock-frequency" && prop_len == 4 {
+                        cur.timer_freq = read_be32(val, 0)?;
+                    } else if prop_name == "device_type" && cur_idx == 1 {
+                        let s_end = val.iter().position(|&b| b == 0).unwrap_or(val.len());
+                        if core::str::from_utf8(&val[..s_end]) == Ok("memory") {
+                            cur.is_memory = true;
+                            saw_memory_node = true;
+                        }
+                    } else if prop_name == "size" && cur.is_reserved_child {
+                        if let Some(sz) = parse_cells_u64(val, 0, cur.self_size_cells) {
+                            cur.dyn_size = sz;
+                        }
+                    } else if prop_name == "reg" {
+                        if cur.is_memory {
+                            parse_memory_reg(
+                                val,
+                                cur.self_addr_cells,
+                                cur.self_size_cells,
+                                inv,
+                                &mut saw_zero_placeholder,
+                            )?;
+                        } else if cur.is_reserved_child {
+                            if prop_len > 0 {
+                                let (b, s, _) = parse_single_reg_pair(
+                                    val,
+                                    cur.self_addr_cells,
+                                    cur.self_size_cells,
+                                )?;
+                                if b.checked_add(s).is_none() {
+                                    return Err(DtbError::ArithmeticOverflow);
+                                }
+                                if s > 0 {
+                                    cur.has_reg = true;
+                                    cur.reg_base = b;
+                                    cur.reg_size = s;
+                                }
+                            }
+                        } else if cur.is_cpu_node && prop_len > 0 {
+                            if let Some(mpidr) = parse_cells_u64(val, 0, cur.self_addr_cells) {
+                                cur.cpu_mpidr = mpidr;
+                                cur.has_cpu_mpidr = true;
+                            }
+                        } else if cur.is_soc_or_child && prop_len > 0 {
+                            cur.reg_bytes_offset = cursor - padded;
+                            cur.reg_bytes_len = prop_len;
+                            if let Ok((b, s, second)) = parse_single_reg_pair(
+                                val,
+                                cur.self_addr_cells,
+                                cur.self_size_cells,
+                            ) {
+                                cur.has_reg = true;
+                                cur.reg_base = b;
+                                cur.reg_size = s;
+                                if let Some((b2, s2)) = second {
+                                    cur.reg_aux_base = b2;
+                                    cur.reg_aux_size = s2;
+                                }
+                            }
+                        }
+                    }
+                }
+                FDT_NOP => {}
+                FDT_END => {
+                    saw_end = true;
+                    break;
+                }
+                _ => return Err(DtbError::StructureMalformed),
+            }
+        }
+
+        if !saw_end || depth != 0 {
+            return Err(DtbError::StructureMalformed);
+        }
+
+        if inv.ram_bank_count > 0 {
+            inv.ram_status = RamDiscoveryStatus::Populated;
+        } else if saw_zero_placeholder || (saw_memory_node && inv.ram_bank_count == 0) {
+            inv.ram_status = RamDiscoveryStatus::PlaceholderZero;
+        } else {
+            inv.ram_status = RamDiscoveryStatus::NotFound;
+        }
+
+        Ok(())
+    }
+
+    pub fn discover_inventory(&self) -> Result<DtbInventory, DtbError> {
+        let mut inv = DtbInventory::empty();
+        self.discover_inventory_into(&mut inv)?;
+        Ok(inv)
+    }
+
+    /// Discover primary physical RAM bank (preserves existing API for QEMU virt / boot checks).
+    pub fn discover_memory(&self) -> Result<PhysicalMemoryRegion, DtbError> {
+        let inv = self.discover_inventory()?;
+        if inv.ram_bank_count == 0 {
+            return Err(DtbError::MemoryNodeNotFound);
+        }
+        let bank = inv.ram_banks[0];
+        let base = usize::try_from(bank.base).map_err(|_| DtbError::ArithmeticOverflow)?;
+        let size = usize::try_from(bank.size).map_err(|_| DtbError::ArithmeticOverflow)?;
+        Ok(PhysicalMemoryRegion { base, size })
+    }
+}
+
+fn parse_memory_reg(
+    val: &[u8],
+    addr_cells: u32,
+    size_cells: u32,
+    inv: &mut DtbInventory,
+    saw_zero_placeholder: &mut bool,
+) -> Result<(), DtbError> {
+    if addr_cells == 0 || addr_cells > 2 || size_cells == 0 || size_cells > 2 {
+        return Err(DtbError::InvalidMemoryRegion);
+    }
+    if val.is_empty() {
+        *saw_zero_placeholder = true;
+        return Ok(());
+    }
+    let stride = ((addr_cells + size_cells) as usize) * 4;
+    if val.len() % stride != 0 {
+        return Err(DtbError::InvalidMemoryRegion);
+    }
+
+    let mut off = 0;
+    while off < val.len() {
+        let base = parse_cells_u64(val, off, addr_cells).ok_or(DtbError::InvalidMemoryRegion)?;
+        let size = parse_cells_u64(val, off + (addr_cells as usize) * 4, size_cells)
+            .ok_or(DtbError::InvalidMemoryRegion)?;
+        off += stride;
+
+        if base == 0 && size == 0 {
+            *saw_zero_placeholder = true;
+            continue;
+        }
+        if size == 0 {
+            return Err(DtbError::InvalidMemoryRegion);
+        }
+        let new_end = base.checked_add(size).ok_or(DtbError::ArithmeticOverflow)?;
+
+        let mut i = 0;
+        while i < inv.ram_bank_count {
+            let existing = inv.ram_banks[i];
+            let ex_end = existing.base + existing.size;
+            if ranges_overlap(base, new_end, existing.base, ex_end) {
+                return Err(DtbError::OverlappingRegions);
+            }
+            i += 1;
+        }
+
+        if inv.ram_bank_count < MAX_RAM_BANKS {
+            inv.ram_banks[inv.ram_bank_count] = DtbRamBank { base, size };
+            inv.ram_bank_count += 1;
+            inv.total_ram_bytes = inv
+                .total_ram_bytes
+                .checked_add(size)
+                .ok_or(DtbError::ArithmeticOverflow)?;
+        }
+    }
+    Ok(())
+}
+
+fn parse_single_reg_pair(
+    val: &[u8],
+    addr_cells: u32,
+    size_cells: u32,
+) -> Result<(u64, u64, Option<(u64, u64)>), DtbError> {
+    if addr_cells == 0 || addr_cells > 2 || size_cells > 2 {
+        return Err(DtbError::InvalidMemoryRegion);
+    }
+    let stride = ((addr_cells + size_cells) as usize) * 4;
+    if val.len() < stride || val.len() % stride != 0 {
+        return Err(DtbError::InvalidMemoryRegion);
+    }
+    let b0 = parse_cells_u64(val, 0, addr_cells).ok_or(DtbError::InvalidMemoryRegion)?;
+    let s0 = if size_cells > 0 {
+        parse_cells_u64(val, (addr_cells as usize) * 4, size_cells).unwrap_or(0)
+    } else {
+        0
+    };
+    let second = if val.len() >= stride * 2 {
+        let b1 = parse_cells_u64(val, stride, addr_cells).ok_or(DtbError::InvalidMemoryRegion)?;
+        let s1 = if size_cells > 0 {
+            parse_cells_u64(val, stride + (addr_cells as usize) * 4, size_cells).unwrap_or(0)
+        } else {
+            0
+        };
+        Some((b1, s1))
+    } else {
+        None
+    };
+    Ok((b0, s0, second))
+}
+
+fn parse_gic_reg_tuples(
+    val: &[u8],
+    addr_cells: u32,
+    size_cells: u32,
+    dt_redist_regions: u32,
+    gic: &mut DtbGicInfo,
+) -> Result<(), DtbError> {
+    if addr_cells == 0 || addr_cells > 2 || size_cells == 0 || size_cells > 2 {
+        return Err(DtbError::InvalidMemoryRegion);
+    }
+    if dt_redist_regions == 0 {
+        return Err(DtbError::InvalidMemoryRegion);
+    }
+    let expected_regions = dt_redist_regions as usize;
+    if expected_regions > MAX_GICR_REGIONS {
+        return Err(DtbError::InvalidMemoryRegion);
+    }
+
+    let stride = ((addr_cells + size_cells) as usize) * 4;
+    if val.len() < stride * 2 || val.len() % stride != 0 {
+        return Err(DtbError::InvalidMemoryRegion);
+    }
+    let tuple_count = val.len() / stride;
+    if tuple_count < 1 + expected_regions {
+        return Err(DtbError::InvalidMemoryRegion);
+    }
+
+    let gicd_base = parse_cells_u64(val, 0, addr_cells).ok_or(DtbError::InvalidMemoryRegion)?;
+    let gicd_size = parse_cells_u64(val, (addr_cells as usize) * 4, size_cells)
+        .ok_or(DtbError::InvalidMemoryRegion)?;
+    if gicd_base == 0 || gicd_size == 0 {
+        return Err(DtbError::InvalidMemoryRegion);
+    }
+    let gicd_end = gicd_base.checked_add(gicd_size).ok_or(DtbError::ArithmeticOverflow)?;
+
+    let mut regions = [DtbGicRegion::empty(); MAX_GICR_REGIONS];
+    for idx in 0..expected_regions {
+        let off = (idx + 1) * stride;
+        let base = parse_cells_u64(val, off, addr_cells).ok_or(DtbError::InvalidMemoryRegion)?;
+        let size = parse_cells_u64(val, off + (addr_cells as usize) * 4, size_cells)
+            .ok_or(DtbError::InvalidMemoryRegion)?;
+        if base == 0 || size == 0 {
+            return Err(DtbError::InvalidMemoryRegion);
+        }
+        let end = base.checked_add(size).ok_or(DtbError::ArithmeticOverflow)?;
+        if ranges_overlap(gicd_base, gicd_end, base, end) {
+            return Err(DtbError::OverlappingRegions);
+        }
+        for prev in 0..idx {
+            let pr = regions[prev];
+            let pr_end = pr.base + pr.size;
+            if ranges_overlap(base, end, pr.base, pr_end) {
+                return Err(DtbError::OverlappingRegions);
+            }
+        }
+        regions[idx] = DtbGicRegion { base, size };
+    }
+
+    gic.gicd_base = gicd_base;
+    gic.gicd_size = gicd_size;
+    gic.gicr_regions = regions;
+    gic.gicr_region_count = expected_regions;
+    Ok(())
+}
+
+fn slice_contains_touch_or_key(raw: &[u8]) -> bool {
+    let mut start = 0;
+    while start < raw.len() {
+        let mut end = start;
+        while end < raw.len() && raw[end] != 0 {
+            end += 1;
+        }
+        if let Ok(s) = core::str::from_utf8(&raw[start..end]) {
+            if s.contains("touch")
+                || s.contains("ilitek")
+                || s.contains("novatek")
+                || s.contains("nt36")
+                || s.contains("ili98")
+                || s.contains("goodix")
+                || s.contains("focal")
+                || s.contains("ft87")
+                || s.contains("synaptics")
+                || s.contains("himax")
+                || s.contains("chipone")
+                || s.contains("elan")
+                || s.contains("atmel")
+                || s.contains("gpio-keys")
+            {
+                return true;
+            }
+        }
+        start = end + 1;
+    }
+    false
+}
+
+fn classify_mmio_node(name: &str, compat: &str, has_compat: bool) -> Option<MmioCategory> {
+    if has_compat {
+        if compat == "arm,gic-v3" || compat == "arm,cortex-a15-gic" {
+            return Some(MmioCategory::Gic);
+        }
+        if compat.starts_with("qcom,pdc") {
+            return Some(MmioCategory::Pdc);
+        }
+        if compat == "arm,armv8-timer" || compat == "arm,armv7-timer-mem" {
+            return Some(MmioCategory::Timer);
+        }
+        if compat.contains("pinctrl") && !compat.contains("spmi") {
+            return Some(MmioCategory::Tlmm);
+        }
+        if compat == "qcom,sde-kms"
+            || compat.starts_with("qcom,dsi-ctrl")
+            || compat == "simple-framebuffer"
+        {
+            return Some(MmioCategory::Display);
+        }
+        if compat.contains("touch")
+            || compat.contains("ilitek")
+            || compat.contains("goodix")
+            || compat.contains("focaltech")
+            || compat.contains("novatek")
+            || compat.contains("synaptics")
+            || compat == "qcom,i2c-geni"
+            || compat == "qcom,spi-geni"
+        {
+            return Some(MmioCategory::TouchOrBus);
+        }
+        if compat == "qcom,msm-geni-console"
+            || compat == "qcom,msm-geni-serial-hs"
+            || compat == "arm,pl011"
+        {
+            return Some(MmioCategory::Uart);
+        }
+        if compat == "qcom,ufshc" || compat.starts_with("qcom,sdhci") {
+            return Some(MmioCategory::Storage);
+        }
+    }
+    if name.contains("touch") {
+        return Some(MmioCategory::TouchOrBus);
+    }
+    None
+}
+
+fn parse_cells_u64(data: &[u8], offset: usize, cells: u32) -> Option<u64> {
+    match cells {
+        1 => read_be32(data, offset).ok().map(|v| v as u64),
+        2 => read_be64(data, offset).ok(),
+        _ => None,
+    }
+}
+
+fn read_be32(data: &[u8], offset: usize) -> Result<u32, DtbError> {
+    let end = offset.checked_add(4).ok_or(DtbError::ArithmeticOverflow)?;
+    if end > data.len() {
+        return Err(DtbError::StructureMalformed);
+    }
+    Ok(u32::from_be_bytes([
+        data[offset],
+        data[offset + 1],
+        data[offset + 2],
+        data[offset + 3],
+    ]))
+}
+
+fn read_be64(data: &[u8], offset: usize) -> Result<u64, DtbError> {
+    let end = offset.checked_add(8).ok_or(DtbError::ArithmeticOverflow)?;
+    if end > data.len() {
+        return Err(DtbError::StructureMalformed);
+    }
+    Ok(u64::from_be_bytes([
+        data[offset],
+        data[offset + 1],
+        data[offset + 2],
+        data[offset + 3],
+        data[offset + 4],
+        data[offset + 5],
+        data[offset + 6],
+        data[offset + 7],
+    ]))
+}
+
+fn read_cstr(data: &[u8], offset: usize, limit: usize) -> Result<&str, DtbError> {
+    if offset >= limit || limit > data.len() {
+        return Err(DtbError::StructureMalformed);
+    }
+    let sub = &data[offset..limit];
+    let mut len = 0;
+    while len < sub.len() && sub[len] != 0 {
+        len += 1;
+    }
+    if len == sub.len() {
+        return Err(DtbError::StructureMalformed);
+    }
+    core::str::from_utf8(&sub[..len]).map_err(|_| DtbError::StructureMalformed)
+}
+
+fn align4_checked(val: usize) -> Result<usize, DtbError> {
+    val.checked_add(3)
+        .map(|v| v & !3)
+        .ok_or(DtbError::ArithmeticOverflow)
+}
+
+fn copy_bytes<const N: usize>(dst: &mut [u8; N], dst_len: &mut u8, src: &[u8]) {
+    let n = core::cmp::min(src.len(), N);
+    let mut i = 0;
+    while i < n {
+        dst[i] = src[i];
+        i += 1;
+    }
+    *dst_len = n as u8;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct FdtBuilder {
+        struct_buf: Vec<u8>,
+        strings_buf: Vec<u8>,
+        rsv_buf: Vec<u8>,
+    }
+
+    impl FdtBuilder {
+        fn new() -> Self {
+            Self {
+                struct_buf: Vec::new(),
+                strings_buf: Vec::new(),
+                rsv_buf: Vec::new(),
+            }
+        }
+
+        fn add_memreserve(&mut self, addr: u64, size: u64) {
+            self.rsv_buf.extend_from_slice(&addr.to_be_bytes());
+            self.rsv_buf.extend_from_slice(&size.to_be_bytes());
+        }
+
+        fn push_u32(buf: &mut Vec<u8>, v: u32) {
+            buf.extend_from_slice(&v.to_be_bytes());
+        }
+
+        fn pad4(buf: &mut Vec<u8>) {
+            while buf.len() % 4 != 0 {
+                buf.push(0);
+            }
+        }
+
+        fn intern_string(&mut self, s: &str) -> u32 {
+            let bytes = s.as_bytes();
+            let mut pos = 0;
+            while pos + bytes.len() < self.strings_buf.len() {
+                if &self.strings_buf[pos..pos + bytes.len()] == bytes
+                    && self.strings_buf[pos + bytes.len()] == 0
+                {
+                    return pos as u32;
+                }
+                pos += 1;
+            }
+            let off = self.strings_buf.len() as u32;
+            self.strings_buf.extend_from_slice(bytes);
+            self.strings_buf.push(0);
+            off
+        }
+
+        fn begin_node(&mut self, name: &str) {
+            Self::push_u32(&mut self.struct_buf, FDT_BEGIN_NODE);
+            self.struct_buf.extend_from_slice(name.as_bytes());
+            self.struct_buf.push(0);
+            Self::pad4(&mut self.struct_buf);
+        }
+
+        fn end_node(&mut self) {
+            Self::push_u32(&mut self.struct_buf, FDT_END_NODE);
+        }
+
+        fn prop_bytes(&mut self, name: &str, val: &[u8]) {
+            let name_off = self.intern_string(name);
+            Self::push_u32(&mut self.struct_buf, FDT_PROP);
+            Self::push_u32(&mut self.struct_buf, val.len() as u32);
+            Self::push_u32(&mut self.struct_buf, name_off);
+            self.struct_buf.extend_from_slice(val);
+            Self::pad4(&mut self.struct_buf);
+        }
+
+        fn prop_u32(&mut self, name: &str, val: u32) {
+            self.prop_bytes(name, &val.to_be_bytes());
+        }
+
+        fn prop_str(&mut self, name: &str, val: &str) {
+            let mut v = Vec::from(val.as_bytes());
+            v.push(0);
+            self.prop_bytes(name, &v);
+        }
+
+        fn prop_u64_pairs(&mut self, name: &str, pairs: &[(u64, u64)]) {
+            let mut v = Vec::new();
+            for &(a, b) in pairs {
+                v.extend_from_slice(&a.to_be_bytes());
+                v.extend_from_slice(&b.to_be_bytes());
+            }
+            self.prop_bytes(name, &v);
+        }
+
+        fn prop_u32_pairs(&mut self, name: &str, pairs: &[(u32, u32)]) {
+            let mut v = Vec::new();
+            for &(a, b) in pairs {
+                v.extend_from_slice(&a.to_be_bytes());
+                v.extend_from_slice(&b.to_be_bytes());
+            }
+            self.prop_bytes(name, &v);
+        }
+
+        fn prop_u32_slice(&mut self, name: &str, words: &[u32]) {
+            let mut v = Vec::new();
+            for &w in words {
+                v.extend_from_slice(&w.to_be_bytes());
+            }
+            self.prop_bytes(name, &v);
+        }
+
+        fn build(mut self, terminate_rsv: bool, emit_fdt_end: bool) -> Vec<u8> {
+            if terminate_rsv {
+                self.rsv_buf.extend_from_slice(&0u64.to_be_bytes());
+                self.rsv_buf.extend_from_slice(&0u64.to_be_bytes());
+            }
+            if emit_fdt_end {
+                Self::push_u32(&mut self.struct_buf, FDT_END);
             }
 
-            found_region.ok_or(DtbError::MemoryNodeNotFound)
+            let off_mem_rsvmap = FDT_HEADER_SIZE as u32;
+            let off_dt_struct = off_mem_rsvmap + self.rsv_buf.len() as u32;
+            let size_dt_struct = self.struct_buf.len() as u32;
+            let off_dt_strings = off_dt_struct + size_dt_struct;
+            let size_dt_strings = self.strings_buf.len() as u32;
+            let totalsize = off_dt_strings + size_dt_strings;
+
+            let mut out = Vec::with_capacity(totalsize as usize);
+            out.extend_from_slice(&FDT_MAGIC.to_be_bytes());
+            out.extend_from_slice(&totalsize.to_be_bytes());
+            out.extend_from_slice(&off_dt_struct.to_be_bytes());
+            out.extend_from_slice(&off_dt_strings.to_be_bytes());
+            out.extend_from_slice(&off_mem_rsvmap.to_be_bytes());
+            out.extend_from_slice(&17u32.to_be_bytes());
+            out.extend_from_slice(&16u32.to_be_bytes());
+            out.extend_from_slice(&0u32.to_be_bytes());
+            out.extend_from_slice(&size_dt_strings.to_be_bytes());
+            out.extend_from_slice(&size_dt_struct.to_be_bytes());
+            out.extend_from_slice(&self.rsv_buf);
+            out.extend_from_slice(&self.struct_buf);
+            out.extend_from_slice(&self.strings_buf);
+            out
         }
+    }
+
+    #[test]
+    fn test_valid_dtb_parsing_multibank_reserved_and_mmio() {
+        let mut b = FdtBuilder::new();
+        b.add_memreserve(0x8100_0000, 0x10_0000);
+        b.begin_node("");
+        b.prop_u32("#address-cells", 2);
+        b.prop_u32("#size-cells", 2);
+
+        b.begin_node("memory@80000000");
+        b.prop_str("device_type", "memory");
+        b.prop_u64_pairs(
+            "reg",
+            &[
+                (0x8000_0000, 0x8000_0000),
+                (0x1_0000_0000, 0x1_0000_0000),
+            ],
+        );
+        b.end_node();
+
+        b.begin_node("reserved-memory");
+        b.prop_u32("#address-cells", 2);
+        b.prop_u32("#size-cells", 2);
+        b.begin_node("hyp_region@85700000");
+        b.prop_bytes("no-map", &[]);
+        b.prop_u64_pairs("reg", &[(0x8570_0000, 0x0060_0000)]);
+        b.end_node();
+        b.begin_node("linux,cma");
+        b.prop_bytes("reusable", &[]);
+        b.prop_bytes("size", &0x0200_0000u64.to_be_bytes());
+        b.end_node();
+        b.end_node();
+
+        b.begin_node("soc");
+        b.prop_u32("#address-cells", 1);
+        b.prop_u32("#size-cells", 1);
+
+        b.begin_node("interrupt-controller@17a00000");
+        b.prop_str("compatible", "arm,gic-v3");
+        b.prop_u32_pairs("reg", &[(0x17a0_0000, 0x1_0000), (0x17a6_0000, 0x10_0000)]);
+        b.end_node();
+
+        b.begin_node("pinctrl@3400000");
+        b.prop_str("compatible", "qcom,sdmmagpie-pinctrl");
+        b.prop_u32_pairs("reg", &[(0x0340_0000, 0x00dc_2000)]);
+        b.end_node();
+
+        b.begin_node("timer");
+        b.prop_str("compatible", "arm,armv8-timer");
+        b.prop_u32("clock-frequency", 19_200_000);
+        b.end_node();
+
+        b.end_node();
+        b.end_node();
+
+        let dtb = b.build(true, true);
+        let parser = DtbParser::from_bytes(&dtb).expect("valid DTB must parse");
+        let inv = parser.discover_inventory().expect("valid inventory");
+        assert_eq!(inv.ram_status, RamDiscoveryStatus::Populated);
+        assert_eq!(inv.ram_bank_count, 2);
+        assert_eq!(inv.total_ram_bytes, 0x1_8000_0000);
+        assert_eq!(inv.memreserve_count, 1);
+        assert_eq!(inv.reserved_count, 2);
+        assert_eq!(inv.dynamic_reserved_count, 1);
+        assert_eq!(inv.dynamic_reserved_bytes, 0x0200_0000);
+        assert_eq!(inv.timer_clock_hz, 19_200_000);
+
+        let gic = inv.find_first_by_category(MmioCategory::Gic).expect("GIC found");
+        assert_eq!(gic.base, 0x17a0_0000);
+        assert_eq!(gic.aux_base, 0x17a6_0000);
+        let tlmm = inv.find_first_by_category(MmioCategory::Tlmm).expect("TLMM found");
+        assert_eq!(tlmm.base, 0x0340_0000);
+
+        let primary = parser.discover_memory().expect("primary memory");
+        assert_eq!(primary.base, 0x8000_0000);
+        assert_eq!(primary.size, 0x8000_0000);
+    }
+
+    #[test]
+    fn test_real_hanoip_dtb_asset_discovery() {
+        let dtb_bytes: &[u8] = include_bytes!("../../../tools/hanoip_assets/hanoip.dtb");
+        let parser = DtbParser::from_bytes(dtb_bytes).expect("real hanoip.dtb header must parse");
+        let inv = parser.discover_inventory().expect("real hanoip.dtb inventory must parse");
+        assert_eq!(inv.ram_status, RamDiscoveryStatus::PlaceholderZero);
+        assert_eq!(inv.ram_bank_count, 0);
+        assert_eq!(inv.reserved_count, 18);
+        assert_eq!(inv.dynamic_reserved_count, 6);
+        assert!(inv.has_touch_pinctrl);
+        assert_eq!(inv.timer_clock_hz, 19_200_000);
+        assert!(inv.count_overlapping_reserved(0x8000_0000, 0x9000_0000) > 0);
+        assert_eq!(inv.lowest_reserved_above(0x8000_0000, 0x9000_0000), Some(0x8570_0000));
+        assert!(inv.find_first_by_category(MmioCategory::Gic).is_some());
+        assert!(inv.find_first_by_category(MmioCategory::Tlmm).is_some());
+        assert!(inv.find_first_by_category(MmioCategory::Display).is_some());
+        assert!(inv.find_first_by_category(MmioCategory::Uart).is_some());
+        assert!(inv.find_first_by_category(MmioCategory::Storage).is_some());
+        assert!(matches!(parser.discover_memory(), Err(DtbError::MemoryNodeNotFound)));
+    }
+
+    #[test]
+    fn test_invalid_magic() {
+        let mut dtb = FdtBuilder::new().build(true, true);
+        dtb[0..4].copy_from_slice(&0xdead_beefu32.to_be_bytes());
+        assert_eq!(DtbParser::from_bytes(&dtb).err(), Some(DtbError::InvalidMagic(0xdead_beef)));
+    }
+
+    #[test]
+    fn test_truncated_header() {
+        let dtb = [0xd0u8, 0x0d, 0xfe, 0xed, 0, 0, 0, 40];
+        assert_eq!(DtbParser::from_bytes(&dtb).err(), Some(DtbError::TruncatedHeader));
+    }
+
+    #[test]
+    fn test_invalid_total_size() {
+        let mut dtb = FdtBuilder::new().build(true, true);
+        // Declared totalsize larger than backing slice
+        let bigger = (dtb.len() as u32) + 64;
+        dtb[4..8].copy_from_slice(&bigger.to_be_bytes());
+        assert_eq!(DtbParser::from_bytes(&dtb).err(), Some(DtbError::InvalidTotalSize));
+
+        // Declared totalsize smaller than FDT header (40 bytes)
+        dtb[4..8].copy_from_slice(&32u32.to_be_bytes());
+        assert_eq!(DtbParser::from_bytes(&dtb).err(), Some(DtbError::InvalidTotalSize));
+    }
+
+    #[test]
+    fn test_malformed_structure_and_offsets() {
+        let mut b = FdtBuilder::new();
+        b.begin_node("");
+        b.end_node();
+        // Missing FDT_END token
+        let no_end = b.build(true, false);
+        let p = DtbParser::from_bytes(&no_end).expect("header ok");
+        assert_eq!(p.discover_inventory().err(), Some(DtbError::StructureMalformed));
+
+        // Invalid token opcode
+        let mut b2 = FdtBuilder::new();
+        b2.struct_buf.extend_from_slice(&0xDEAD_0000u32.to_be_bytes());
+        let bad_tok = b2.build(true, true);
+        let p2 = DtbParser::from_bytes(&bad_tok).expect("header ok");
+        assert_eq!(p2.discover_inventory().err(), Some(DtbError::StructureMalformed));
+
+        // Corrupt struct offset past totalsize
+        let mut bad_off = FdtBuilder::new().build(true, true);
+        bad_off[8..12].copy_from_slice(&0x1000u32.to_be_bytes());
+        assert_eq!(DtbParser::from_bytes(&bad_off).err(), Some(DtbError::InvalidOffsets));
+    }
+
+    #[test]
+    fn test_invalid_memory_range() {
+        // Non-zero base with zero size
+        let mut b = FdtBuilder::new();
+        b.begin_node("");
+        b.prop_u32("#address-cells", 2);
+        b.prop_u32("#size-cells", 2);
+        b.begin_node("memory@80000000");
+        b.prop_str("device_type", "memory");
+        b.prop_u64_pairs("reg", &[(0x8000_0000, 0)]);
+        b.end_node();
+        b.end_node();
+        let dtb = b.build(true, true);
+        let p = DtbParser::from_bytes(&dtb).unwrap();
+        assert_eq!(p.discover_inventory().err(), Some(DtbError::InvalidMemoryRegion));
+
+        // Misaligned reg byte count (12 bytes for #address-cells=2, #size-cells=2)
+        let mut b2 = FdtBuilder::new();
+        b2.begin_node("");
+        b2.prop_u32("#address-cells", 2);
+        b2.prop_u32("#size-cells", 2);
+        b2.begin_node("memory");
+        b2.prop_bytes("reg", &[0u8; 12]);
+        b2.end_node();
+        b2.end_node();
+        let dtb2 = b2.build(true, true);
+        let p2 = DtbParser::from_bytes(&dtb2).unwrap();
+        assert_eq!(p2.discover_inventory().err(), Some(DtbError::InvalidMemoryRegion));
+    }
+
+    #[test]
+    fn test_reserved_memory_and_overlap_checks() {
+        let mut b = FdtBuilder::new();
+        b.begin_node("");
+        b.prop_u32("#address-cells", 2);
+        b.prop_u32("#size-cells", 2);
+        b.begin_node("memory@80000000");
+        b.prop_u64_pairs("reg", &[(0x8000_0000, 0x2000_0000)]);
+        b.end_node();
+        b.begin_node("reserved-memory");
+        b.prop_u32("#address-cells", 2);
+        b.prop_u32("#size-cells", 2);
+        b.begin_node("hyp_region@85700000");
+        b.prop_bytes("no-map", &[]);
+        b.prop_u64_pairs("reg", &[(0x8570_0000, 0x0060_0000)]);
+        b.end_node();
+        b.begin_node("splash@9c000000");
+        b.prop_u64_pairs("reg", &[(0x9c00_0000, 0x0170_0000)]);
+        b.end_node();
+        b.end_node();
+        b.end_node();
+
+        let dtb = b.build(true, true);
+        let inv = DtbParser::from_bytes(&dtb).unwrap().discover_inventory().unwrap();
+        assert_eq!(inv.reserved_count, 2);
+        assert!(inv.reserved_regions[0].no_map);
+        assert_eq!(inv.count_overlapping_reserved(0x8000_0000, 0x9000_0000), 1);
+        assert_eq!(inv.lowest_reserved_above(0x8000_0000, 0x9000_0000), Some(0x8570_0000));
+    }
+
+    #[test]
+    fn test_overlapping_ram_banks() {
+        let mut b = FdtBuilder::new();
+        b.begin_node("");
+        b.prop_u32("#address-cells", 2);
+        b.prop_u32("#size-cells", 2);
+        b.begin_node("memory@80000000");
+        b.prop_u64_pairs(
+            "reg",
+            &[(0x8000_0000, 0x1000_0000), (0x8800_0000, 0x1000_0000)],
+        );
+        b.end_node();
+        b.end_node();
+        let dtb = b.build(true, true);
+        let p = DtbParser::from_bytes(&dtb).unwrap();
+        assert_eq!(p.discover_inventory().err(), Some(DtbError::OverlappingRegions));
+    }
+
+    #[test]
+    fn test_arithmetic_overflow() {
+        let mut b = FdtBuilder::new();
+        b.begin_node("");
+        b.prop_u32("#address-cells", 2);
+        b.prop_u32("#size-cells", 2);
+        b.begin_node("memory@fffff00000000000");
+        b.prop_u64_pairs("reg", &[(u64::MAX - 0x1000, 0x2000)]);
+        b.end_node();
+        b.end_node();
+        let dtb = b.build(true, true);
+        let p = DtbParser::from_bytes(&dtb).unwrap();
+        assert_eq!(p.discover_inventory().err(), Some(DtbError::ArithmeticOverflow));
+
+        // Total RAM overflow across two disjoint high banks
+        let mut b2 = FdtBuilder::new();
+        b2.begin_node("");
+        b2.prop_u32("#address-cells", 2);
+        b2.prop_u32("#size-cells", 2);
+        b2.begin_node("memory");
+        b2.prop_u64_pairs(
+            "reg",
+            &[
+                (0x1000, 0x8000_0000_0000_0000),
+                (0x8000_0000_0000_1000, 0x8000_0000_0000_0000),
+            ],
+        );
+        b2.end_node();
+        b2.end_node();
+        let dtb2 = b2.build(true, true);
+        let p2 = DtbParser::from_bytes(&dtb2).unwrap();
+        assert_eq!(p2.discover_inventory().err(), Some(DtbError::ArithmeticOverflow));
+    }
+
+    #[test]
+    fn test_empty_memory_inventory() {
+        // Missing /memory node
+        let mut b = FdtBuilder::new();
+        b.begin_node("");
+        b.prop_u32("#address-cells", 2);
+        b.prop_u32("#size-cells", 2);
+        b.end_node();
+        let dtb = b.build(true, true);
+        let p = DtbParser::from_bytes(&dtb).unwrap();
+        let inv = p.discover_inventory().unwrap();
+        assert_eq!(inv.ram_status, RamDiscoveryStatus::NotFound);
+        assert_eq!(inv.ram_bank_count, 0);
+        assert_eq!(inv.total_ram_bytes, 0);
+        assert_eq!(p.discover_memory().err(), Some(DtbError::MemoryNodeNotFound));
+
+        // Zero placeholder /memory node
+        let mut b2 = FdtBuilder::new();
+        b2.begin_node("");
+        b2.prop_u32("#address-cells", 2);
+        b2.prop_u32("#size-cells", 2);
+        b2.begin_node("memory");
+        b2.prop_u64_pairs("reg", &[(0, 0)]);
+        b2.end_node();
+        b2.end_node();
+        let dtb2 = b2.build(true, true);
+        let inv2 = DtbParser::from_bytes(&dtb2).unwrap().discover_inventory().unwrap();
+        assert_eq!(inv2.ram_status, RamDiscoveryStatus::PlaceholderZero);
+        assert_eq!(inv2.ram_bank_count, 0);
+    }
+
+    #[test]
+    fn test_gicv3_dt_parsing_multi_region_stride_and_timer_cells() {
+        let mut b = FdtBuilder::new();
+        b.begin_node("");
+        b.prop_u32("#address-cells", 2);
+        b.prop_u32("#size-cells", 2);
+        b.prop_u32("interrupt-parent", 0x1);
+
+        b.begin_node("cpus");
+        b.prop_u32("#address-cells", 2);
+        b.prop_u32("#size-cells", 0);
+        for aff1 in 0u64..4 {
+            let name = format!("cpu@{:x}", aff1 * 0x100);
+            b.begin_node(&name);
+            b.prop_str("device_type", "cpu");
+            b.prop_bytes("reg", &(aff1 << 8).to_be_bytes());
+            b.end_node();
+        }
+        b.end_node();
+
+        b.begin_node("soc");
+        b.prop_u32("#address-cells", 1);
+        b.prop_u32("#size-cells", 1);
+
+        b.begin_node("interrupt-controller@b220000");
+        b.prop_str("compatible", "qcom,pdc-sdmmagpie");
+        b.prop_u32("phandle", 0x1);
+        b.prop_u32("#interrupt-cells", 3);
+        b.prop_u32("interrupt-parent", 0x1a);
+        b.prop_u32_pairs("reg", &[(0x0b22_0000, 0x400)]);
+        b.end_node();
+
+        b.begin_node("interrupt-controller@17a00000");
+        b.prop_str("compatible", "arm,gic-v3");
+        b.prop_u32("phandle", 0x1a);
+        b.prop_u32("#interrupt-cells", 3);
+        b.prop_u32("#redistributor-regions", 2);
+        b.prop_u32_slice("redistributor-stride", &[0x0, 0x0002_0000]);
+        b.prop_u32_pairs(
+            "reg",
+            &[
+                (0x17a0_0000, 0x0001_0000),
+                (0x17a6_0000, 0x0010_0000),
+                (0x17c0_0000, 0x0004_0000),
+            ],
+        );
+        b.end_node();
+
+        b.begin_node("timer");
+        b.prop_str("compatible", "arm,armv8-timer");
+        b.prop_u32("clock-frequency", 19_200_000);
+        b.prop_u32_slice(
+            "interrupts",
+            &[1, 1, 0xf08, 1, 2, 0xf08, 1, 3, 0xf08, 1, 0, 0xf08],
+        );
+        b.end_node();
+
+        b.end_node();
+        b.end_node();
+
+        let dtb = b.build(true, true);
+        let inv = DtbParser::from_bytes(&dtb).unwrap().discover_inventory().unwrap();
+        assert!(inv.gic.found);
+        assert!(inv.gic.status_ok);
+        assert_eq!(inv.gic.range_error, None);
+        assert_eq!(inv.gic.gicd_base, 0x17a0_0000);
+        assert_eq!(inv.gic.gicd_size, 0x0001_0000);
+        assert_eq!(inv.gic.dt_redistributor_regions, 2);
+        assert_eq!(inv.gic.gicr_region_count, 2);
+        assert_eq!(
+            inv.gic.gicr_regions[0],
+            DtbGicRegion {
+                base: 0x17a6_0000,
+                size: 0x0010_0000
+            }
+        );
+        assert_eq!(
+            inv.gic.gicr_regions[1],
+            DtbGicRegion {
+                base: 0x17c0_0000,
+                size: 0x0004_0000
+            }
+        );
+        assert_eq!(inv.gic.redistributor_stride, 0x0002_0000);
+        assert_eq!(inv.gic.interrupt_cells, 3);
+        assert!(inv.gic.has_interrupt_cells);
+        assert_eq!(inv.root_interrupt_parent, 0x1);
+        assert!(inv.timer.found);
+        assert_eq!(inv.timer.clock_frequency_hz, 19_200_000);
+        assert_eq!(inv.timer.raw_interrupt_word_count, 12);
+        assert_eq!(
+            &inv.timer.raw_interrupt_words[..12],
+            &[1, 1, 0xf08, 1, 2, 0xf08, 1, 3, 0xf08, 1, 0, 0xf08]
+        );
+    }
+
+    #[test]
+    fn test_gicv3_bounds_overflow_and_overlap_rejection() {
+        // Case 1: Declared #redistributor-regions = 2 but reg only has 1 GICR tuple
+        let mut b1 = FdtBuilder::new();
+        b1.begin_node("");
+        b1.prop_u32("#address-cells", 1);
+        b1.prop_u32("#size-cells", 1);
+        b1.begin_node("interrupt-controller@17a00000");
+        b1.prop_str("compatible", "arm,gic-v3");
+        b1.prop_u32("#redistributor-regions", 2);
+        b1.prop_u32_pairs("reg", &[(0x17a0_0000, 0x1_0000), (0x17a6_0000, 0x10_0000)]);
+        b1.end_node();
+        b1.end_node();
+        let inv1 = DtbParser::from_bytes(&b1.build(true, true))
+            .unwrap()
+            .discover_inventory()
+            .unwrap();
+        assert_eq!(inv1.gic.range_error, Some(DtbError::InvalidMemoryRegion));
+        assert_eq!(inv1.gic.gicd_base, 0);
+        assert_eq!(inv1.gic.gicr_region_count, 0);
+
+        // Case 2: Arithmetic overflow on GICR region
+        let mut b2 = FdtBuilder::new();
+        b2.begin_node("");
+        b2.prop_u32("#address-cells", 2);
+        b2.prop_u32("#size-cells", 2);
+        b2.begin_node("interrupt-controller@17a00000");
+        b2.prop_str("compatible", "arm,gic-v3");
+        b2.prop_u64_pairs(
+            "reg",
+            &[(0x17a0_0000, 0x1_0000), (u64::MAX - 0x1000, 0x4000)],
+        );
+        b2.end_node();
+        b2.end_node();
+        let inv2 = DtbParser::from_bytes(&b2.build(true, true))
+            .unwrap()
+            .discover_inventory()
+            .unwrap();
+        assert_eq!(inv2.gic.range_error, Some(DtbError::ArithmeticOverflow));
+
+        // Case 3: Overlapping GICR region against GICD
+        let mut b3 = FdtBuilder::new();
+        b3.begin_node("");
+        b3.prop_u32("#address-cells", 1);
+        b3.prop_u32("#size-cells", 1);
+        b3.begin_node("interrupt-controller@17a00000");
+        b3.prop_str("compatible", "arm,gic-v3");
+        b3.prop_u32_pairs("reg", &[(0x17a0_0000, 0x2_0000), (0x17a1_0000, 0x10_0000)]);
+        b3.end_node();
+        b3.end_node();
+        let inv3 = DtbParser::from_bytes(&b3.build(true, true))
+            .unwrap()
+            .discover_inventory()
+            .unwrap();
+        assert_eq!(inv3.gic.range_error, Some(DtbError::OverlappingRegions));
+    }
+
+    #[test]
+    fn test_real_hanoip_dtb_gicv3_and_timer_resolution() {
+        let dtb = include_bytes!("../../../tools/hanoip_assets/hanoip.dtb");
+        let inv = DtbParser::from_bytes(dtb).unwrap().discover_inventory().unwrap();
+
+        assert!(inv.gic.found);
+        assert!(inv.gic.status_ok);
+        assert_eq!(inv.gic.range_error, None);
+        assert_eq!(inv.gic.gicd_base, 0x17a0_0000);
+        assert_eq!(inv.gic.gicd_size, 0x0001_0000);
+        assert_eq!(inv.gic.dt_redistributor_regions, 1);
+        assert_eq!(inv.gic.gicr_region_count, 1);
+        assert_eq!(
+            inv.gic.gicr_regions[0],
+            DtbGicRegion {
+                base: 0x17a6_0000,
+                size: 0x0010_0000
+            }
+        );
+        assert_eq!(inv.gic.redistributor_stride, 0x0002_0000);
+        assert_eq!(inv.gic.interrupt_cells, 3);
+        assert!(inv.gic.has_interrupt_cells);
+        assert_eq!(inv.gic.phandle, 0x1a);
+
+        assert_eq!(inv.root_interrupt_parent, 0x1);
+        assert!(inv.timer.found);
+        assert_eq!(inv.timer.clock_frequency_hz, 19_200_000);
+        assert_eq!(inv.timer.raw_interrupt_word_count, 12);
+        assert_eq!(
+            &inv.timer.raw_interrupt_words[..12],
+            &[1, 1, 0xf08, 1, 2, 0xf08, 1, 3, 0xf08, 1, 0, 0xf08]
+        );
+
+        assert_eq!(inv.cpu_count, 8);
+        assert_eq!(
+            &inv.cpu_mpidrs[..8],
+            &[0x0, 0x100, 0x200, 0x300, 0x400, 0x500, 0x600, 0x700]
+        );
+        assert_eq!(inv.ts_active_phandle, 0x35b);
+        assert!(inv.bus_node_count >= 2);
+    }
+
+    #[test]
+    fn test_dtb_touch_candidate_and_geni_bus_discovery() {
+        let mut b = FdtBuilder::new();
+        b.begin_node("");
+        b.prop_u32("#address-cells", 2);
+        b.prop_u32("#size-cells", 2);
+
+        b.begin_node("soc");
+        b.prop_u32("#address-cells", 1);
+        b.prop_u32("#size-cells", 1);
+
+        b.begin_node("pinctrl@3400000");
+        b.begin_node("pmx_ts_active");
+        b.begin_node("ts_active");
+        b.prop_u32("phandle", 0x35b);
+        b.end_node();
+        b.end_node();
+        b.end_node();
+
+        b.begin_node("spi@888000");
+        b.prop_str("compatible", "qcom,spi-geni");
+        b.prop_str("status", "okay");
+        b.prop_u32("#address-cells", 1);
+        b.prop_u32("#size-cells", 0);
+        b.prop_u32_pairs("reg", &[(0x0088_8000, 0x4000)]);
+        b.prop_u32_slice("interrupts", &[0, 0x25b, 4]);
+
+        b.begin_node("novatek-ts@0");
+        b.prop_str("compatible", "novatek,NVT-ts-spi");
+        b.prop_str("status", "okay");
+        b.prop_u32("reg", 0);
+        b.prop_u32("pinctrl-0", 0x35b);
+        b.prop_u32_slice("reset-gpios", &[0x99, 8, 1]);
+        b.prop_u32_slice("irq-gpios", &[0x99, 9, 2]);
+        b.prop_u32_slice("interrupts", &[9, 2]);
+        b.end_node();
+        b.end_node();
+
+        b.begin_node("gpio_keys");
+        b.prop_str("compatible", "gpio-keys");
+        b.prop_str("status", "okay");
+        b.end_node();
+
+        b.end_node();
+        b.end_node();
+
+        let inv = DtbParser::from_bytes(&b.build(true, true))
+            .unwrap()
+            .discover_inventory()
+            .unwrap();
+        assert_eq!(inv.ts_active_phandle, 0x35b);
+        assert!(inv.bus_node_count >= 2);
+        assert!(inv.touch_candidate_count >= 2);
+
+        let ts = &inv.touch_candidates[0];
+        assert_eq!(ts.node_str(), "novatek-ts@0");
+        assert_eq!(ts.compat_str(), "novatek,NVT-ts-spi");
+        assert_eq!(ts.parent_str(), "spi@888000");
+        assert_eq!(ts.parent_bus_base, 0x0088_8000);
+        assert_eq!(ts.reg_addr, 0);
+        assert!(ts.status_ok);
+        assert!(ts.pinctrl_match);
+        assert!(ts.has_reset_gpio);
+        assert_eq!(ts.reset_gpio, 8);
+        assert!(ts.has_irq_gpio);
+        assert_eq!(ts.irq_gpio, 9);
     }
 }

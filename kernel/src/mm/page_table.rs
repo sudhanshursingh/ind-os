@@ -219,6 +219,17 @@ impl PageTable16K {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MmioMapError {
+    EmptyOrZeroRange,
+    Unaligned16K,
+    AddressOverflow,
+    DisallowedDramAlias,
+    MappingConflict,
+    TranslationVerificationFailed,
+    AllocationError(MemoryError),
+}
+
 /// Kernel 16KB Page Table Manager (governing TTBR1_EL1)
 pub struct PageTableManager16K {
     root_phys: usize,
@@ -477,6 +488,73 @@ impl PageTableManager16K {
         self.map_block_32m(PHYS_DIRECT_MAP + 0x9C00_0000, 0x9C00_0000, PageTableFlags::FRAMEBUFFER_BLOCK_32M)?;
 
         Ok(())
+    }
+
+    /// Map a runtime-validated physical MMIO range into TTBR1_EL1 using 16 KB DEVICE_MMIO pages.
+    /// Enforces 16 KB alignment, checked arithmetic, non-DRAM aliasing, and conflict/alias detection.
+    pub fn map_device_mmio_region(&mut self, phys_base: usize, size: usize) -> Result<usize, MmioMapError> {
+        if phys_base == 0 || size == 0 {
+            return Err(MmioMapError::EmptyOrZeroRange);
+        }
+        if phys_base % PAGE_SIZE_16K != 0 || size % PAGE_SIZE_16K != 0 {
+            return Err(MmioMapError::Unaligned16K);
+        }
+        let phys_end = phys_base.checked_add(size).ok_or(MmioMapError::AddressOverflow)?;
+        if phys_end > PHYS_DIRECT_MAP {
+            return Err(MmioMapError::AddressOverflow);
+        }
+        // Reject aliasing physical DRAM or framebuffer regions as DEVICE_MMIO.
+        if phys_base < 0xA000_0000 && phys_end > 0x8000_0000 {
+            return Err(MmioMapError::DisallowedDramAlias);
+        }
+        if phys_base < 0x4820_0000 && phys_end > 0x4000_0000 {
+            return Err(MmioMapError::DisallowedDramAlias);
+        }
+
+        let virt_base = PHYS_DIRECT_MAP
+            .checked_add(phys_base)
+            .ok_or(MmioMapError::AddressOverflow)?;
+        let _virt_end = PHYS_DIRECT_MAP
+            .checked_add(phys_end)
+            .ok_or(MmioMapError::AddressOverflow)?;
+
+        // Conflict & alias check across all pages before mutating any PTE.
+        let mut off = 0usize;
+        while off < size {
+            if self.translate(virt_base + off).is_some() {
+                return Err(MmioMapError::MappingConflict);
+            }
+            off += PAGE_SIZE_16K;
+        }
+
+        // Map every 16 KB page strictly with DEVICE_MMIO (Device-nGnRnE, PXN=1, UXN=1, Kernel RW).
+        off = 0;
+        let mut mapped_pages = 0usize;
+        while off < size {
+            self.map_page(virt_base + off, phys_base + off, PageTableFlags::DEVICE_MMIO)
+                .map_err(MmioMapError::AllocationError)?;
+            mapped_pages += 1;
+            off += PAGE_SIZE_16K;
+        }
+
+        // Post-map verification on first and last page.
+        for &check_off in &[0usize, size - PAGE_SIZE_16K] {
+            match self.translate(virt_base + check_off) {
+                Some((t_phys, t_flags)) => {
+                    if t_phys != phys_base + check_off
+                        || !t_flags.contains(PTE_PXN)
+                        || !t_flags.contains(PTE_UXN)
+                        || (t_flags.0 & (0b111 << 2)) != PTE_ATTR_DEVICE
+                        || !t_flags.is_writable()
+                    {
+                        return Err(MmioMapError::TranslationVerificationFailed);
+                    }
+                }
+                None => return Err(MmioMapError::TranslationVerificationFailed),
+            }
+        }
+
+        Ok(mapped_pages)
     }
 
     /// Handles Copy-on-Write for a 16KB kernel page

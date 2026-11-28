@@ -2,10 +2,17 @@
 //! Implements INV-BOOT-004: Unexpected early exceptions trigger formatted serial panic.
 
 use core::panic::PanicInfo;
+use core::sync::atomic::{AtomicBool, Ordering};
 use crate::arch::ExceptionContext;
 
 const UART0_BASE: usize = 0x09000000;
 const PLATFORM: &str = env!("INDK_PLATFORM");
+const FB_PRIMARY: usize = 0x9c00_0000;
+const FB_SECONDARY: usize = 0x9d00_0000;
+const FB_WIDTH: usize = 1080;
+const FB_BANNER_HEIGHT: usize = 240;
+
+static PANIC_FB_GUARD: AtomicBool = AtomicBool::new(false);
 
 /// Direct raw UART byte writer for early panic reporting before console driver
 pub struct EarlyUart;
@@ -54,6 +61,143 @@ impl EarlyUart {
     }
 }
 
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+unsafe fn can_write_va(va: usize) -> bool {
+    let par: u64;
+    core::arch::asm!(
+        "at s1e1w, {va}",
+        "isb",
+        "mrs {par}, par_el1",
+        va = in(reg) va,
+        par = out(reg) par,
+        options(nostack)
+    );
+    (par & 1) == 0
+}
+
+#[cfg(not(target_arch = "aarch64"))]
+#[inline(always)]
+unsafe fn can_write_va(_va: usize) -> bool {
+    false
+}
+
+/// Resolve a framebuffer base address safely for the current MMU state.
+/// Verifies both the start and end of the diagnostic banner via `AT S1E1W` when
+/// MMU is active so panic output never triggers a recursive translation fault.
+unsafe fn safe_fb_ptr(fb_phys: usize) -> Option<*mut u32> {
+    if !crate::mm::page_table::is_mmu_enabled() {
+        return Some(fb_phys as *mut u32);
+    }
+    let span_last = (FB_WIDTH * FB_BANNER_HEIGHT - 1) * core::mem::size_of::<u32>();
+    let hi_va = crate::mm::PHYS_DIRECT_MAP.wrapping_add(fb_phys);
+    if can_write_va(hi_va) && can_write_va(hi_va.wrapping_add(span_last)) {
+        return Some(hi_va as *mut u32);
+    }
+    if can_write_va(fb_phys) && can_write_va(fb_phys.wrapping_add(span_last)) {
+        return Some(fb_phys as *mut u32);
+    }
+    None
+}
+
+#[inline(always)]
+fn panic_glyph(c: u8) -> [u8; 8] {
+    let uc = if c >= b'a' && c <= b'z' { c - b'a' + b'A' } else { c };
+    match uc {
+        b'0' => [0x3C, 0x66, 0x6E, 0x76, 0x66, 0x66, 0x3C, 0x00],
+        b'1' => [0x18, 0x38, 0x18, 0x18, 0x18, 0x18, 0x7E, 0x00],
+        b'2' => [0x3C, 0x66, 0x06, 0x0C, 0x18, 0x30, 0x7E, 0x00],
+        b'3' => [0x3C, 0x66, 0x06, 0x1C, 0x06, 0x66, 0x3C, 0x00],
+        b'4' => [0x0C, 0x1C, 0x3C, 0x6C, 0xFE, 0x0C, 0x0C, 0x00],
+        b'5' => [0x7E, 0x60, 0x7C, 0x06, 0x06, 0x66, 0x3C, 0x00],
+        b'6' => [0x3C, 0x60, 0x7C, 0x66, 0x66, 0x66, 0x3C, 0x00],
+        b'7' => [0x7E, 0x06, 0x0C, 0x18, 0x30, 0x30, 0x30, 0x00],
+        b'8' => [0x3C, 0x66, 0x66, 0x3C, 0x66, 0x66, 0x3C, 0x00],
+        b'9' => [0x3C, 0x66, 0x66, 0x3E, 0x06, 0x0C, 0x38, 0x00],
+        b'A' => [0x18, 0x3C, 0x66, 0x66, 0x7E, 0x66, 0x66, 0x00],
+        b'B' => [0x7C, 0x66, 0x66, 0x7C, 0x66, 0x66, 0x7C, 0x00],
+        b'C' => [0x3C, 0x66, 0x60, 0x60, 0x60, 0x66, 0x3C, 0x00],
+        b'D' => [0x78, 0x6C, 0x66, 0x66, 0x66, 0x6C, 0x78, 0x00],
+        b'E' => [0x7E, 0x60, 0x60, 0x7C, 0x60, 0x60, 0x7E, 0x00],
+        b'F' => [0x7E, 0x60, 0x60, 0x7C, 0x60, 0x60, 0x60, 0x00],
+        b'I' => [0x3C, 0x18, 0x18, 0x18, 0x18, 0x18, 0x3C, 0x00],
+        b'K' => [0x66, 0x6C, 0x78, 0x70, 0x78, 0x6C, 0x66, 0x00],
+        b'L' => [0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x7E, 0x00],
+        b'N' => [0x66, 0x76, 0x7E, 0x7E, 0x6E, 0x66, 0x66, 0x00],
+        b'O' => [0x3C, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3C, 0x00],
+        b'P' => [0x7C, 0x66, 0x66, 0x7C, 0x60, 0x60, 0x60, 0x00],
+        b'R' => [0x7C, 0x66, 0x66, 0x7C, 0x78, 0x6C, 0x66, 0x00],
+        b'S' => [0x3C, 0x66, 0x60, 0x3C, 0x06, 0x66, 0x3C, 0x00],
+        b'T' => [0x7E, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x00],
+        b'X' => [0x66, 0x66, 0x3C, 0x18, 0x3C, 0x66, 0x66, 0x00],
+        b'Y' => [0x66, 0x66, 0x66, 0x3C, 0x18, 0x18, 0x18, 0x00],
+        b':' => [0x00, 0x18, 0x18, 0x00, 0x18, 0x18, 0x00, 0x00],
+        _ => [0; 8],
+    }
+}
+
+unsafe fn panic_fill_rect(fb: *mut u32, x: usize, y: usize, w: usize, h: usize, color: u32) {
+    if x >= FB_WIDTH || y >= FB_BANNER_HEIGHT || w == 0 || h == 0 {
+        return;
+    }
+    let x_end = core::cmp::min(x + w, FB_WIDTH);
+    let y_end = core::cmp::min(y + h, FB_BANNER_HEIGHT);
+    for row in y..y_end {
+        let row_off = row * FB_WIDTH;
+        for col in x..x_end {
+            core::ptr::write_volatile(fb.add(row_off + col), color);
+        }
+    }
+}
+
+unsafe fn panic_draw_text(fb: *mut u32, x: usize, y: usize, bytes: &[u8], color: u32, scale: usize) {
+    let mut cx = x;
+    for &b in bytes {
+        let glyph = panic_glyph(b);
+        for (row, &bits) in glyph.iter().enumerate() {
+            if bits == 0 {
+                continue;
+            }
+            for col in 0..8 {
+                if (bits & (0x80 >> col)) != 0 {
+                    panic_fill_rect(fb, cx + col * scale, y + row * scale, scale, scale, color);
+                }
+            }
+        }
+        cx += 8 * scale + scale;
+    }
+}
+
+fn fmt_reg_line(label: &[u8; 5], val: u64, out: &mut [u8; 23]) {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    out[0..5].copy_from_slice(label);
+    out[5] = b'0';
+    out[6] = b'X';
+    for idx in 0..16 {
+        let nibble = ((val >> ((15 - idx) * 4)) & 0xF) as usize;
+        out[7 + idx] = HEX[nibble];
+    }
+}
+
+unsafe fn draw_exception_banner(fb: *mut u32, ctx: &ExceptionContext) {
+    panic_fill_rect(fb, 0, 0, FB_WIDTH, FB_BANNER_HEIGHT - 4, 0xFF8B_0025);
+    panic_fill_rect(fb, 0, FB_BANNER_HEIGHT - 4, FB_WIDTH, 4, 0xFFFF_D166);
+    panic_draw_text(fb, 32, 18, b"INDK SYNC EXCEPTION", 0xFFFF_FFFF, 3);
+
+    let mut line = [b' '; 23];
+    fmt_reg_line(b"ID : ", ctx.exception_id, &mut line);
+    panic_draw_text(fb, 32, 62, &line, 0xFFFF_D166, 3);
+
+    fmt_reg_line(b"ELR: ", ctx.elr_el1, &mut line);
+    panic_draw_text(fb, 32, 102, &line, 0xFFFF_FFFF, 3);
+
+    fmt_reg_line(b"ESR: ", ctx.esr_el1, &mut line);
+    panic_draw_text(fb, 32, 142, &line, 0xFFFF_FFFF, 3);
+
+    fmt_reg_line(b"FAR: ", ctx.far_el1, &mut line);
+    panic_draw_text(fb, 32, 182, &line, 0xFFFF_D166, 3);
+}
+
 /// Structured panic called when an AArch64 hardware exception fires unexpectedly
 pub fn panic_exception(ctx: &ExceptionContext) -> ! {
     EarlyUart::write_str("\n==================================================\n");
@@ -78,6 +222,16 @@ pub fn panic_exception(ctx: &ExceptionContext) -> ! {
     EarlyUart::write_str(" Halting CPU core.\n");
     EarlyUart::write_str("==================================================\n");
 
+    if PLATFORM == "hanoip" && !PANIC_FB_GUARD.swap(true, Ordering::SeqCst) {
+        unsafe {
+            for &fb_phys in &[FB_PRIMARY, FB_SECONDARY] {
+                if let Some(fb_ptr) = safe_fb_ptr(fb_phys) {
+                    draw_exception_banner(fb_ptr, ctx);
+                }
+            }
+        }
+    }
+
     loop {
         core::hint::spin_loop();
     }
@@ -88,10 +242,6 @@ pub fn panic_exception(ctx: &ExceptionContext) -> ! {
 #[cfg(not(test))]
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
-    unsafe {
-        crate::hal::platform::touch_controller_core::FAULT_COUNT =
-            crate::hal::platform::touch_controller_core::FAULT_COUNT.wrapping_add(1);
-    }
     EarlyUart::write_str("\n==================================================\n");
     EarlyUart::write_str(" [PANIC] IndK Kernel Panic!\n");
     EarlyUart::write_str("==================================================\n");
@@ -113,12 +263,13 @@ fn panic(info: &PanicInfo) -> ! {
     EarlyUart::write_str("==================================================\n");
 
     // Visual hardware panic alert on physical screen (0x9c000000 / 0x9d000000)
-    if PLATFORM == "hanoip" {
+    if PLATFORM == "hanoip" && !PANIC_FB_GUARD.swap(true, Ordering::SeqCst) {
         unsafe {
-            for &fb_addr in &[0x9c00_0000usize, 0x9d00_0000usize] {
-                let fb = fb_addr as *mut u32;
-                for i in 0..(1080 * 120) {
-                    core::ptr::write_volatile(fb.add(i), 0xFFFF_0055); // Crimson panic banner
+            for &fb_phys in &[FB_PRIMARY, FB_SECONDARY] {
+                if let Some(fb_ptr) = safe_fb_ptr(fb_phys) {
+                    panic_fill_rect(fb_ptr, 0, 0, FB_WIDTH, FB_BANNER_HEIGHT - 4, 0xFF8B_0025);
+                    panic_fill_rect(fb_ptr, 0, FB_BANNER_HEIGHT - 4, FB_WIDTH, 4, 0xFFFF_D166);
+                    panic_draw_text(fb_ptr, 32, 32, b"INDK KERNEL PANIC", 0xFFFF_FFFF, 3);
                 }
             }
         }

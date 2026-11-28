@@ -35,6 +35,22 @@ pub struct ExceptionContext {
 
 const PLATFORM: &str = env!("INDK_PLATFORM");
 
+/// Bootloader entry `CurrentEL` raw value recorded before EL drop in `boot.s`.
+#[no_mangle]
+pub static mut INDK_ENTRY_CURRENT_EL: u64 = 0;
+
+/// Bootloader handoff timestamp (`CNTPCT_EL0`) recorded at `_start` in `boot.s`.
+#[no_mangle]
+pub static mut INDK_ENTRY_CNTPCT_EL0: u64 = 0;
+
+/// Read-only `ICC_SRE_EL2` sampled in `boot.s` only if kernel entered at EL2.
+#[no_mangle]
+pub static mut INDK_ENTRY_ICC_SRE_EL2: u64 = 0;
+
+/// Non-zero when `INDK_ENTRY_ICC_SRE_EL2` was sampled at EL2 entry.
+#[no_mangle]
+pub static mut INDK_ENTRY_ICC_SRE_EL2_VALID: u64 = 0;
+
 /// Early exception handler dispatched from vector table
 #[no_mangle]
 pub extern "C" fn handle_early_exception(ctx: &ExceptionContext) -> ! {

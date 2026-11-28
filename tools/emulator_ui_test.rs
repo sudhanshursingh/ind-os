@@ -1,0 +1,753 @@
+//! Host-side Emulator UI & Touch Acceptance Suite (Phases 1–6)
+//!
+//! Compiles and exercises the exact shared production modules:
+//! - `kernel/src/hal/platform/geni_spi.rs`
+//! - `kernel/src/hal/platform/touch_controller_core.rs`
+//! - `kernel/src/hal/platform/ilitek_tddi.rs`
+//! - `kernel/src/hal/platform/hanoip_display.rs`
+//!
+//! Zero duplicated UI logic; zero mocked hardware readiness.
+
+#[path = "../kernel/src/hal/platform/geni_spi.rs"]
+mod geni_spi;
+#[path = "../kernel/src/hal/platform/touch_controller_core.rs"]
+mod touch_controller_core;
+#[path = "../kernel/src/hal/platform/ilitek_tddi.rs"]
+mod ilitek_tddi;
+#[path = "../kernel/src/hal/platform/hanoip_display.rs"]
+mod hanoip_display;
+
+#[cfg(test)]
+mod emulator_acceptance {
+    use crate::hanoip_display::{
+        dispatch_harness_event, handle_pointer_event, render_screen_frame, should_refresh_display,
+        DisplayRefreshKind, HardwareScreenPainter, ReticleMode, ShellUiState, ThemeMode,
+        HANOIP_PANEL_HEIGHT, HANOIP_PANEL_WIDTH, TOK_COLOR_BASE_0,
+    };
+    use crate::ilitek_tddi::{get_report, TouchBringupStage};
+    use crate::touch_controller_core::{
+        get_event_source_counts, get_simulated_input_count, hit_test_target_index,
+        reset_telemetry_for_test, screen_targets, AppScreen, FocusTarget, KernelTouchAction,
+        KernelTouchControllerHarness, KernelTouchPoint, PointerEvent, PointerKind, PointerSource,
+        UiTouchAction, ALL_SCREENS, K58_EVENT_LONG_TAP_ID, K58_EVENT_SHORT_NEXT_ID,
+        SIMULATED_TOUCH_ID,
+    };
+
+    const FB_PIXELS: usize = HANOIP_PANEL_WIDTH * HANOIP_PANEL_HEIGHT;
+
+    fn alloc_fb() -> Vec<u32> {
+        vec![0u32; FB_PIXELS]
+    }
+
+    fn render_and_check_bounds(fb: &mut [u32], ui: &ShellUiState, sec: u32) -> (usize, usize) {
+        unsafe {
+            let mut painter =
+                HardwareScreenPainter::from_host_buffer(fb, HANOIP_PANEL_WIDTH, HANOIP_PANEL_HEIGHT);
+            render_screen_frame(&mut painter, sec, true, ui);
+            let (writes, oob) = (painter.writes, painter.oob_attempts);
+            assert_eq!(oob, 0, "framebuffer out-of-bounds write detected on {:?}", ui.screen);
+            assert!(writes >= FB_PIXELS, "screen {:?} did not render background", ui.screen);
+            (writes, oob)
+        }
+    }
+
+    fn inject_sim_sequence(
+        harness: &mut KernelTouchControllerHarness,
+        ui: &mut ShellUiState,
+        events: &[(u32, u32, KernelTouchAction)],
+    ) {
+        for &(x, y, action) in events {
+            harness
+                .post_event(KernelTouchPoint {
+                    id: SIMULATED_TOUCH_ID,
+                    x,
+                    y,
+                    pressure: if action == KernelTouchAction::Up { 0 } else { 128 },
+                    action,
+                })
+                .expect("post simulated event");
+        }
+        while let Some(ev) = harness.pop_event() {
+            let _ = dispatch_harness_event(ui, ev);
+        }
+    }
+
+    fn sim_tap_assert_down_up(
+        harness: &mut KernelTouchControllerHarness,
+        ui: &mut ShellUiState,
+        x: u32,
+        y: u32,
+        expected_idx: usize,
+    ) {
+        let screen_before = ui.screen;
+        inject_sim_sequence(harness, ui, &[(x, y, KernelTouchAction::Down)]);
+        assert!(ui.pointer_down, "Down should set pointer_down");
+        assert_eq!(ui.captured_target_idx, Some(expected_idx), "Down should capture target {}", expected_idx);
+        assert_eq!(ui.screen, screen_before, "Down must NOT prematurely trigger navigation");
+
+        inject_sim_sequence(harness, ui, &[(x, y, KernelTouchAction::Up)]);
+        assert!(!ui.pointer_down, "Up must clear pointer_down");
+        assert_eq!(ui.captured_target_idx, None, "Up must clear captured_target_idx");
+    }
+
+    fn targets_overlap(a: FocusTarget, b: FocusTarget) -> bool {
+        let ax2 = a.x + a.w;
+        let ay2 = a.y + a.h;
+        let bx2 = b.x + b.w;
+        let by2 = b.y + b.h;
+        a.x < bx2 && ax2 > b.x && a.y < by2 && ay2 > b.y
+    }
+
+    #[test]
+    fn phase3_all_seven_screens_geometry_non_overlap_and_render() {
+        let mut fb = alloc_fb();
+        for &scr in ALL_SCREENS.iter() {
+            let targets = screen_targets(scr);
+            assert!(!targets.is_empty(), "{:?} must have interactive targets", scr);
+
+            for (i, t) in targets.iter().enumerate() {
+                assert!(t.w > 0 && t.h > 0, "empty target {} on {:?}", t.label, scr);
+                assert!(
+                    t.x + t.w <= HANOIP_PANEL_WIDTH as u32 && t.y + t.h <= HANOIP_PANEL_HEIGHT as u32,
+                    "target {} on {:?} out of panel bounds",
+                    t.label,
+                    scr
+                );
+                for (j, other) in targets.iter().enumerate() {
+                    if i != j {
+                        assert!(
+                            !targets_overlap(*t, *other),
+                            "overlapping targets '{}' and '{}' on {:?}",
+                            t.label,
+                            other.label,
+                            scr
+                        );
+                    }
+                }
+            }
+
+            let mut ui = ShellUiState::new();
+            ui.navigate_to(scr);
+            render_and_check_bounds(&mut fb, &ui, 42);
+            let non_bg = fb.iter().filter(|&&px| px != TOK_COLOR_BASE_0).count();
+            assert!(non_bg > 15_000, "{:?} rendered too few foreground pixels: {}", scr, non_bg);
+        }
+    }
+
+    #[test]
+    fn phase3_enumerate_and_activate_every_target_on_every_screen() {
+        reset_telemetry_for_test();
+        let mut fb = alloc_fb();
+        let mut harness = KernelTouchControllerHarness::new();
+        let mut total_targets_tested = 0usize;
+
+        for &scr in ALL_SCREENS.iter() {
+            let targets = screen_targets(scr);
+            for (idx, t) in targets.iter().enumerate() {
+                let mut ui = ShellUiState::new();
+                ui.prev_screen = AppScreen::Settings;
+                ui.screen = scr;
+                ui.focus_idx = 0;
+
+                let (cx, cy) = t.center();
+                let before_locale = ui.locale_idx;
+                let before_theme = ui.theme;
+                let before_reticle = ui.reticle_mode;
+                let before_adv = ui.advisor_armed;
+                let before_pat = ui.display_pattern;
+                if t.action == UiTouchAction::ClearTouchPad {
+                    ui.record_canvas_point(500, 900, PointerSource::SimulatedInput, false);
+                }
+
+                sim_tap_assert_down_up(&mut harness, &mut ui, cx, cy, idx);
+
+                match t.action {
+                    UiTouchAction::OpenScreen(expected_scr) => {
+                        assert_eq!(ui.screen, expected_scr, "failed opening {:?} from {:?}", expected_scr, scr);
+                        assert_eq!(ui.prev_screen, scr);
+                    }
+                    UiTouchAction::NavBack => {
+                        let expected_back = if scr != AppScreen::Settings {
+                            AppScreen::Settings
+                        } else {
+                            AppScreen::Home
+                        };
+                        assert_eq!(ui.screen, expected_back);
+                    }
+                    UiTouchAction::NavHome => {
+                        assert_eq!(ui.screen, AppScreen::Home);
+                    }
+                    UiTouchAction::SelectLocale(loc) => {
+                        assert_eq!(ui.locale_idx, loc % 3);
+                    }
+                    UiTouchAction::CycleLocale => {
+                        assert_eq!(ui.locale_idx, (before_locale + 1) % 3);
+                    }
+                    UiTouchAction::CycleTheme => {
+                        assert_eq!(ui.theme, before_theme.next());
+                    }
+                    UiTouchAction::TogglePointerVisible => {
+                        assert_eq!(ui.reticle_mode, before_reticle.toggle());
+                    }
+                    UiTouchAction::ToggleAdvisor => {
+                        assert_eq!(ui.advisor_armed, !before_adv);
+                    }
+                    UiTouchAction::ReprobeTouchIc => {
+                        assert_eq!(ui.status_feedback, "PROBE COMPLETE");
+                    }
+                    UiTouchAction::NextDisplayPattern => {
+                        assert_eq!(ui.display_pattern, (before_pat + 1) % 4);
+                    }
+                    UiTouchAction::PrevDisplayPattern => {
+                        assert_eq!(ui.display_pattern, (before_pat + 3) % 4);
+                    }
+                    UiTouchAction::ClearTouchPad => {
+                        assert_eq!(ui.recent_count, 0);
+                        assert_eq!(ui.stroke_count, 0);
+                        assert_eq!(ui.sample_count, 0);
+                    }
+                    UiTouchAction::TouchCanvasSample => {
+                        assert!(ui.recent_count > 0);
+                        assert_eq!(ui.status_feedback, "SIMULATED TOUCH RECORDED");
+                    }
+                    UiTouchAction::None => {}
+                }
+
+                render_and_check_bounds(&mut fb, &ui, 10 + idx as u32);
+                total_targets_tested += 1;
+            }
+        }
+
+        // Exact sum across all 7 screens: Home(10)+QS(10)+Settings(9)+About(4)+Diag(4)+Disp(5)+Touch(5)=47
+        assert_eq!(total_targets_tested, 47);
+    }
+
+    #[test]
+    fn phase2_pointer_drag_cancellation_and_recovery() {
+        reset_telemetry_for_test();
+        let mut harness = KernelTouchControllerHarness::new();
+        let mut ui = ShellUiState::new();
+        let settings_tile = screen_targets(AppScreen::Home)[0];
+        let (sx, sy) = settings_tile.center();
+
+        // 1. Drag out of target and release outside -> must cancel and NOT navigate
+        inject_sim_sequence(&mut harness, &mut ui, &[(sx, sy, KernelTouchAction::Down)]);
+        assert_eq!(ui.captured_target_idx, Some(0));
+        inject_sim_sequence(&mut harness, &mut ui, &[(sx + 30, sy + 30, KernelTouchAction::Move)]);
+        assert_eq!(ui.captured_target_idx, Some(0), "Move inside button preserves capture");
+
+        // Drag into dead/empty zone on Home (x=10, y=10 in status bar)
+        inject_sim_sequence(&mut harness, &mut ui, &[(10, 10, KernelTouchAction::Move)]);
+        assert_eq!(ui.captured_target_idx, None, "Leaving target cancels capture");
+        assert_eq!(ui.status_feedback, "DRAG CANCELLED");
+        assert!(ui.pointer_down, "pointer_down stays true until Up/Cancel");
+
+        // Move back over target and release -> capture was cancelled so MUST NOT activate
+        inject_sim_sequence(&mut harness, &mut ui, &[(sx, sy, KernelTouchAction::Move)]);
+        inject_sim_sequence(&mut harness, &mut ui, &[(sx, sy, KernelTouchAction::Up)]);
+        assert_eq!(ui.screen, AppScreen::Home, "Cancelled drag must not activate even if moved back");
+        assert!(!ui.pointer_down);
+        assert_eq!(ui.captured_target_idx, None);
+
+        // 2. Direct release outside target without intermediate Move -> must NOT activate
+        inject_sim_sequence(&mut harness, &mut ui, &[(sx, sy, KernelTouchAction::Down)]);
+        inject_sim_sequence(&mut harness, &mut ui, &[(10, 10, KernelTouchAction::Up)]);
+        assert_eq!(ui.screen, AppScreen::Home);
+        assert!(!ui.pointer_down);
+        assert_eq!(ui.captured_target_idx, None);
+        assert_eq!(ui.status_feedback, "RELEASED OUTSIDE");
+
+        // 3. Explicit Cancel resets pressed + capture cleanly
+        inject_sim_sequence(&mut harness, &mut ui, &[(sx, sy, KernelTouchAction::Down)]);
+        assert!(ui.pointer_down);
+        inject_sim_sequence(&mut harness, &mut ui, &[(sx, sy, KernelTouchAction::Cancel)]);
+        assert!(!ui.pointer_down);
+        assert_eq!(ui.captured_target_idx, None);
+        assert_eq!(ui.screen, AppScreen::Home);
+        assert_eq!(ui.status_feedback, "POINTER CANCELLED");
+
+        // 4. Stray Move without Down does not record or capture
+        handle_pointer_event(
+            &mut ui,
+            PointerEvent { x: sx, y: sy, kind: PointerKind::Move },
+            PointerSource::SimulatedInput,
+        );
+        assert!(!ui.pointer_down);
+        assert_eq!(ui.captured_target_idx, None);
+    }
+
+    #[test]
+    fn phase5_corners_edges_and_out_of_bounds_guards() {
+        reset_telemetry_for_test();
+        let mut fb = alloc_fb();
+        let mut ui = ShellUiState::new();
+
+        // Valid panel corners hit no target cleanly
+        for &(cx, cy) in &[(0, 0), (1079, 0), (0, 2459), (1079, 2459)] {
+            assert_eq!(hit_test_target_index(AppScreen::Home, cx, cy), None);
+            handle_pointer_event(&mut ui, PointerEvent { x: cx, y: cy, kind: PointerKind::Down }, PointerSource::SimulatedInput);
+            assert!(ui.pointer_down);
+            assert_eq!(ui.captured_target_idx, None);
+            handle_pointer_event(&mut ui, PointerEvent { x: cx, y: cy, kind: PointerKind::Up }, PointerSource::SimulatedInput);
+            assert!(!ui.pointer_down);
+            assert_eq!(ui.screen, AppScreen::Home);
+            render_and_check_bounds(&mut fb, &ui, 1);
+        }
+
+        // Exact inclusive vs exclusive target boundary edges on Home Settings tile (36, 466, w=488, h=480)
+        assert_eq!(hit_test_target_index(AppScreen::Home, 35, 466), None);
+        assert_eq!(hit_test_target_index(AppScreen::Home, 36, 466), Some(0));
+        assert_eq!(hit_test_target_index(AppScreen::Home, 523, 945), Some(0));
+        assert_eq!(hit_test_target_index(AppScreen::Home, 524, 946), None);
+
+        // Out-of-bounds direct PointerEvent -> no target hit, pointer clamped safely for rendering
+        for &(ox, oy) in &[(1080, 0), (0, 2460), (5000, 5000), (u32::MAX, u32::MAX)] {
+            handle_pointer_event(
+                &mut ui,
+                PointerEvent { x: ox, y: oy, kind: PointerKind::Down },
+                PointerSource::SimulatedInput,
+            );
+            assert_eq!(ui.captured_target_idx, None);
+            assert_eq!(ui.status_feedback, "OUT OF BOUNDS");
+            assert!(ui.pointer_x < HANOIP_PANEL_WIDTH as u32);
+            assert!(ui.pointer_y < HANOIP_PANEL_HEIGHT as u32);
+            handle_pointer_event(
+                &mut ui,
+                PointerEvent { x: ox, y: oy, kind: PointerKind::Up },
+                PointerSource::SimulatedInput,
+            );
+            assert!(!ui.pointer_down);
+            render_and_check_bounds(&mut fb, &ui, 2);
+        }
+
+        // Direct painter boundary clipping check (no panic, zero out-of-bounds writes)
+        unsafe {
+            let mut painter =
+                HardwareScreenPainter::from_host_buffer(&mut fb, HANOIP_PANEL_WIDTH, HANOIP_PANEL_HEIGHT);
+            painter.fill_rect(1080, 100, 50, 50, 0xFFFF_FFFF);
+            painter.fill_rect(usize::MAX - 5, 10, 100, 100, 0xFFFF_FFFF);
+            assert_eq!(painter.writes, 0);
+            assert_eq!(painter.oob_attempts, 2);
+            painter.draw_string(1070, 2450, "EDGE CLIP TEST", 0xFFFF_FFFF, 4);
+            assert!(painter.writes > 0);
+        }
+    }
+
+    #[test]
+    fn phase4_touch_test_continuous_stroke_rendering_and_clear() {
+        reset_telemetry_for_test();
+        let mut fb_before = alloc_fb();
+        let mut fb_after = alloc_fb();
+        let mut harness = KernelTouchControllerHarness::new();
+        let mut ui = ShellUiState::new();
+
+        // Tap Home -> Touch Test
+        let (tx, ty) = screen_targets(AppScreen::Home)[3].center();
+        sim_tap_assert_down_up(&mut harness, &mut ui, tx, ty, 3);
+        assert_eq!(ui.screen, AppScreen::TouchTest);
+        render_and_check_bounds(&mut fb_before, &ui, 5);
+
+        // Perform continuous Down -> Move -> Move -> Move -> Up stroke across the Touch Pad
+        let stroke = [
+            (200u32, 800u32, KernelTouchAction::Down),
+            (320, 960, KernelTouchAction::Move),
+            (480, 1140, KernelTouchAction::Move),
+            (660, 1340, KernelTouchAction::Move),
+            (840, 1520, KernelTouchAction::Move),
+            (860, 1540, KernelTouchAction::Up),
+        ];
+        inject_sim_sequence(&mut harness, &mut ui, &stroke);
+
+        assert!(!ui.pointer_down);
+        assert_eq!(ui.recent_count, 6);
+        assert_eq!(ui.stroke_count, 1);
+        assert_eq!(ui.sample_count, 6);
+        assert_eq!(ui.recent_pts[0], (860, 1540, PointerSource::SimulatedInput, true));
+        assert_eq!(ui.recent_pts[5], (200, 800, PointerSource::SimulatedInput, false));
+        assert_eq!(ui.status_feedback, "SIMULATED TOUCH RECORDED");
+
+        // Sub-3px jitter Move is suppressed consistently
+        let prev_x = ui.pointer_x;
+        let prev_y = ui.pointer_y;
+        inject_sim_sequence(&mut harness, &mut ui, &[(860, 1540, KernelTouchAction::Down)]);
+        let cnt_before = ui.recent_count;
+        inject_sim_sequence(&mut harness, &mut ui, &[(prev_x + 1, prev_y + 1, KernelTouchAction::Move)]);
+        assert_eq!(ui.recent_count, cnt_before);
+        inject_sim_sequence(&mut harness, &mut ui, &[(860, 1540, KernelTouchAction::Up)]);
+
+        render_and_check_bounds(&mut fb_after, &ui, 6);
+        assert_ne!(fb_before, fb_after, "Touch Test stroke must visually update framebuffer");
+
+        // Tap CLEAR PAD -> recent_count resets to 0
+        let clear_t = screen_targets(AppScreen::TouchTest)[1];
+        let (clx, cly) = clear_t.center();
+        sim_tap_assert_down_up(&mut harness, &mut ui, clx, cly, 1);
+        assert_eq!(ui.recent_count, 0);
+        assert_eq!(ui.status_feedback, "CANVAS CLEARED");
+    }
+
+    #[test]
+    fn phase3_rapid_navigation_k58_interop_and_flicker_fix() {
+        reset_telemetry_for_test();
+        let mut fb = alloc_fb();
+        let mut harness = KernelTouchControllerHarness::new();
+        let mut ui = ShellUiState::new();
+
+        // Exercise full 7-screen loop repeatedly via simulated touches + K58 virtual clicks
+        for round in 0..10u32 {
+            let home_t = screen_targets(AppScreen::Home);
+            sim_tap_assert_down_up(&mut harness, &mut ui, home_t[4].center().0, home_t[4].center().1, 4);
+            assert_eq!(ui.screen, AppScreen::QuickSettings);
+
+            // Toggle Locale, Theme & Advisor rapidly, then QuickSettings -> Settings
+            let qs_t = screen_targets(AppScreen::QuickSettings);
+            sim_tap_assert_down_up(&mut harness, &mut ui, qs_t[0].center().0, qs_t[0].center().1, 0);
+            sim_tap_assert_down_up(&mut harness, &mut ui, qs_t[1].center().0, qs_t[1].center().1, 1);
+            sim_tap_assert_down_up(&mut harness, &mut ui, qs_t[2].center().0, qs_t[2].center().1, 2);
+            sim_tap_assert_down_up(&mut harness, &mut ui, qs_t[6].center().0, qs_t[6].center().1, 6);
+            assert_eq!(ui.screen, AppScreen::Settings);
+
+            // Settings -> HardwareDiagnostics
+            let set_t = screen_targets(AppScreen::Settings);
+            sim_tap_assert_down_up(&mut harness, &mut ui, set_t[6].center().0, set_t[6].center().1, 6);
+            assert_eq!(ui.screen, AppScreen::HardwareDiagnostics);
+
+            // < BACK -> Settings
+            let diag_t = screen_targets(AppScreen::HardwareDiagnostics);
+            sim_tap_assert_down_up(&mut harness, &mut ui, diag_t[2].center().0, diag_t[2].center().1, 2);
+            assert_eq!(ui.screen, AppScreen::Settings);
+
+            // Settings -> DisplayTest -> cycle 4 patterns + < BACK -> Settings
+            sim_tap_assert_down_up(&mut harness, &mut ui, set_t[5].center().0, set_t[5].center().1, 5);
+            assert_eq!(ui.screen, AppScreen::DisplayTest);
+            let disp_t = screen_targets(AppScreen::DisplayTest);
+            for _ in 0..4 {
+                sim_tap_assert_down_up(&mut harness, &mut ui, disp_t[2].center().0, disp_t[2].center().1, 2);
+            }
+            assert_eq!(ui.display_pattern % 4, 0);
+            sim_tap_assert_down_up(&mut harness, &mut ui, disp_t[3].center().0, disp_t[3].center().1, 3);
+            assert_eq!(ui.screen, AppScreen::Settings);
+
+            // K58 short press 4x -> moves focus to Touch & Input (index 4), then K58 long press opens TouchTest
+            for _ in 0..4 {
+                let _ = dispatch_harness_event(
+                    &mut ui,
+                    KernelTouchPoint {
+                        id: K58_EVENT_SHORT_NEXT_ID,
+                        x: 0,
+                        y: 0,
+                        pressure: 128,
+                        action: KernelTouchAction::Move,
+                    },
+                );
+            }
+            let _ = dispatch_harness_event(
+                &mut ui,
+                KernelTouchPoint {
+                    id: K58_EVENT_LONG_TAP_ID,
+                    x: 0,
+                    y: 0,
+                    pressure: 255,
+                    action: KernelTouchAction::Down,
+                },
+            );
+            assert_eq!(ui.screen, AppScreen::TouchTest);
+
+            // HOME -> Home -> AboutDevice -> HOME
+            let touch_t = screen_targets(AppScreen::TouchTest);
+            sim_tap_assert_down_up(&mut harness, &mut ui, touch_t[4].center().0, touch_t[4].center().1, 4);
+            assert_eq!(ui.screen, AppScreen::Home);
+            sim_tap_assert_down_up(&mut harness, &mut ui, home_t[1].center().0, home_t[1].center().1, 1);
+            assert_eq!(ui.screen, AppScreen::AboutDevice);
+            let about_t = screen_targets(AppScreen::AboutDevice);
+            sim_tap_assert_down_up(&mut harness, &mut ui, about_t[3].center().0, about_t[3].center().1, 3);
+            assert_eq!(ui.screen, AppScreen::Home);
+
+            if round == 0 || round == 9 {
+                render_and_check_bounds(&mut fb, &ui, 100 + round);
+            }
+        }
+
+        // Verify Diagnostic flicker fix via shared should_refresh_display()
+        assert_eq!(
+            should_refresh_display(AppScreen::HardwareDiagnostics, true, false, false, false, true),
+            DisplayRefreshKind::FullFrame
+        );
+        // 100 sub-second diag telemetry updates in the same second MUST NOT trigger FullFrame
+        for _ in 0..100 {
+            assert_eq!(
+                should_refresh_display(AppScreen::HardwareDiagnostics, false, false, false, false, true),
+                DisplayRefreshKind::None
+            );
+        }
+        // Only when second_changed && diag_changed does HardwareDiagnostics refresh once (1 Hz)
+        assert_eq!(
+            should_refresh_display(AppScreen::HardwareDiagnostics, false, false, false, true, true),
+            DisplayRefreshKind::FullFrame
+        );
+        // Non-diagnostic screens only refresh status bar on second change
+        assert_eq!(
+            should_refresh_display(AppScreen::Home, false, false, false, true, true),
+            DisplayRefreshKind::StatusBarOnly
+        );
+    }
+
+    #[test]
+    fn phase5_hardware_truthfulness_simulator_never_fakes_physical_touch() {
+        reset_telemetry_for_test();
+        let mut harness = KernelTouchControllerHarness::new();
+        let mut ui = ShellUiState::new();
+        let mut fb = alloc_fb();
+
+        // Inject heavy simulated activity across UI and TouchTest
+        let home_t = screen_targets(AppScreen::Home);
+        sim_tap_assert_down_up(&mut harness, &mut ui, home_t[3].center().0, home_t[3].center().1, 3);
+        inject_sim_sequence(
+            &mut harness,
+            &mut ui,
+            &[
+                (300, 900, KernelTouchAction::Down),
+                (500, 1200, KernelTouchAction::Move),
+                (500, 1200, KernelTouchAction::Up),
+            ],
+        );
+
+        let (cap_irq, cap_poll, _k58, last_src) = unsafe { get_event_source_counts() };
+        assert_eq!(cap_irq, 0, "Simulated input must NEVER increment CAPACITIVE_IRQ_COUNT");
+        assert_eq!(cap_poll, 0, "Simulated input must NEVER increment CAPACITIVE_POLL_COUNT");
+        assert!(get_simulated_input_count() >= 2);
+        assert_eq!(last_src, PointerSource::SimulatedInput);
+        assert!(!last_src.is_real_finger());
+        assert!(last_src.is_simulated());
+
+        // Hardware Ilitek bring-up report remains honestly unresolved/not-ready
+        let hw_rep = get_report();
+        assert!(!hw_rep.ap_ready);
+        assert_eq!(hw_rep.stage, TouchBringupStage::NotRun);
+        assert_eq!(hw_rep.pkt_ok_count, 0);
+
+        // Rendering TouchTest and HardwareDiagnostics succeeds cleanly with truthful state
+        render_and_check_bounds(&mut fb, &ui, 12);
+        ui.navigate_to(AppScreen::HardwareDiagnostics);
+        render_and_check_bounds(&mut fb, &ui, 13);
+    }
+
+    #[test]
+    fn ux_completion_live_theme_switching_and_visual_contrast() {
+        reset_telemetry_for_test();
+        let mut harness = KernelTouchControllerHarness::new();
+        let mut ui = ShellUiState::new();
+        assert_eq!(ui.theme, ThemeMode::IndigoDark);
+
+        // Open QuickSettings and render all 3 themes
+        let home_t = screen_targets(AppScreen::Home);
+        sim_tap_assert_down_up(&mut harness, &mut ui, home_t[4].center().0, home_t[4].center().1, 4);
+        assert_eq!(ui.screen, AppScreen::QuickSettings);
+
+        let mut fb_indigo = alloc_fb();
+        let mut fb_oled = alloc_fb();
+        let mut fb_amber = alloc_fb();
+
+        render_and_check_bounds(&mut fb_indigo, &ui, 20);
+
+        let qs_t = screen_targets(AppScreen::QuickSettings);
+        sim_tap_assert_down_up(&mut harness, &mut ui, qs_t[1].center().0, qs_t[1].center().1, 1);
+        assert_eq!(ui.theme, ThemeMode::OledContrast);
+        render_and_check_bounds(&mut fb_oled, &ui, 20);
+
+        sim_tap_assert_down_up(&mut harness, &mut ui, qs_t[1].center().0, qs_t[1].center().1, 1);
+        assert_eq!(ui.theme, ThemeMode::AmberNight);
+        render_and_check_bounds(&mut fb_amber, &ui, 20);
+
+        assert_ne!(fb_indigo, fb_oled, "OLED theme must visibly alter compositor frame");
+        assert_ne!(fb_oled, fb_amber, "Amber theme must visibly alter compositor frame");
+        assert_ne!(fb_indigo, fb_amber, "Indigo and Amber themes must differ visually");
+
+        // Verify status bar (0,0 -> base1) and canvas margin (0,100 -> base0) match each theme's palette
+        let margin_px = 100 * HANOIP_PANEL_WIDTH;
+        assert_eq!(fb_oled[0], ThemeMode::OledContrast.palette().base1);
+        assert_eq!(fb_oled[margin_px], ThemeMode::OledContrast.palette().base0);
+        assert_eq!(fb_amber[0], ThemeMode::AmberNight.palette().base1);
+        assert_eq!(fb_amber[margin_px], ThemeMode::AmberNight.palette().base0);
+    }
+
+    #[test]
+    fn ux_completion_reticle_visibility_toggle() {
+        reset_telemetry_for_test();
+        let mut harness = KernelTouchControllerHarness::new();
+        let mut ui = ShellUiState::new();
+        assert_eq!(ui.reticle_mode, ReticleMode::Always);
+
+        let home_t = screen_targets(AppScreen::Home);
+        sim_tap_assert_down_up(&mut harness, &mut ui, home_t[4].center().0, home_t[4].center().1, 4);
+        assert_eq!(ui.screen, AppScreen::QuickSettings);
+
+        let qs_t = screen_targets(AppScreen::QuickSettings);
+        // After this simulated tap, pointer_source = SimulatedInput, pointer_down = false, reticle_mode = Always
+        let mut fb_always = alloc_fb();
+        let mut fb_press_only = alloc_fb();
+        // Position pointer safely inside panel via a tap on QuickSettings[3] (RETICLE MODE)
+        sim_tap_assert_down_up(&mut harness, &mut ui, qs_t[3].center().0, qs_t[3].center().1, 3);
+        assert_eq!(ui.reticle_mode, ReticleMode::PressOrK58);
+        render_and_check_bounds(&mut fb_press_only, &ui, 30);
+
+        // Toggle back to Always without moving pointer: fb must now draw the reticle
+        sim_tap_assert_down_up(&mut harness, &mut ui, qs_t[3].center().0, qs_t[3].center().1, 3);
+        assert_eq!(ui.reticle_mode, ReticleMode::Always);
+        render_and_check_bounds(&mut fb_always, &ui, 30);
+
+        assert_ne!(fb_always, fb_press_only, "ReticleMode toggle must show/hide idle reticle");
+    }
+
+    #[test]
+    fn ux_completion_multi_depth_nav_stack_and_home() {
+        reset_telemetry_for_test();
+        let mut harness = KernelTouchControllerHarness::new();
+        let mut ui = ShellUiState::new();
+        assert_eq!(ui.nav_depth, 0);
+
+        // Home -> QuickSettings -> Settings -> HardwareDiagnostics -> TouchTest
+        let h_t = screen_targets(AppScreen::Home);
+        sim_tap_assert_down_up(&mut harness, &mut ui, h_t[4].center().0, h_t[4].center().1, 4);
+        assert_eq!(ui.screen, AppScreen::QuickSettings);
+
+        let qs_t = screen_targets(AppScreen::QuickSettings);
+        sim_tap_assert_down_up(&mut harness, &mut ui, qs_t[6].center().0, qs_t[6].center().1, 6);
+        assert_eq!(ui.screen, AppScreen::Settings);
+
+        let s_t = screen_targets(AppScreen::Settings);
+        sim_tap_assert_down_up(&mut harness, &mut ui, s_t[6].center().0, s_t[6].center().1, 6);
+        assert_eq!(ui.screen, AppScreen::HardwareDiagnostics);
+
+        let d_t = screen_targets(AppScreen::HardwareDiagnostics);
+        sim_tap_assert_down_up(&mut harness, &mut ui, d_t[1].center().0, d_t[1].center().1, 1);
+        assert_eq!(ui.screen, AppScreen::TouchTest);
+        assert_eq!(ui.nav_depth, 4);
+
+        // 4x < BACK strictly unwinds TouchTest -> HardwareDiagnostics -> Settings -> QuickSettings -> Home
+        let t_t = screen_targets(AppScreen::TouchTest);
+        sim_tap_assert_down_up(&mut harness, &mut ui, t_t[3].center().0, t_t[3].center().1, 3);
+        assert_eq!(ui.screen, AppScreen::HardwareDiagnostics);
+
+        sim_tap_assert_down_up(&mut harness, &mut ui, d_t[2].center().0, d_t[2].center().1, 2);
+        assert_eq!(ui.screen, AppScreen::Settings);
+
+        sim_tap_assert_down_up(&mut harness, &mut ui, s_t[7].center().0, s_t[7].center().1, 7);
+        assert_eq!(ui.screen, AppScreen::QuickSettings);
+
+        sim_tap_assert_down_up(&mut harness, &mut ui, qs_t[8].center().0, qs_t[8].center().1, 8);
+        assert_eq!(ui.screen, AppScreen::Home);
+        assert_eq!(ui.nav_depth, 0);
+
+        // HOME clears remaining stack cleanly
+        sim_tap_assert_down_up(&mut harness, &mut ui, h_t[4].center().0, h_t[4].center().1, 4);
+        sim_tap_assert_down_up(&mut harness, &mut ui, qs_t[6].center().0, qs_t[6].center().1, 6);
+        assert_eq!(ui.nav_depth, 2);
+        sim_tap_assert_down_up(&mut harness, &mut ui, s_t[8].center().0, s_t[8].center().1, 8);
+        assert_eq!(ui.screen, AppScreen::Home);
+        assert_eq!(ui.nav_depth, 0);
+    }
+
+    #[test]
+    fn ux_completion_multi_locale_rendering_across_screens() {
+        reset_telemetry_for_test();
+        let mut harness = KernelTouchControllerHarness::new();
+        let mut ui = ShellUiState::new();
+        let h_t = screen_targets(AppScreen::Home);
+
+        let mut fb_en = alloc_fb();
+        let mut fb_hi = alloc_fb();
+        let mut fb_ta = alloc_fb();
+
+        sim_tap_assert_down_up(&mut harness, &mut ui, h_t[5].center().0, h_t[5].center().1, 5);
+        assert_eq!(ui.locale_idx, 0);
+        render_and_check_bounds(&mut fb_en, &ui, 40);
+
+        sim_tap_assert_down_up(&mut harness, &mut ui, h_t[6].center().0, h_t[6].center().1, 6);
+        assert_eq!(ui.locale_idx, 1);
+        render_and_check_bounds(&mut fb_hi, &ui, 40);
+
+        sim_tap_assert_down_up(&mut harness, &mut ui, h_t[7].center().0, h_t[7].center().1, 7);
+        assert_eq!(ui.locale_idx, 2);
+        render_and_check_bounds(&mut fb_ta, &ui, 40);
+
+        assert_ne!(fb_en, fb_hi, "Hindi locale must visibly update rendered UI");
+        assert_ne!(fb_hi, fb_ta, "Tamil locale must visibly update rendered UI");
+        assert_ne!(fb_en, fb_ta, "English and Tamil locales must differ");
+    }
+
+    #[test]
+    fn ux_completion_display_test_bidirectional_and_touch_test_multistroke_lines() {
+        reset_telemetry_for_test();
+        let mut harness = KernelTouchControllerHarness::new();
+        let mut ui = ShellUiState::new();
+
+        // Display Test bidirectional pattern stepping & canvas tap
+        let h_t = screen_targets(AppScreen::Home);
+        sim_tap_assert_down_up(&mut harness, &mut ui, h_t[2].center().0, h_t[2].center().1, 2);
+        assert_eq!(ui.screen, AppScreen::DisplayTest);
+        let disp_t = screen_targets(AppScreen::DisplayTest);
+
+        let mut fb_p0 = alloc_fb();
+        let mut fb_p1 = alloc_fb();
+        let mut fb_p2 = alloc_fb();
+        let mut fb_p3 = alloc_fb();
+
+        assert_eq!(ui.display_pattern, 0);
+        render_and_check_bounds(&mut fb_p0, &ui, 50);
+
+        // Canvas tap (target 0) -> pattern 1
+        sim_tap_assert_down_up(&mut harness, &mut ui, disp_t[0].center().0, disp_t[0].center().1, 0);
+        assert_eq!(ui.display_pattern, 1);
+        render_and_check_bounds(&mut fb_p1, &ui, 50);
+
+        // < PREV PATTERN (target 1) -> 0 -> 3
+        sim_tap_assert_down_up(&mut harness, &mut ui, disp_t[1].center().0, disp_t[1].center().1, 1);
+        assert_eq!(ui.display_pattern, 0);
+        sim_tap_assert_down_up(&mut harness, &mut ui, disp_t[1].center().0, disp_t[1].center().1, 1);
+        assert_eq!(ui.display_pattern, 3);
+        render_and_check_bounds(&mut fb_p3, &ui, 50);
+
+        // < PREV PATTERN -> 2, NEXT PATTERN > -> 3 -> 0
+        sim_tap_assert_down_up(&mut harness, &mut ui, disp_t[1].center().0, disp_t[1].center().1, 1);
+        assert_eq!(ui.display_pattern, 2);
+        render_and_check_bounds(&mut fb_p2, &ui, 50);
+
+        assert_ne!(fb_p0, fb_p1);
+        assert_ne!(fb_p1, fb_p2);
+        assert_ne!(fb_p2, fb_p3);
+        assert_ne!(fb_p0, fb_p3);
+
+        // Multi-stroke Touch Test: verify 2 separate strokes + midpoint line interpolation + no cross-stroke bridge
+        ui.navigate_home();
+        sim_tap_assert_down_up(&mut harness, &mut ui, h_t[3].center().0, h_t[3].center().1, 3);
+        assert_eq!(ui.screen, AppScreen::TouchTest);
+        let mut fb_clear = alloc_fb();
+        render_and_check_bounds(&mut fb_clear, &ui, 55);
+
+        inject_sim_sequence(
+            &mut harness,
+            &mut ui,
+            &[
+                (220, 820, KernelTouchAction::Down),
+                (420, 1020, KernelTouchAction::Move),
+                (420, 1020, KernelTouchAction::Up),
+                (780, 1500, KernelTouchAction::Down),
+                (860, 1660, KernelTouchAction::Move),
+                (860, 1660, KernelTouchAction::Up),
+            ],
+        );
+        assert_eq!(ui.stroke_count, 2);
+        assert_eq!(ui.recent_count, 6);
+        assert_eq!(ui.recent_pts[5].3, false, "Stroke 1 Down starts unconnected");
+        assert_eq!(ui.recent_pts[4].3, true, "Stroke 1 Move connects");
+        assert_eq!(ui.recent_pts[2].3, false, "Stroke 2 Down must NOT connect to Stroke 1 Up");
+        assert_eq!(ui.recent_pts[1].3, true, "Stroke 2 Move connects");
+
+        let mut fb_strokes = alloc_fb();
+        render_and_check_bounds(&mut fb_strokes, &ui, 55);
+        // Midpoint of Stroke 1 (320, 920) has a painted stroke pixel while cleared canvas had background
+        let s1_mid = 920 * HANOIP_PANEL_WIDTH + 320;
+        assert_ne!(fb_strokes[s1_mid], fb_clear[s1_mid], "Interpolated line segment must draw Stroke 1 midpoint");
+    }
+}

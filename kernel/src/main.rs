@@ -91,13 +91,10 @@ pub extern "C" fn kernel_main(dtb_addr: usize) -> ! {
     log_info!("boot", "IndK microkernel core initialization sequence starting");
     log_debug!("arch", "Execution state: EL1h, interrupts masked, MMU identity");
 
-    // 4. Early bootstrap & dual-granule MMU activation (Stages 04 through 16B)
-    // On hanoip (Moto G60), Qualcomm's DTB contains an unpopulated placeholder memory node (base: 0, size: 0),
-    // which causes mm::init_memory to allocate 0 frames and panic on heap initialization.
-    // We unconditionally enforce the known-good hardware topology (base: 0x8000_0000, size: 256MB)
-    // by passing effective_dtb = 0 on hanoip.
-    let effective_dtb = if PLATFORM == "hanoip" { 0 } else { dtb_addr };
-    let (kernel_root, _cpu_features) = verification::run_early_bootstrap(effective_dtb);
+    // 4. Early bootstrap, DTB discovery & dual-granule MMU activation (Stages 04 through 16B)
+    // Pass bootloader DTB pointer cleanly into early bootstrap on all platforms.
+    // Unpopulated placeholder memory nodes or malformed DTBs fall back safely without panic.
+    let (kernel_root, _cpu_features) = verification::run_early_bootstrap(dtb_addr);
 
     // 5. Higher-half translation regime handover (TTBR1_EL1 direct map)
     transition_to_higher_half(kernel_root);
@@ -159,9 +156,31 @@ pub extern "C" fn kernel_main_higher_half(kernel_root: usize) -> ! {
     // Re-verify watchdog disarm in higher-half direct map
     if PLATFORM == "hanoip" {
         hal::platform::qcom_watchdog::disable();
-        // Immediately start Moto G60 physical display & touch controller loop.
-        // On physical hardware, this enters the interactive runtime and continuously pets
-        // the hardware watchdog, preventing the 5-second APCS reset.
+        // SP-71B: Strictly read-only GICv3 CPU preflight and GICD/GICR hardware identification.
+        drivers::gicv3::run_readonly_identification();
+        // SP-71C: Activate Non-secure Group 1 GICv3 distributor, GICR_WAKER, and ICC_*_EL1 (DAIF.I still masked).
+        if drivers::activate_gicv3_ns_group1().is_ok() {
+            // Derive NS EL1 physical timer PPI hint from /soc/timer tuple 1 when available.
+            let dt_ns_phys_ppi = {
+                let inv = mm::HARDWARE_INVENTORY.lock();
+                if inv.dtb.timer.found && inv.dtb.timer.raw_interrupt_word_count >= 6 {
+                    let t_type = inv.dtb.timer.raw_interrupt_words[3];
+                    let t_num = inv.dtb.timer.raw_interrupt_words[4];
+                    if t_type == 1 && t_num < 16 {
+                        Some(16 + t_num)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            };
+            // SP-71D: Empirically identify wired timer PPI bit in GICR_ISPENDR0 via before/after delta, then unmask & verify ticks.
+            if let Some(timer_ppi) = drivers::probe_timer_ppi_via_ispendr0(dt_ns_phys_ppi) {
+                let _ = drivers::arm_verified_timer_and_unmask(timer_ppi);
+            }
+        }
+        // Enter SP-76/77/78/79 physical multi-screen compositor & input loop while petting APCS watchdog.
         hal::platform::hanoip_display::run_interactive_display_loop();
     }
 

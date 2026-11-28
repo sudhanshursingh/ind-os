@@ -2,80 +2,35 @@
   "$schema": "https://cyclonedx.org/schema/bom-1.5.json",
   "bomFormat": "CycloneDX",
   "specVersion": "1.5",
-  "version": 1,
+  "version": 2,
   "metadata": {
-    "timestamp": "2026-10-27T08:30:00Z",
+    "timestamp": "2026-11-27T14:40:00Z",
     "tools": [
       {
         "vendor": "Ind OS",
         "name": "indos-sbom-auditor",
-        "version": "1.0.0"
+        "version": "1.1.0"
       }
     ],
     "component": {
       "type": "operating-system",
       "name": "Ind OS",
       "version": "0.1.0-user-ready",
-      "description": "Ind OS User-Ready Milestone V0.1 (Phase 8)"
+      "description": "Ind OS Phase 8 Pure-Native Architecture (PEN-013 Option C, Zero External Crates)"
     }
   },
   "components": [
-    {
-      "type": "operating-system",
-      "name": "indk-core",
-      "version": "0.1.0",
-      "scope": "required",
-      "purl": "pkg:cargo/indk-core@0.1.0",
-      "properties": [
-        { "name": "tcb", "value": "true" },
-        { "name": "rule_n01_in_tree", "value": "true" }
-      ]
-    },
-    {
-      "type": "library",
-      "name": "libindus",
-      "version": "0.1.0",
-      "scope": "required",
-      "purl": "pkg:cargo/libindus@0.1.0",
-      "properties": [
-        { "name": "tcb", "value": "false" },
-        { "name": "rule_n01_in_tree", "value": "true" }
-      ]
-    },
-    {
-      "type": "application",
-      "name": "indus-logd",
-      "version": "0.1.0",
-      "scope": "required",
-      "purl": "pkg:cargo/indus-logd@0.1.0",
-      "properties": [
-        { "name": "tcb", "value": "false" },
-        { "name": "rule_n01_in_tree", "value": "true" }
-      ]
-    },
-    {
-      "type": "application",
-      "name": "indus-net",
-      "version": "0.1.0",
-      "scope": "required",
-      "purl": "pkg:cargo/indus-net@0.1.0",
-      "properties": [
-        { "name": "tcb", "value": "false" },
-        { "name": "rule_n01_in_tree", "value": "true" },
-        { "name": "def_004_vetted_crypto", "value": "true" }
-      ]
-    },
-    {
-      "type": "application",
-      "name": "indus-ux",
-      "version": "0.1.0",
-      "scope": "required",
-      "purl": "pkg:cargo/indus-ux@0.1.0",
-      "properties": [
-        { "name": "tcb", "value": "false" },
-        { "name": "rule_n01_in_tree", "value": "true" },
-        { "name": "rule_n04_zero_unsafe", "value": "true" }
-      ]
-    }
+    { "type": "operating-system", "name": "aarch64-indk", "version": "0.1.0", "scope": "required", "purl": "pkg:cargo/aarch64-indk@0.1.0", "properties": [{ "name": "tcb", "value": "true" }, { "name": "rule_n01_in_tree", "value": "true" }] },
+    { "type": "library", "name": "libindus", "version": "0.1.0", "scope": "required", "purl": "pkg:cargo/libindus@0.1.0", "properties": [{ "name": "tcb", "value": "false" }, { "name": "rule_n01_in_tree", "value": "true" }] },
+    { "type": "application", "name": "indus-init", "version": "0.1.0", "scope": "required", "purl": "pkg:cargo/indus-init@0.1.0", "properties": [{ "name": "tcb", "value": "false" }, { "name": "rule_n01_in_tree", "value": "true" }] },
+    { "type": "application", "name": "indus-devmgr", "version": "0.1.0", "scope": "required", "purl": "pkg:cargo/indus-devmgr@0.1.0", "properties": [{ "name": "tcb", "value": "false" }, { "name": "rule_n01_in_tree", "value": "true" }] },
+    { "type": "application", "name": "indus-logd", "version": "0.1.0", "scope": "required", "purl": "pkg:cargo/indus-logd@0.1.0", "properties": [{ "name": "tcb", "value": "false" }, { "name": "rule_n01_in_tree", "value": "true" }] },
+    { "type": "application", "name": "indus-store", "version": "0.1.0", "scope": "required", "purl": "pkg:cargo/indus-store@0.1.0", "properties": [{ "name": "tcb", "value": "false" }, { "name": "rule_n01_in_tree", "value": "true" }] },
+    { "type": "application", "name": "indus-shell", "version": "0.1.0", "scope": "required", "purl": "pkg:cargo/indus-shell@0.1.0", "properties": [{ "name": "tcb", "value": "false" }, { "name": "rule_n01_in_tree", "value": "true" }] },
+    { "type": "application", "name": "indus-edit", "version": "0.1.0", "scope": "required", "purl": "pkg:cargo/indus-edit@0.1.0", "properties": [{ "name": "tcb", "value": "false" }, { "name": "rule_n01_in_tree", "value": "true" }] },
+    { "type": "application", "name": "indus-ais", "version": "0.1.0", "scope": "required", "purl": "pkg:cargo/indus-ais@0.1.0", "properties": [{ "name": "tcb", "value": "false" }, { "name": "rule_n01_in_tree", "value": "true" }] },
+    { "type": "application", "name": "indus-net", "version": "0.1.0", "scope": "required", "purl": "pkg:cargo/indus-net@0.1.0", "properties": [{ "name": "tcb", "value": "false" }, { "name": "rule_n01_in_tree", "value": "true" }, { "name": "def_004_vetted_crypto", "value": "true" }] },
+    { "type": "application", "name": "indus-testsuite", "version": "0.1.0", "scope": "required", "purl": "pkg:cargo/indus-testsuite@0.1.0", "properties": [{ "name": "tcb", "value": "false" }, { "name": "rule_n01_in_tree", "value": "true" }] },
+    { "type": "application", "name": "indus-ux", "version": "0.1.0", "scope": "required", "purl": "pkg:cargo/indus-ux@0.1.0", "properties": [{ "name": "tcb", "value": "false" }, { "name": "rule_n01_in_tree", "value": "true" }, { "name": "rule_n04_zero_unsafe", "value": "true" }] }
   ]
 }

@@ -1,4 +1,4 @@
-.PHONY: all bootstrap check clean test-harness kernel kernel-hanoip kernel-hanoip-mmudiag qemu-boot verify-dual-granule-qemu
+.PHONY: all bootstrap check clean test-harness perf-check kernel kernel-hanoip kernel-hanoip-mmudiag qemu-boot verify-dual-granule-qemu
 
 KERNEL_ELF = kernel/target/aarch64-unknown-none/debug/indk
 KERNEL_BIN = $(KERNEL_ELF).bin
@@ -52,6 +52,9 @@ check:
 test-harness:
 	@echo "Running Ind OS Test Harness Self-Test..."
 	@python3 ci/run_qemu_test.py --self-test
+
+perf-check:
+	@python3 ci/check_perf_budget.py
 
 clean:
 	@rm -rf build/ target/

@@ -216,3 +216,61 @@ impl CompositorEngine {
         self.vsync_count
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_inv_comp_001_to_004_surfaces_damage_and_anti_overlay() {
+        let mut comp = CompositorEngine::new();
+        assert_eq!(
+            comp.create_surface(0, 100, Rect::new(0, 0, 100, 100), false),
+            Err(CompositorError::PermissionDenied)
+        );
+        assert_eq!(
+            comp.create_surface(CAP_DISPLAY_RENDER, 100, Rect::new(0, 0, 100, 100), true),
+            Err(CompositorError::PermissionDenied)
+        );
+
+        let app_id = comp
+            .create_surface(CAP_DISPLAY_RENDER, 101, Rect::new(0, 0, 1080, 2400), false)
+            .unwrap();
+        let overlay_id = comp
+            .create_surface(
+                CAP_DISPLAY_RENDER | CAP_DISPLAY_OVERLAY,
+                1,
+                Rect::new(100, 500, 880, 400),
+                true,
+            )
+            .unwrap();
+
+        for i in 0..MAX_DIRTY_RECTS as u32 {
+            comp.post_damage(app_id, Rect::new(0, i * 10, 100, 10)).unwrap();
+        }
+        assert_eq!(
+            comp.post_damage(app_id, Rect::new(0, 200, 10, 10)),
+            Err(CompositorError::DamagePoolFull)
+        );
+        assert_eq!(comp.render_vsync(), MAX_DIRTY_RECTS);
+        assert_eq!(comp.vsync_count(), 1);
+
+        // Input within overlay region routes exclusively to overlay (INV-COMP-003)
+        let ev_overlay = InputEvent {
+            event_type: InputEventType::PointerDown,
+            x: 300,
+            y: 700,
+            key_code: 0,
+        };
+        assert_eq!(comp.route_input(&ev_overlay), Ok(overlay_id));
+
+        // Input outside overlay routes to underlying app surface
+        let ev_app = InputEvent {
+            event_type: InputEventType::PointerDown,
+            x: 50,
+            y: 50,
+            key_code: 0,
+        };
+        assert_eq!(comp.route_input(&ev_app), Ok(app_id));
+    }
+}
