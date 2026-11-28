@@ -1,0 +1,17 @@
+# Gate G0 Independent Reproduction Commands (REQ-QA-201)
+# Workspace: /Users/dhan/IndOS
+# Commit baseline: 972c5359cda677de66064bf58c15b1915508d07b + SP-01/SP-03 QEMU fixes
+
+./tools/bootstrap.sh
+./tools/run_qemu.sh --check --meta evidence/G0/run_qemu_probe.meta.json
+make kernel
+make kernel-hanoip
+make test-harness
+python3 ci/test_corrupt_boot.py --self-test > evidence/G0/corrupt_boot_selftest.log
+python3 ci/test_corrupt_boot.py --report evidence/G0/corrupt_boot_report.json
+python3 ci/verify_dual_granule.py
+python3 ci/verify_dual_granule_qemu.py
+./tools/run_qemu.sh --kernel kernel/target/aarch64-unknown-none/debug/indk --timeout 5 --log evidence/G0/qemu_boot.log --meta evidence/G0/qemu_boot.meta.json
+./tools/run_qemu.sh --kernel kernel/target/aarch64-unknown-none/debug/indk --smp 4 --timeout 5 --log evidence/G0/qemu_smp4.log --meta evidence/G0/qemu_smp4.meta.json
+QEMU_STOP_PATTERN="__HOLD_POST_RUNTIME__" ./tools/run_qemu.sh --kernel kernel/target/aarch64-unknown-none/debug/indk --timeout 5 --log evidence/G0/qemu_stability.log --meta evidence/G0/qemu_stability.meta.json || true
+make qemu-boot

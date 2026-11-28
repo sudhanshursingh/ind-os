@@ -1,75 +1,8 @@
-=== UTC TIMESTAMP ===
-2026-11-28T16:29:35Z
-=== GIT HEAD BASELINE ===
-2bbc531250bae1092c51cd10d0ccaefab3d5aa55
-=== HOST UNAME & MACOS VERSION ===
+=== Date ===
+2026-11-28T20:34:32Z
+=== Host ===
 Darwin Sudhanshus-MacBook-Pro.local 27.2.0 Darwin Kernel Version 27.2.0: Thu Oct 15 00:02:46 PDT 2026; root:xnu-13432.41.4~25/RELEASE_ARM64_T6000 arm64
-ProductName:		macOS
-ProductVersion:		27.2.1
-BuildVersion:		26B131
-=== QEMU / HOMEBREW / SUDO / DOCKER AVAILABILITY ===
-which qemu-system-aarch64: qemu-system-aarch64 not found
-which brew: brew not found
-ls: /opt/homebrew: No such file or directory
-drwxr-xr-x  2 root  wheel  64 Apr  6  2026 /opt
-sudo -n true: sudo: a password is required
-exit=1
-which docker: /usr/local/bin/docker
-Docker version 29.9.2, build a82e528
-Client:
- Version:    29.9.2
- Context:    desktop-linux
- Debug Mode: false
- Plugins:
-  agent: Docker AI Agent Runner (Docker Inc.)
-    Version:  v1.152.0
-    Path:     /Users/dhan/.docker/cli-plugins/docker-agent
-  ai: Docker AI Agent - Ask Gordon (Docker Inc.)
-    Version:  v1.33.0
-    Path:     /Users/dhan/.docker/cli-plugins/docker-ai
-  buildx: Docker Buildx (Docker Inc.)
-    Version:  v0.38.1
-    Path:     /Users/dhan/.docker/cli-plugins/docker-buildx
-  compose: Docker Compose (Docker Inc.)
-    Version:  v5.6.1
-    Path:     /Users/dhan/.docker/cli-plugins/docker-compose
-  debug: Get a shell into any image or container (Docker Inc.)
-    Version:  0.49.0
-    Path:     /Users/dhan/.docker/cli-plugins/docker-debug
-  desktop: Docker Desktop commands (Docker Inc.)
-    Version:  4.97.0
-    Path:     /Users/dhan/.docker/cli-plugins/docker-desktop
-  dhi: CLI for managing Docker Hardened Images (Docker Inc.)
-    Version:  v0.0.9
-    Path:     /Users/dhan/.docker/cli-plugins/docker-dhi
-  extension: Manages Docker extensions (Docker Inc.)
-    Version:  v0.2.32
-    Path:     /Users/dhan/.docker/cli-plugins/docker-extension
-  init: Creates Docker-related starter files for your project (Docker Inc.)
-    Version:  v1.4.1
-    Path:     /Users/dhan/.docker/cli-plugins/docker-init
-  mcp: Docker MCP Plugin (Docker Inc.)
-    Version:  v0.44.2
-    Path:     /Users/dhan/.docker/cli-plugins/docker-mcp
-  model: Docker Model Runner (Docker Inc.)
-    Version:  v1.2.9
-    Path:     /Users/dhan/.docker/cli-plugins/docker-model
-  offload: Docker Offload (Docker Inc.)
-    Version:  v0.7.21
-    Path:     /Users/dhan/.docker/cli-plugins/docker-offload
-  pass: Docker Pass Secrets Manager Plugin (beta) (Docker Inc.)
-    Version:  v0.3.2
-    Path:     /Users/dhan/.docker/cli-plugins/docker-pass
-  sandbox: "docker sandbox" is deprecated, use Docker Sandboxes instead (Docker Inc.)
-    Version:  v0.13.0
-    Path:     /Users/dhan/.docker/cli-plugins/docker-sandbox
-  scout: Docker Scout (Docker Inc.)
-    Version:  v1.27.0
-    Path:     /Users/dhan/.docker/cli-plugins/docker-scout
-
-Server:
-failed to connect to the docker API at unix:///Users/dhan/.docker/run/docker.sock; check if the path is correct and if the daemon is running: dial unix /Users/dhan/.docker/run/docker.sock: connect: no such file or directory
-=== TOOLCHAIN & BOOTSTRAP ===
+=== bootstrap.sh ===
 ==================================================
  Ind OS Toolchain & Environment Bootstrap (SP-01)
  Target: ARM64 QEMU virt & Bare-Metal Target      
@@ -83,18 +16,10 @@ info: component rust-std for target aarch64-unknown-none is up to date
 --------------------------------------------------
 ✅ Bootstrap audit complete.
 ==================================================
-Python 3.13.17
-rustc 1.82.0 (f6e511eec 2024-10-15)
-cargo 1.82.0 (8f40fc59f 2024-08-21)
-GNU Make 3.81
-Copyright (C) 2006  Free Software Foundation, Inc.
-=== ARTIFACT SIZES & SHA-256 ===
-393e82e0ab341423f6c5f010abc919d18889609b43c4b7fc5f11e84c11f74d4f  kernel/target/aarch64-unknown-none/debug/indk
-74a6400f5552b1ccb90ba82ff305f260f533c48262ad6b01d865ba8fc652d1b5  kernel/target/aarch64-unknown-none/debug/indk.bin
-0452b179f87fb104eddceb216b7b7771d7c4fff0937b9ce92a795bfaab097d7b  target/indos-hanoip-boot.img
-e22b4dbf87da80cea78ce5ef435a6d8769244802428d73c35312967462b39f0e  tools/hanoip_assets/hanoip.dtb
-15320baec43af609168f7ba0b8fe7693dca97fee931fed4b076822082dda237b  kernel/src/hal/platform/geni_spi.rs
-48505431b577132d5537564c8037ec9b9e2afafc68632e35ae9a3cac6381fa5d  kernel/src/hal/platform/ilitek_tddi.rs
-dcf40d8fd415e2bdecf23fe437b0c4ca52f328eefb14f3ed8f2a3784e0fbca5e  kernel/src/hal/platform/touch_controller_core.rs
-475bd1efbbc19ee5588dc44299d1fa3b7b79eee64a9af1a40ad5a07819ea60ad  tools/convert_fw.rs
-3c73387bf55df9802f191880c4b702248bb4845f70c43dfe4e449ab5c65e8185  tools/hanoip_assets/FW_ILITEK_TDDI_TM_BLOCKED.bin
+=== run_qemu.sh --check ===
+✅ QEMU emulator available (docker-qemu: /usr/local/bin/docker)
+=== Docker image & QEMU version ===
+IMAGE               ID             DISK USAGE   CONTENT SIZE   EXTRA
+indos-qemu:latest   b8d2cb9ee08d        261MB         30.5MB        
+QEMU emulator version 11.0.3
+Copyright (c) 2003-2026 Fabrice Bellard and the QEMU Project developers

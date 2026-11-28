@@ -35,13 +35,14 @@ BOOT_SUCCESS_MARKERS = (
 DTB_REJECT_PATTERNS = (
     "fdt_err_badmagic",
     "unable to copy device tree",
-    "couldn't open dtb",
 )
 
 ELF_REJECT_PATTERNS = (
+    "couldn't load elf",
     "could not load kernel",
     "cannot load",
     "invalid elf",
+    "incompatible architecture",
 )
 
 BLOCKED_RC = 2
@@ -183,6 +184,10 @@ def evaluate_case(
             base["reason"] = f"Corrupted input unexpectedly reached boot marker '{marker}'."
             return base
 
+    if "no such file" in lower_out or "failed to open" in lower_out:
+        base["reason"] = f"QEMU could not open staged artifact (not a corruption rejection): {output.strip()[:160]}"
+        return base
+
     if mode == "corrupt_dtb":
         has_reject = any(pat in lower_out for pat in DTB_REJECT_PATTERNS) or "panic" in lower_out
         if proc.returncode == 0 or not has_reject:
@@ -296,11 +301,15 @@ def run_corrupt_boot_suite(
         results.append(res1)
         print(f"  [{res1['status']}] {res1['reason']}")
 
-        # Case 2: Corrupted Kernel ELF derived from valid kernel ELF
+        # Case 2: Corrupted Kernel ELF preserving ELF magic so QEMU ELF loader executes & rejects malformed headers
         corrupt_elf = os.path.join(tmpdir, "corrupt_kernel.elf")
         with open(kernel_elf, "rb") as sf, open(corrupt_elf, "wb") as cf:
             elf_slice = bytearray(sf.read(4096))
-            elf_slice[0:4] = b"\xDE\xAD\xBE\xEF"
+            if len(elf_slice) >= 58:
+                struct.pack_into("<H", elf_slice, 18, 0xDEAD)  # Invalid e_machine
+                struct.pack_into("<H", elf_slice, 56, 99)      # Impossible e_phnum in 4KB file
+            else:
+                elf_slice[0:4] = b"\xDE\xAD\xBE\xEF"
             cf.write(elf_slice)
         corrupt_elf_sha = sha256_file(corrupt_elf)
 

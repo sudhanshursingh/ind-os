@@ -1,7 +1,9 @@
 {
   "gate": "G0",
   "sprints": [
+    "SP-00",
     "SP-01",
+    "SP-02",
     "SP-03"
   ],
   "requirements": [
@@ -12,37 +14,40 @@
     "DEBT-06",
     "DEBT-10"
   ],
-  "title": "Gate G0 Foundation Verification Pack & Purged Historical Prerequisite Reconciliation",
-  "timestamp_utc": "2026-11-28T16:50:05Z",
-  "initial_capture_commit": "2bbc531250bae1092c51cd10d0ccaefab3d5aa55",
-  "sp01_sp03_commit": "d59dbfa1d4e06acb1f11f1a00f2e709cb4ae52fa",
-  "status": "PARTIAL_BLOCKED",
+  "title": "Gate G0 Foundation Verification Pack (Live Docker QEMU 11.0.3 Unblock)",
+  "timestamp_utc": "2026-11-28T20:36:49Z",
+  "baseline_commit": "972c5359cda677de66064bf58c15b1915508d07b",
+  "status": "EMULATOR_VERIFIED_PASS",
+  "governance_note": "Technical/CI/QEMU checks PASS. PEN-012 (repository visibility) remains Open in docs/DECISIONS/register.md and formal Founder two-person signature (REQ-GOV-106) on docs/DECISIONS/gate-G0-dec001-review.md awaits retrospective review.",
   "substatuses": {
-    "sp03_ci_harness_remediation": "PASS",
+    "sp01_toolchain_and_docker_qemu": "PASS",
+    "sp03_ci_harness_selftest": "PASS",
     "sp03_corrupt_boot_selftest": "PASS",
-    "sp03_corrupt_boot_live_qemu": "BLOCKED",
+    "sp03_corrupt_boot_live_qemu": "PASS",
+    "def_mmu_002_dual_granule_live_qemu": "PASS",
+    "live_single_core_and_smp4_boot": "PASS",
+    "live_post_runtime_stability_5s": "PASS",
     "cold_boot_matrix_classification": "BLOCKED_MISSING_PREREQUISITE",
-    "gate_g2_g4_g5_purged_ref_classification": "BLOCKED_MISSING_PREREQUISITE",
-    "sp01_host_qemu_availability": "BLOCKED"
+    "gate_g2_g4_g5_purged_ref_classification": "BLOCKED_MISSING_PREREQUISITE"
   },
-  "blocker": {
-    "host": "Darwin 27.2.0 arm64 / macOS 27.2.1 (26B131)",
-    "homebrew": "brew and /opt/homebrew absent (/opt owned by root:wheel)",
-    "native_qemu": "qemu-system-aarch64 absent; sudo -n true fails (password required; admin permission needed)",
-    "docker_qemu": "docker 29.9.2 installed, daemon socket /Users/dhan/.docker/run/docker.sock unavailable (admin/user startup required)"
+  "emulator": {
+    "host": "Darwin 27.2.0 arm64",
+    "native_qemu": "absent",
+    "docker_qemu": "/usr/local/bin/docker (image indos-qemu:latest id b8d2cb9ee08d, QEMU emulator version 11.0.3)"
   },
-  "captured_build_artifacts_2bbc531": {
-    "kernel/target/aarch64-unknown-none/debug/indk": "393e82e0ab341423f6c5f010abc919d18889609b43c4b7fc5f11e84c11f74d4f",
-    "kernel/target/aarch64-unknown-none/debug/indk.bin": "74a6400f5552b1ccb90ba82ff305f260f533c48262ad6b01d865ba8fc652d1b5",
-    "target/indos-hanoip-boot.img": "0452b179f87fb104eddceb216b7b7771d7c4fff0937b9ce92a795bfaab097d7b"
+  "verified_build_artifacts": {
+    "kernel/target/aarch64-unknown-none/debug/indk": "29eee9b7c59fbd0bff1012e97d3d3612f86799640a6b556e5032377ef9b1eb6c",
+    "kernel/target/aarch64-unknown-none/debug/indk.bin": "ca26de121e75b8ef3030b63de4398e0640bd31a54e5f727475231f375494710b",
+    "target/indos-hanoip-boot.img": "048d697a2a12df761c5767c54d3fc7239289aea55e82d4830a354e63d1410c8b",
+    "target/indos-hanoip-mmudiag.img": "fcab3d69e7683f001812c93ba933afcdf876a99915c2f8a234bb093f66c3ceb1"
   },
   "file_hashes": {
-    "tools/run_qemu.sh": "9ef7441b5e741ad0d157ac639159647f4ed60239fdd05d1c43fd3d3d5a37ff02",
+    "tools/run_qemu.sh": "50a7d1f04ef1c00fe5b8f726e82859e7868a8d5866a09a69fe5340532ad1b946",
     "tools/bootstrap.sh": "373c25564c631441ab229363591a18a9de25de4c31c98274b67bda6e413aa26a",
     "tools/Containerfile": "541b8dd17bdabc79914612b77382a033c13a3bc8ae718bf44fa0179e3927748b",
-    "ci/test_corrupt_boot.py": "606ab6beffd81e3d7004e63c842fd5c911cc74c8ec9298c9433d04486bcb7205",
+    "ci/test_corrupt_boot.py": "c42a9a7335f7985e24d5c7ae5fa21f98521966a65fa3506ed4914f40f9c7fc61",
     "ci/cold_boot_matrix.py": "a74abf71badcde6fa37161e9a83a389281d555214a1035dfe75b01b419e8d805",
-    "ci/verify_dual_granule_qemu.py": "51088ecd1f18a1385edfd6ff439f323255030bcef16d0123be663d0b305736b5",
+    "ci/verify_dual_granule_qemu.py": "2fd8bb6df2709a6e50c2b9c507db3e6cbc870219fa10278adbb8a0d990b7a780",
     "ci/run_qemu_test.py": "d133a49489e55658906049c76e84aa0d591f13f64e26af8d4d7eb0b8e8600488",
     "ci/verify_g2.py": "39e4b09be4fd4efc8b4316d0db533bee2675e10be95ee342b4ab4c105336e1a7",
     "ci/verify_g4.py": "59e4dcb643b22a23838481042ca8f88ec09621b62b669e7c4af43a28fd2d8bd4",
@@ -53,10 +58,24 @@
     "kernel/src/hal/platform/touch_controller_core.rs": "dcf40d8fd415e2bdecf23fe437b0c4ca52f328eefb14f3ed8f2a3784e0fbca5e",
     "tools/convert_fw.rs": "475bd1efbbc19ee5588dc44299d1fa3b7b79eee64a9af1a40ad5a07819ea60ad",
     "tools/hanoip_assets/FW_ILITEK_TDDI_TM_BLOCKED.bin": "3c73387bf55df9802f191880c4b702248bb4845f70c43dfe4e449ab5c65e8185",
-    "evidence/G0/environment_check.log": "ebb529f8671b29a911711221197ff9eb9d695d6dc4d7298a502e31a59d1e7e51",
-    "evidence/G0/corrupt_boot_selftest.log": "fb4f78bf7595e1021b997f55c78b9af544ef0c389a1ff9d64a1655728f2ad0ff",
-    "evidence/G0/corrupt_boot_report.json": "b5bb52cfb573df2c1492b6ca986b751ce752639db3ffea66ae65ca87736a058a",
-    "evidence/G0/run_qemu_probe.meta.json": "d9c9e3716052f0354af49b70f3d29716110930dd02d2ba034f39d646377eb4a0",
-    "evidence/G0/verification_summary.md": "2272b733e919710e906292d979553e34681c12d0e789458353c88821142caba4"
+    "docs/DECISIONS/gate-G0-dec001-review.md": "deedcac6b88c321790a1c47d01a830e101910f7db6710e5049b197078c3b9478",
+    "docs/audits/IMPROVEMENT_AND_DEBT_REGISTER.md": "55591d661780ea5600a4a381899df753b0f03a72ef5bed1beca2285c876f87c0",
+    "docs/audits/UPDATED_SPRINT_STATUS.md": "4193770da8f4816545fa979630fa63263210d94b030f280091af918414284ab1",
+    "docs/evidence/DEF-MMU-002-mmudiag-qemu.log": "a0959c817c0b8137b4c7e47052ac20022046d8531ab6efb4841ac683d1798608",
+    "docs/evidence/DEF-MMU-002-qemu-metadata.json": "2db2c2424e684aa5fc780ca686849c7ecfa9890a4e70237ed354b5fe85dc1242",
+    "docs/evidence/DEF-MMU-002-qemu-reproducible.log": "f2da6a1ec2a8dc5a5c9adf14584d27ea881e22173531131d00419381cfb3e208",
+    "docs/evidence/DEF-MMU-002-qemu-smp2.log": "0a0382eba2f4ccaf42c9eff87ac03470df5b36f94b759d72316ece6d0af01e33",
+    "evidence/G0/environment_check.log": "566b0228d7aecd3555fac893aa160f22ad12205b063314c90e67049cdda797cb",
+    "evidence/G0/corrupt_boot_selftest.log": "c7d1fd99f9121c33f8fd98810f3fb0ec0e917ec77c13728e17626d763a649394",
+    "evidence/G0/corrupt_boot_report.json": "94909d47718bacc0f2b2c32ccccfb0078dd921edfd18772780ea9d186b4c17fd",
+    "evidence/G0/run_qemu_probe.meta.json": "4cadc5c23099db7be89d13e667b3434a271c6dbe1c6b848e4232c7a26973a9a6",
+    "evidence/G0/qemu_boot.log": "8bc0fd6ece1e432cf3b6494f3f4bebb25d5b9135fc1ce581314e16f851e593c8",
+    "evidence/G0/qemu_boot.meta.json": "42ee33a9326ba768a0f05ac7d9ee49d45f8d58c571f3745e4828a41a6c778a96",
+    "evidence/G0/qemu_smp4.log": "7a8b89a6403315a90cb3ce3c1957f56a15adbc6ecb5166558ddbcc32878ffafa",
+    "evidence/G0/qemu_smp4.meta.json": "f3e9a9fa031fb026f338b65235b6fb7330ef1bf0b7dc6f18df3c913211ba6410",
+    "evidence/G0/qemu_stability.log": "166d1e067830a4c2ebc5cdebaaa0d04faa8e2dc519fb5b7f1ad9ecdd9ac23d66",
+    "evidence/G0/qemu_stability.meta.json": "d5a630cc3c5369662286ac07ce3ca21fa85168f8d4999c1bf4ea08808e2481ed",
+    "evidence/G0/reproduction/commands.txt": "a118943d4a99b79b258d4b5fea4e63f3d088a890a1907fef601269e505434ef8",
+    "evidence/G0/verification_summary.md": "3374e79054c773aa8c1f9d8d156a339b56e1aae69560f996443c91331dd24a3d"
   }
 }

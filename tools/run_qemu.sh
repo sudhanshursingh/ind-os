@@ -142,7 +142,14 @@ elif command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
     fi
     EMULATOR_MODE="docker-qemu"
     EMULATOR_BIN="$(command -v docker)"
-    trap 'docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true' EXIT INT TERM
+    STAGE_DIR=""
+    cleanup_qemu_docker() {
+        docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
+        if [[ -n "${STAGE_DIR:-}" && -d "$STAGE_DIR" ]]; then
+            rm -rf "$STAGE_DIR"
+        fi
+    }
+    trap cleanup_qemu_docker EXIT INT TERM
     QEMU_PREFIX=(docker run --rm -i --name "$CONTAINER_NAME" -v "${WORKSPACE_ROOT}:/workspace" -w /workspace indos-qemu qemu-system-aarch64)
 else
     echo "❌ ERROR: Neither qemu-system-aarch64 nor docker daemon found." >&2
@@ -162,6 +169,65 @@ if [[ "$ALLOW_BIN_FALLBACK" -eq 1 && "$KERNEL_PATH" != *.bin && -f "${KERNEL_PAT
     TARGET_IMAGE="${KERNEL_PATH}.bin"
 fi
 
+HOST_DTB_PATH=""
+if [[ ${#EXTRA_ARGS[@]} -gt 0 ]]; then
+    i=0
+    while [[ $i -lt ${#EXTRA_ARGS[@]} ]]; do
+        if [[ "${EXTRA_ARGS[$i]}" == "-dtb" && $((i + 1)) -lt ${#EXTRA_ARGS[@]} ]]; then
+            HOST_DTB_PATH="${EXTRA_ARGS[$((i + 1))]}"
+            break
+        fi
+        i=$((i + 1))
+    done
+fi
+
+map_host_path_for_docker() {
+    local host_path="$1"
+    local label="$2"
+    if [[ "$EMULATOR_MODE" != "docker-qemu" ]]; then
+        echo "$host_path"
+        return 0
+    fi
+    local abs_path
+    abs_path="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$host_path")"
+    local ws_real
+    ws_real="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$WORKSPACE_ROOT")"
+    if [[ "$abs_path" == "$ws_real"/* ]]; then
+        echo "/workspace/${abs_path#"$ws_real"/}"
+    else
+        if [[ -z "${STAGE_DIR:-}" ]]; then
+            STAGE_DIR="$(mktemp -d "${WORKSPACE_ROOT}/.qemu_stage.XXXXXX")"
+        fi
+        local base
+        base="$(basename "$host_path")"
+        cp -f "$host_path" "${STAGE_DIR}/${label}_${base}"
+        echo "/workspace/$(basename "$STAGE_DIR")/${label}_${base}"
+    fi
+}
+
+QEMU_KERNEL_ARG="$(map_host_path_for_docker "$TARGET_IMAGE" "kernel")"
+
+MAPPED_EXTRA_ARGS=()
+if [[ ${#EXTRA_ARGS[@]} -gt 0 ]]; then
+    i=0
+    while [[ $i -lt ${#EXTRA_ARGS[@]} ]]; do
+        tok="${EXTRA_ARGS[$i]}"
+        if [[ "$tok" == "-dtb" && $((i + 1)) -lt ${#EXTRA_ARGS[@]} ]]; then
+            MAPPED_EXTRA_ARGS+=("-dtb")
+            dtb_host="${EXTRA_ARGS[$((i + 1))]}"
+            if [[ -f "$dtb_host" ]]; then
+                MAPPED_EXTRA_ARGS+=("$(map_host_path_for_docker "$dtb_host" "dtb")")
+            else
+                MAPPED_EXTRA_ARGS+=("$dtb_host")
+            fi
+            i=$((i + 2))
+        else
+            MAPPED_EXTRA_ARGS+=("$tok")
+            i=$((i + 1))
+        fi
+    done
+fi
+
 QEMU_CMD=(
     "${QEMU_PREFIX[@]}"
     -machine virt,gic-version=2
@@ -172,11 +238,11 @@ QEMU_CMD=(
     -monitor none
     -serial stdio
     -no-reboot
-    -kernel "$TARGET_IMAGE"
+    -kernel "$QEMU_KERNEL_ARG"
 )
 
-if [[ ${#EXTRA_ARGS[@]} -gt 0 ]]; then
-    QEMU_CMD+=("${EXTRA_ARGS[@]}")
+if [[ ${#MAPPED_EXTRA_ARGS[@]} -gt 0 ]]; then
+    QEMU_CMD+=("${MAPPED_EXTRA_ARGS[@]}")
 fi
 
 echo "=================================================="
@@ -189,7 +255,7 @@ if [[ -n "$LOG_PATH" ]]; then
 fi
 echo "=================================================="
 
-python3 - "$LOG_PATH" "$META_PATH" "$TIMEOUT_SECS" "$EMULATOR_MODE" "$EMULATOR_BIN" "$TARGET_IMAGE" "${QEMU_CMD[@]}" <<'PY'
+python3 - "$LOG_PATH" "$META_PATH" "$TIMEOUT_SECS" "$EMULATOR_MODE" "$EMULATOR_BIN" "$TARGET_IMAGE" "$HOST_DTB_PATH" "${QEMU_CMD[@]}" <<'PY'
 import hashlib, json, os, select, subprocess, sys, time
 
 log_path = sys.argv[1]
@@ -198,7 +264,8 @@ timeout_secs = float(sys.argv[3])
 emulator_mode = sys.argv[4]
 emulator_bin = sys.argv[5]
 target_image = sys.argv[6]
-cmd = sys.argv[7:]
+dtb_path = sys.argv[7] or None
+cmd = sys.argv[8:]
 
 def file_sha256(path):
     if not path or not os.path.isfile(path):
@@ -208,12 +275,6 @@ def file_sha256(path):
         while chunk := fh.read(65536):
             h.update(chunk)
     return h.hexdigest()
-
-dtb_path = None
-for idx, tok in enumerate(cmd):
-    if tok == "-dtb" and idx + 1 < len(cmd):
-        dtb_path = cmd[idx + 1]
-        break
 
 emulator_version = None
 try:

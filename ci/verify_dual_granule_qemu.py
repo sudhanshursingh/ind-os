@@ -200,9 +200,11 @@ def main():
             "./tools/run_qemu.sh",
             "--kernel", diag_bin,
             "--log", staged_diag_log,
-            "--timeout", "5"
+            "--timeout", "8"
         ]
-        diag_res = subprocess.run(diag_cmd, capture_output=True, text=True)
+        diag_env = os.environ.copy()
+        diag_env["QEMU_STOP_PATTERN"] = "MMU Hardware Diagnostic PASSED."
+        diag_res = subprocess.run(diag_cmd, capture_output=True, text=True, env=diag_env)
         diag_content = ""
         if diag_res.returncode == 0 and os.path.exists(staged_diag_log):
             with open(staged_diag_log, "r", encoding="utf-8", errors="replace") as f:
