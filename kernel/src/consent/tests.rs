@@ -152,7 +152,7 @@ pub fn test_con_006_revocation_invalidates_outstanding_consent() {
     assert!(broker.check_consent(16, 305, CapRights::READ, 6020));
 
     // Underlying capability is revoked: Consent Broker revokes linked consent
-    let count = broker.revoke_consent_for_resource(16, 305, 6030);
+    let count = broker.revoke_consent_for_resource(16, 305, 6030).expect("Revoke consent");
     assert_eq!(count, 1, "Exactly one consent record revoked");
 
     let rec = broker.get_record(cid).expect("Record exists");
@@ -165,10 +165,45 @@ pub fn test_con_006_revocation_invalidates_outstanding_consent() {
     log_info!("consent", "Test 6 Passed: Capability revocation invalidates outstanding consent (INV-CON-001)");
 }
 
-/// Test 7: UI Security Spine Alignment (`DEBT-03` — `ConsentBroker` + `AuditLog` mediation)
+/// Test 7: UI Security Spine Alignment (`DEBT-03` — `ConsentBroker` + `PolicyEngine` + `AuditLog` mediation)
 pub fn test_con_007_ui_security_spine_alignment() {
     crate::consent::ui_bridge::run_ui_bridge_invariant_checks();
     log_info!("consent", "Test 7 Passed: UI privacy consent & AIS kill-switch Security Spine alignment verified (DEBT-03)");
+}
+
+/// Test 8: Fail-Closed Audit Exhaustion & Clock Regression Defense (`HIGH-01`, `MEDIUM-02`)
+pub fn test_con_008_audit_exhaustion_and_clock_regression() {
+    let mut broker = ConsentBroker::new();
+    let mut audit = crate::audit::AuditLog::new();
+    audit.init();
+
+    // Grant timed consent expiring at t=150, then advance broker time to t=200
+    let cid = broker
+        .request_consent_scoped_with_audit(&mut audit, 21, 401, CapRights::READ, 100, 50, false, 0)
+        .expect("Request consent");
+    broker
+        .submit_decision_with_audit(&mut audit, cid, ConsentDecision::Granted, CapRights::READ, 110)
+        .expect("Grant");
+    assert!(broker.check_consent(21, 401, CapRights::READ, 140));
+    assert!(broker.consume_consent(cid, 200).is_err(), "Expired consent at t=200 must fail");
+
+    // Simulate clock regression back to t=10: monotonic high-water clamp must NOT un-expire consent!
+    assert!(!broker.check_consent(21, 401, CapRights::READ, 10));
+    assert!(broker.consume_consent(cid, 10).is_err());
+    assert!(broker.has_clock_regressed());
+
+    // Exhaust AuditLog to capacity and verify request/grant fails closed cleanly without leaving Pending/surface active
+    while !audit.is_exhausted() {
+        audit
+            .record(crate::audit::AuditEventType::PolicyAllow, 1, 1, CapRights::READ, 300)
+            .unwrap();
+    }
+    let fail_req = broker.request_consent_scoped_with_audit(&mut audit, 22, 402, CapRights::READ, 301, 0, false, 0);
+    assert!(fail_req.is_err());
+    assert!(!broker.is_prompt_active(), "Failed request must leave isolated surface inactive");
+    assert!(!broker.has_record_for(22, 402), "Failed audit write must NOT leave consent record");
+
+    log_info!("consent", "Test 8 Passed: Audit exhaustion & clock regression fail-closed defenses verified");
 }
 
 /// Master dispatcher executing all focused SP-21 Consent Broker v1 invariant test suites
@@ -182,6 +217,7 @@ pub fn run_consent_tests() {
     test_con_005_isolated_surface_anti_spoofing();
     test_con_006_revocation_invalidates_outstanding_consent();
     test_con_007_ui_security_spine_alignment();
-    log_info!("consent", "All focused SP-21 Consent Broker v1 tests PASSED (7/7 invariant suites successful)");
+    test_con_008_audit_exhaustion_and_clock_regression();
+    log_info!("consent", "All focused SP-21 Consent Broker v1 tests PASSED (8/8 invariant suites successful)");
     log_info!("consent", "==================================================");
 }

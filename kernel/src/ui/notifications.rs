@@ -266,6 +266,33 @@ impl NotificationManager {
         body: &str,
         receipt_summary: Option<&str>,
     ) -> Result<u32, NotifError> {
+        self.post_with_audit(
+            caps,
+            app_id,
+            app_label,
+            priority,
+            timestamp_sec,
+            title,
+            body,
+            receipt_summary,
+            None,
+        )
+        .map(|(nid, _)| nid)
+    }
+
+    /// Posts a notification and attaches an exact `audit_seq` exclusively to the receipt minted for *this* post (`MEDIUM-01`).
+    pub fn post_with_audit(
+        &mut self,
+        caps: u64,
+        app_id: &'static str,
+        app_label: &'static str,
+        priority: NotifPriority,
+        timestamp_sec: u32,
+        title: &str,
+        body: &str,
+        receipt_summary: Option<&str>,
+        kernel_audit_seq: Option<u64>,
+    ) -> Result<(u32, Option<u32>), NotifError> {
         if (caps & CAP_NOTIFY_POST) == 0 {
             return Err(NotifError::MissingPostCapability);
         }
@@ -295,7 +322,7 @@ impl NotificationManager {
         let muted_by_dnd = self.dnd_enabled && !priority.overrides_dnd();
 
         let receipt_id = if let Some(summary) = receipt_summary {
-            self.insert_receipt(id, app_label, summary, timestamp_sec).ok()
+            self.insert_receipt(id, app_label, summary, timestamp_sec, kernel_audit_seq).ok()
         } else {
             None
         };
@@ -324,7 +351,7 @@ impl NotificationManager {
         for slot in self.entries.iter_mut() {
             if slot.is_none() {
                 *slot = Some(entry);
-                return Ok(id);
+                return Ok((id, receipt_id));
             }
         }
         Err(NotifError::StoreFull)
@@ -336,6 +363,7 @@ impl NotificationManager {
         app_label: &'static str,
         summary: &str,
         timestamp_sec: u32,
+        kernel_audit_seq: Option<u64>,
     ) -> Result<u32, NotifError> {
         if self.receipts.iter().all(|s| s.is_some()) {
             for slot in self.receipts.iter_mut() {
@@ -346,6 +374,9 @@ impl NotificationManager {
                     }
                 }
             }
+        }
+        if self.receipts.iter().all(|s| s.is_some()) {
+            return Err(NotifError::StoreFull);
         }
         let receipt_id = self.next_receipt_id;
         self.next_receipt_id = self.next_receipt_id.saturating_add(1);
@@ -358,7 +389,7 @@ impl NotificationManager {
             summary: s_buf,
             summary_len: s_len,
             timestamp_sec,
-            kernel_audit_seq: None,
+            kernel_audit_seq,
             viewed: false,
             dismissed: false,
         };
@@ -433,25 +464,20 @@ impl NotificationManager {
         Err(NotifError::NotFound)
     }
 
-    pub fn attach_latest_receipt_audit_seq(&mut self, audit_seq: Option<u64>) {
+    /// Attaches an exact `audit_seq` strictly to the receipt matching `receipt_id` (never mutating older receipts).
+    pub fn attach_receipt_audit_seq(&mut self, receipt_id: u32, audit_seq: Option<u64>) -> bool {
         let Some(seq) = audit_seq else {
-            return;
+            return false;
         };
-        let mut latest_slot: Option<usize> = None;
-        let mut highest_id = 0u32;
-        for (idx, slot) in self.receipts.iter().enumerate() {
-            if let Some(r) = slot {
-                if !r.dismissed && r.receipt_id >= highest_id {
-                    highest_id = r.receipt_id;
-                    latest_slot = Some(idx);
+        for slot in self.receipts.iter_mut() {
+            if let Some(ref mut r) = slot {
+                if r.receipt_id == receipt_id && !r.dismissed {
+                    r.kernel_audit_seq = Some(seq);
+                    return true;
                 }
             }
         }
-        if let Some(idx) = latest_slot {
-            if let Some(ref mut r) = self.receipts[idx] {
-                r.kernel_audit_seq = Some(seq);
-            }
-        }
+        false
     }
 
     pub fn toggle_dnd(&mut self, caps: u64) -> Result<bool, NotifError> {
@@ -462,50 +488,66 @@ impl NotificationManager {
         Ok(self.dnd_enabled)
     }
 
+    pub fn set_ais_mode_with_audit(
+        &mut self,
+        mode: AisSafetyMode,
+        manual_kill_switch: bool,
+        timestamp_sec: u32,
+        caps: u64,
+        kernel_audit_seq: Option<u64>,
+    ) -> Result<(AisSafetyMode, Option<u32>), NotifError> {
+        if (caps & CAP_QUICK_SETTINGS_WRITE) == 0 {
+            return Err(NotifError::MissingWriteCapability);
+        }
+        self.ais_mode = mode;
+        let (priority, title, msg) = if manual_kill_switch {
+            let m = if mode == AisSafetyMode::Killed {
+                "AIS kill switch active: proposals halted"
+            } else {
+                "AIS safety mode restored to Active"
+            };
+            (NotifPriority::Critical, "AIS Kill Switch", m)
+        } else {
+            let m = match mode {
+                AisSafetyMode::Active => "AIS mode set to Active",
+                AisSafetyMode::Restricted => "AIS restricted to explicit actions",
+                AisSafetyMode::Killed => "AIS kill switch engaged",
+            };
+            (NotifPriority::High, "AIS Policy Updated", m)
+        };
+        let receipt_id = self
+            .post_with_audit(
+                CAP_NOTIFY_POST,
+                "ind.sys.ais",
+                "AIS Safety",
+                priority,
+                timestamp_sec,
+                title,
+                msg,
+                Some(msg),
+                kernel_audit_seq,
+            )
+            .ok()
+            .and_then(|(_, rid)| rid);
+        Ok((self.ais_mode, receipt_id))
+    }
+
     pub fn cycle_ais_mode(&mut self, timestamp_sec: u32, caps: u64) -> Result<AisSafetyMode, NotifError> {
         if (caps & CAP_QUICK_SETTINGS_WRITE) == 0 {
             return Err(NotifError::MissingWriteCapability);
         }
-        self.ais_mode = self.ais_mode.next();
-        let summary = match self.ais_mode {
-            AisSafetyMode::Active => "AIS mode set to Active",
-            AisSafetyMode::Restricted => "AIS restricted to explicit actions",
-            AisSafetyMode::Killed => "AIS kill switch engaged",
-        };
-        let _ = self.post(
-            CAP_NOTIFY_POST,
-            "ind.sys.ais",
-            "AIS Safety",
-            NotifPriority::High,
-            timestamp_sec,
-            "AIS Policy Updated",
-            summary,
-            Some(summary),
-        );
-        Ok(self.ais_mode)
+        let next = self.ais_mode.next();
+        self.set_ais_mode_with_audit(next, false, timestamp_sec, caps, None)
+            .map(|(m, _)| m)
     }
 
     pub fn toggle_kill_switch(&mut self, timestamp_sec: u32) -> AisSafetyMode {
-        self.ais_mode = if self.ais_mode == AisSafetyMode::Killed {
+        let next = if self.ais_mode == AisSafetyMode::Killed {
             AisSafetyMode::Active
         } else {
             AisSafetyMode::Killed
         };
-        let msg = if self.ais_mode == AisSafetyMode::Killed {
-            "AIS kill switch active: proposals halted"
-        } else {
-            "AIS safety mode restored to Active"
-        };
-        let _ = self.post(
-            CAP_NOTIFY_POST,
-            "ind.sys.ais",
-            "AIS Safety",
-            NotifPriority::Critical,
-            timestamp_sec,
-            "AIS Kill Switch",
-            msg,
-            Some(msg),
-        );
+        let _ = self.set_ais_mode_with_audit(next, true, timestamp_sec, CAP_QUICK_SETTINGS_WRITE, None);
         self.ais_mode
     }
 

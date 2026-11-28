@@ -2256,7 +2256,11 @@ pub unsafe fn render_dashboard(
     _taps: u32,
     _k58_live: u32,
 ) {
-    let ui = crate::ui::IndosShellState::new();
+    let mut ui = crate::ui::IndosShellState::with_security_hooks(
+        crate::consent::KERNEL_UI_SECURITY_HOOKS,
+    );
+    ui.clock_sec = uptime_sec;
+    ui.sync_security_baseline();
     let snap = collect_system_snapshot(uptime_sec, false);
     crate::ui::shell::render_shell_frame(painter, &ui, &snap);
 }
@@ -2319,16 +2323,29 @@ pub fn run_interactive_display_loop() -> ! {
         if hw_initialized {
             let _ = touch_harness.poll_hardware(true, cntpct, ui_state.screen as usize);
 
-            // Real capacitive digitizer input -> explicit CapacitiveIrq or CapacitivePoll source
-            if let Some((mut tp_ev, via_irq)) = super::ilitek_tddi::poll_capacitive_touch() {
-                if tp_ev.action == KernelTouchAction::Down {
-                    record_capacitive_touch_event(via_irq);
+            // Enforce TouchInput consent at hardware ingestion boundary (`HIGH-02`) while
+            // keeping physical K58 accessibility button events flowing so user can re-enable.
+            let touch_permitted = ui_state.is_scope_enforced(crate::ui::ConsentScope::TouchInput);
+            if touch_permitted {
+                // Real capacitive digitizer input -> explicit CapacitiveIrq or CapacitivePoll source
+                if let Some((mut tp_ev, via_irq)) = super::ilitek_tddi::poll_capacitive_touch() {
+                    if tp_ev.action == KernelTouchAction::Down {
+                        record_capacitive_touch_event(via_irq);
+                    }
+                    tp_ev.id = if via_irq { CAPACITIVE_TOUCH_ID } else { CAPACITIVE_POLL_TAG_ID };
+                    let _ = touch_harness.post_event(tp_ev);
                 }
-                tp_ev.id = if via_irq { CAPACITIVE_TOUCH_ID } else { CAPACITIVE_POLL_TAG_ID };
-                let _ = touch_harness.post_event(tp_ev);
+            } else {
+                // Drain hardware controller reports without routing into UI while TouchInput is revoked.
+                let _ = super::ilitek_tddi::poll_capacitive_touch();
             }
 
             while let Some(ev) = touch_harness.pop_event() {
+                if !touch_permitted
+                    && (ev.id == CAPACITIVE_TOUCH_ID || ev.id == CAPACITIVE_POLL_TAG_ID)
+                {
+                    continue;
+                }
                 let _ = dispatch_shell_harness_event(&mut ui_state, ev);
             }
         }

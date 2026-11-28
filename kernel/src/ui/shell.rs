@@ -539,7 +539,6 @@ impl IndosShellState {
         if self.security_baseline_synced {
             return;
         }
-        self.security_baseline_synced = true;
         let res = (self.security_hooks.sync_baseline)(
             self.settings.is_consent_granted(ConsentScope::TouchInput),
             self.settings.is_consent_granted(ConsentScope::DisplayOverlay),
@@ -548,6 +547,20 @@ impl IndosShellState {
             self.notifications.ais_mode,
             self.clock_sec,
         );
+        if res.broker_active && !res.applied {
+            return;
+        }
+        self.security_baseline_synced = true;
+        // Reconcile local AIS/Privacy state to authoritative kernel spine view (`HIGH-03`)
+        if res.broker_active {
+            self.notifications.ais_mode = res.effective_ais_mode;
+            let _ = self.settings.set_consent(
+                STORE_ALL_CAPS,
+                ConsentScope::AisAdvisory,
+                res.effective_ais_advisory,
+                self.clock_sec,
+            );
+        }
         if res.audit_seq.is_some() {
             self.last_audit_seq = res.audit_seq;
         }
@@ -555,6 +568,33 @@ impl IndosShellState {
 
     pub fn audit_log_len(&self) -> usize {
         (self.security_hooks.query_audit_count)()
+    }
+
+    /// Evaluates whether `scope` is currently permitted by BOTH local consent store AND kernel security spine (`HIGH-02`).
+    pub fn is_scope_enforced(&self, scope: ConsentScope) -> bool {
+        if !self.settings.is_consent_granted(scope) {
+            return false;
+        }
+        if scope == ConsentScope::AisAdvisory && self.notifications.ais_mode == AisSafetyMode::Killed {
+            return false;
+        }
+        (self.security_hooks.check_scope_permitted)(scope, self.clock_sec)
+    }
+
+    /// Evaluates whether an AIS advisory (`requires_execution_call=false`) or autonomous execution (`true`) is permitted (`HIGH-02`, `HIGH-03`).
+    pub fn is_ais_action_permitted(&self, requires_execution_call: bool) -> bool {
+        if !self.settings.is_consent_granted(ConsentScope::AisAdvisory) {
+            return false;
+        }
+        let local_ok = match self.notifications.ais_mode {
+            AisSafetyMode::Active => true,
+            AisSafetyMode::Restricted => !requires_execution_call,
+            AisSafetyMode::Killed => false,
+        };
+        if !local_ok {
+            return false;
+        }
+        (self.security_hooks.check_ais_permitted)(requires_execution_call, self.clock_sec)
     }
 
     #[inline]
@@ -583,8 +623,13 @@ impl IndosShellState {
     }
 
     pub const fn magnifier_viewport(&self) -> MagnifierViewport {
+        let eff_zoom = if self.settings.is_consent_granted(ConsentScope::DisplayOverlay) {
+            self.settings.magnifier_percent()
+        } else {
+            100
+        };
         MagnifierViewport::from_focus(
-            self.settings.magnifier_percent(),
+            eff_zoom,
             self.a11y_scanner.pan_focus_x,
             self.a11y_scanner.pan_focus_y,
         )
@@ -1607,7 +1652,19 @@ pub fn execute_ui_action(
     ui.action_ticks = ui.action_ticks.saturating_add(1);
     match action {
         UiAction::OpenScreen(next) => {
-            if next == ui.screen {
+            if next == ShellScreen::HardwareDiagnostics
+                && !ui.is_scope_enforced(ConsentScope::DevDiagnostics)
+            {
+                ui.status_banner = "Diagnostics blocked (consent revoked)";
+                ui.runtime.record_why(
+                    ui.clock_sec,
+                    crate::ui::app_runtime::WhyCategory::Security,
+                    "Privacy Gate",
+                    "Blocked Diagnostics View",
+                    "DevDiagnostics consent revoked",
+                );
+                ui.full_dirty = true;
+            } else if next == ui.screen {
                 ui.status_banner = next.short_code();
                 ui.mark_region_dirty(DirtyRect::STATUS_BAR);
             } else {
@@ -1649,10 +1706,15 @@ pub fn execute_ui_action(
             ui.full_dirty = true;
         }
         UiAction::ToggleReticle => {
-            let next_r = ui.reticle_mode().toggle();
-            let _ = ui.settings.set_reticle_mode(STORE_ALL_CAPS, next_r);
-            ui.status_banner = ui.reticle_mode().label();
-            ui.full_dirty = true;
+            if !ui.is_scope_enforced(ConsentScope::DisplayOverlay) {
+                ui.status_banner = "Overlay reticle blocked (consent revoked)";
+                ui.full_dirty = true;
+            } else {
+                let next_r = ui.reticle_mode().toggle();
+                let _ = ui.settings.set_reticle_mode(STORE_ALL_CAPS, next_r);
+                ui.status_banner = ui.reticle_mode().label();
+                ui.full_dirty = true;
+            }
         }
         UiAction::ToggleReducedMotion => {
             let next_m = !ui.reduced_motion();
@@ -1682,25 +1744,30 @@ pub fn execute_ui_action(
             ui.full_dirty = true;
         }
         UiAction::CycleMagnifier => {
-            let next_z = next_zoom_preset(ui.settings.magnifier_percent());
-            let _ = ui.settings.set_magnifier_percent(STORE_ALL_CAPS, next_z);
-            ui.a11y_scanner.pan_focus_x = ui.pointer_x;
-            ui.a11y_scanner.pan_focus_y = ui.pointer_y;
-            ui.status_banner = match next_z {
-                100 => "Magnifier 100% (Off)",
-                150 => "Magnifier 150%",
-                200 => "Magnifier 200%",
-                300 => "Magnifier 300%",
-                _ => "Magnifier 400%",
-            };
-            ui.runtime.record_why(
-                ui.clock_sec,
-                crate::ui::app_runtime::WhyCategory::System,
-                "Accessibility",
-                ui.status_banner,
-                "Viewport zoom changed",
-            );
-            ui.full_dirty = true;
+            if !ui.is_scope_enforced(ConsentScope::DisplayOverlay) {
+                ui.status_banner = "Magnifier blocked (overlay consent revoked)";
+                ui.full_dirty = true;
+            } else {
+                let next_z = next_zoom_preset(ui.settings.magnifier_percent());
+                let _ = ui.settings.set_magnifier_percent(STORE_ALL_CAPS, next_z);
+                ui.a11y_scanner.pan_focus_x = ui.pointer_x;
+                ui.a11y_scanner.pan_focus_y = ui.pointer_y;
+                ui.status_banner = match next_z {
+                    100 => "Magnifier 100% (Off)",
+                    150 => "Magnifier 150%",
+                    200 => "Magnifier 200%",
+                    300 => "Magnifier 300%",
+                    _ => "Magnifier 400%",
+                };
+                ui.runtime.record_why(
+                    ui.clock_sec,
+                    crate::ui::app_runtime::WhyCategory::System,
+                    "Accessibility",
+                    ui.status_banner,
+                    "Viewport zoom changed",
+                );
+                ui.full_dirty = true;
+            }
         }
         UiAction::ToggleSwitchAccess => {
             let next_sw = !ui.settings.switch_scan_enabled();
@@ -1717,13 +1784,33 @@ pub fn execute_ui_action(
         }
         UiAction::ToggleConsent(scope) => {
             ui.sync_security_baseline();
-            if let Ok(granted) = ui.settings.toggle_consent(STORE_ALL_CAPS, scope, ui.clock_sec) {
-                let sec = (ui.security_hooks.sync_consent)(scope, granted, ui.clock_sec);
+            let mut candidate = ui.settings;
+            if let Ok(granted) = candidate.toggle_consent(STORE_ALL_CAPS, scope, ui.clock_sec) {
+                let sec = (ui.security_hooks.sync_consent)(
+                    scope,
+                    granted,
+                    ui.notifications.ais_mode,
+                    ui.clock_sec,
+                );
+                if sec.broker_active && !sec.applied {
+                    // Fail-closed: discard candidate so UI and ConsentBroker never split-brain (`HIGH-01`, `HIGH-02`).
+                    ui.status_banner = if sec.status_message.is_empty() {
+                        "Consent change rejected (audit/broker full)"
+                    } else {
+                        sec.status_message
+                    };
+                    ui.full_dirty = true;
+                    return;
+                }
+                ui.settings = candidate;
+                if scope == ConsentScope::AisAdvisory {
+                    ui.notifications.ais_mode = sec.effective_ais_mode;
+                }
                 if sec.audit_seq.is_some() {
                     ui.last_audit_seq = sec.audit_seq;
                 }
                 let summary = if granted { "Consent granted" } else { "Consent revoked" };
-                let _ = ui.notifications.post(
+                let _ = ui.notifications.post_with_audit(
                     crate::ui::notifications::CAP_NOTIFY_POST,
                     "ind.sys.privacy",
                     "Privacy",
@@ -1732,8 +1819,8 @@ pub fn execute_ui_action(
                     scope.label(),
                     summary,
                     Some(summary),
+                    sec.audit_seq,
                 );
-                ui.notifications.attach_latest_receipt_audit_seq(sec.audit_seq);
                 ui.runtime.record_why(
                     ui.clock_sec,
                     crate::ui::app_runtime::WhyCategory::Security,
@@ -1755,12 +1842,47 @@ pub fn execute_ui_action(
         }
         UiAction::ResetSettingsDefaults => {
             ui.sync_security_baseline();
-            if ui.settings.restore_defaults(STORE_ALL_CAPS).is_ok() {
-                let sec = (ui.security_hooks.sync_settings_reset)(ui.clock_sec);
+            let preserve_ais_kill = ui.notifications.ais_mode == AisSafetyMode::Killed
+                || !ui.settings.is_consent_granted(ConsentScope::AisAdvisory);
+            let mut candidate = ui.settings;
+            if candidate
+                .restore_defaults_preserving_ais_kill(STORE_ALL_CAPS, preserve_ais_kill, ui.clock_sec)
+                .is_ok()
+            {
+                let sec = (ui.security_hooks.sync_settings_reset)(preserve_ais_kill, ui.clock_sec);
+                if sec.broker_active && !sec.applied {
+                    ui.status_banner = if sec.status_message.is_empty() {
+                        "Reset rejected (audit/broker full)"
+                    } else {
+                        sec.status_message
+                    };
+                    ui.full_dirty = true;
+                    return;
+                }
+                ui.settings = candidate;
+                if sec.broker_active {
+                    ui.notifications.ais_mode = sec.effective_ais_mode;
+                    let _ = ui.settings.set_consent(
+                        STORE_ALL_CAPS,
+                        ConsentScope::AisAdvisory,
+                        sec.effective_ais_advisory,
+                        ui.clock_sec,
+                    );
+                } else {
+                    ui.notifications.ais_mode = if preserve_ais_kill {
+                        AisSafetyMode::Killed
+                    } else {
+                        AisSafetyMode::Active
+                    };
+                }
                 if sec.audit_seq.is_some() {
                     ui.last_audit_seq = sec.audit_seq;
                 }
-                ui.status_banner = "Settings restored to defaults";
+                ui.status_banner = if ui.notifications.ais_mode == AisSafetyMode::Killed {
+                    "Defaults restored (AIS Kill Switch kept)"
+                } else {
+                    "Settings restored to defaults"
+                };
             }
             ui.full_dirty = true;
         }
@@ -1798,14 +1920,38 @@ pub fn execute_ui_action(
         }
         UiAction::CycleAisMode => {
             ui.sync_security_baseline();
-            let _ = ui
-                .notifications
-                .cycle_ais_mode(ui.clock_sec, CAP_QUICK_SETTINGS_WRITE);
-            let sec = (ui.security_hooks.sync_ais_mode)(ui.notifications.ais_mode, false, ui.clock_sec);
+            let target_mode = ui.notifications.ais_mode.next();
+            let sec = (ui.security_hooks.sync_ais_mode)(target_mode, false, ui.clock_sec);
+            if sec.broker_active && !sec.applied {
+                ui.status_banner = if sec.status_message.is_empty() {
+                    "AIS policy unchanged (audit/broker full)"
+                } else {
+                    sec.status_message
+                };
+                ui.full_dirty = true;
+                return;
+            }
+            let commit_mode = if sec.broker_active {
+                sec.effective_ais_mode
+            } else {
+                target_mode
+            };
+            let _ = ui.notifications.set_ais_mode_with_audit(
+                commit_mode,
+                false,
+                ui.clock_sec,
+                CAP_QUICK_SETTINGS_WRITE,
+                sec.audit_seq,
+            );
+            let _ = ui.settings.set_consent(
+                STORE_ALL_CAPS,
+                ConsentScope::AisAdvisory,
+                commit_mode != AisSafetyMode::Killed,
+                ui.clock_sec,
+            );
             if sec.audit_seq.is_some() {
                 ui.last_audit_seq = sec.audit_seq;
             }
-            ui.notifications.attach_latest_receipt_audit_seq(sec.audit_seq);
             ui.status_banner = match ui.notifications.ais_mode {
                 AisSafetyMode::Active => "AIS policy: Active",
                 AisSafetyMode::Restricted => "AIS policy: Restricted",
@@ -1822,13 +1968,43 @@ pub fn execute_ui_action(
         }
         UiAction::ToggleAisKillSwitch => {
             ui.sync_security_baseline();
-            let mode = ui.notifications.toggle_kill_switch(ui.clock_sec);
-            let sec = (ui.security_hooks.sync_ais_mode)(mode, true, ui.clock_sec);
+            let target_mode = if ui.notifications.ais_mode == AisSafetyMode::Killed {
+                AisSafetyMode::Active
+            } else {
+                AisSafetyMode::Killed
+            };
+            let sec = (ui.security_hooks.sync_ais_mode)(target_mode, true, ui.clock_sec);
+            if sec.broker_active && !sec.applied {
+                ui.status_banner = if sec.status_message.is_empty() {
+                    "AIS kill toggle failed (audit/broker full)"
+                } else {
+                    sec.status_message
+                };
+                ui.full_dirty = true;
+                return;
+            }
+            let commit_mode = if sec.broker_active {
+                sec.effective_ais_mode
+            } else {
+                target_mode
+            };
+            let _ = ui.notifications.set_ais_mode_with_audit(
+                commit_mode,
+                true,
+                ui.clock_sec,
+                CAP_QUICK_SETTINGS_WRITE,
+                sec.audit_seq,
+            );
+            let _ = ui.settings.set_consent(
+                STORE_ALL_CAPS,
+                ConsentScope::AisAdvisory,
+                commit_mode != AisSafetyMode::Killed,
+                ui.clock_sec,
+            );
             if sec.audit_seq.is_some() {
                 ui.last_audit_seq = sec.audit_seq;
             }
-            ui.notifications.attach_latest_receipt_audit_seq(sec.audit_seq);
-            ui.status_banner = if mode == AisSafetyMode::Killed {
+            ui.status_banner = if ui.notifications.ais_mode == AisSafetyMode::Killed {
                 "AIS kill switch active"
             } else {
                 "AIS restored to Active"
@@ -1868,8 +2044,15 @@ pub fn execute_ui_action(
         }
         UiAction::OpenApp(slot) => {
             let scr = app_slot_to_screen(slot);
-            ui.navigate_to(scr);
-            ui.status_banner = scr.title(ui.locale());
+            if scr == ShellScreen::HardwareDiagnostics
+                && !ui.is_scope_enforced(ConsentScope::DevDiagnostics)
+            {
+                ui.status_banner = "Diagnostics blocked (consent revoked)";
+                ui.full_dirty = true;
+            } else {
+                ui.navigate_to(scr);
+                ui.status_banner = scr.title(ui.locale());
+            }
         }
         UiAction::ToggleAppPin(slot) => {
             if let Ok(pinned) = ui.runtime.toggle_pin(APP_ALL_CAPS, slot) {
@@ -1949,9 +2132,21 @@ pub fn execute_ui_action(
             ui.full_dirty = true;
         }
         UiAction::ReprobeTouchIc => {
-            on_reprobe_touch();
-            ui.status_banner = "Touch controller checked";
-            ui.full_dirty = true;
+            if !ui.is_scope_enforced(ConsentScope::DevDiagnostics) {
+                ui.status_banner = "HW probe blocked (diagnostics consent revoked)";
+                ui.runtime.record_why(
+                    ui.clock_sec,
+                    crate::ui::app_runtime::WhyCategory::Security,
+                    "Privacy Gate",
+                    "Blocked HW Reprobe",
+                    "DevDiagnostics consent revoked",
+                );
+                ui.full_dirty = true;
+            } else {
+                on_reprobe_touch();
+                ui.status_banner = "Touch controller checked";
+                ui.full_dirty = true;
+            }
         }
         UiAction::NextDisplayPattern => {
             ui.display_pattern = (ui.display_pattern + 1) % 4;
@@ -1985,13 +2180,25 @@ pub fn handle_pointer_input(
     is_k58: bool,
     on_reprobe_touch: &mut dyn FnMut(),
 ) {
+    // Enforce TouchInput consent (`HIGH-02`): block capacitive/simulated touch when revoked,
+    // while keeping physical K58 accessibility button functional so user is never locked out.
+    if !is_k58 && !ui.is_scope_enforced(ConsentScope::TouchInput) {
+        ui.pointer_down = false;
+        ui.captured_target_idx = None;
+        ui.active_stroke_open = false;
+        ui.status_banner = "Touch blocked (consent revoked - use K58)";
+        ui.full_dirty = true;
+        return;
+    }
+
     let vp = ui.magnifier_viewport();
     let (px, py) = vp.map_physical_to_logical(raw_x, raw_y);
 
     let prev_px = ui.pointer_x;
     let prev_py = ui.pointer_y;
+    let overlay_ok = ui.is_scope_enforced(ConsentScope::DisplayOverlay);
     let reticle_visible =
-        ui.reticle_mode() == ShellReticleMode::Always || ui.pointer_down || is_k58;
+        overlay_ok && (ui.reticle_mode() == ShellReticleMode::Always || ui.pointer_down || is_k58);
     if reticle_visible && (prev_px != px || prev_py != py) {
         ui.mark_region_dirty(reticle_dirty_rect(prev_px, prev_py).union(reticle_dirty_rect(px, py)));
     }
@@ -3280,27 +3487,33 @@ fn render_settings<S: PixelSurface + ?Sized>(
         }
         SettingsCategory::Privacy => {
             draw_elevated_card(surf, SCREEN_MARGIN_X, 304, CONTENT_W, 96, RADIUS_L, pal.surface_alt, false, false, pal);
-            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 336, "Tap any permission to mediate via kernel broker", pal.text0, pal.surface_alt, 2);
+            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 336, "Kernel broker & policy enforced permissions", pal.text0, pal.surface_alt, 2);
             let mut sbuf = [0u8; 40];
             let sec_badge = if let Some(seq) = ui.last_audit_seq {
                 format_count_label("Audit #", seq as usize, "", &mut sbuf)
             } else {
                 "Security Spine"
             };
-            draw_pill_badge(surf, SCREEN_MARGIN_X + CONTENT_W - 224, 328, 48, sec_badge, pal.accent_soft, pal.accent, 2);
+            let sec_w = crate::ui::font::measure_str_px(sec_badge, 2) + 32;
+            let sec_x = (SCREEN_MARGIN_X + CONTENT_W).saturating_sub(sec_w + 24);
+            draw_pill_badge(surf, sec_x, 328, 48, sec_badge, pal.accent_soft, pal.accent, 2);
             for &scope in ConsentScope::ALL.iter() {
                 if let Some((idx, t)) = find_target_by_action(targets, UiAction::ToggleConsent(scope)) {
                     let granted = ui.settings.is_consent_granted(scope);
                     let pressed = cap == Some(idx);
                     let focused = k_focus == Some(idx);
                     draw_elevated_card(surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_L, pal.base1, pressed, focused, pal);
-                    draw_string_aa(surf, t.x as usize + 30, t.y as usize + 36, scope.label(), pal.text0, if pressed { pal.accent_soft } else { pal.base1 }, sc);
+                    let badge_lbl = if granted { "Granted" } else { "Revoked" };
+                    let b_w = crate::ui::font::measure_str_px(badge_lbl, 2) + 32;
+                    let b_x = (t.x as usize + t.w as usize).saturating_sub(b_w + 24);
+                    let lbl_scale = sc.min(2);
+                    draw_string_aa(surf, t.x as usize + 30, t.y as usize + 38, scope.label(), pal.text0, if pressed { pal.accent_soft } else { pal.base1 }, lbl_scale);
                     draw_pill_badge(
                         surf,
-                        t.x as usize + t.w as usize - 230,
+                        b_x,
                         t.y as usize + 28,
                         52,
-                        if granted { "Granted" } else { "Revoked" },
+                        badge_lbl,
                         if granted { pal.accent } else { pal.alert },
                         pal.on_accent,
                         2,
@@ -3414,6 +3627,14 @@ fn render_diagnostics<S: PixelSurface + ?Sized>(
     pal: &ThemePalette,
 ) {
     render_screen_title(surf, "Developer Diagnostics", Some("Isolated engineering telemetry"), ui, pal);
+
+    if !ui.is_scope_enforced(ConsentScope::DevDiagnostics) {
+        draw_elevated_card(surf, SCREEN_MARGIN_X, 260, CONTENT_W, 240, RADIUS_L, pal.base1, false, false, pal);
+        draw_pill_badge(surf, SCREEN_MARGIN_X + 32, 292, 48, "Access Revoked", pal.alert, pal.on_accent, 2);
+        draw_string_aa(surf, SCREEN_MARGIN_X + 32, 360, "Developer Telemetry View is revoked in Privacy & Consents", pal.text0, pal.base1, 2);
+        draw_string_aa(surf, SCREEN_MARGIN_X + 32, 412, "SoC registers, SPI RX buffers, and HW reprobe are blocked", pal.text1, pal.base1, 2);
+        return;
+    }
 
     let mut b_up = [0u8; 20];
     let mut b_blk = [0u8; 20];
@@ -3724,7 +3945,9 @@ pub fn render_shell_frame<S: PixelSurface + ?Sized>(
         draw_rounded_ring(surf, f.x as usize, f.y as usize, f.w as usize, f.h as usize, RADIUS_M, 3, pal.border_focus);
     }
 
-    if ui.reticle_mode() == ShellReticleMode::Always || ui.pointer_down || ui.pointer_k58 {
+    if ui.is_scope_enforced(ConsentScope::DisplayOverlay)
+        && (ui.reticle_mode() == ShellReticleMode::Always || ui.pointer_down || ui.pointer_k58)
+    {
         draw_pointer_reticle(
             surf,
             ui.pointer_x as usize,

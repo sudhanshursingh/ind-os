@@ -50,13 +50,18 @@ impl ConsentRecord {
         }
     }
 
-    /// Checks if this consent record is currently valid and active
+    /// Checks if this consent record is currently valid and active (fails closed on clock regression).
     pub fn is_valid_at(&self, current_time: u64) -> bool {
         if self.decision != ConsentDecision::Granted {
             return false;
         }
-        if self.expiration > 0 && current_time > self.expiration {
-            return false;
+        if self.expiration > 0 {
+            if current_time < self.timestamp {
+                return false;
+            }
+            if current_time > self.expiration {
+                return false;
+            }
         }
         if self.is_one_time && self.use_count >= self.max_uses {
             return false;

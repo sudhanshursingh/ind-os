@@ -41,6 +41,27 @@ impl PolicyEngine {
         Err(ENOMEM)
     }
 
+    /// Inserts or atomically replaces a policy rule by `rule.id` pinned to `self.active_version`.
+    pub fn upsert_rule(&mut self, mut rule: PolicyRule) -> Result<u32, i64> {
+        rule.version = self.active_version;
+        rule.is_active = true;
+        for slot in self.rules.iter_mut() {
+            if slot.is_active && slot.id == rule.id {
+                *slot = rule;
+                return Ok(rule.id);
+            }
+        }
+        self.add_rule(rule)
+    }
+
+    /// Returns whether an `upsert_rule(id)` can succeed without exceeding `MAX_POLICY_RULES`.
+    pub fn can_upsert_rule(&self, id: u32) -> bool {
+        if self.rules.iter().any(|s| s.is_active && s.id == id) {
+            return true;
+        }
+        self.rules.iter().any(|s| !s.is_active)
+    }
+
     /// Removes a policy rule by id
     pub fn remove_rule(&mut self, id: u32) -> Result<(), i64> {
         for slot in self.rules.iter_mut() {

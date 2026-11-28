@@ -8,9 +8,9 @@ pub mod tests;
 
 use crate::sync::spinlock::Spinlock;
 pub use entry::{AuditEntry, AuditEventType};
-pub use log::{AuditLog, MAX_AUDIT_ENTRIES};
+pub use log::{AuditLog, AUDIT_EMERGENCY_RESERVE, MAX_AUDIT_ENTRIES};
 pub use sha256::Sha256;
 pub use tests::run_audit_tests;
 
-/// Global append-only cryptographic audit log
+/// Global append-only cryptographic audit log (lock order: CONSENT_BROKER -> POLICY_ENGINE -> AUDIT_LOG).
 pub static AUDIT_LOG: Spinlock<AuditLog> = Spinlock::new(AuditLog::new());

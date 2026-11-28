@@ -2146,25 +2146,77 @@ mod ux05_accessibility_and_cross_system_quality {
         static RESET_CALLS: AtomicU32 = AtomicU32::new(0);
         static NEXT_SEQ: AtomicU64 = AtomicU64::new(10);
 
-        fn mock_base(_: bool, _: bool, _: bool, _: bool, _: crate::ui::AisSafetyMode, _: u32) -> crate::ui::UiSecuritySyncResult {
+        fn mock_base(_: bool, _: bool, _: bool, _: bool, m: crate::ui::AisSafetyMode, _: u32) -> crate::ui::UiSecuritySyncResult {
             BASE_CALLS.fetch_add(1, Ordering::SeqCst);
             let s = NEXT_SEQ.fetch_add(1, Ordering::SeqCst);
-            crate::ui::UiSecuritySyncResult { audit_seq: Some(s), consent_id: Some(1), broker_active: true }
+            crate::ui::UiSecuritySyncResult {
+                applied: true,
+                audit_seq: Some(s),
+                consent_id: Some(1),
+                broker_active: true,
+                policy_enforced: true,
+                effective_ais_mode: m,
+                effective_ais_advisory: m != crate::ui::AisSafetyMode::Killed,
+                status_message: "",
+            }
         }
-        fn mock_consent(_: crate::ui::ConsentScope, _: bool, _: u32) -> crate::ui::UiSecuritySyncResult {
+        fn mock_consent(scope: crate::ui::ConsentScope, granted: bool, cur_mode: crate::ui::AisSafetyMode, _: u32) -> crate::ui::UiSecuritySyncResult {
             CONSENT_CALLS.fetch_add(1, Ordering::SeqCst);
             let s = NEXT_SEQ.fetch_add(1, Ordering::SeqCst);
-            crate::ui::UiSecuritySyncResult { audit_seq: Some(s), consent_id: None, broker_active: true }
+            let eff = if scope == crate::ui::ConsentScope::AisAdvisory && !granted {
+                crate::ui::AisSafetyMode::Killed
+            } else {
+                cur_mode
+            };
+            crate::ui::UiSecuritySyncResult {
+                applied: true,
+                audit_seq: Some(s),
+                consent_id: None,
+                broker_active: true,
+                policy_enforced: true,
+                effective_ais_mode: eff,
+                effective_ais_advisory: eff != crate::ui::AisSafetyMode::Killed,
+                status_message: "",
+            }
         }
-        fn mock_ais(_: crate::ui::AisSafetyMode, _: bool, _: u32) -> crate::ui::UiSecuritySyncResult {
+        fn mock_ais(m: crate::ui::AisSafetyMode, _: bool, _: u32) -> crate::ui::UiSecuritySyncResult {
             AIS_CALLS.fetch_add(1, Ordering::SeqCst);
             let s = NEXT_SEQ.fetch_add(1, Ordering::SeqCst);
-            crate::ui::UiSecuritySyncResult { audit_seq: Some(s), consent_id: Some(2), broker_active: true }
+            crate::ui::UiSecuritySyncResult {
+                applied: true,
+                audit_seq: Some(s),
+                consent_id: Some(2),
+                broker_active: true,
+                policy_enforced: true,
+                effective_ais_mode: m,
+                effective_ais_advisory: m != crate::ui::AisSafetyMode::Killed,
+                status_message: "",
+            }
         }
-        fn mock_reset(_: u32) -> crate::ui::UiSecuritySyncResult {
+        fn mock_reset(preserve_kill: bool, _: u32) -> crate::ui::UiSecuritySyncResult {
             RESET_CALLS.fetch_add(1, Ordering::SeqCst);
             let s = NEXT_SEQ.fetch_add(1, Ordering::SeqCst);
-            crate::ui::UiSecuritySyncResult { audit_seq: Some(s), consent_id: Some(3), broker_active: true }
+            let eff = if preserve_kill {
+                crate::ui::AisSafetyMode::Killed
+            } else {
+                crate::ui::AisSafetyMode::Active
+            };
+            crate::ui::UiSecuritySyncResult {
+                applied: true,
+                audit_seq: Some(s),
+                consent_id: Some(3),
+                broker_active: true,
+                policy_enforced: true,
+                effective_ais_mode: eff,
+                effective_ais_advisory: !preserve_kill,
+                status_message: "",
+            }
+        }
+        fn mock_allow_scope(_: crate::ui::ConsentScope, _: u32) -> bool {
+            true
+        }
+        fn mock_allow_ais(_: bool, _: u32) -> bool {
+            true
         }
         fn mock_len() -> usize {
             NEXT_SEQ.load(Ordering::SeqCst) as usize
@@ -2175,6 +2227,8 @@ mod ux05_accessibility_and_cross_system_quality {
             sync_consent: mock_consent,
             sync_ais_mode: mock_ais,
             sync_settings_reset: mock_reset,
+            check_scope_permitted: mock_allow_scope,
+            check_ais_permitted: mock_allow_ais,
             query_audit_count: mock_len,
         };
         let mut ui = IndosShellState::with_security_hooks(hooks);

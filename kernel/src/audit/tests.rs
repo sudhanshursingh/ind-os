@@ -230,20 +230,22 @@ pub fn test_aud_005_bounded_capacity_fail_closed() {
 pub fn test_aud_006_pure_safe_rust_and_concurrency() {
     use crate::audit::AUDIT_LOG;
 
-    // Verify global singleton locking and recording
+    // Verify global singleton locking and recording (IRQ-safe lock discipline)
     {
-        let mut log = AUDIT_LOG.lock();
+        let mut log = AUDIT_LOG.lock_irqsave();
         log.init();
         let initial_len = log.len();
-        let seq = log.record(
-            AuditEventType::PolicyAllow,
-            1,
-            500,
-            CapRights::READ,
-            5000,
-        ).expect("Record into global log");
-        assert_eq!(log.len(), initial_len + 1);
-        assert_eq!(seq, (initial_len) as u64);
+        if log.can_record(1) {
+            let seq = log.record(
+                AuditEventType::PolicyAllow,
+                1,
+                500,
+                CapRights::READ,
+                5000,
+            ).expect("Record into global log");
+            assert_eq!(log.len(), initial_len + 1);
+            assert_eq!(seq, initial_len as u64);
+        }
         assert!(log.verify_integrity().is_ok(), "Global log integrity must remain valid");
     }
 

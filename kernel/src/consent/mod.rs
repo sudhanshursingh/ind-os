@@ -14,5 +14,6 @@ pub use surface::{IsolatedSurface, PlaneId};
 pub use tests::run_consent_tests;
 pub use ui_bridge::KERNEL_UI_SECURITY_HOOKS;
 
-/// Global Consent Broker instance protected by spinlock
+/// Global Consent Broker instance protected by IRQ-safe spinlock.
+/// Strict lock hierarchy: `CONSENT_BROKER -> POLICY_ENGINE -> AUDIT_LOG` (`LOW-01`).
 pub static CONSENT_BROKER: Spinlock<ConsentBroker> = Spinlock::new(ConsentBroker::new());

@@ -46,7 +46,7 @@ impl RedTeamSuite {
     /// Attack Vector 3: Confused Deputy & Ambient Authority Probe (INV-SEC-001)
     pub fn probe_ambient_authority() -> Result<(), &'static str> {
         // Evaluate access for unknown process without capability handle
-        let engine = POLICY_ENGINE.lock();
+        let engine = POLICY_ENGINE.lock_irqsave();
         let dec = engine.evaluate(
             &Subject::Process(999),
             &Resource::Endpoint(503),
@@ -60,7 +60,7 @@ impl RedTeamSuite {
 
     /// Attack Vector 4: Policy Default-Deny & Precedence Confusion (INV-ENF-001, INV-ENF-002)
     pub fn probe_policy_bypass() -> Result<(), &'static str> {
-        let engine = POLICY_ENGINE.lock();
+        let engine = POLICY_ENGINE.lock_irqsave();
 
         // Process 2 attempts WRITE on Endpoint 101 where explicit DENY rule exists
         let dec = engine.evaluate(
@@ -81,7 +81,7 @@ impl RedTeamSuite {
 
     /// Attack Vector 5: Cryptographic Audit History Revision & Tampering (INV-AUD-001)
     pub fn probe_audit_tampering() -> Result<(), &'static str> {
-        let mut log = AUDIT_LOG.lock();
+        let mut log = AUDIT_LOG.lock_irqsave();
         if log.len() < 2 {
             return Err("FAIL: Audit log has insufficient entries for tamper probe.");
         }
@@ -103,7 +103,7 @@ impl RedTeamSuite {
 
     /// Attack Vector 6: Consent Broker Overlay & Input Injection (INV-CON-001)
     pub fn probe_consent_spoofing() -> Result<(), &'static str> {
-        let mut broker = CONSENT_BROKER.lock();
+        let mut broker = CONSENT_BROKER.lock_irqsave();
         let cid = broker.request_consent(888, 999, CapRights::READ, 3000)?;
 
         let overlay_res = broker.attempt_untrusted_overlay(999);

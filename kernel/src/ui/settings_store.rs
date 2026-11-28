@@ -430,23 +430,52 @@ impl SystemSettingsStore {
         scope: ConsentScope,
         timestamp_sec: u32,
     ) -> Result<bool, StoreError> {
+        let next_val = !self.consents[scope as usize].granted;
+        self.set_consent(caps, scope, next_val, timestamp_sec)?;
+        Ok(next_val)
+    }
+
+    pub fn set_consent(
+        &mut self,
+        caps: u64,
+        scope: ConsentScope,
+        granted: bool,
+        timestamp_sec: u32,
+    ) -> Result<bool, StoreError> {
         self.begin_write(caps, CAP_CONSENT_ADMIN)?;
         let idx = scope as usize;
-        self.consents[idx].granted = !self.consents[idx].granted;
-        self.consents[idx].last_changed_sec = timestamp_sec;
-        self.consents[idx].change_count = self.consents[idx].change_count.saturating_add(1);
-        let new_val = self.consents[idx].granted;
-        self.commit();
-        Ok(new_val)
+        if self.consents[idx].granted != granted {
+            self.consents[idx].granted = granted;
+            self.consents[idx].last_changed_sec = timestamp_sec;
+            self.consents[idx].change_count = self.consents[idx].change_count.saturating_add(1);
+            self.commit();
+        }
+        Ok(granted)
     }
 
     pub fn restore_defaults(&mut self, caps: u64) -> Result<u32, StoreError> {
+        self.restore_defaults_preserving_ais_kill(caps, false, 0)
+    }
+
+    /// Restores UI defaults while optionally preserving a revoked `AisAdvisory` Kill Switch state (`HIGH-03`).
+    pub fn restore_defaults_preserving_ais_kill(
+        &mut self,
+        caps: u64,
+        preserve_ais_kill: bool,
+        timestamp_sec: u32,
+    ) -> Result<u32, StoreError> {
         if (caps & CAP_STORE_ADMIN) == 0 {
             return Err(StoreError::MissingAdminCapability);
         }
         let next_rev = self.revision.saturating_add(1);
         *self = Self::new();
         self.revision = next_rev;
+        if preserve_ais_kill {
+            let idx = ConsentScope::AisAdvisory as usize;
+            self.consents[idx].granted = false;
+            self.consents[idx].last_changed_sec = timestamp_sec;
+            self.consents[idx].change_count = 1;
+        }
         self.integrity_checksum = self.compute_checksum();
         Ok(self.revision)
     }

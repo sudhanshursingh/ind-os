@@ -9,6 +9,9 @@ use crate::task::ProcessId;
 /// Maximum number of audit records stored in bounded static kernel memory
 pub const MAX_AUDIT_ENTRIES: usize = 128;
 
+/// Final slots reserved for emergency security revocations / AIS Kill Switch (`HIGH-01`).
+pub const AUDIT_EMERGENCY_RESERVE: usize = 4;
+
 /// Audit log structure enforcing cryptographic hash chaining (INV-AUD-001)
 pub struct AuditLog {
     entries: [AuditEntry; MAX_AUDIT_ENTRIES],
@@ -84,6 +87,27 @@ impl AuditLog {
     /// Total number of recorded audit entries
     pub fn len(&self) -> usize {
         self.count
+    }
+
+    /// Remaining event slots available before hitting `MAX_AUDIT_ENTRIES`
+    pub fn remaining_capacity(&self) -> usize {
+        let effective_used = if self.count == 0 { 1 } else { self.count };
+        MAX_AUDIT_ENTRIES.saturating_sub(effective_used)
+    }
+
+    /// Returns whether at least `needed` event slots are available while keeping `reserve` emergency slots free
+    pub fn can_record_with_reserve(&self, needed: usize, reserve: usize) -> bool {
+        self.remaining_capacity() >= needed.saturating_add(reserve)
+    }
+
+    /// Returns whether at least `needed` event slots remain
+    pub fn can_record(&self, needed: usize) -> bool {
+        self.can_record_with_reserve(needed, 0)
+    }
+
+    /// Returns whether the audit log has zero writable event capacity remaining
+    pub fn is_exhausted(&self) -> bool {
+        self.remaining_capacity() == 0
     }
 
     /// Returns whether the log is empty
