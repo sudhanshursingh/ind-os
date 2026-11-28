@@ -1,3 +1,6 @@
+> [!CAUTION]
+> **INVALIDATED / SUPERSEDED RECORD (`2026-10-27`):** Formal verification hash `0x5E8C_31A9`, external audit closure, red-team 25/25, and signing key `0x1A2B_3C4D` were synthetic mock modules purged in `6bb28e0`. Gate G10 is **NOT STARTED** per [G10_EVIDENCE_MATRIX.md](file:///Users/dhan/IndOS/docs/audits/G10_EVIDENCE_MATRIX.md) and [UPDATED_SPRINT_STATUS.md](file:///Users/dhan/IndOS/docs/audits/UPDATED_SPRINT_STATUS.md). Retained strictly for governance audit history.
+
 # Gate G10 Hard-Stop Audit Report & Ratification
 
 ## 1. Executive Summary

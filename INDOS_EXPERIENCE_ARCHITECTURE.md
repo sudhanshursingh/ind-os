@@ -107,17 +107,12 @@ Physical Finger -> ILI7807S/TDDI -> QUPv3 SE6 SPI + GPIO9 (INTR_CFG=0x7F dual-ed
 
 ---
 
-## 6. Identified Gaps, Duplications & Defects to Remediate
+## 6. Current Reconciled Status & Open Architectural Gaps (`2026-11-28`)
 
-1. **Stale Diagnostic Identity ([hanoip_display.rs](file:///Users/dhan/IndOS/kernel/src/hal/platform/hanoip_display.rs)):**
-   Line `1464` still displays `"BLK  AP_CHK:81916B  SHA:AF8866B0"` from a prior build snapshot while actual Block 1 `AP` size is `81920B`, operational loaded size is `90624B` (`AP + DATA + TUNING`), and firmware SHA-256 prefix is `3C73387B` with build commit `29E34AD4`. Must be replaced with live factual build/firmware metadata (`BUILD <INDK_GIT_HASH>` + `FW 3C73387B`).
-2. **UI-to-HAL Coupling in Frozen Driver (`touch_controller_core.rs`):**
-   `HOME_TARGETS..TOUCH_TEST_TARGETS` and `AppScreen` reside inside frozen `touch_controller_core.rs`. New OS shell work must decouple UI layout & screens into `kernel/src/ui/` without altering `touch_controller_core.rs`.
-3. **Kernel vs Userspace Model Duplication:**
-   `userspace/ux` and `userspace/store` already define canonical types (`AppBackStack`, `AppLifecycleState`, `QsExpansionState`, `NotifPriority`, `A11yRole`, `ConsentRecord`), while `hanoip_display.rs` ad-hoc re-invented navigation/theme/reticle enums. `kernel/src/ui/` will align its naming, caps, invariants, and token constants directly with `userspace/ux` & Bible Appendix A so future EL0 `uxd` cutover requires zero semantic translation.
-4. **Full-Framebuffer Brute Redraws (`21 MiB`/frame):**
-   Even small pointer movements or status updates trigger double-buffer full-screen clears in `hanoip_display.rs`. Moving to explicit dirty-region damage rectangles (`DirtyRegion`) cuts scanout bus writes dramatically within `8.33 ms`/`16.6 ms` CPU budgets.
-5. **Ad-hoc Inline Hex Colors & Missing Accessibility Scale:**
-   Colors outside `ThemeTokens`, absence of a high-contrast Light theme, missing visual press/capture feedback on arbitrary controls, and lack of lowercase/structured typography hierarchy hurt readability and usability on the 6.8" panel.
-6. **Hardware/Storage Gaps (Explicitly Documented):**
-   Zero persistent RW UFS storage (RO guard), zero PMIC fuel-gauge/backlight/haptic drivers, zero Wi-Fi/BT/Cellular/Audio drivers, and zero `hanoip` EL0 syscall bridge (`SYS_FB_MAP`/`SYS_TOUCH_RECV`). All shell controls must reflect genuine software/probed state only.
+1. **Completed in `UX-01..UX-05` (`kernel/src/ui/` + `hanoip_display.rs`):**
+   - Decoupled pure `#![no_std]`, `#![forbid(unsafe_code)]`, zero-heap UI modules (`tokens.rs`, `font.rs`, `components.rs`, `notifications.rs`, `settings_store.rs`, `app_runtime.rs`, `a11y.rs`, `shell.rs`) cleanly from HAL drivers without altering frozen touch files.
+   - Replaced the stale `AF8866B0` / `81916B` label with live `INDK_GIT_HASH` (`81920B` / `3C73387B`); added dirty-region clipping, `LightCrisp` default palette, proportional anti-aliased ASCII rendering, and host emulator test coverage (`41` tests in `tools/emulator_ui_test.rs`).
+2. **Remaining Open Architectural Gaps (Tracked in [IMPROVEMENT_AND_DEBT_REGISTER.md](file:///Users/dhan/IndOS/docs/audits/IMPROVEMENT_AND_DEBT_REGISTER.md)):**
+   - **EL1 Shell-Local Containment vs. `DEF-001` EL0 `uxd`:** `UX-02..UX-05` currently run inside EL1 `kernel/src/ui/`. Neither kernel syscalls `SYS_FB_MAP`/`SYS_TOUCH_POLL` (`kernel/src/syscall/mod.rs`) nor EL0 IPC dispatch to `userspace/ux` (`uxd`) are implemented yet.
+   - **Disconnection from Kernel Enforcement Services:** `SystemSettingsStore`, `ConsentRecord`, and `WhyEvent` in `kernel/src/ui/` are self-contained UI structures not yet wired to kernel `AUDIT_LOG` (`kernel/src/audit/log.rs`) or `CONSENT_BROKER` (`kernel/src/consent/broker.rs`).
+   - **Hardware/Physical Gaps:** Zero physical finger validation on Moto G60 for `UX-02..UX-05` yet (`UX-01` only physically confirmed); `RamOnlyGuarded` persistence (`INV-UFS-JRN-003`); `UNAVAILABLE` PMIC/fuel-gauge/backlight/Wi-Fi/BT/audio drivers; Romanized ASCII rather than Indic Noto bitmap glyphs (`PEN-UX-007`); hardcoded `"29E34AD4"` compile-fallback string when built outside Cargo (`shell.rs:326` / `hanoip_display.rs:2096`).

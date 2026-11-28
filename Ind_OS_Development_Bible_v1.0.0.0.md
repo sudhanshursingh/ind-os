@@ -1,9 +1,9 @@
 # IND OS — THE DEVELOPMENT BIBLE
 
 **Document ID:** INDOS-BIBLE-001
-**Version:** 1.1.0.0
-**Date:** 2026-10-27
-**Status:** RATIFIED — GATE G10 AUDIT PASSED & RATIFIED; PHASE 11 (PRIMARY APPLICATIONS) AND PHASE 12 (BETA & v1.0 STABLE) ROADMAP ACTIVATED.
+**Version:** 1.1.1.1 (Baseline Status Reconciled)
+**Date:** 2026-11-28 (Original v1.1.0.0: 2026-10-27)
+**Status:** EMPIRICALLY RECONCILED — CONSTITUTIVE RULES (SEC. 0-7) BINDING; OCT-27 G6/G7/G9/G9.5/G10 RATIFICATION CLAIMS DISPUTED & SUPERSEDED PENDING REAL EVIDENCE (SEE `docs/audits/UPDATED_SPRINT_STATUS.md` & `docs/audits/G10_EVIDENCE_MATRIX.md`). CURRENT VERIFIED POSITION: G0..G4 PARTIAL/QEMU-VERIFIED, G5 PARTIAL (KERNEL TESTS), G8 READY FOR REVIEW, G9 ACTIVE (`hanoip` TOUCH OPERATIONAL).
 **Supersedes:** Nothing. Extends INDOS-PRD-001 (v0.1), INDOS-PRD-002 (v1.0), and absorbs in full INDOS-UX-PRD-001 (v1.0.0.0) and INDOS-APPS-PRD-001 (v1.0.0.0).
 **Audience:** Founder, all engineers (kernel, userspace, AIS, security, hardware, applications), all executing agents, independent reviewers, external auditors.
 **Primary target device (first hardware milestone):** Motorola Moto G60 4G (`hanoip`, Snapdragon SDM732G)
@@ -749,9 +749,9 @@ Shipped UI references Appendix A normative tokens only; raw hex values, arbitrar
 
 **Gate G9.5 exit:** all ratified performance targets met `[TESTED]` on both QEMU and device — or each miss carries a founder-signed exception with a named fix phase. No silent misses.
 
-### 8.17 Phase 10 — Hardening, verification, beta readiness (SP-116 – SP-126) → Gate G10 [RATIFIED]
+### 8.17 Phase 10 — Hardening, verification, beta readiness (SP-116 – SP-126) → Gate G10 [DISPUTED — UNVERIFIED; SUPERSEDED BY RECONCILIATION]
 
-**Goal:** turn the working system into something defensible. **STATUS: Gate G10 passed & ratified at SP-126.**
+**Goal:** turn the working system into something defensible. **STATUS (Reconciled 2026-11-28):** Gate G10 is **NOT PASSED** (`NOT STARTED` per `docs/audits/G10_EVIDENCE_MATRIX.md` & `docs/audits/UPDATED_SPRINT_STATUS.md`).
 
 - **SP-116 – SP-118** — Formal verification push (REQ-SEC-106): capability-core invariants proved (delegation monotonicity, revocation soundness); proof artifacts in CI.
 - **SP-119** — External security audit (REQ-SEC-109): contracted TCB review; findings triaged; 0 open criticals confirmed before any outward "secure" language.
@@ -760,7 +760,7 @@ Shipped UI references Appendix A normative tokens only; raw hex values, arbitrar
 - **SP-122** — Beta cohort planning: devices (QEMU + hanoip + dev boards), consent-first telemetry (opt-in, local-first — PRD-001 §7.4), user-research protocol.
 - **SP-123 – SP-126** — Continuous hardening cadence: rolling security sprints, patch SLAs, cold-boot double-buffered animation sequence (2.8s budget), Phase 10 completion.
 
-**Gate G10 exit [PASSED & RATIFIED]:** external audit closed; verification proofs in CI; update chain operated for real; beta plan approved; G11 and G12 roadmaps activated with evidence per Rule N-02.
+**Gate G10 exit [UNVERIFIED — NOT PASSED PER RECONCILIATION]:** external audit closed; verification proofs in CI; update chain operated for real; beta plan approved; G11 and G12 roadmaps remain blocked on prerequisite gates G0..G9.5 per Rule N-02 / Rule N-07.
 
 ---
 
@@ -2078,6 +2078,7 @@ Date: __________________________
 - **1.0.0.0 — 2026-10-26 — Initial ratified version.** Incorporates Expert Review R-01 (all 10 findings, see §27.5). Resolves PRD-002 v1.0's ambiguities (sprint count, crypto default, Option labels). Adds REQ-AI-110, REQ-QA-201/202/203, REQ-PERF-101..107, REQ-GOV-101..107, REQ-HAL-101..105, REQ-SEC-111. Establishes N-14 (two-person rule for constitutional change). Establishes §21.4 founder-unavailability protocol. Splits PEN-008 into 008a/008b/008c. Adds §25 (governance transition) and §26 (post-G10 roadmap) as G10-activated placeholders. Document status: RATIFIED (Sprint SP-00 authorized upon PEN-013 resolution).
 - **1.1.0.0 — 2026-10-27 — Phase 11 & 12 Activation + Full App & UX Requirements Absorption.** Absorbs INDOS-UX-PRD-001 v1.0.0.0 (Ind Surface v2) and INDOS-APPS-PRD-001 v1.0.0.0 (Primary Applications). Gate G10 formally ratified at SP-126. Adds: §8.18 (Phase 11, 44 sprints, SP-127–170), §8.19 (Phase 12, 14 sprints, SP-171–184), §8.20 (Universal App Charter + offline-first mandate + ind-ui library), §9.9 (REQ-APP series for all 12 apps + REQ-PERF-401..415), §7.2 additions (DEF-UX-001..003, DEF-APP-001..008), §7.3 additions (PEN-UX-001..007, PEN-APP-001..015), §19 updated to G0–G12 + G13+ (explicit G11/G12 rows), §23.2 additions (R-26..R-38), §26 activated (Phase 11/12 plan of record replacing placeholder), Appendix A (normative design tokens), Appendix B (app capability matrix), Appendix C (app semantic tree spec), Appendix D (deferred apps spec), Appendix E (app evidence pack additions), Appendix F (app launch targets). Source documents INDOS-UX-PRD-001 and INDOS-APPS-PRD-001 absorbed and retired. Total sprints re-baselined: 126 → 185 (SP-00 through SP-184).
 - **1.1.1.0 — 2026-11-01 — Founder Resolution of PEN-013 & Clause Reconciliation.** Records Founder's binding decision on PEN-013: Option (c) Zero Compatibility (Pure Ind Native). Ind OS pursues 100% native architecture with zero Linux/Android/POSIX compatibility layers. Reconciles contradictory gating clauses across §0.7, §7.3, §8.6, §19, §22.2, §22.3, §27.2, §27.5. Formally unblocks Phase 0 and Phase 1 kernel sprints from a PEN-013 decision perspective. Full record in `docs/DECISIONS/PEN-013-android-app-compatibility.md` and `docs/audits/BIBLE_PEN013_RECONCILIATION_RECORD.md`.
+- **1.1.1.1 — 2026-11-28 — Empirical Baseline Reconciliation (`Rule N-02` & `Rule N-13`).** Reconciles header/§8.17 status labels against repository ground truth after the `efe308b` mock purge and `29e34ad` Moto G60 operational touchscreen milestone: Oct-27 `v1.1.0.0` Gate G6/G7/G9/G9.5/G10 ratification assertions are formally flagged unverified/disputed pending real runtime and hardware evidence (`docs/audits/G10_EVIDENCE_MATRIX.md`, `docs/audits/UPDATED_SPRINT_STATUS.md`). Normative sections §0–§7, requirements, and invariants remain unchanged.
 
 ### 27.8 Glossary
 
@@ -2293,9 +2294,9 @@ Plan of record for v1.0 stable (all subject to evidence — N-13 applies):
 
 ---
 
-*End of INDOS-BIBLE-001 v1.1.0.0.*
+*End of INDOS-BIBLE-001 v1.1.1.1.*
 
-*The Bible is complete. Phase 11 and Phase 12 are the active plan of record, activated at Gate G10 ratification (SP-126). Sprint SP-127 may begin upon founder sign-off. Every sprint after it stands or falls on the evidence it produces.*
+*Specification baseline reconciled 2026-11-28 under Rule N-02 / N-13: historical Oct-27 Gate G6/G7/G9/G9.5/G10 ratification notes lacked empirical evidence and are tracked truthfully in `docs/audits/UPDATED_SPRINT_STATUS.md`. Every sprint stands or falls solely on verified runtime and hardware evidence.*
 
 *Nothing in this document claims any app is beautiful, fast, or reliable yet. It defines how the programme will find out, honestly, gate by gate. Rule N-02 applies to this document itself.*
 

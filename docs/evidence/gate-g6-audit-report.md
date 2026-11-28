@@ -1,3 +1,6 @@
+> [!CAUTION]
+> **HISTORICAL / SUPERSEDED PRE-PURGE RECORD (`2026-10-27`):** This report references Stage 202 and Oct-27 verification loops purged in commit `efe308b` (`kernel/src/verification.rs` stops at Stage 151). Gate G6 is currently **PARTIAL** per [UPDATED_SPRINT_STATUS.md](file:///Users/dhan/IndOS/docs/audits/UPDATED_SPRINT_STATUS.md). Retained strictly for historical forensic provenance.
+
 # Gate G6 Hard-Stop Audit & Verification Report
 **Phase:** Phase 6 — AIS + ENF Policy + Consent (SP-41 – SP-50)  
 **Document ID:** `INDOS-AUDIT-GATE-G6`  

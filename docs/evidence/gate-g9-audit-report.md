@@ -1,3 +1,6 @@
+> [!CAUTION]
+> **HISTORICAL / SUPERSEDED PRE-PURGE RECORD (`2026-10-27`):** Claims herein (FocalTech touch, UFS RW, PM8150 SPMI, WCN3990 Wi-Fi/BT, WCD9385 audio, Stage 499) were invalidated by the `efe308b` mock purge and replaced by the physical `hanoip` hardware matrix in [hardware-compatibility-matrix.md](file:///Users/dhan/IndOS/docs/architecture/hardware-compatibility-matrix.md). Gate G9 is **PARTIAL** (display + Ilitek `ILI7807S` touch operational on RAM boot; PMIC/UFS-RW/radios unstarted).
+
 # Gate G9 Hard-Stop Audit & Ratification Report
 
 **Milestone Declared:** **MOTO G60 BRING-UP / HARDWARE V0.1**  

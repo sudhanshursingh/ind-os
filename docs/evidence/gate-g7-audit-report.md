@@ -1,3 +1,6 @@
+> [!CAUTION]
+> **HISTORICAL / SUPERSEDED PRE-PURGE RECORD (`2026-10-27`):** This report references Stage 248 and synthetic Gate G7 loops purged in commit `efe308b` (`kernel/src/verification.rs` stops at Stage 151). Gate G7 is currently **PARTIAL** per [UPDATED_SPRINT_STATUS.md](file:///Users/dhan/IndOS/docs/audits/UPDATED_SPRINT_STATUS.md). Retained strictly for historical forensic provenance.
+
 # Gate G7 Hard-Stop Audit & Ratification Report
 
 **Milestone Declared:** **CONNECTED OS V0.1**  

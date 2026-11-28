@@ -19,23 +19,25 @@ Ind OS is a **sovereign, calm, tactile, truthful** mobile operating system:
 
 All rendered UI colors MUST originate from a `ThemePalette` implementing these semantic roles. Ad-hoc literal hex values inside screen code violate `INV-TOK-001`.
 
-### 2.1 Color Palettes (Dark Normative, High-Contrast Light, OLED Dark)
+### 2.1 Color Palettes (`LightCrisp` Default Warm Ivory, `IndigoDark` Bible App. A, `OledBlack`, `AmberNight`)
 
-| Semantic Token | `IndigoDark` (Default / Bible App. A) | `LightCrisp` (High-Contrast Daylight) | `OledBlack` (Zero-Glow Dark) | Role & Contrast Target |
+> **Bible Reconciliation Note:** While Bible Appendix A (`INV-TOK-001`) specified dark tokens (`#0E0F14` / `#16181F` / `#7C6CFF`), Founder visual refinement (`UX-01`, commit `f88cc90`) established **`LightCrisp` (`Warm Ivory Light`)** as the default IndOS presentation while retaining Appendix A exact values in `IndigoDark` (implemented in `kernel/src/ui/tokens.rs`).
+
+| Semantic Token | `LightCrisp` (Warm Ivory Default) | `IndigoDark` (Bible App. A Dark) | `OledBlack` (Zero-Glow Dark) | Role & Contrast Target |
 |---|---|---|---|---|
-| `base0` | `#0E0F14` | `#F4F5F8` | `#000000` | Root canvas background |
-| `base1` | `#16181F` | `#FFFFFF` | `#0C0E14` | Primary card / system bar surface |
-| `surface_alt` | `#1E212B` | `#E6E9F0` | `#151822` | Secondary / nested / pressed card surface |
-| `border_subtle` | `#2E3342` | `#C7CEDB` | `#2A2F3D` | Unfocused hairline borders (`1–2 px`) |
-| `border_focus` | `#7C6CFF` | `#4C3DE5` | `#8F82FF` | Active/focused/switch-selected outline |
-| `accent` | `#7C6CFF` | `#4C3DE5` | `#8F82FF` | Primary CTA, active indicator, launcher highlight |
-| `accent_soft` | `#24213D` | `#E4E1FF` | `#1F1B3A` | Pressed / selected tint (`rgba(124,108,255,0.16)` opaque eq.) |
-| `text0` | `#F2F3F7` | `#101218` | `#FFFFFF` | Primary text (`>= 11:1` contrast vs `base0`/`base1`) |
-| `text1` | `#9BA0AE` | `#4B5263` | `#B0B6C6` | Secondary labels / captions (`>= 5.2:1` vs `base1`) |
-| `ok` | `#4CD9A6` | `#0E7C56` | `#52E5B0` | Verified / operational / confirmation |
-| `warn` | `#F2B84B` | `#9C6200` | `#FFC857` | Caution / RAM-session notice / advisory |
-| `alert` | `#FF6B6B` | `#C62828` | `#FF7A7A` | Error / destructive / deny (`consent` negative) |
-| `disabled_fg` | `#5F6575` | `#8C93A4` | `#585E6E` | Unavailable hardware control label |
+| `base0` | `#F7F5F0` | `#0E0F14` | `#000000` | Root canvas background |
+| `base1` | `#FFFFFF` | `#16181F` | `#0C0E14` | Primary card / system bar surface |
+| `surface_alt` | `#EFECE4` | `#1E212B` | `#151822` | Secondary / nested / pressed card surface |
+| `border_subtle` | `#E5E1D8` | `#2E3342` | `#2A2F3D` | Unfocused hairline borders (`1–2 px`) |
+| `border_focus` | `#3E34A8` | `#7C6CFF` | `#8F82FF` | Active/focused/switch-selected outline |
+| `accent` | `#3B3299` | `#7C6CFF` | `#8F82FF` | Primary CTA, active indicator, launcher highlight |
+| `accent_soft` | `#E9E6FC` | `#24213D` | `#1F1B3A` | Pressed / selected tint (`rgba(124,108,255,0.16)` opaque eq.) |
+| `text0` | `#101218` | `#F2F3F7` | `#FFFFFF` | Primary text (`>= 11:1` contrast vs `base0`/`base1`) |
+| `text1` | `#4B5263` | `#9BA0AE` | `#B0B6C6` | Secondary labels / captions (`>= 5.2:1` vs `base1`) |
+| `ok` | `#0E7C56` | `#4CD9A6` | `#52E5B0` | Verified / operational / confirmation |
+| `warn` | `#9C6200` | `#F2B84B` | `#FFC857` | Caution / RAM-session notice / advisory |
+| `alert` | `#C62828` | `#FF6B6B` | `#FF7A7A` | Error / destructive / deny (`consent` negative) |
+| `disabled_fg` | `#8C93A4` | `#5F6575` | `#585E6E` | Unavailable hardware control label |
 
 *Note on Alpha / Blur Degradation (`Appendix A.2`):*  
 Under `TOK-BLUR-1..3`, CPU software rendering substitutes pre-blended translucent-equivalent surface fills (`base1` / `surface_alt` / `accent_soft`) paired with `border_subtle` / `border_focus` (`1–2 px`). Drop shadows are prohibited in `Ind Surface v2`.

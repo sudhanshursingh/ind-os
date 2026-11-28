@@ -1,35 +1,27 @@
-# Ind OS Hardware Compatibility Matrix v1 (Motorola Moto G60 `hanoip`)
+# Ind OS Hardware Compatibility Matrix (`hanoip` — Physical Ground Truth)
 
 **Document ID:** MATRIX-HW-001  
-**Target Device:** Motorola Moto G60 (Qualcomm Snapdragon 732G SM7150-AC)  
-**Standard:** PRD-001 §8.3, Ind OS Development Bible §8.15 Table 19.2  
-**Status:** PUBLISHED & RATIFIED (Sprint SP-104)  
+**Target Device:** Motorola Moto G60 4G (`hanoip`, XT2135-2 / Qualcomm SM7150-AC Snapdragon 732G)  
+**Standard:** PRD-001 §8.3, Development Bible §8.15, Rules N-02, N-06, N-13  
+**Reconciled Date:** 2026-11-28 (Supersedes pre-purge Oct-27 placeholder claims)
 
 ---
 
-| # | Subsystem / Component | Hardware Device | Status | Rationale / Verification Evidence |
-| :-: | :--- | :--- | :-: | :--- |
-| 1 | **Boot-Chain & Recovery** | Qualcomm PBL / SBL / Fastboot / EDL | **WORKS** | Stages 300–304: 115200 8N1 UART console, EDL unbrick pinout validated. |
-| 2 | **CPU Core & Architecture** | Octa-core Kryo 470 (2x Gold + 6x Silver) | **WORKS** | Stages 315–319: ARM64 v8.2-A MMU 4KB translation, GICv3 interrupt distributor. |
-| 3 | **System Memory (DRAM)** | 6GB LPDDR4X @ 1866MHz | **WORKS** | Stages 316–319: Zero memory corruption across 4GB continuous mapping test. |
-| 4 | **Mass Storage (UFS)** | 128GB Qualcomm UFS 2.2 Gear 3 | **WORKS** | Stages 320–324 & 445–449: IndFS root mount, clean journal replay, A/B slots. |
-| 5 | **Display Scanout Panel** | Tianma FT8726 6.8" DSI LCD (1080x2460 @ 120Hz) | **WORKS** | Stages 330–334 & 450–454: 120Hz double-buffered zero-copy swapchain. |
-| 6 | **Touchscreen Controller** | FocalTech FT3518 I2C Multi-Touch | **WORKS** | Stages 345–349 & 452: Multi-finger coordinate acquisition with <16ms latency. |
-| 7 | **Power Management (PMIC)** | Qualcomm PM6150 / PM6150L & SMB1395 | **WORKS** | Stages 350–354 & 455–459: Voltage rails, fuel-gauge battery telemetry, thermal governor. |
-| 8 | **USB Interface** | Synopsys DWC3 USB 2.0/3.1 Type-C | **WORKS** | Stages 375–379: USB peripheral enumeration, ADB serial transfer. |
-| 9 | **Wi-Fi Connectivity** | Qualcomm WCN3990 802.11a/b/g/n/ac 2x2 MIMO | **WORKS** | Stages 385–389: BSSID scan, WPA2/WPA3 handshake frame parser. |
-| 10 | **Bluetooth Connectivity** | Qualcomm WCN3990 Bluetooth 5.0 LE | **WORKS** | Stages 390–394: HCI UART packet transport, advertising packet reception. |
-| 11 | **Sensor Subsystem** | InvenSense ICM-42607 (IMU) + AK09918 + ALS/Prox | **WORKS** | Stages 395–414: Microsecond timestamp synchronization, event multiplexing hub. |
-| 12 | **Audio Codec & Output** | Qualcomm WCD9385 & SLIMbus DMA | **WORKS** | Stages 415–424: 48kHz stereo PCM streaming, zero-pad buffer underrun recovery. |
-| 13 | **Neural Accelerator (NPU)** | Qualcomm Hexagon 688 DSP | **OUT-OF-SCOPE** | **Excluded per Rule N-01:** Closed-source binary firmware blobs forbidden in TCB. Replaced by ARM64 CPU NEON quantized inference (SP-96). |
-| 14 | **Camera ISP** | Qualcomm Spectra 350L Dual ISP | **PARTIAL** | MIPI CSI-2 bus probing verified; full image pipeline scheduled for Phase 10. |
-| 15 | **Biometric Fingerprint** | Fingerprint Cards FPC1020 SPI Sensor | **PARTIAL** | SPI communication and register read verified; biometric enclave scheduled for Phase 10. |
-
----
-
-### Summary Statistics
-- **Total Components Audited:** 15
-- **WORKS (Fully Functional):** 12 (80.0%)
-- **PARTIAL (Phase 10 Target):** 2 (13.3%)
-- **OUT-OF-SCOPE (Rule N-01 Excluded):** 1 (6.7%)
-- **BLOCKED:** 0 (0.0%)
+| # | Subsystem / Component | Physical Silicon / Hardware | Current IndOS Status | Empirical Evidence / Notes |
+| :-: | :--- | :--- | :---: | :--- |
+| 1 | **Boot-Chain & Recovery** | Qualcomm PBL / ABL Fastboot + EDL `9008` | **WORKS (RAM Boot)** | Non-destructive `fastboot boot target/indos-hanoip-boot.img` verified on `ZD2225QGHM` (`SP-72`, `29e34ad`). Flash/AVB2 custom partition install unexecuted (`Rule N-06`). |
+| 2 | **CPU Core & MMU** | Kryo 470 ARM64 + Dual-Granule MMU (`16KB` TTBR1 / `4KB` TTBR0) | **WORKS (Core 0)** | `SCTLR_EL1.M=1`, `DIAGNOSIS STATUS: PASSED` on physical phone (`MOTO-G60-PHYSICAL-HARDWARE-VALIDATION.md`). Secondary cores (SMP) not enabled on `hanoip`. |
+| 3 | **Interrupts & Timer** | ARM GICv3 (`GIC-600`, NS Group 1) + Generic Timer (`PPI=18`) | **WORKS** | Live `100.0 Hz` ticks (`SPUR=0`, `UNEX=0`, `>152,700` interrupts) verified in `SP-71CD` (`SP-71CD-GICV3-TIMER-ACCEPTANCE-REPORT.md`). |
+| 4 | **System Memory (DRAM)** | 6 GB LPDDR4X (`6,692 MB` via runtime DTB) | **WORKS (Bounded)** | Runtime DTB memory & reserved holes parsed; kernel allocator safely clamped to `256 MiB` (`0x8000_0000..0x9000_0000`, `SP-70B`). |
+| 5 | **Watchdog Protection** | Qualcomm APCS Watchdog (`0x17C1_0000`) | **WORKS** | Disarmed & petted safely without spurious resets (`qcom_watchdog.rs`). |
+| 6 | **Display Panel** | Tianma `tm_ili7807s_fhd_vid` (`1080x2460`) via ABL `simplefb` + MDSS RO probe | **WORKS (CPU SW)** | Active `0x9C00_0000` / `0x9D00_0000` double-buffered `Normal_NC` scanout (`PEN-004` CPU rendering; no Adreno GPU or hardware VSYNC overlay). |
+| 7 | **Touchscreen Digitizer** | Ilitek `ILI7807S` TDDI over QUPv3 SE6 SPI + GPIO9 (`0x7F` dual-edge) | **WORKS (Frozen Baseline)** | `90,624B` 3-block IRAM load, Tag `0xB0` relocation (`0x020870`/`0x020670`), DMA1 CRC pass, physical touch confirmed (`29e34ad`). GPIO9 uses working dual-edge rather than falling-edge. |
+| 8 | **Physical Side Buttons** | `K58` Assistant Key + Volume Up/Down GPIO inputs | **WORKS** | Debounced K58 short/long switch parity wired (`touch_controller_core.rs` + `kernel/src/ui/a11y.rs`). |
+| 9 | **Serial Console (UART)** | QUPv3 SE3 (`0x0088_C000`) / SE8 (`0x00A8_8000`) | **PARTIAL / DISABLED** | Probe validates GCC Wrap0 clocks; physical TX serial console disabled (`console_base = 0`); output via display HUD (`SP-73`). |
+| 10 | **Mass Storage (UFS 2.1)** | SKhynix 128 GB UFSHCI (`0x01D8_4000`) | **PARTIAL (Read-Only Guard)** | Clock-gated UFSHCI register probe + in-RAM IndFS WAL crash recovery (`SP-74/75`). Physical NAND writes **strictly blocked** by `INV-UFS-JRN-003` (`UNAVAILABLE` for persistence). |
+| 11 | **Power Management (PMIC)** | Qualcomm PM7150 / PM7150L SPMI & Fuel Gauge | **UNAVAILABLE** | No physical SPMI or battery ADC driver (`SP-80/81` mocks purged in `efe308b`). |
+| 12 | **Thermal Management** | Qualcomm TSENS (`0x01F0_8000`) | **UNAVAILABLE** | No physical TSENS driver (`SP-82` mock purged in `efe308b`). |
+| 13 | **USB Interface** | Synopsys DWC3 USB (`0x0A60_0000`) | **UNAVAILABLE** | No DWC3 USB runtime driver (`SP-84/85` unimplemented). |
+| 14 | **Wi-Fi / Bluetooth** | Qualcomm WCN3990 | **UNAVAILABLE** | No radio, IPC-QMI, or firmware loader on `hanoip` (`SP-86..88` unimplemented). |
+| 15 | **Audio / Sensors / Camera / Biometrics** | WCD9385 / IMU / Spectra 350L / FPC1020 | **UNAVAILABLE** | Zero physical drivers implemented (`SP-89..95` unimplemented). |
+| 16 | **Neural Accelerator (DSP)** | Qualcomm Hexagon 688 DSP | **OUT-OF-SCOPE (`Rule N-01`)** | Closed-source proprietary blob excluded from TCB per Rule N-01. |

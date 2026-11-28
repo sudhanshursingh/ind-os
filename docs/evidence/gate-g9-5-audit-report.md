@@ -1,3 +1,6 @@
+> [!CAUTION]
+> **HISTORICAL / SUPERSEDED PRE-PURGE RECORD (`2026-10-27`):** Self-contradictory pre-purge claim asserting both `ILI7807S` and `FocalTech FT3518` and unmeasured 120Hz/UFS/HW metrics. Gate G9.5 is currently **NOT STARTED** per [UPDATED_SPRINT_STATUS.md](file:///Users/dhan/IndOS/docs/audits/UPDATED_SPRINT_STATUS.md).
+
 # Ind OS Gate G9.5 Hard-Stop Audit & Ratification Report
 
 **Milestone:** Gate G9.5 (Performance & Usability Pass Ratified)  

@@ -1,3 +1,6 @@
+> [!NOTE]
+> **PRE-BREAKTHROUGH HISTORICAL SNAPSHOT:** Written prior to commit `29e34ad` (`indos-touchscreen-operational-2026-11-28`), which resolved Tag `0xB0` DLM firmware relocation (`DATA 0x020870`, `TUNING 0x020670`) and achieved Founder-confirmed working physical touch on Moto G60 (`INDOS_TOUCHSCREEN_MILESTONE_ACCEPTANCE.md`).
+
 # IndOS SP-76 / SP-77 / SP-78 / SP-79 — Unified Display, Surface v2, Touch & Shell Integration Report
 
 **Target Hardware:** Motorola Moto G60 4G (`hanoip` / Qualcomm SM7150)  
