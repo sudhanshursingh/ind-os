@@ -233,6 +233,7 @@ pub fn test_aud_006_pure_safe_rust_and_concurrency() {
     // Verify global singleton locking and recording
     {
         let mut log = AUDIT_LOG.lock();
+        log.init();
         let initial_len = log.len();
         let seq = log.record(
             AuditEventType::PolicyAllow,
