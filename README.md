@@ -7,8 +7,8 @@ A sovereign, pure-Rust microkernel operating system built from scratch (`IndK` A
 - **Target Hardware:** Motorola Moto G60 (`hanoip`, Qualcomm SM7150 / Snapdragon 732G) booted non-destructively via `fastboot boot` (RAM-only, `Rule N-06`).
 - **Physical Touch & Display Milestone (`indos-touchscreen-operational-2026-11-28` / `29e34ad`):** `1080x2460` `simplefb` scanout and `Ilitek ILI7807S` TDDI capacitive touch (`90,624B` 3-block IRAM download + DMA1 CRC-32 + Tag `0xB0` relocation + QUPv3 SE6 SPI + GPIO9 dual-edge) are verified working on hardware.
 - **Experience Foundation (`UX-01..UX-05`):**
-  - `UX-01` (`Warm Ivory Light` system shell): Physically verified with Moto G60 touch.
-  - `UX-02..UX-05` (Notifications, Integrity-Checked Settings, 6-state App Runtime + Notes/WhyExplorer/Recents, Magnifier/SemanticTree/Switch Access): Implemented inside EL1 `kernel/src/ui/` (`#![forbid(unsafe_code)]`, zero heap), passing host unit/emulator tests; **pending physical Moto G60 finger validation and EL0 `uxd` (`DEF-001`) isolation**.
+  - `UX-01`..`UX-05` (`Warm Ivory` system shell, notifications/DND/AIS kill-switch, FNV-1a settings/2-tap consent, 6-state app slots + Recents/Notes/Why, and SemanticTree/`100–400%` Magnifier/Switch parity) are implemented inside EL1 `kernel/src/ui/` (`#![forbid(unsafe_code)]`, zero heap), host-tested (`41/41` emulator UI + `130/130` `userspace/ux`), and **Founder-confirmed physically exercised on Moto G60 (`2026-11-28`)**.
+  - Underlying gaps remain open: hardware perf benchmarks (`G9.5`), kernel `AUDIT_LOG`/`CONSENT_BROKER` UI wiring, real EL0 `uxd` syscalls (`DEF-001`), live EL0 `aisd`, and QEMU CI (`SP-01/SP-03`).
 - **Unimplemented Hardware on `hanoip`:** UFS NAND write (RO guard `INV-UFS-JRN-003` active), PMIC/battery gauge, USB data, Wi-Fi, Bluetooth, cellular, audio, camera, sensors, and biometrics remain `UNAVAILABLE`.
 
 ## Authoritative Documents

@@ -1,90 +1,84 @@
-# Ind OS — Master Phase, Gate & Sprint Status Ledger (`SP-00..SP-184`)
+# Ind OS — Master Gate & Sprint Status Ledger (`G0–G12`, `SP-00..SP-184`, `UX-01..UX-05`)
 
-**Document ID:** `INDOS-MASTER-STATUS-2026-11-28`  
-**Reconciled Date:** 2026-11-28 (Supersedes pre-touch Nov-01 & pre-purge Oct-27 claims)  
-**Governing Standards:** [Ind_OS_Development_Bible_v1.0.0.0.md](file:///Users/dhan/IndOS/Ind_OS_Development_Bible_v1.0.0.0.md) (`v1.1.1.1`), Rules N-01..N-13  
-**Anchored Baselines:** `indos-touchscreen-operational-2026-11-28` (`29e34ad`), `UX-01..UX-05` (`f88cc90..c7bea5f`)
+**Document ID:** `INDOS-MASTER-STATUS-2026-11-28-R1`  
+**Baseline Anchor:** `clean-baseline-2026-11-28` (`eac541e`)  
+**Hardware Milestone:** `indos-touchscreen-operational-2026-11-28` (`29e34ad`)  
+**UX Wave 2 Commits:** `f88cc90` (`UX-01`), `d919a46` (`UX-02`), `31a8c40` (`UX-03`), `d500e22` (`UX-04`), `c7bea5f` (`UX-05`)  
+**Governing Bible:** [Ind_OS_Development_Bible_v1.0.0.0.md](file:///Users/dhan/IndOS/Ind_OS_Development_Bible_v1.0.0.0.md) (`v1.1.0.0` + `v1.1.1.0 PEN-013` + `v1.1.1.1` reconciliation note)
 
 ---
 
-## Permitted Status Taxonomy (Strict)
+## Multi-Dimensional Status Vocabulary
 
-Every gate, phase, sprint (`SP-00`..`SP-184`), and Experience Foundation item (`UX-01`..`UX-05`) is classified strictly using one of these seven statuses:
-- **`COMPLETE — VERIFIED`**
-- **`COMPLETE — HARDWARE VERIFIED`**
-- **`IMPLEMENTED — VERIFICATION PENDING`**
-- **`PARTIAL`**
-- **`NOT STARTED`**
-- **`BLOCKED`**
-- **`DEFERRED — BIBLE AUTHORIZED`**
+No sprint or gate is collapsed into a single misleading "complete" label. Statuses distinguish:
+- **`NOT STARTED`** | **`IN PROGRESS`** | **`IMPLEMENTED`** | **`HOST VERIFIED`** | **`EMULATOR VERIFIED`** | **`HARDWARE VERIFIED`** | **`FOUNDER ACCEPTED`** | **`PARTIAL`** | **`BLOCKED`** | **`DEFERRED`**
 
 ---
 
 ## 1. Master Gate Reconciliation (`G0` through `G12`)
 
-| Gate | Phase / Scope | Sprints | Reconciled Status | Empirical Basis & Remaining Gaps |
-|---|---|---|---|---|
-| **Gate G0** | Phase 0: Foundation | `SP-00..03` | **`PARTIAL`** | Governance (`SP-00`, `PEN-013` Option C) and specs (`SP-02`) complete; `SP-01` host lacks `qemu-system-aarch64` / Docker; `SP-03` `test_corrupt_boot.py` ignores `run_qemu.sh` exit 127. |
-| **Gate G1** | Phase 1: Kernel Bootstrap | `SP-04..09` | **`COMPLETE — VERIFIED`** | Verified in Oct-26 QEMU evidence pack (`docs/evidence/GATE-G1-AUDIT.md`, `evidence/G1/`). Note: physical `hanoip` UART console disabled (`console_base = 0`); host QEMU re-run currently unavailable locally. |
-| **Gate G2** | Phase 2: Core Kernel | `SP-10..15` | **`COMPLETE — VERIFIED`** | Dual-granule MMU verified in QEMU (`GATE-G2-AUDIT.md`, `DEF-MMU-002-qemu-reproducible.log`) AND physically (`indos-hanoip-mmudiag.img` `DIAGNOSIS STATUS: PASSED`). Multi-process EL0 scheduling limited to `runtime.rs` harness. |
-| **Gate G3** | Phase 3: Security Spine | `SP-16..23` | **`COMPLETE — VERIFIED`** | Capabilities, IPC endpoints, SHA-256 audit log, consent broker, and redteam assertions verified in QEMU kernel stages (`GATE-G3-AUDIT.md`, Stages <=105). EL0 cross-process capability chaining pending `userspace/` EL0 execution. |
-| **Gate G4** | Phase 4: VFS, Drivers, SMP, HAL | `SP-24..31` | **`COMPLETE — VERIFIED`** | Verified in QEMU (`gate-g4-audit-report.md`, Stage 105; VirtIO, IndFS WAL, HAL traits). Physical `hanoip` secondary SMP cores and physical RW block I/O remain pending. |
-| **Gate G5** | Phase 5: Userspace & Dev OS | `SP-32..40` | **`PARTIAL`** | Standalone `userspace/*` crates compile for ARM64 (`0 unsafe`), `package_developer_os.sh` & Stage 151 `golden-boot-g5.log` exist; however, sibling crates (`init`..`testsuite`) have **0 unit tests**, `init` spins idle, and Stage 106–151 still run against in-kernel `kernel/src/userspace/` mirrors (`OP-01`/`OP-02` deferred). |
-| **Gate G6** | Phase 6: AIS + ENF + Consent | `SP-41..50` | **`PARTIAL`** | Genuine skeletons/models exist in `userspace/ais/` (`0 lib tests`) and `kernel/src/userspace/`. Top-level `ais/` empty; zero live runtime binding to `hanoip` or `uxd`; Oct-27 Stage 202 claim superseded by `efe308b`. |
-| **Gate G7** | Phase 7: Network + Updates | `SP-51..59` | **`PARTIAL`** | Pure-Rust packet/TCP/TLS/firewall modules compile in `userspace/net/` + `userspace/store/src/ab_update.rs`; zero physical NIC/Wi-Fi hardware path on `hanoip`; Oct-27 Stage 248 claim superseded by `efe308b`. |
-| **Gate G8** | Phase 8: UX Shell & App Framework | `SP-60..69` | **`IMPLEMENTED — VERIFICATION PENDING`** | `userspace/ux/` passes `130/130` host tests + `make perf-check` + `SP-64..69` validation reports (`docs/evidence/gate-g8-audit-report.md`: `READY FOR FOUNDER REVIEW`). Open blockers: live QEMU reproduction, 15+ human usability trial, non-engineer demo, two-person Founder sign-off, EL0 `uxd` wiring (`DEF-001`). |
-| **Gate G9** | Phase 9: Moto G60 Bring-up | `SP-70..109` | **`PARTIAL`** | Physical display, DTB/MMU, GICv3 `100Hz` timer, watchdog, and `ILI7807S` capacitive touch are **`COMPLETE — HARDWARE VERIFIED`**. Pending: UFS RW (`SP-74/75`), PMIC/USB/Wi-Fi/BT/Sensors/Audio (`SP-80..95`), NEON AIS (`SP-96..97`), EL0 `hanoip` services & 10-boot soak (`SP-98..109`). Oct-27 G9 ratification superseded. |
-| **Gate G9.5** | Phase 9.5: Perf & Usability | `SP-110..115` | **`NOT STARTED`** | Zero hardware latency/throughput benchmarks recorded (`412ms`/`5.4ms` claims in Oct-27 G9.5 report invalidated). |
-| **Gate G10** | Phase 10: Hardening & Beta Ready | `SP-116..126` | **`NOT STARTED`** | Zero formal proofs (Kani/Lean/Coq) in CI, zero external security audit reports, zero production keys (`G10_EVIDENCE_MATRIX.md`). Oct-27 G10 claim invalidated. |
-| **Gate G11** | Phase 11: Primary Applications | `SP-127..170` | **`PARTIAL`** | Prototype EL1 surfaces (`UX-02..UX-05`) implemented locally in `kernel/src/ui/`; Phone/Messages partial draft libs exist inside `userspace/ux/`; `apps/` empty (`0 files`). Not integrated into EL0 apps. |
-| **Gate G12** | Phase 12: Beta & v1.0 Release | `SP-171..184` | **`NOT STARTED`** | Entire Phase 12 unstarted. |
+| Gate | Scope | Sprints | Code / Impl | Host / CI | Emulator (QEMU) | Physical HW (`hanoip`) | Founder Acceptance | Reconciled Gate Verdict |
+|---|---|---|:---:|:---:|:---:|:---:|:---:|---|
+| **G0** | Phase 0: Foundation | `SP-00..03` | `IMPLEMENTED` | `PARTIAL` *(QEMU/CI bug)* | `BLOCKED` *(no host QEMU)* | `N/A` | `PARTIAL` *(`PEN-013`/`DEC-001` signed; `evidence/G0/` missing)* | **`PARTIAL / BLOCKED`** |
+| **G1** | Phase 1: Kernel Bootstrap | `SP-04..09` | `IMPLEMENTED` | `PASS` | `EMULATOR VERIFIED` *(Oct-26 logs; host re-run blocked)* | `PARTIAL` *(EL1 boots; UART disabled)* | `FOUNDER ACCEPTED` *(`GATE-G1-AUDIT`)* | **`EMULATOR VERIFIED / FOUNDER ACCEPTED` *(host re-run blocked)*** |
+| **G2** | Phase 2: Core Kernel | `SP-10..15` | `IMPLEMENTED` | `PASS` *(`verify_g2`, dual-granule)* | `EMULATOR VERIFIED` *(Oct-26/Nov-01)* | `HARDWARE VERIFIED` *(MMU diag passed; multi-proc HW unrun)* | `FOUNDER ACCEPTED` *(`GATE-G2-AUDIT`, `DEF-002`)* | **`EMULATOR VERIFIED / PARTIAL HW`** |
+| **G3** | Phase 3: Security Spine | `SP-16..23` | `IMPLEMENTED` | `PASS` *(`zero_ambient`)* | `EMULATOR VERIFIED` *(Stages <=105)* | `PARTIAL` *(EL1 UI bypassed `AUDIT_LOG`/`CONSENT_BROKER`)* | `FOUNDER ACCEPTED` *(`GATE-G3-AUDIT`)* | **`EMULATOR VERIFIED / PARTIAL ON HW`** |
+| **G4** | Phase 4: VFS, Drivers, SMP, HAL | `SP-24..31` | `IMPLEMENTED` | `PASS` *(`verify_g4`)* | `EMULATOR VERIFIED` *(Stage 105; VirtIO/SMP/IndFS)* | `PARTIAL` *(HAL core present; no HW SMP/RW storage)* | `FOUNDER ACCEPTED` *(`gate-g4-audit-report`)* | **`EMULATOR VERIFIED / PARTIAL HW`** |
+| **G5** | Phase 5: Userspace & Dev OS | `SP-32..40` | `PARTIAL` | `PARTIAL` *(0 lib tests in crates)* | `EMULATOR VERIFIED (mirror only)` *(Stage 151 tests kernel/src/userspace)* | `NOT STARTED` *(no EL0 processes on `hanoip`)* | `DISPUTED` *(Oct-27 claim used kernel mirrors; `SP-32..40-validation.md` absent)* | **`PARTIAL`** |
+| **G6** | Phase 6: AIS + ENF + Consent | `SP-41..50` | `PARTIAL` | `PARTIAL` *(0 lib tests on `userspace/ais`)* | `INVALIDATED` *(Stage 202 purged `efe308b`)* | `NOT STARTED` *(zero AIS model runtime)* | `SUPERSEDED` *(Oct-27 G6 claim invalidated)* | **`PARTIAL`** |
+| **G7** | Phase 7: Net + Updates | `SP-51..59` | `PARTIAL` | `PARTIAL` *(`userspace/net` checks only)* | `INVALIDATED` *(Stage 248 purged `efe308b`)* | `NOT STARTED` *(zero NIC/Wi-Fi drivers)* | `SUPERSEDED` *(Oct-27 G7 claim invalidated)* | **`PARTIAL`** |
+| **G8** | Phase 8: UX Shell & App Framework | `SP-60..69` | `IMPLEMENTED` | `HOST VERIFIED` *(`130/130` `ux`, `perf-check`)* | `NOT STARTED / BLOCKED` *(no host QEMU)* | `PARTIAL` *(EL1 `UX-01..05` accepted; EL0 `uxd` `DEF-001` missing)* | `IN REVIEW` *(`gate-G8-dec001-review` unsigned)* | **`HOST VERIFIED / PARTIAL` *(EL0 `uxd`, QEMU, human study open)*** |
+| **G9** | Phase 9: Moto G60 Bring-up | `SP-70..109` | `PARTIAL` | `HOST VERIFIED` *(`41/41` emulator UI)* | `N/A` | `HARDWARE VERIFIED` *(`SP-70..73`, `SP-76..79` only; `SP-80..109` absent)* | `PARTIAL` *(Display, Touch, `UX-01..05` accepted; PMIC/UFS-RW/radios missing)* | **`IN PROGRESS / PARTIAL` *(Oct-27 G9 claim invalidated)*** |
+| **G9.5** | Phase 9.5: Perf & Usability | `SP-110..115` | `NOT STARTED` | `NOT STARTED` | `NOT STARTED` | `NOT STARTED` *(zero HW perf metrics)* | `SUPERSEDED` *(Oct-27 G9.5 claim invalidated)* | **`NOT STARTED`** |
+| **G10** | Phase 10: Hardening & Beta Ready | `SP-116..126` | `NOT STARTED` | `NOT STARTED` | `NOT STARTED` | `NOT STARTED` | `SUPERSEDED` *(Oct-27 G10 claim invalidated; `G10_EVIDENCE_MATRIX`)* | **`NOT STARTED`** |
+| **G11** | Phase 11: Primary Apps | `SP-127..170` | `PARTIAL` | `HOST VERIFIED` *(EL1 `UX-02..05` + `ux` lib tests)* | `NOT STARTED` | `PARTIAL` *(EL1 shell prototypes accepted; `apps/` empty; zero telephony/SMS/Lock Screen)* | `PARTIAL` *(`UX-02..05` only; G11 not met)* | **`PARTIAL`** |
+| **G12** | Phase 12: Beta & v1.0 | `SP-171..184` | `NOT STARTED` | `NOT STARTED` | `NOT STARTED` | `NOT STARTED` | `NOT STARTED` | **`NOT STARTED`** |
 
 ---
 
 ## 2. Granular Sprint Ledger (`SP-00` through `SP-184`)
 
-| Sprint Range | Component / Milestone Description | Status | Honest Evidence / Gap Note |
+| Sprint(s) | Official Title / Scope | Status Dimensions | Detailed Basis & Open Dependencies |
 |---|---|---|---|
-| **SP-00** | Repository & Governance Bootstrap | **`COMPLETE — VERIFIED`** | Monorepo layout, DCO commit enforcer `ci/check_commit_msg.py`, `PEN-013` Option C resolved. |
-| **SP-01** | Toolchain & Container Environment | **`PARTIAL`** | Rust `1.82.0` + `Containerfile` pinned; current host lacks native `qemu-system-aarch64` and running Docker daemon. |
-| **SP-02** | Architecture Specification Skeleton | **`COMPLETE — VERIFIED`** | Canonical specs present across `docs/architecture/`. |
-| **SP-03** | Evidence & Test Harness | **`PARTIAL`** | `ci/run_qemu_test.py --self-test` passes; `ci/test_corrupt_boot.py` ignores `run_qemu.sh` exit `127` (stale log hazard). |
-| **SP-04 .. SP-08** | Boot Entry, Console, Mem Discovery, Heap, GICv2/Timer | **`COMPLETE — VERIFIED`** | Verified in QEMU (`GATE-G1-AUDIT.md`, `golden-boot-g5.log`). `hanoip` disables PL011 and uses GICv3 (`SP-71C/D`). |
-| **SP-09** | Boot Hardening & Corrupt Rejection | **`COMPLETE — VERIFIED`** | Verified in Oct-26 QEMU pack (`evidence/G1/`); host live QEMU re-run currently unavailable locally. |
-| **SP-10 .. SP-11** | Dual-Granule MMU (`16KB`/`4KB`) & `INDBIN` | **`COMPLETE — VERIFIED`** | Verified in QEMU (`DEF-MMU-002-qemu-reproducible.log`), `verify_dual_granule.py`, AND physical `indos-hanoip-mmudiag.img`. |
-| **SP-12 .. SP-15** | Scheduler, Syscalls `0..11`, Objects, Kernel Stress | **`COMPLETE — VERIFIED`** | Verified inside `kernel/src/verification.rs` (`GATE-G2-AUDIT.md`); syscalls `0..11` only (no FB/Touch IPC syscalls yet). |
-| **SP-16 .. SP-23** | CSpace, IPC Endpoints, Audit SHA-256, Consent, Redteam, G3 | **`COMPLETE — VERIFIED`** | Verified in `kernel/src/verification.rs` (`GATE-G3-AUDIT.md`); not yet wired to `kernel/src/ui/`. |
-| **SP-24 .. SP-31** | VFS, IndFS WAL, Driver Framework, VirtIO, SMP, OOM, Telemetry, HAL | **`COMPLETE — VERIFIED`** | Verified in QEMU (`gate-g4-audit-report.md` Stage 105); `hanoip` lacks physical SMP & writable block device. |
-| **SP-32 .. SP-39** | Standalone Userspace Daemons (`init`, `libindus`, `devmgr`, `shell`, `logd`, `store`, `edit`, `testsuite`) | **`PARTIAL`** | All 8 crates compile for `aarch64-unknown-none` cleanly; `0` host lib tests; `init` loops without EL0 child scheduling; tests still run via `kernel/src/userspace/` mirrors. |
-| **SP-40** | Developer OS v0.1 Packaging & G5 | **`PARTIAL`** | `package_developer_os.sh` + Stage 151 `golden-boot-g5.log` exist; true standalone EL0 execution incomplete (`OP-01`/`OP-02` open). |
-| **SP-41 .. SP-50** | AIS Sandbox, Intent ABI, Policy v2, Consent, Memory, Explain, Feedback, Sentinel, Quality, Redteam | **`PARTIAL`** | Model/policy code in `userspace/ais/` (`0 lib tests`) and `kernel/src/userspace/`; `ais/` empty; zero connection to `hanoip` UI/runtime; Oct-27 Stage 202 claims invalidated. |
-| **SP-51 .. SP-59** | Net Core, TLS, DHCP/DNS/FW, A/B Update, Ceremony, Sentinel, Interop, Soak, Phase 7 SBOM | **`PARTIAL`** | Protocol state machines in `userspace/net/` and `userspace/store/` compile; unverified on physical radios/NIC; Oct-27 Stage 248 claims invalidated. |
-| **SP-60 .. SP-69** | `userspace/ux/` Compositor, Shell v2, Intent UI, App Framework, A11y, Proactive UI, Core Apps, Perf Budget, UX Val, Polish | **`IMPLEMENTED — VERIFICATION PENDING`** | `130/130` host tests + `make perf-check` pass (`docs/evidence/gate-g8-audit-report.md`); QEMU boot, human usability study (`SP-68`), non-engineer demo, and Founder sign-off open. |
-| **SP-70 .. SP-71** | Moto G60 Lab Setup, DTB Discovery, GICv3 NS Group 1 & `100Hz` Timer (`PPI=18`) | **`COMPLETE — HARDWARE VERIFIED`** | Verified on `ZD2225QGHM` (`SP-70B`, `SP-71A/B/CD` reports & physical runs). |
-| **SP-72 .. SP-73** | Boot Chain Proof & SM7150 Core Enablement (APCS WDT, Kryo EL1, UART Probe) | **`COMPLETE — HARDWARE VERIFIED`** | Repeated clean RAM boots verified on `ZD2225QGHM` (`SP-72-73` report). |
-| **SP-74 .. SP-75** | UFSHCI Read-Only Probe & IndFS WAL Write-Guard (`INV-UFS-JRN-003`) | **`PARTIAL`** | UFSHCI RO clock-gated probe + `.bss` IndFS WAL tests pass; physical NAND R/W & persistent storage **BLOCKED / RO-LOCKED** during RAM boot. |
-| **SP-76 .. SP-77** | MDSS/DSI0 RO Probe & Double-Buffered `simplefb` `1080x2460` CPU Compositor | **`COMPLETE — HARDWARE VERIFIED`** | `PEN-004` CPU SW scanout verified visually & interactively on Moto G60 (`UX-01`). |
-| **SP-78 .. SP-79** | `ILI7807S` QUPv3 SE6 SPI + `90,624B` FW + `0xB0` Relocation + DMA1 CRC + GPIO9 `0x7F` + UI Input Router | **`COMPLETE — HARDWARE VERIFIED`** | Founder-confirmed physical finger touch working (`29e34ad` / `indos-touchscreen-operational-2026-11-28`). |
-| **SP-80 .. SP-95** | PMIC `SPMI`, Fuel Gauge, `TSENS` Thermal, `DWC3` USB, `WCN3990` Wi-Fi/BT, Sensors, `WCD9385` Audio | **`NOT STARTED`** | Previous fake stubs purged in `efe308b`; shell exposes all of these honestly as `UNAVAILABLE`. *(Note: Git tags `sp80..sp82-completed` remain only as pre-purge historical commit anchors).* |
-| **SP-96 .. SP-97** | On-Device NEON AIS Runtime & Hardware Thermal Governor | **`NOT STARTED`** | Unimplemented on `hanoip`. |
-| **SP-98 .. SP-109** | `hanoip` EL0 Daemons, RW IndFS, A/B OTA, Endurance Soak, 10x Cold-Boot Pack | **`NOT STARTED`** | Hardware matrix updated truthfully (`hardware-compatibility-matrix.md`); Oct-27 G9 pack invalidated. |
-| **SP-110 .. SP-115** | Performance & Usability Pass (`Gate G9.5`) | **`NOT STARTED`** | Unmeasured on physical silicon; Oct-27 claims invalidated. |
-| **SP-116 .. SP-126** | Formal Proofs CI, External Security Audit, Red-Team Campaign, Prod Ops (`Gate G10`) | **`NOT STARTED`** | Zero proof harnesses/audits/ceremony artifacts (`G10_EVIDENCE_MATRIX.md`). |
-| **SP-127** | App Framework Extensions & 6-State Lifecycle | **`IMPLEMENTED — VERIFICATION PENDING`** | Working EL1 shell-local `AppRuntimeEngine` (`kernel/src/ui/app_runtime.rs`); isolated EL0 per-app process execution still **`PARTIAL`**. |
-| **SP-128** | Cross-App Services (Share Sheet, Intents, Clipboard, Search) | **`PARTIAL`** | Data modules exist only in unlinked `userspace/ux/src/{share_sheet,intent_registry,clipboard,global_search}.rs`; absent from EL1 shell and running daemons. |
-| **SP-129 .. SP-131** | Notification Center, Quick Settings, Recents, Discipline Rules, AIS Kill Switch | **`IMPLEMENTED — VERIFICATION PENDING`** | Working EL1 shell-local UI/state (`UX-02` & `UX-04`), host tested; **physical Moto G60 verification pending**; **Lock Screen (`REQ-APP-COMMON-015`)** & **`PlaneId::HardwareIsolated`** are **`NOT STARTED`**. |
-| **SP-132 .. SP-138** | Phone App (`SP-132..134`) & Messages App (`SP-135..138`) | **`PARTIAL`** | 7 isolated draft modules (`phone_*.rs`, `messages_*.rs`) inside `userspace/ux/src/`; no modem/telephony/SMS drivers; `apps/` empty. |
-| **SP-139 .. SP-170** | Contacts, Clock, Calculator, Camera, Gallery, Browser, Calendar, Music, Weather, Recorder, 15-User Trial, G11 | **`NOT STARTED`** | Built-in EL1 `Notes` (CRC32C) and `WhyExplorer` utilities in `kernel/src/ui/` satisfy only `SP-66` EL1 prototype scope, not standalone Tier 1 apps in `apps/`. |
-| **SP-171 .. SP-184** | Beta Cohort Onboarding, Triage, SDK, Release (`Gate G12`) | **`NOT STARTED`** | Completely unstarted. |
+| **SP-00** | Repo & Governance Bootstrap | `IMPLEMENTED \| HOST VERIFIED \| FOUNDER ACCEPTED` | Layout, DCO [check_commit_msg.py](file:///Users/dhan/IndOS/ci/check_commit_msg.py), [DEC-001](file:///Users/dhan/IndOS/docs/DECISIONS/DEC-001-founder-reasoning.md), [PEN-013 Option C](file:///Users/dhan/IndOS/docs/DECISIONS/PEN-013-android-app-compatibility.md). |
+| **SP-01** | Toolchain & Environment | `IMPLEMENTED \| PARTIAL \| BLOCKED` | Rust `1.82.0` + `tools/Containerfile` work for ARM64 compilation, but host lacks `qemu-system-aarch64` and running Docker daemon. |
+| **SP-02** | Specification Skeleton | `IMPLEMENTED \| FOUNDER ACCEPTED` | Phase 1–2 module specs present under `docs/architecture/`. |
+| **SP-03** | Evidence & Test Harness | `PARTIAL \| HOST VERIFIED (self-test) \| BLOCKED (corrupt test)` | `ci/run_qemu_test.py --self-test` passes, **but `ci/test_corrupt_boot.py` ignores `run_qemu.sh` exit `127` and reads Nov-3 log** (`DEBT-06`). |
+| **SP-04..09** | Boot, Console, Memory, Heap, GIC/Timer, Hardening | `IMPLEMENTED \| EMULATOR VERIFIED (Oct-26) \| HARDWARE VERIFIED (partial)` | QEMU `GATE-G1-AUDIT` (`20/20` cold boots in `evidence/G1/`). Physical `hanoip` disables PL011 console (`0`); host QEMU re-run currently blocked. |
+| **SP-10..11** | Dual-Granule MMU (`16KB`/`4KB`) & `INDBIN` | `IMPLEMENTED \| HOST VERIFIED \| EMULATOR VERIFIED \| HARDWARE VERIFIED \| FOUNDER ACCEPTED` | Dual-granule verified in `DEF-MMU-002` QEMU logs, `verify_dual_granule.py`, AND physical `indos-hanoip-mmudiag.img` (`DIAGNOSIS STATUS: PASSED`). |
+| **SP-12..15** | Scheduler, Syscall ABI (`0..11`), KObject Model, Stress | `IMPLEMENTED \| EMULATOR VERIFIED (kernel harness) \| PARTIAL (real EL0)` | Verified in QEMU verification stages `24..32` (`GATE-G2-AUDIT`). Syscalls `0..11` only (no FB/Touch/SHM syscalls); `runtime.rs` uses assembly stubs (`user_trap.s`). |
+| **SP-16..23** | IPC, Caps, Policy v1, Audit SHA-256, Consent, Redteam | `IMPLEMENTED \| EMULATOR VERIFIED (Stages <=105) \| PARTIAL HW` | Kernel `AUDIT_LOG`, `CONSENT_BROKER`, and `CapTable` pass QEMU stages (`GATE-G3-AUDIT`) & `check_zero_ambient_authority.py`; **not wired to `kernel/src/ui/` yet** (`DEBT-03`). |
+| **SP-24..31** | VFS, IndFS WAL, Driver FW, VirtIO, SMP, OOM, Telemetry, HAL | `IMPLEMENTED \| EMULATOR VERIFIED (Stage 105) \| PARTIAL HW` | QEMU G4 stages verified (`gate-g4-audit-report.md`); `hanoip` lacks physical SMP and writable block storage. |
+| **SP-32..39** | Standalone Userspace Crates (`init`, `libindus`, `devmgr`, `shell`, `logd`, `store`, `edit`, `testsuite`) | `IMPLEMENTED \| PARTIAL` | All 8 crates compile (`aarch64-unknown-none`, `0 unsafe`); **0 host unit tests**, `init/main.rs` spins idle, Stage `106..151` test `kernel/src/userspace/` mirrors instead (`DEBT-05`). |
+| **SP-40** | Quality & Developer OS Packaging | `PARTIAL \| EMULATOR VERIFIED (kernel mirror Stage 151)` | `package_developer_os.sh` + `golden-boot-g5.log` exist; `docs/evidence/SP-32..40-validation.md` files cited in Oct-27 G5 report are absent; EL0 process soak incomplete. |
+| **SP-41..50** | AIS Sandbox, Intent, Policy v2, Consent UX, Memory, Explain, Feedback, Sentinel, Quality, Redteam | `PARTIAL` | `userspace/ais/` compiles (`0 lib tests`) + kernel mirrors exist; `ais/` empty; **not active in runtime or on `hanoip`** (`DEBT-04`); Oct-27 Stage 202 claims invalidated (`efe308b`). |
+| **SP-51..59** | Net Core, TLS, DHCP/DNS/FW, A/B Update, Ceremony, Sentinel, Interop, Soak, SBOM | `PARTIAL` | `userspace/net/` + `userspace/store/src/ab_update.rs` compile; **no physical NIC/Wi-Fi runtime**; Oct-27 Stage 248 claims invalidated (`efe308b`). |
+| **SP-60..69** | `userspace/ux/` Compositor, Shell v2, Intent UI, App Framework, A11y, Proactive, Core Apps, Perf Budget, UX Val, Polish | `IMPLEMENTED \| HOST VERIFIED \| PARTIAL (EL0/G8 Open)` | `130/130` `userspace/ux` unit tests + `make perf-check` pass ([gate-g8-audit-report.md](file:///Users/dhan/IndOS/docs/evidence/gate-g8-audit-report.md)). **Pending:** QEMU boot, EL0 `uxd` (`DEF-001`), 15+ human trial (`SP-68`), Founder sign-off (`gate-G8-dec001-review.md`). |
+| **SP-70..71** | Moto G60 Lab Setup & Device Pack | `IMPLEMENTED \| HARDWARE VERIFIED \| FOUNDER ACCEPTED` | `ZD2225QGHM` RAM-boot verified, `hanoip.dtb`, recovery posture verified (`SP-70B`, `Rule N-06`). |
+| **SP-72** | Boot-Chain Proof | `IMPLEMENTED \| HARDWARE VERIFIED \| FOUNDER ACCEPTED` | Non-destructive `fastboot boot` v2/v3 headers + entry `CNTPCT_EL0` (`SP-72-73`). |
+| **SP-73** | Kernel Core on Hardware | `IMPLEMENTED \| HARDWARE VERIFIED \| FOUNDER ACCEPTED` | Kryo EL1h, APCS WDT, DTB 6,692 MB discovery (256 MB safe clamp), GICv3 NS Grp1 + `PPI=18` `100Hz` IRQs (`SP-71CD`, `SP-72-73`). UART disabled (`console=0`). |
+| **SP-74..75** | UFS Storage & Power-Loss Resilience | `PARTIAL \| HARDWARE VERIFIED (RO Probe) \| BLOCKED / DEFERRED (Physical Writes)` | [ufs_hanoip.rs](file:///Users/dhan/IndOS/kernel/src/hal/platform/ufs_hanoip.rs) performs RO clock-gated UFSHCI probe + `.bss` IndFS WAL tests; **physical NAND writes strictly blocked by `INV-UFS-JRN-003` (`Rule N-06`)**. |
+| **SP-76..77** | Display Panel & CPU SW Compositor | `IMPLEMENTED \| HARDWARE VERIFIED \| FOUNDER ACCEPTED` | `PEN-004` `simplefb` `1080x2460` double-buffered scanout + `UX-01..UX-05` rendering (`hanoip_display.rs`). |
+| **SP-78..79** | Touch Controller & Input Pipeline | `IMPLEMENTED \| HARDWARE VERIFIED \| FOUNDER ACCEPTED` | Frozen [ilitek_tddi.rs](file:///Users/dhan/IndOS/kernel/src/hal/platform/ilitek_tddi.rs) / [geni_spi.rs](file:///Users/dhan/IndOS/kernel/src/hal/platform/geni_spi.rs) / [touch_controller_core.rs](file:///Users/dhan/IndOS/kernel/src/hal/platform/touch_controller_core.rs): `90,624B` FW, Tag `0xB0`, DMA1 CRC, GPIO9 dual-edge (`indos-touchscreen-operational-2026-11-28`). |
+| **SP-80..85** | PMIC (`PM7150`/`SPMI`), Fuel Gauge, Thermal (`TSENS`), USB `DWC3` | `NOT STARTED` | Prior fake stubs purged (`efe308b`); UI displays honest `UNAVAILABLE`. *(Legacy tags `sp80..sp82-completed` are pre-purge anchors only).* |
+| **SP-86..95** | Wi-Fi/BT `WCN3990`, Sensors, Audio `WCD9385`, Concurrency | `NOT STARTED` | Zero drivers implemented; UI displays `UNAVAILABLE`. |
+| **SP-96..109** | On-Device AIS NEON, G5 Services on `hanoip`, Hardening, 10x Cold Boots | `NOT STARTED` | Hardware matrix corrected ([hardware-compatibility-matrix.md](file:///Users/dhan/IndOS/docs/architecture/hardware-compatibility-matrix.md)); Oct-27 G9 pack invalidated. |
+| **SP-110..115** | Performance & Usability Pass (`G9.5`) | `NOT STARTED` | **Zero physical hardware perf benchmarks measured** (Oct-27 G9.5 claims invalidated). |
+| **SP-116..126** | Formal Proofs, External Audit, Red-Team, Prod Ops (`G10`) | `NOT STARTED` | Zero CI formal proofs, zero external audits, zero prod keys ([G10_EVIDENCE_MATRIX.md](file:///Users/dhan/IndOS/docs/audits/G10_EVIDENCE_MATRIX.md)). |
+| **SP-127** | App Framework Extensions & Lifecycle | `PARTIAL \| HOST VERIFIED (EL1) \| HARDWARE VERIFIED (EL1 UI) \| FOUNDER ACCEPTED (UX-04 UI)` | EL1 `AppRuntimeEngine` implemented/accepted (`UX-04`), but **real EL0 multi-app process isolation (`DEF-001`) not built**. |
+| **SP-128** | Cross-App Services (Share, Intents, Clipboard, Search) | `PARTIAL` | Model code only inside unlinked `userspace/ux/`; absent from active runtime & `hanoip` shell. |
+| **SP-129..131** | System Surfaces (`Notification Center`, `Quick Settings`, `Recents`, `Discipline`, `AIS Kill Switch`) & `Lock Screen` | `PARTIAL \| HOST VERIFIED (EL1) \| HARDWARE VERIFIED (EL1) \| FOUNDER ACCEPTED (UX-02/04 UI)` | EL1 Notification Center, DND, Quick Controls, Recents & AIS Kill Switch UX accepted (`UX-02`/`UX-04`); **Lock Screen (`REQ-APP-COMMON-015`) and `PlaneId::HardwareIsolated` `NOT STARTED`**; `UX-02` kill switch does not command EL0 `aisd`. |
+| **SP-132..138** | Phone App & Messages App | `PARTIAL` | 7 unlinked draft modules inside `userspace/ux/`; zero modem/telephony/SMS drivers; `apps/` empty. |
+| **SP-139..184** | Remaining Tier 1/2 Apps, Beta Cohort, SDK, v1.0 (`G11`–`G12`) | `NOT STARTED` | Only EL1 in-RAM scratchpad `Notes` (`CRC32C`) & `WhyExplorer` prototypes exist in `kernel/src/ui/` (`SP-66` EL1 prototype scope). |
 
 ---
 
-## 3. Experience Foundation Audit (`UX-01`..`UX-05`)
+## 3. Experience Foundation Detailed Acceptance (`UX-01`..`UX-05`)
 
-| Sprint | Commit | Scope Built | Honest Classification | Physical Validation | Architecture / Integration Reality |
-|---|---|---|---|---|---|
-| **UX-01** | `f88cc90` | Decoupled `kernel/src/ui/`, `Warm Ivory` palette, AA proportional font, Home/Launcher/Gestures/Diagnostics | **`COMPLETE — HARDWARE VERIFIED`** | **Yes** (`ZD2225QGHM`) | Pure `#![forbid(unsafe_code)]`, zero-heap in EL1. Minor host fallback `"29E34AD4"` outside Cargo. |
-| **UX-02** | `d919a46` | `NotificationManager`, DND + Critical bypass, app rules, `AIS` kill switch sync, Quick Controls shade | **`IMPLEMENTED — VERIFICATION PENDING`** | **Not Yet Tested** | EL1 shell-local state synced to boot HW probes; AIS kill switch does not command EL0 `userspace/ais`. |
-| **UX-03** | `31a8c40` | `SystemSettingsStore`, FNV-1a checksum, categorized Settings, <=2-tap `ConsentScope` | **`IMPLEMENTED — VERIFICATION PENDING`** | **Not Yet Tested** | Real integrity checks in RAM (`RamOnlyGuarded`); **disconnected** from `kernel/src/audit/log.rs` & `consent/broker.rs`. |
-| **UX-04** | `d500e22` | `AppRuntimeEngine` 6-state lifecycle, `Recents`, `Notes` (CRC32C), `WhyExplorer`, fault containment test | **`IMPLEMENTED — VERIFICATION PENDING`** | **Not Yet Tested** | Fixed pre-commit typo (`shell.rs`) before `d500e22`; **EL0 `SYS_FB_INFO`/`SYS_TOUCH_POLL` syscalls (`DEF-001`) skipped/deferred**; cooperative EL1 slots, not isolated EL0 processes. |
-| **UX-05** | `c7bea5f` | `SemanticTree`, `[100..=400]%` `MagnifierViewport` inverse touch, 3-tier `TextScale`, Switch/`K58` parity | **`IMPLEMENTED — VERIFICATION PENDING`** | **Not Yet Tested** | Fixed pre-commit inverse zoom coordinate & pan-focus test failure before `c7bea5f`; **Indic Noto bitmap (`PEN-UX-007`) & HW haptics (`PEN-UX-001`) deferred**. |
+| Track | Commits / Modules | Implementation & Host Evidence | Physical Moto G60 & Founder Evidence | Explicit Non-Claims / Deferred Scope |
+|---|---|---|---|---|
+| **UX-01** | `f88cc90` (`kernel/src/ui/{mod,tokens,font,components,shell}.rs`, `hanoip_display.rs`) | **`IMPLEMENTED \| HOST VERIFIED`** (`tools/emulator_ui_test.rs` + zero-heap CI gate) | **`HARDWARE VERIFIED \| FOUNDER ACCEPTED`** | Runs in EL1; compile fallback string `"29E34AD4"` remains when built outside Cargo `build.rs`. |
+| **UX-02** | `d919a46` (`kernel/src/ui/notifications.rs`, `shell.rs`) | **`IMPLEMENTED \| HOST VERIFIED`** (DND/Critical bypass, app rules, AIS toggle, Quick Controls sync in `41/41` host suite) | **`HARDWARE VERIFIED \| FOUNDER ACCEPTED`** *(Founder physical test confirmed 2026-11-28)* | Hardware radios/sliders remain `UNAVAILABLE`; AIS kill switch updates shell/notifications cleanly in EL1 without controlling an EL0 `aisd` daemon. |
+| **UX-03** | `31a8c40` (`kernel/src/ui/settings_store.rs`, `shell.rs`) | **`IMPLEMENTED \| HOST VERIFIED`** (FNV-1a store integrity, categorized settings, `<=2`-tap consent in `41/41` host suite) | **`HARDWARE VERIFIED \| FOUNDER ACCEPTED`** *(Founder physical test confirmed 2026-11-28)* | Volatile RAM (`RamOnlyGuarded`, UFS write-locked `INV-UFS-JRN-003`); **not wired to kernel `AUDIT_LOG` or `CONSENT_BROKER` (`DEBT-03`)**. |
+| **UX-04** | `d500e22` (`kernel/src/ui/app_runtime.rs`, `shell.rs`) | **`IMPLEMENTED \| HOST VERIFIED`** (`41/41` suite after fixing pre-commit `shell.rs` `UiTarget`/CRC build errors) | **`HARDWARE VERIFIED \| FOUNDER ACCEPTED`** *(Founder physical test confirmed 2026-11-28)* | Cooperative EL1 app slots only (`Notes` CRC32C, `WhyExplorer`, `Recents`, diagnostic `SimulateAppFault` button); **EL0 `uxd` syscalls `SYS_FB_INFO`/`SYS_TOUCH_POLL` (`DEF-001`) deferred**. |
+| **UX-05** | `c7bea5f` (`kernel/src/ui/a11y.rs`, `shell.rs`) | **`IMPLEMENTED \| HOST VERIFIED`** (`41/41` suite after fixing pre-commit zoom-coord test & `CycleMagnifier` focus pan) | **`HARDWARE VERIFIED \| FOUNDER ACCEPTED`** *(Founder physical test confirmed 2026-11-28)* | **Indic Noto bitmap glyphs (`PEN-UX-007`) and HW haptics (`PEN-UX-001`) remain deferred**; no hardware performance benchmark targets ratified (`G9.5`). |

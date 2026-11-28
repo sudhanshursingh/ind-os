@@ -54,6 +54,22 @@ Following the non-destructive `fastboot boot` execution of the Dual-Granule MMU 
 | **Validation Authority** | Explicit Founder Manual Confirmation & Acceptance |
 | **Formal Status** | **`physical_mmu_diagnostic_validation: PASSED`** |
 
+### 1C. Operational Touchscreen & Experience Foundation (`UX-01`..`UX-05`) Founder Physical Acceptance (`2026-11-28`)
+
+Following commit `29e34ad` (`indos-touchscreen-operational-2026-11-28` — `ILI7807S` 3-block `90,624 B` firmware load, Tag `0xB0` relocation, DMA1 CRC verification, and QUPv3 SE6 SPI + GPIO9 dual-edge touch) and Wave 2 UX commits (`f88cc90`, `d919a46`, `31a8c40`, `d500e22`, `c7bea5f`, reconciled at `eac541e`), the Founder manually exercised the system on physical Moto G60 hardware (`hanoip`) and confirmed:
+
+> *"UX-02, UX-03, UX-04 and UX-05 have all been physically exercised on the actual Moto G60 (`hanoip`) and are working as expected."*
+
+| Scope Verified | Empirical Record |
+|---|---|
+| **Physical Touchscreen (`SP-78`/`SP-79`)** | **HARDWARE VERIFIED & FOUNDER ACCEPTED** (`29e34ad` / [INDOS_TOUCHSCREEN_MILESTONE_ACCEPTANCE.md](file:///Users/dhan/IndOS/INDOS_TOUCHSCREEN_MILESTONE_ACCEPTANCE.md)) |
+| **System Shell (`UX-01`)** | **IMPLEMENTED \| HOST VERIFIED \| HARDWARE VERIFIED \| FOUNDER ACCEPTED** (`f88cc90`) |
+| **Notifications & Quick Controls (`UX-02`)** | **IMPLEMENTED \| HOST VERIFIED \| HARDWARE VERIFIED \| FOUNDER ACCEPTED** (`d919a46`) |
+| **Integrity Settings & 2-Tap Consent (`UX-03`)** | **IMPLEMENTED \| HOST VERIFIED \| HARDWARE VERIFIED \| FOUNDER ACCEPTED** (`31a8c40`) |
+| **App Lifecycle, Recents, Notes & Why (`UX-04`)** | **IMPLEMENTED \| HOST VERIFIED \| HARDWARE VERIFIED \| FOUNDER ACCEPTED** (`d500e22`) |
+| **Magnifier (`100..400%`), Scale & Switch Parity (`UX-05`)** | **IMPLEMENTED \| HOST VERIFIED \| HARDWARE VERIFIED \| FOUNDER ACCEPTED** (`c7bea5f`) |
+| **Explicit Non-Claims Preserved** | Does **NOT** establish hardware latency/FPS measurements (`G9.5` unstarted), UFS persistent settings (`INV-UFS-JRN-003`), kernel `AUDIT_LOG`/`CONSENT_BROKER` UI wiring (`DEBT-03`), live EL0 `aisd`, or `DEF-001` EL0 `uxd` isolation. |
+
 ---
 
 ## 2. Scope Boundaries & Explicit Non-Claims
@@ -165,5 +181,5 @@ The Hanoip kernel image and Android boot package were built via `make kernel-han
 | **6B. Dual-Granule MMU Diagnostic** | Hardware MMU diagnostic HUD rendered with `DIAGNOSIS STATUS: PASSED` | Physical Screen (`0x9c00_0000`) | **PASSED (Founder Confirmed)** |
 | **7. Kernel Execution** | Microkernel main loop running without halt or reboot | Physical Device | **PASSED (Founder Confirmed)** |
 | **8. Memory Isolation / Partition** | Zero flash writes; stock slot B preserved | ABL Partition Table | **PASSED** |
-| **9. Touch Screen Input** | Touch hit-testing and card switching | FocalTech/Ilitek driver | **NOT YET VALIDATED** |
-| **10. Storage Driver** | UFS controller and block mount | Hardware host | **NOT YET VALIDATED** |
+| **9. Touch Screen Input & UX (`SP-78/79`, `UX-01..05`)** | `ILI7807S` touch hit-testing, navigation, gestures & `UX-01..UX-05` flows | Physical Moto G60 Touchscreen (`29e34ad` + `2026-11-28`) | **HARDWARE VERIFIED & FOUNDER ACCEPTED** |
+| **10. Storage Driver** | UFS controller and block mount | UFSHCI RO probe (`ufs_hanoip.rs`) + `INV-UFS-JRN-003` write lock | **PARTIAL (Read-Only Probe; RW Blocked per Rule N-06)** |
