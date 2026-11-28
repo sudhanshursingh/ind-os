@@ -98,7 +98,10 @@ def main():
         sys.exit(1)
     print("  ✓ Moto G60 MMU diagnostic image packaged successfully.")
 
-    # 2. Run QEMU main kernel execution
+    # 2. Run QEMU main kernel execution inside an isolated staging dir so failed/blocked
+    # runs never read stale evidence logs or wipe historical baseline files.
+    import shutil
+    import tempfile
     evidence_dir = "docs/evidence"
     os.makedirs(evidence_dir, exist_ok=True)
     log_file = "docs/evidence/DEF-MMU-002-qemu-reproducible.log"
@@ -107,103 +110,119 @@ def main():
     kernel_elf = "kernel/target/aarch64-unknown-none/debug/indk"
     print(f"• [4/4] Executing QEMU virt session ({kernel_elf})...")
 
-    qemu_cmd = [
-        "./tools/run_qemu.sh",
-        "--kernel", kernel_elf,
-        "--log", log_file,
-        "--timeout", "15"
-    ]
+    with tempfile.TemporaryDirectory(prefix="indos_mmu_qemu_") as tmpdir:
+        staged_log = os.path.join(tmpdir, "main.log")
+        staged_meta = os.path.join(tmpdir, "main.meta.json")
+        qemu_cmd = [
+            "./tools/run_qemu.sh",
+            "--kernel", kernel_elf,
+            "--log", staged_log,
+            "--meta", staged_meta,
+            "--timeout", "15"
+        ]
 
-    start_time = time.time()
-    run_res = subprocess.run(qemu_cmd, capture_output=True, text=True)
-    elapsed = time.time() - start_time
+        start_time = time.time()
+        run_res = subprocess.run(qemu_cmd, capture_output=True, text=True)
+        elapsed = time.time() - start_time
 
-    if not os.path.exists(log_file):
-        print(f"❌ FAIL: Serial log not generated at {log_file}")
-        sys.exit(1)
+        if run_res.returncode != 0:
+            print(f"❌ FAIL: QEMU runner exited with code {run_res.returncode} (stderr: {run_res.stderr.strip()})")
+            sys.exit(run_res.returncode if run_res.returncode in (1, 2, 125, 126, 127) else 1)
 
-    with open(log_file, "r", encoding="utf-8", errors="replace") as f:
-        log_content = f.read()
+        if not os.path.exists(staged_log):
+            print(f"❌ FAIL: Serial log not generated at {staged_log}")
+            sys.exit(1)
 
-    # Verify all 10 markers
-    print("\n--- Verifying Mandatory Runtime Markers ---")
-    marker_results = {}
-    all_passed = True
-    for marker in REQUIRED_MARKERS:
-        present = marker in log_content
-        marker_results[marker] = "PASSED" if present else "FAILED"
-        status_sym = "✓" if present else "❌"
-        print(f"  {status_sym} {marker}: {marker_results[marker]}")
-        if not present:
+        with open(staged_log, "r", encoding="utf-8", errors="replace") as f:
+            log_content = f.read()
+
+        # Verify all 10 markers
+        print("\n--- Verifying Mandatory Runtime Markers ---")
+        marker_results = {}
+        all_passed = True
+        for marker in REQUIRED_MARKERS:
+            present = marker in log_content
+            marker_results[marker] = "PASSED" if present else "FAILED"
+            status_sym = "✓" if present else "❌"
+            print(f"  {status_sym} {marker}: {marker_results[marker]}")
+            if not present:
+                all_passed = False
+
+        # Check that stage 104 and boot completion were reached
+        stage_104_ok = "[STAGE:104_SP31_HAL_READY]" in log_content
+        boot_complete_ok = "IndK ARM64 Microkernel Initialization Complete." in log_content
+
+        print(f"  {'✓' if stage_104_ok else '❌'} Stage 104 Reached: {stage_104_ok}")
+        print(f"  {'✓' if boot_complete_ok else '❌'} Kernel Init Complete: {boot_complete_ok}")
+
+        if not (stage_104_ok and boot_complete_ok):
             all_passed = False
 
-    # Check that stage 104 and boot completion were reached
-    stage_104_ok = "[STAGE:104_SP31_HAL_READY]" in log_content
-    boot_complete_ok = "IndK ARM64 Microkernel Initialization Complete." in log_content
+        # Execute 2-Core SMP QEMU virt session
+        print("\n--- Executing 2-Core SMP QEMU Session (-smp 2) ---")
+        smp_log = "docs/evidence/DEF-MMU-002-qemu-smp2.log"
+        staged_smp_log = os.path.join(tmpdir, "smp2.log")
+        smp_cmd = [
+            "./tools/run_qemu.sh",
+            "--kernel", kernel_elf,
+            "--smp", "2",
+            "--log", staged_smp_log,
+            "--timeout", "15"
+        ]
+        smp_res = subprocess.run(smp_cmd, capture_output=True, text=True)
+        smp_ok = False
+        smp_content = ""
+        if smp_res.returncode == 0 and os.path.exists(staged_smp_log):
+            with open(staged_smp_log, "r", encoding="utf-8", errors="replace") as f:
+                smp_content = f.read()
+            smp_stage104 = "[STAGE:104_SP31_HAL_READY]" in smp_content
+            smp_ipi_ok = "[STAGE:88_SMP_IPI_MESSAGING]" in smp_content
+            smp_ok = smp_stage104 and smp_ipi_ok
 
-    print(f"  {'✓' if stage_104_ok else '❌'} Stage 104 Reached: {stage_104_ok}")
-    print(f"  {'✓' if boot_complete_ok else '❌'} Kernel Init Complete: {boot_complete_ok}")
-
-    if not (stage_104_ok and boot_complete_ok):
-        all_passed = False
-
-    # Execute 2-Core SMP QEMU virt session
-    print("\n--- Executing 2-Core SMP QEMU Session (-smp 2) ---")
-    smp_log = "docs/evidence/DEF-MMU-002-qemu-smp2.log"
-    smp_cmd = [
-        "./tools/run_qemu.sh",
-        "--kernel", kernel_elf,
-        "--smp", "2",
-        "--log", smp_log,
-        "--timeout", "15"
-    ]
-    smp_res = subprocess.run(smp_cmd, capture_output=True, text=True)
-    smp_ok = False
-    smp_content = ""
-    if os.path.exists(smp_log):
-        with open(smp_log, "r", encoding="utf-8", errors="replace") as f:
-            smp_content = f.read()
-        smp_stage104 = "[STAGE:104_SP31_HAL_READY]" in smp_content
-        smp_ipi_ok = "[STAGE:88_SMP_IPI_MESSAGING]" in smp_content
-        smp_ok = smp_stage104 and smp_ipi_ok
-
-    print(f"  {'✓' if smp_ok else '❌'} 2-Core SMP Boot & Cross-Core IPI/TLB Invalidation: {'PASSED' if smp_ok else 'FAILED'}")
-    if not smp_ok:
-        all_passed = False
-
-    # Also test indk-mmudiag in QEMU
-    print("\n--- Testing MMU Diagnostic Payload (indk-mmudiag) in QEMU ---")
-    diag_bin = "kernel/target/aarch64-unknown-none/debug/indk-mmudiag"
-    diag_log = "docs/evidence/DEF-MMU-002-mmudiag-qemu.log"
-    # Ensure binary format is generated for QEMU virt direct booting
-    try:
-        sysroot = subprocess.check_output(["rustc", "--print", "sysroot"], text=True).strip()
-        objcopy_out = subprocess.check_output(["find", sysroot, "-name", "llvm-objcopy"], text=True).strip().splitlines()
-        if objcopy_out:
-            subprocess.run([objcopy_out[0], "-O", "binary", diag_bin, diag_bin + ".bin"], check=True)
-    except Exception as e:
-        print(f"  (objcopy notice: {e})")
-
-    diag_cmd = [
-        "./tools/run_qemu.sh",
-        "--kernel", diag_bin,
-        "--log", diag_log,
-        "--timeout", "5"
-    ]
-    diag_res = subprocess.run(diag_cmd, capture_output=True, text=True)
-    diag_content = ""
-    if os.path.exists(diag_log):
-        with open(diag_log, "r", encoding="utf-8", errors="replace") as f:
-            diag_content = f.read()
-
-    diag_marker_results = {}
-    for marker in HW_DIAG_MARKERS:
-        present = marker in diag_content
-        diag_marker_results[marker] = "PASSED" if present else "FAILED"
-        status_sym = "✓" if present else "❌"
-        print(f"  {status_sym} {marker}: {diag_marker_results[marker]}")
-        if not present:
+        print(f"  {'✓' if smp_ok else '❌'} 2-Core SMP Boot & Cross-Core IPI/TLB Invalidation: {'PASSED' if smp_ok else 'FAILED'}")
+        if not smp_ok:
             all_passed = False
+
+        # Also test indk-mmudiag in QEMU
+        print("\n--- Testing MMU Diagnostic Payload (indk-mmudiag) in QEMU ---")
+        diag_bin = "kernel/target/aarch64-unknown-none/debug/indk-mmudiag"
+        diag_log = "docs/evidence/DEF-MMU-002-mmudiag-qemu.log"
+        staged_diag_log = os.path.join(tmpdir, "mmudiag.log")
+        try:
+            sysroot = subprocess.check_output(["rustc", "--print", "sysroot"], text=True).strip()
+            objcopy_out = subprocess.check_output(["find", sysroot, "-name", "llvm-objcopy"], text=True).strip().splitlines()
+            if objcopy_out:
+                subprocess.run([objcopy_out[0], "-O", "binary", diag_bin, diag_bin + ".bin"], check=True)
+        except Exception as e:
+            print(f"  (objcopy notice: {e})")
+
+        diag_cmd = [
+            "./tools/run_qemu.sh",
+            "--kernel", diag_bin,
+            "--log", staged_diag_log,
+            "--timeout", "5"
+        ]
+        diag_res = subprocess.run(diag_cmd, capture_output=True, text=True)
+        diag_content = ""
+        if diag_res.returncode == 0 and os.path.exists(staged_diag_log):
+            with open(staged_diag_log, "r", encoding="utf-8", errors="replace") as f:
+                diag_content = f.read()
+
+        diag_marker_results = {}
+        for marker in HW_DIAG_MARKERS:
+            present = marker in diag_content
+            diag_marker_results[marker] = "PASSED" if present else "FAILED"
+            status_sym = "✓" if present else "❌"
+            print(f"  {status_sym} {marker}: {diag_marker_results[marker]}")
+            if not present:
+                all_passed = False
+
+        if all_passed:
+            shutil.copyfile(staged_log, log_file)
+            if os.path.exists(staged_smp_log):
+                shutil.copyfile(staged_smp_log, smp_log)
+            if os.path.exists(staged_diag_log):
+                shutil.copyfile(staged_diag_log, diag_log)
 
     # Hashes
     kernel_sha = sha256_file(kernel_elf) if os.path.exists(kernel_elf) else None

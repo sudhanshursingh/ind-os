@@ -1,17 +1,22 @@
 #!/usr/bin/env bash
-# Ind OS Headless QEMU Runner Script (Sprint SP-03 / SP-09)
-# Runs IndK bare-metal kernel ELF inside headless QEMU virt environment.
+# Ind OS Headless QEMU Runner Script (Sprint SP-01 / SP-03 / SP-09)
+# Runs IndK bare-metal kernel ELF/BIN inside headless QEMU virt environment.
 # Parameters:
-#   --kernel <path_to_kernel_elf>
+#   --kernel <path_to_kernel_elf_or_bin>
 #   --log <path_to_serial_output_log>
+#   --meta <path_to_runner_metadata_json>
 #   --timeout <seconds> (default: 15)
+#   --smp <cores> (default: 1)
+#   --no-bin-fallback (do not auto-swap ELF -> ELF.bin)
 
 set -euo pipefail
 
 KERNEL_PATH=""
 LOG_PATH=""
+META_PATH=""
 TIMEOUT_SECS=15
 SMP_CORES=1
+ALLOW_BIN_FALLBACK=1
 EXTRA_ARGS=()
 
 while [[ $# -gt 0 ]]; do
@@ -24,6 +29,10 @@ while [[ $# -gt 0 ]]; do
             LOG_PATH="$2"
             shift 2
             ;;
+        -m|--meta)
+            META_PATH="$2"
+            shift 2
+            ;;
         -t|--timeout)
             TIMEOUT_SECS="$2"
             shift 2
@@ -32,6 +41,10 @@ while [[ $# -gt 0 ]]; do
             SMP_CORES="$2"
             shift 2
             ;;
+        --no-bin-fallback)
+            ALLOW_BIN_FALLBACK=0
+            shift
+            ;;
         *)
             EXTRA_ARGS+=("$1")
             shift
@@ -39,43 +52,99 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+# Always eliminate stale log/metadata artifacts prior to any check or launch.
+if [[ -n "$LOG_PATH" ]]; then
+    mkdir -p "$(dirname "$LOG_PATH")"
+    rm -f "$LOG_PATH"
+fi
+if [[ -n "$META_PATH" ]]; then
+    mkdir -p "$(dirname "$META_PATH")"
+    rm -f "$META_PATH"
+fi
+
+write_early_meta() {
+    local avail="$1"
+    local mode="$2"
+    local bin_path="$3"
+    local rc="$4"
+    local err_msg="$5"
+    if [[ -z "$META_PATH" ]]; then
+        return 0
+    fi
+    python3 - "$META_PATH" "$avail" "$mode" "$bin_path" "$rc" "$err_msg" "${INDOS_QEMU_NONCE:-}" <<'PY'
+import json, sys, time
+meta_path, avail, mode, bin_path, rc, err_msg, nonce = sys.argv[1:8]
+payload = {
+    "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    "run_nonce": nonce,
+    "emulator_available": avail == "1",
+    "emulator_mode": mode,
+    "emulator_binary": bin_path,
+    "emulator_version": None,
+    "qemu_invoked": False,
+    "supplied_target": None,
+    "supplied_target_sha256": None,
+    "supplied_dtb": None,
+    "supplied_dtb_sha256": None,
+    "qemu_returncode": int(rc),
+    "timed_out": False,
+    "matched_stop_reason": None,
+    "guest_boot_completed": False,
+    "launch_error": err_msg,
+    "elapsed_ms": 0,
+}
+with open(meta_path, "w", encoding="utf-8") as fh:
+    json.dump(payload, fh, indent=2)
+PY
+}
+
 if [[ -z "$KERNEL_PATH" ]]; then
     DEFAULT_KERNEL="kernel/target/aarch64-unknown-none/debug/indk"
     if [[ -f "$DEFAULT_KERNEL" ]]; then
         KERNEL_PATH="$DEFAULT_KERNEL"
     else
         echo "❌ ERROR: --kernel <path> is required and default $DEFAULT_KERNEL not found." >&2
+        write_early_meta "0" "none" "" "2" "kernel argument missing and default not found"
         exit 2
     fi
 fi
 
 if [[ ! -f "$KERNEL_PATH" ]]; then
-    echo "❌ ERROR: Kernel ELF not found: $KERNEL_PATH" >&2
+    echo "❌ ERROR: Kernel image not found: $KERNEL_PATH" >&2
+    write_early_meta "0" "none" "" "2" "kernel file not found: $KERNEL_PATH"
     exit 2
 fi
 
-
+WORKSPACE_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CONTAINER_NAME="indos-qemu-$$-$RANDOM"
 export CONTAINER_NAME
-trap 'docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true' EXIT INT TERM
 
-WORKSPACE_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-
+EMULATOR_MODE="none"
+EMULATOR_BIN=""
 QEMU_PREFIX=()
 if command -v qemu-system-aarch64 >/dev/null 2>&1; then
-    QEMU_PREFIX=("qemu-system-aarch64")
+    EMULATOR_MODE="native-qemu"
+    EMULATOR_BIN="$(command -v qemu-system-aarch64)"
+    QEMU_PREFIX=("$EMULATOR_BIN")
 elif command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
-    sync 2>/dev/null || true
+    if ! docker image inspect indos-qemu >/dev/null 2>&1; then
+        echo "❌ ERROR: Docker daemon is running, but required 'indos-qemu' image is not built." >&2
+        write_early_meta "0" "docker-missing-image" "$(command -v docker)" "125" "docker image indos-qemu missing"
+        exit 125
+    fi
+    EMULATOR_MODE="docker-qemu"
+    EMULATOR_BIN="$(command -v docker)"
+    trap 'docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true' EXIT INT TERM
     QEMU_PREFIX=(docker run --rm -i --name "$CONTAINER_NAME" -v "${WORKSPACE_ROOT}:/workspace" -w /workspace indos-qemu qemu-system-aarch64)
 else
     echo "❌ ERROR: Neither qemu-system-aarch64 nor docker daemon found." >&2
     echo "Please use tools/Containerfile or install QEMU system aarch64." >&2
+    write_early_meta "0" "none" "" "127" "neither qemu-system-aarch64 nor running docker daemon found"
     exit 127
 fi
 
-# If a .bin counterpart exists for an ELF, prefer .bin for direct Linux-style booting
 TARGET_IMAGE="$KERNEL_PATH"
-if [[ "$KERNEL_PATH" != *.bin && -f "${KERNEL_PATH}.bin" ]]; then
+if [[ "$ALLOW_BIN_FALLBACK" -eq 1 && "$KERNEL_PATH" != *.bin && -f "${KERNEL_PATH}.bin" ]]; then
     TARGET_IMAGE="${KERNEL_PATH}.bin"
 fi
 
@@ -98,89 +167,190 @@ fi
 
 echo "=================================================="
 echo " Starting Headless IndK QEMU Session             "
-echo " Kernel:  $KERNEL_PATH"
+echo " Mode:    $EMULATOR_MODE"
+echo " Target:  $TARGET_IMAGE"
 echo " Timeout: ${TIMEOUT_SECS}s"
 if [[ -n "$LOG_PATH" ]]; then
     echo " Log:     $LOG_PATH"
 fi
 echo "=================================================="
 
-if [[ -n "$LOG_PATH" ]]; then
-    mkdir -p "$(dirname "$LOG_PATH")"
-fi
+python3 - "$LOG_PATH" "$META_PATH" "$TIMEOUT_SECS" "$EMULATOR_MODE" "$EMULATOR_BIN" "$TARGET_IMAGE" "${QEMU_CMD[@]}" <<'PY'
+import hashlib, json, os, select, subprocess, sys, time
 
-python3 -c "
-import os, subprocess, sys, time, select
+log_path = sys.argv[1]
+meta_path = sys.argv[2]
+timeout_secs = float(sys.argv[3])
+emulator_mode = sys.argv[4]
+emulator_bin = sys.argv[5]
+target_image = sys.argv[6]
+cmd = sys.argv[7:]
 
-cmd = sys.argv[1:]
-log_path = '$LOG_PATH'
-out_file = open(log_path, 'w', encoding='utf-8') if log_path else None
+def file_sha256(path):
+    if not path or not os.path.isfile(path):
+        return None
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        while chunk := fh.read(65536):
+            h.update(chunk)
+    return h.hexdigest()
 
-p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-start_time = time.time()
-
-while True:
-    elapsed = time.time() - start_time
-    rem_time = max(0.05, $TIMEOUT_SECS - elapsed)
-    if elapsed >= $TIMEOUT_SECS:
+dtb_path = None
+for idx, tok in enumerate(cmd):
+    if tok == "-dtb" and idx + 1 < len(cmd):
+        dtb_path = cmd[idx + 1]
         break
 
-    rlist, _, _ = select.select([p.stdout], [], [], min(rem_time, 0.2))
-    if rlist:
-        try:
-            chunk = os.read(p.stdout.fileno(), 4096)
-        except Exception:
-            chunk = b''
-        if not chunk:
-            if p.poll() is not None:
+emulator_version = None
+try:
+    vcmd = [emulator_bin, "--version"] if emulator_mode == "native-qemu" else [emulator_bin, "run", "--rm", "indos-qemu", "qemu-system-aarch64", "--version"]
+    vproc = subprocess.run(vcmd, capture_output=True, text=True, timeout=5)
+    if vproc.returncode == 0 and vproc.stdout.strip():
+        emulator_version = vproc.stdout.splitlines()[0].strip()
+except Exception:
+    emulator_version = None
+
+target_sha = file_sha256(target_image)
+dtb_sha = file_sha256(dtb_path)
+stop_pat = os.environ.get("QEMU_STOP_PATTERN", "Kernel initialization complete. Entering runtime.")
+nonce = os.environ.get("INDOS_QEMU_NONCE", "")
+
+out_file = open(log_path, "w", encoding="utf-8") if log_path else None
+start_time = time.time()
+accum_text = ""
+qemu_invoked = False
+launch_error = None
+matched_stop_reason = None
+guest_boot_completed = False
+timed_out = False
+qemu_rc = None
+
+try:
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    qemu_invoked = True
+except OSError as exc:
+    launch_error = str(exc)
+    qemu_rc = 127
+
+if qemu_invoked:
+    try:
+        while True:
+            elapsed = time.time() - start_time
+            rem_time = max(0.05, timeout_secs - elapsed)
+            if elapsed >= timeout_secs:
+                timed_out = True
                 break
-            time.sleep(0.05)
-            continue
-        text = chunk.decode('utf-8', errors='replace')
-        sys.stdout.write(text)
-        sys.stdout.flush()
-        if out_file:
-            out_file.write(text)
-            out_file.flush()
-        stop_pat = os.environ.get('QEMU_STOP_PATTERN', 'SP61_SHELL2_READY')
-        if stop_pat in text or '[PANIC]' in text or 'System halted' in text or 'FDT_ERR' in text:
-            time.sleep(0.1)
-            while True:
-                r, _, _ = select.select([p.stdout], [], [], 0.05)
-                if r:
-                    try:
-                        rem = os.read(p.stdout.fileno(), 4096)
+
+            rlist, _, _ = select.select([p.stdout], [], [], min(rem_time, 0.2))
+            if rlist:
+                try:
+                    chunk = os.read(p.stdout.fileno(), 4096)
+                except Exception:
+                    chunk = b""
+                if not chunk:
+                    rc_poll = p.poll()
+                    if rc_poll is not None:
+                        qemu_rc = rc_poll
+                        break
+                    time.sleep(0.02)
+                    continue
+                text = chunk.decode("utf-8", errors="replace")
+                sys.stdout.write(text)
+                sys.stdout.flush()
+                if out_file:
+                    out_file.write(text)
+                    out_file.flush()
+
+                accum_text = (accum_text + text)[-2048:]
+                if stop_pat in accum_text or "System halted" in accum_text:
+                    matched_stop_reason = "boot_complete" if stop_pat in accum_text else "system_halted"
+                    guest_boot_completed = stop_pat in accum_text
+                elif "[PANIC]" in accum_text:
+                    matched_stop_reason = "guest_panic"
+                elif "FDT_ERR" in accum_text or "could not load kernel" in accum_text:
+                    matched_stop_reason = "qemu_load_reject"
+
+                if matched_stop_reason is not None:
+                    time.sleep(0.1)
+                    while True:
+                        r, _, _ = select.select([p.stdout], [], [], 0.05)
+                        if not r:
+                            break
+                        try:
+                            rem = os.read(p.stdout.fileno(), 4096)
+                        except Exception:
+                            break
                         if not rem:
                             break
-                        t_rem = rem.decode('utf-8', errors='replace')
+                        t_rem = rem.decode("utf-8", errors="replace")
                         sys.stdout.write(t_rem)
                         sys.stdout.flush()
                         if out_file:
                             out_file.write(t_rem)
                             out_file.flush()
-                    except Exception:
-                        break
-                else:
                     break
-            break
-    elif p.poll() is not None:
-        break
+            else:
+                rc_poll = p.poll()
+                if rc_poll is not None:
+                    qemu_rc = rc_poll
+                    break
+    finally:
+        if qemu_rc is None:
+            if matched_stop_reason in ("qemu_load_reject", "guest_panic"):
+                try:
+                    qemu_rc = p.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+                    p.wait(timeout=1)
+            else:
+                p.kill()
+                p.wait(timeout=1)
 
 if out_file:
     out_file.close()
 
-try:
-    p.kill()
-    p.wait(timeout=1)
-except Exception:
-    pass
-
-c_name = os.environ.get('CONTAINER_NAME')
-if c_name:
+c_name = os.environ.get("CONTAINER_NAME")
+if emulator_mode == "docker-qemu" and c_name:
     try:
-        subprocess.run(['docker', 'rm', '-f', c_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(["docker", "rm", "-f", c_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except Exception:
         pass
 
-sys.exit(0)
-" "${QEMU_CMD[@]}"
+elapsed_ms = int((time.time() - start_time) * 1000)
+
+if matched_stop_reason in ("boot_complete", "system_halted"):
+    final_rc = 0
+elif timed_out:
+    final_rc = 124
+elif matched_stop_reason in ("qemu_load_reject", "guest_panic"):
+    final_rc = qemu_rc if (qemu_rc is not None and qemu_rc != 0) else 1
+elif qemu_rc is not None:
+    final_rc = qemu_rc
+else:
+    final_rc = 1
+
+if meta_path:
+    meta = {
+        "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "run_nonce": nonce,
+        "emulator_available": True,
+        "emulator_mode": emulator_mode,
+        "emulator_binary": emulator_bin,
+        "emulator_version": emulator_version,
+        "qemu_invoked": qemu_invoked,
+        "supplied_target": target_image,
+        "supplied_target_sha256": target_sha,
+        "supplied_dtb": dtb_path,
+        "supplied_dtb_sha256": dtb_sha,
+        "qemu_returncode": final_rc,
+        "timed_out": timed_out,
+        "matched_stop_reason": matched_stop_reason,
+        "guest_boot_completed": guest_boot_completed,
+        "launch_error": launch_error,
+        "elapsed_ms": elapsed_ms,
+    }
+    with open(meta_path, "w", encoding="utf-8") as mf:
+        json.dump(meta, mf, indent=2)
+
+sys.exit(final_rc)
+PY

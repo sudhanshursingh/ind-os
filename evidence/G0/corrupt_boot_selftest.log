@@ -1,0 +1,140 @@
+==================================================
+ Ind OS test_corrupt_boot.py Self-Test Suite      
+ Verifying Elimination of All False-Positive Paths
+==================================================
+==================================================
+ Ind OS Corrupt-Image Rejection Test Suite (SP-03)
+ Target: Fail-Loud Negative Verification          
+==================================================
+• Source Kernel ELF: /var/folders/84/ykm4gxcd38b75ln0d_8dr3yh0000gn/T/indos_selftest_56px_gy_/dummy.elf (128 B, sha256=f0ef8d9e6d1b264089fb3990e663883fec7ad683069e793e59eeae383d23f1e8)
+• Source DTB:        tools/hanoip_assets/hanoip.dtb (343054 B, sha256=e22b4dbf87da80cea78ce5ef435a6d8769244802428d73c35312967462b39f0e)
+
+• Case 1: Corrupted DTB Header (sha256=fbc4e3827e735d68426a0e26e60015571048fdc8d06f64771b426cdb49e7c002)...
+  [BLOCKED] QEMU emulator unavailable on host.
+
+• Case 2: Corrupted Kernel ELF (sha256=17e801dda189c32270c299f5602d7b7a0b3e5d5fe56172ddd9581c0b6699e710)...
+  [BLOCKED] QEMU emulator unavailable on host.
+
+• Case 3: Truncated/Zeroed Kernel Binary (sha256=f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b)...
+  [BLOCKED] QEMU emulator unavailable on host.
+==================================================
+ Verdict: BLOCKED (exit code 2)
+==================================================
+  [OK] Self-test scenario 'missing_127' returned exact expected exit code 2
+==================================================
+ Ind OS Corrupt-Image Rejection Test Suite (SP-03)
+ Target: Fail-Loud Negative Verification          
+==================================================
+• Source Kernel ELF: /var/folders/84/ykm4gxcd38b75ln0d_8dr3yh0000gn/T/indos_selftest_56px_gy_/dummy.elf (128 B, sha256=f0ef8d9e6d1b264089fb3990e663883fec7ad683069e793e59eeae383d23f1e8)
+• Source DTB:        tools/hanoip_assets/hanoip.dtb (343054 B, sha256=e22b4dbf87da80cea78ce5ef435a6d8769244802428d73c35312967462b39f0e)
+
+• Case 1: Corrupted DTB Header (sha256=fbc4e3827e735d68426a0e26e60015571048fdc8d06f64771b426cdb49e7c002)...
+  [BLOCKED] Launcher exited 127 (QEMU/Docker unavailable) without runner metadata.
+
+• Case 2: Corrupted Kernel ELF (sha256=17e801dda189c32270c299f5602d7b7a0b3e5d5fe56172ddd9581c0b6699e710)...
+  [BLOCKED] Launcher exited 127 (QEMU/Docker unavailable) without runner metadata.
+
+• Case 3: Truncated/Zeroed Kernel Binary (sha256=f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b)...
+  [BLOCKED] Launcher exited 127 (QEMU/Docker unavailable) without runner metadata.
+==================================================
+ Verdict: BLOCKED (exit code 2)
+==================================================
+  [OK] Self-test scenario 'stale_127' returned exact expected exit code 2
+==================================================
+ Ind OS Corrupt-Image Rejection Test Suite (SP-03)
+ Target: Fail-Loud Negative Verification          
+==================================================
+• Source Kernel ELF: /var/folders/84/ykm4gxcd38b75ln0d_8dr3yh0000gn/T/indos_selftest_56px_gy_/dummy.elf (128 B, sha256=f0ef8d9e6d1b264089fb3990e663883fec7ad683069e793e59eeae383d23f1e8)
+• Source DTB:        tools/hanoip_assets/hanoip.dtb (343054 B, sha256=e22b4dbf87da80cea78ce5ef435a6d8769244802428d73c35312967462b39f0e)
+
+• Case 1: Corrupted DTB Header (sha256=fbc4e3827e735d68426a0e26e60015571048fdc8d06f64771b426cdb49e7c002)...
+  [FAIL] Emulator failed to launch cleanly (rc=125, error=docker fail).
+
+• Case 2: Corrupted Kernel ELF (sha256=17e801dda189c32270c299f5602d7b7a0b3e5d5fe56172ddd9581c0b6699e710)...
+  [FAIL] Emulator failed to launch cleanly (rc=125, error=docker fail).
+
+• Case 3: Truncated/Zeroed Kernel Binary (sha256=f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b)...
+  [FAIL] Emulator failed to launch cleanly (rc=125, error=docker fail).
+==================================================
+ Verdict: FAIL (exit code 1)
+==================================================
+  [OK] Self-test scenario 'launch_fail_125' returned exact expected exit code 1
+==================================================
+ Ind OS Corrupt-Image Rejection Test Suite (SP-03)
+ Target: Fail-Loud Negative Verification          
+==================================================
+• Source Kernel ELF: /var/folders/84/ykm4gxcd38b75ln0d_8dr3yh0000gn/T/indos_selftest_56px_gy_/dummy.elf (128 B, sha256=f0ef8d9e6d1b264089fb3990e663883fec7ad683069e793e59eeae383d23f1e8)
+• Source DTB:        tools/hanoip_assets/hanoip.dtb (343054 B, sha256=e22b4dbf87da80cea78ce5ef435a6d8769244802428d73c35312967462b39f0e)
+
+• Case 1: Corrupted DTB Header (sha256=fbc4e3827e735d68426a0e26e60015571048fdc8d06f64771b426cdb49e7c002)...
+  [FAIL] Wrong kernel supplied to QEMU: expected f0ef8d9e6d1b264089fb3990e663883fec7ad683069e793e59eeae383d23f1e8, got 0000000000000000000000000000000000000000000000000000000000000000.
+
+• Case 2: Corrupted Kernel ELF (sha256=17e801dda189c32270c299f5602d7b7a0b3e5d5fe56172ddd9581c0b6699e710)...
+  [FAIL] Wrong kernel supplied to QEMU: expected 17e801dda189c32270c299f5602d7b7a0b3e5d5fe56172ddd9581c0b6699e710, got 0000000000000000000000000000000000000000000000000000000000000000.
+
+• Case 3: Truncated/Zeroed Kernel Binary (sha256=f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b)...
+  [FAIL] Wrong kernel supplied to QEMU: expected f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b, got 0000000000000000000000000000000000000000000000000000000000000000.
+==================================================
+ Verdict: FAIL (exit code 1)
+==================================================
+  [OK] Self-test scenario 'wrong_sha' returned exact expected exit code 1
+==================================================
+ Ind OS Corrupt-Image Rejection Test Suite (SP-03)
+ Target: Fail-Loud Negative Verification          
+==================================================
+• Source Kernel ELF: /var/folders/84/ykm4gxcd38b75ln0d_8dr3yh0000gn/T/indos_selftest_56px_gy_/dummy.elf (128 B, sha256=f0ef8d9e6d1b264089fb3990e663883fec7ad683069e793e59eeae383d23f1e8)
+• Source DTB:        tools/hanoip_assets/hanoip.dtb (343054 B, sha256=e22b4dbf87da80cea78ce5ef435a6d8769244802428d73c35312967462b39f0e)
+
+• Case 1: Corrupted DTB Header (sha256=fbc4e3827e735d68426a0e26e60015571048fdc8d06f64771b426cdb49e7c002)...
+  [FAIL] Fresh QEMU output log file was not created.
+
+• Case 2: Corrupted Kernel ELF (sha256=17e801dda189c32270c299f5602d7b7a0b3e5d5fe56172ddd9581c0b6699e710)...
+  [FAIL] Fresh QEMU output log file was not created.
+
+• Case 3: Truncated/Zeroed Kernel Binary (sha256=f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b)...
+  [FAIL] Fresh QEMU output log file was not created.
+==================================================
+ Verdict: FAIL (exit code 1)
+==================================================
+  [OK] Self-test scenario 'no_log' returned exact expected exit code 1
+==================================================
+ Ind OS Corrupt-Image Rejection Test Suite (SP-03)
+ Target: Fail-Loud Negative Verification          
+==================================================
+• Source Kernel ELF: /var/folders/84/ykm4gxcd38b75ln0d_8dr3yh0000gn/T/indos_selftest_56px_gy_/dummy.elf (128 B, sha256=f0ef8d9e6d1b264089fb3990e663883fec7ad683069e793e59eeae383d23f1e8)
+• Source DTB:        tools/hanoip_assets/hanoip.dtb (343054 B, sha256=e22b4dbf87da80cea78ce5ef435a6d8769244802428d73c35312967462b39f0e)
+
+• Case 1: Corrupted DTB Header (sha256=fbc4e3827e735d68426a0e26e60015571048fdc8d06f64771b426cdb49e7c002)...
+  [FAIL] Corrupted input unexpectedly reached boot marker '[STAGE:15_BOOT_COMPLETE]'.
+
+• Case 2: Corrupted Kernel ELF (sha256=17e801dda189c32270c299f5602d7b7a0b3e5d5fe56172ddd9581c0b6699e710)...
+  [FAIL] Corrupted input unexpectedly reached boot marker '[STAGE:15_BOOT_COMPLETE]'.
+
+• Case 3: Truncated/Zeroed Kernel Binary (sha256=f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b)...
+  [FAIL] Corrupted input unexpectedly reached boot marker '[STAGE:15_BOOT_COMPLETE]'.
+==================================================
+ Verdict: FAIL (exit code 1)
+==================================================
+  [OK] Self-test scenario 'boot_leaked' returned exact expected exit code 1
+==================================================
+ Ind OS Corrupt-Image Rejection Test Suite (SP-03)
+ Target: Fail-Loud Negative Verification          
+==================================================
+• Source Kernel ELF: /var/folders/84/ykm4gxcd38b75ln0d_8dr3yh0000gn/T/indos_selftest_56px_gy_/dummy.elf (128 B, sha256=f0ef8d9e6d1b264089fb3990e663883fec7ad683069e793e59eeae383d23f1e8)
+• Source DTB:        tools/hanoip_assets/hanoip.dtb (343054 B, sha256=e22b4dbf87da80cea78ce5ef435a6d8769244802428d73c35312967462b39f0e)
+
+• Case 1: Corrupted DTB Header (sha256=fbc4e3827e735d68426a0e26e60015571048fdc8d06f64771b426cdb49e7c002)...
+  [PASS] QEMU deterministically rejected corrupted DTB before kernel boot.
+
+• Case 2: Corrupted Kernel ELF (sha256=17e801dda189c32270c299f5602d7b7a0b3e5d5fe56172ddd9581c0b6699e710)...
+  [PASS] QEMU rejected corrupted kernel ELF prior to guest execution.
+
+• Case 3: Truncated/Zeroed Kernel Binary (sha256=f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b)...
+  [PASS] Corrupted raw kernel binary failed to reach boot milestones under QEMU execution.
+==================================================
+ Verdict: PASS (exit code 0)
+==================================================
+  [OK] Self-test scenario 'genuine_reject' returned exact expected exit code 0
+--------------------------------------------------
+✅ Corrupt-boot self-test: ALL 7 ANTI-FALSE-POSITIVE CHECKS PASSED.
+==================================================

@@ -1,0 +1,43 @@
+{
+  "sprint": "SP-03",
+  "timestamp_utc": "2026-11-28T16:29:37Z",
+  "overall_status": "BLOCKED",
+  "exit_code": 2,
+  "source_artifacts": {
+    "kernel_elf": "kernel/target/aarch64-unknown-none/debug/indk",
+    "kernel_elf_sha256": "393e82e0ab341423f6c5f010abc919d18889609b43c4b7fc5f11e84c11f74d4f",
+    "effective_binary": "kernel/target/aarch64-unknown-none/debug/indk.bin",
+    "effective_binary_sha256": "74a6400f5552b1ccb90ba82ff305f260f533c48262ad6b01d865ba8fc652d1b5",
+    "source_dtb": "tools/hanoip_assets/hanoip.dtb",
+    "source_dtb_sha256": "e22b4dbf87da80cea78ce5ef435a6d8769244802428d73c35312967462b39f0e"
+  },
+  "cases": [
+    {
+      "case": "corrupt_dtb_badmagic",
+      "status": "BLOCKED",
+      "exit_code": 127,
+      "qemu_invoked": false,
+      "supplied_target_sha256": null,
+      "supplied_dtb_sha256": null,
+      "reason": "neither qemu-system-aarch64 nor running docker daemon found"
+    },
+    {
+      "case": "corrupt_kernel_elf",
+      "status": "BLOCKED",
+      "exit_code": 127,
+      "qemu_invoked": false,
+      "supplied_target_sha256": null,
+      "supplied_dtb_sha256": null,
+      "reason": "neither qemu-system-aarch64 nor running docker daemon found"
+    },
+    {
+      "case": "corrupt_kernel_bin",
+      "status": "BLOCKED",
+      "exit_code": 127,
+      "qemu_invoked": false,
+      "supplied_target_sha256": null,
+      "supplied_dtb_sha256": null,
+      "reason": "neither qemu-system-aarch64 nor running docker daemon found"
+    }
+  ]
+}

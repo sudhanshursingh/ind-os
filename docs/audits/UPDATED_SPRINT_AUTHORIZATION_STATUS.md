@@ -33,7 +33,8 @@
      - **`SP-80+` (PMIC) & `Gate G8` Closure:** Legitimately queued right after `SP-01/03` + UI Security Spine (`AUDIT_LOG`/`CONSENT_BROKER`) + `DEF-001` EL0 plan alignment.
 4. **Prerequisites & Current Satisfaction:**
    - `PEN-013` Option C resolved (`2026-11-01`), `DEC-001` recorded: **SATISFIED**.
-   - Host `qemu-system-aarch64` or Docker daemon (`indos-qemu`): **NOT YET INSTALLED/STARTED** (requires Founder-permitted host tool installation/daemon start).
+   - `SP-03` CI / launcher fail-loud remediation (`tools/run_qemu.sh`, `ci/test_corrupt_boot.py`, `ci/cold_boot_matrix.py`, `ci/verify_dual_granule_qemu.py`) + `evidence/G0/` partial evidence pack: **HOST SELF-TEST VERIFIED (`PASS`); LIVE RUNS `BLOCKED` ON QEMU**.
+   - Host `qemu-system-aarch64` or Docker daemon (`indos-qemu`): **BLOCKED (REQUIRES ADMIN INSTALLATION / DAEMON START)** — `brew`/`/opt/homebrew` absent (`sudo` password required), Docker `29.9.2` socket `/Users/dhan/.docker/run/docker.sock` stopped.
    - Frozen `hanoip` baseline clean at `clean-baseline-2026-11-28`: **SATISFIED**.
 5. **Scope & Explicit Non-Goals:**
    - **In Scope:** (a) Provision reproducible `qemu-system-aarch64` (native macOS Homebrew or Docker `tools/Containerfile`) and verify `tools/bootstrap.sh`; (b) Patch `ci/test_corrupt_boot.py` to remove stale logs before run AND assert `returncode == 0` / handle runner failure explicitly; (c) Run live `make qemu-boot`, `ci/run_qemu_test.py`, `ci/verify_dual_granule_qemu.py`, `ci/test_corrupt_boot.py`, `ci/verify_g2.py`..`verify_g5.py`; (d) Assemble verifiable `evidence/G0/` pack (`manifest.json`, clean logs, SHA-256 hashes).

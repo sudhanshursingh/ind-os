@@ -1,0 +1,19 @@
+{
+  "timestamp_utc": "2026-11-28T16:29:37Z",
+  "run_nonce": "",
+  "emulator_available": false,
+  "emulator_mode": "none",
+  "emulator_binary": "",
+  "emulator_version": null,
+  "qemu_invoked": false,
+  "supplied_target": null,
+  "supplied_target_sha256": null,
+  "supplied_dtb": null,
+  "supplied_dtb_sha256": null,
+  "qemu_returncode": 127,
+  "timed_out": false,
+  "matched_stop_reason": null,
+  "guest_boot_completed": false,
+  "launch_error": "neither qemu-system-aarch64 nor running docker daemon found",
+  "elapsed_ms": 0
+}
