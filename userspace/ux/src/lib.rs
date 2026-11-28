@@ -107,16 +107,6 @@ pub use interactive_shell::{
     ActiveCard, AppAction, InteractiveShellEngine, InteractiveShellError, CAP_INTERACTIVE_SHELL,
 };
 
-pub mod formal_delegation;
-pub use formal_delegation::{
-    FormalCapType, FormalCapability, FormalDelegationError, FormalDelegationValidator,
-};
-
-pub mod formal_revocation;
-pub use formal_revocation::{
-    FormalRevocationModel, RevocableCapNode, RevocationError, MAX_TREE_CAPACITIES,
-};
-
 pub mod beta_telemetry;
 pub use beta_telemetry::{
     BetaTelemetryEngine, LocalTelemetryEvent, TelemetryConsentStatus, TelemetryError,

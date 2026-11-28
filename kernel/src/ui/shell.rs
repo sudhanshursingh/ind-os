@@ -12,7 +12,7 @@ use crate::ui::app_runtime::{
     MAX_APPS, MAX_WHY_EVENTS,
 };
 use crate::ui::components::{
-    draw_border, draw_elevated_card, draw_line_segment, draw_mono_string, draw_navigation_bar,
+    draw_elevated_card, draw_line_segment, draw_mono_string, draw_navigation_bar,
     draw_pill_badge, draw_pill_button, draw_pointer_reticle, draw_rounded_ring, draw_status_bar,
     draw_string_aa, draw_string_centered_aa, fill_rounded_rect, format_bytes_hex_buf,
     format_hex32_buf, format_mmss, format_u64_buf, ButtonRole, PixelSurface,
@@ -27,7 +27,7 @@ use crate::ui::settings_store::{
 };
 pub use crate::ui::settings_store::ShellReticleMode;
 use crate::ui::tokens::{
-    LocaleId, TextScale, ThemeId, ThemePalette, CARD_GAP_PX, CONTENT_W, GUTTER_PX, HANOIP_HEIGHT,
+    LocaleId, TextScale, ThemeId, ThemePalette, CARD_GAP_PX, CONTENT_W, HANOIP_HEIGHT,
     HANOIP_WIDTH, MAIN_CANVAS_Y, NAV_BAR_Y, RADIUS_L, RADIUS_M, RADIUS_S, RADIUS_XL,
     SCREEN_MARGIN_X, STATUS_BAR_H,
 };

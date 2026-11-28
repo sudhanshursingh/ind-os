@@ -8,7 +8,6 @@
 //!   harmonious squircle app icons, and complete isolation of engineering diagnostics.
 
 #![forbid(unsafe_code)]
-#![allow(unused_imports, dead_code)]
 
 pub mod a11y;
 pub mod app_runtime;
