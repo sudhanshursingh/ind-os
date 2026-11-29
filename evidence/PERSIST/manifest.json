@@ -11,15 +11,15 @@
       "file": "evidence/PERSIST/qemu_persist_cal_agenda.png",
       "width": 540,
       "height": 1230,
-      "png_bytes": 13958,
-      "rgb_crc32": "0x7db5a289"
+      "png_bytes": 13967,
+      "rgb_crc32": "0x7d00fbf4"
     },
     "persist_settings_sys": {
       "file": "evidence/PERSIST/qemu_persist_settings_sys.png",
       "width": 540,
       "height": 1230,
-      "png_bytes": 14751,
-      "rgb_crc32": "0x1eba4122"
+      "png_bytes": 14775,
+      "rgb_crc32": "0xef717cdc"
     }
   },
   "checks_passed": 10,

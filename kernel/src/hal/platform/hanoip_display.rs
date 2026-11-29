@@ -2286,6 +2286,12 @@ pub fn collect_system_snapshot(uptime_sec: u32, timer_live: bool) -> crate::ui::
         bt_mac_valid: probes.bt.mac_found,
         bt_mac: probes.bt.mac_addr,
         bt_status_label: probes.bt.status_label(),
+        audio_dtb_present: probes.audio.lpass_dtb,
+        audio_driver_ready: probes.audio.status.is_ready(),
+        audio_status_label: probes.audio.audio_label(),
+        haptics_dtb_present: probes.audio.vibrator_dtb,
+        haptics_driver_ready: probes.audio.vibrator_write_ready,
+        haptics_status_label: probes.audio.haptics_label(),
     }
 }
 

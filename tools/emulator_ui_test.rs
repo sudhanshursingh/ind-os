@@ -1601,6 +1601,7 @@ mod ux03_settings_and_personalization {
             SettingsCategory::Root,
             SettingsCategory::Network,
             SettingsCategory::Bluetooth,
+            SettingsCategory::Audio,
             SettingsCategory::Appearance,
             SettingsCategory::Navigation,
             SettingsCategory::Privacy,
@@ -2050,6 +2051,7 @@ mod ux05_accessibility_and_cross_system_quality {
             SettingsCategory::Root,
             SettingsCategory::Network,
             SettingsCategory::Bluetooth,
+            SettingsCategory::Audio,
             SettingsCategory::Appearance,
             SettingsCategory::Navigation,
             SettingsCategory::Privacy,
@@ -4046,5 +4048,85 @@ mod ux05_accessibility_and_cross_system_quality {
 
         crate::ui::shell::execute_ui_action(&mut ui, UiAction::BtUnpairDevice(did), true, &mut noop);
         assert_eq!(ui.bluetooth.paired_count(), 0);
+    }
+
+    #[test]
+    fn sp91_audio_sound_modes_streams_routes_haptics_gate_and_settings() {
+        use crate::ui::settings_store::SETTINGS_BLOCK_BYTES;
+        use crate::ui::{
+            AudioOutputRoute, AudioPcmRingSpec, AudioStreamKind, SettingsCategory, SoundMode,
+            SystemSettingsStore, UiTarget, TOUCH_TARGET_MIN_H,
+        };
+        let overlap = |a: UiTarget, b: UiTarget| -> bool {
+            a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y
+        };
+        let mut ui = IndosShellState::new();
+        let mut fb = alloc_fb();
+        let mut noop = || {};
+
+        let mut snap = collect_system_snapshot(20, true);
+        snap.audio_dtb_present = true;
+        snap.audio_driver_ready = false;
+        snap.audio_status_label = "DTB lpass+bolero (ADSP PIL/APR/SWR pending)";
+        snap.haptics_dtb_present = true;
+        snap.haptics_driver_ready = false;
+        snap.haptics_status_label = "DTB pm6150@1/vibrator@5300 (SPMI write pending)";
+        ui.sync_time_tick(&snap);
+
+        crate::ui::shell::execute_ui_action(&mut ui, UiAction::OpenSettingsCategory(SettingsCategory::Audio), true, &mut noop);
+        assert_eq!(ui.screen, ShellScreen::Settings);
+        assert_eq!(ui.settings_category, SettingsCategory::Audio);
+
+        let aud_t = crate::ui::shell::layout_targets(&ui);
+        for (i, &t) in aud_t.slice().iter().enumerate() {
+            assert!(t.h as usize >= TOUCH_TARGET_MIN_H, "audio target {} too small", t.label);
+            for (j, &o) in aud_t.slice().iter().enumerate() {
+                if i != j {
+                    assert!(!overlap(t, o), "audio overlap {} vs {}", t.label, o.label);
+                }
+            }
+        }
+
+        // 1. VibrateOnly blocked honestly while PM6150L @5300 SPMI driver pending
+        crate::ui::shell::execute_ui_action(&mut ui, UiAction::SetSoundMode(SoundMode::VibrateOnly), true, &mut noop);
+        assert_eq!(ui.settings.sound_mode(), SoundMode::Sound);
+        assert!(ui.status_banner.contains("PM6150L"));
+
+        // 2. Output routes blocked honestly without audio/BT hardware readiness
+        crate::ui::shell::execute_ui_action(
+            &mut ui,
+            UiAction::SelectAudioRoute(AudioOutputRoute::WiredHeadset),
+            true,
+            &mut noop,
+        );
+        assert!(ui.status_banner.contains("pending"));
+
+        // 3. Per-stream Media/Ring/Alarm volume stepping + Silent Mode sync + persistence
+        crate::ui::shell::execute_ui_action(
+            &mut ui,
+            UiAction::StepStreamVolume(AudioStreamKind::Ring, -20),
+            true,
+            &mut noop,
+        );
+        assert_eq!(ui.settings.stream_volume(AudioStreamKind::Ring), 60);
+        crate::ui::shell::execute_ui_action(
+            &mut ui,
+            UiAction::StepStreamVolume(AudioStreamKind::Alarm, 15),
+            true,
+            &mut noop,
+        );
+        assert_eq!(ui.settings.stream_volume(AudioStreamKind::Alarm), 100);
+        crate::ui::shell::execute_ui_action(&mut ui, UiAction::SetSoundMode(SoundMode::Silent), true, &mut noop);
+        assert!(ui.settings.silent_mode());
+        render_snap(&mut fb, &ui, &snap);
+
+        assert!(AudioPcmRingSpec::CANONICAL_48K.is_valid());
+        let mut blk = [0u8; SETTINGS_BLOCK_BYTES];
+        ui.settings.serialize_block(&mut blk);
+        let mut rt = SystemSettingsStore::new();
+        rt.deserialize_block(&blk).unwrap();
+        assert_eq!(rt.stream_volume(AudioStreamKind::Ring), 60);
+        assert_eq!(rt.stream_volume(AudioStreamKind::Alarm), 100);
+        assert!(rt.silent_mode());
     }
 }

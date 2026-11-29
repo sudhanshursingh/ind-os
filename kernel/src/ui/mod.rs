@@ -61,9 +61,10 @@ pub use notifications::{
 };
 pub use security::{UiSecurityHooks, UiSecuritySyncResult};
 pub use settings_store::{
-    ConsentRecord, ConsentScope, PersistencePosture, SettingsCategory, ShellReticleMode,
-    StoreError, SystemSettingsStore, CAP_CONSENT_ADMIN, CAP_STORE_ADMIN, CAP_STORE_READ,
-    CAP_STORE_WRITE, STORE_ALL_CAPS,
+    AudioOutputRoute, AudioPcmRingSpec, AudioStreamKind, ConsentRecord, ConsentScope,
+    PersistencePosture, SettingsCategory, ShellReticleMode, SoundMode, StoreError,
+    SystemSettingsStore, CAP_CONSENT_ADMIN, CAP_STORE_ADMIN, CAP_STORE_READ, CAP_STORE_WRITE,
+    STORE_ALL_CAPS,
 };
 pub use shell::{
     tick_active_gesture, ActiveGestureKind, IndosShellState, LauncherCategory, ShellRefreshKind,

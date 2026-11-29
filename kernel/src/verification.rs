@@ -3604,6 +3604,19 @@ fn run_persistent_os_storage_stage() {
         execute_ui_action(&mut ui, UiAction::OpenSettingsCategory(SettingsCategory::Bluetooth), true, &mut noop);
         execute_ui_action(&mut ui, UiAction::BtToggleRadio, true, &mut noop);
         execute_ui_action(&mut ui, UiAction::BtVerifyHciCodec, true, &mut noop);
+        execute_ui_action(&mut ui, UiAction::OpenSettingsCategory(SettingsCategory::Audio), true, &mut noop);
+        execute_ui_action(
+            &mut ui,
+            UiAction::StepStreamVolume(crate::ui::AudioStreamKind::Ring, -30),
+            true,
+            &mut noop,
+        );
+        execute_ui_action(
+            &mut ui,
+            UiAction::StepStreamVolume(crate::ui::AudioStreamKind::Alarm, 15),
+            true,
+            &mut noop,
+        );
 
         let flush_rep = crate::fs::flush_if_persistent(&mut ui, true).expect("Flush persistent OS state");
         println!(
@@ -3648,6 +3661,8 @@ fn run_persistent_os_storage_stage() {
         assert_eq!(ui.wifi.active_profile_count(), 1);
         assert_eq!(ui.wifi.find_profile(1).unwrap().ssid_str(), "IndOS-Lab");
         assert!(ui.bluetooth.desired_enabled);
+        assert_eq!(ui.settings.stream_volume(crate::ui::AudioStreamKind::Ring), 50);
+        assert_eq!(ui.settings.stream_volume(crate::ui::AudioStreamKind::Alarm), 100);
         assert!(ui.runtime.notes.active().text().ends_with("IndFS Persistent"));
     }
 

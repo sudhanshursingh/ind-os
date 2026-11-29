@@ -43,7 +43,8 @@ use crate::ui::notifications::{
 };
 use crate::ui::security::UiSecurityHooks;
 use crate::ui::settings_store::{
-    ConsentScope, PersistencePosture, SettingsCategory, SystemSettingsStore, STORE_ALL_CAPS,
+    AudioOutputRoute, AudioPcmRingSpec, AudioStreamKind, ConsentScope, PersistencePosture,
+    SettingsCategory, SoundMode, StoreError, SystemSettingsStore, STORE_ALL_CAPS,
 };
 pub use crate::ui::settings_store::ShellReticleMode;
 use crate::ui::tokens::{
@@ -320,6 +321,9 @@ pub enum UiAction {
     BtVerifyHciCodec,
     BtAttemptConnect(u32),
     BtUnpairDevice(u32),
+    StepStreamVolume(AudioStreamKind, i8),
+    SetSoundMode(SoundMode),
+    SelectAudioRoute(AudioOutputRoute),
     ShowUnavailable(&'static str),
 }
 
@@ -785,6 +789,12 @@ pub struct SystemSnapshot {
     pub bt_mac_valid: bool,
     pub bt_mac: [u8; 6],
     pub bt_status_label: &'static str,
+    pub audio_dtb_present: bool,
+    pub audio_driver_ready: bool,
+    pub audio_status_label: &'static str,
+    pub haptics_dtb_present: bool,
+    pub haptics_driver_ready: bool,
+    pub haptics_status_label: &'static str,
 }
 
 pub const DMA_FLAG_ALIGNED_1K: u8 = 1 << 0;
@@ -958,6 +968,12 @@ impl SystemSnapshot {
             bt_mac_valid: false,
             bt_mac: [0; 6],
             bt_status_label: "UNPROBED (HOST)",
+            audio_dtb_present: false,
+            audio_driver_ready: false,
+            audio_status_label: "UNPROBED (HOST)",
+            haptics_dtb_present: false,
+            haptics_driver_ready: false,
+            haptics_status_label: "UNPROBED (HOST)",
         }
     }
 }
@@ -1100,6 +1116,8 @@ pub struct IndosShellState {
     pub wifi_hw_ready: bool,
     pub bluetooth: BtConfigState,
     pub bt_hw_ready: bool,
+    pub audio_hw_ready: bool,
+    pub haptics_hw_ready: bool,
     pub kbd_symbols: bool,
     pub today_utc_sec: i64,
     pub today_valid: bool,
@@ -1177,6 +1195,8 @@ impl IndosShellState {
             wifi_hw_ready: false,
             bluetooth: BtConfigState::new(),
             bt_hw_ready: false,
+            audio_hw_ready: false,
+            haptics_hw_ready: false,
             kbd_symbols: false,
             today_utc_sec: 0,
             today_valid: false,
@@ -1241,6 +1261,8 @@ impl IndosShellState {
         self.wifi.tick(snap.wifi_driver_ready, snap.monotonic_ms);
         self.bt_hw_ready = snap.bt_driver_ready;
         self.bluetooth.tick(snap.bt_driver_ready, snap.monotonic_ms);
+        self.audio_hw_ready = snap.audio_driver_ready;
+        self.haptics_hw_ready = snap.haptics_driver_ready;
         let (wall_epoch, _, wall_src) = self.resolve_wall_time(snap);
         let wall_valid = wall_src.is_valid_wall_clock();
         self.today_utc_sec = wall_epoch;
@@ -2425,15 +2447,16 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
             match ui.settings_category {
                 SettingsCategory::Root => {
                     let root_rows = [
-                        (256u32, 94u32, "Wi-Fi & Network", UiAction::SetSettingsCategory(SettingsCategory::Network)),
-                        (350u32, 94u32, "Bluetooth", UiAction::SetSettingsCategory(SettingsCategory::Bluetooth)),
-                        (444u32, 94u32, "Appearance & Display", UiAction::SetSettingsCategory(SettingsCategory::Appearance)),
-                        (538u32, 94u32, "Navigation & Touch", UiAction::SetSettingsCategory(SettingsCategory::Navigation)),
-                        (632u32, 94u32, "Privacy & Consents", UiAction::SetSettingsCategory(SettingsCategory::Privacy)),
-                        (726u32, 94u32, "Accessibility", UiAction::SetSettingsCategory(SettingsCategory::Accessibility)),
-                        (820u32, 94u32, "System & Storage", UiAction::SetSettingsCategory(SettingsCategory::System)),
-                        (978u32, 112u32, "About Ind OS", UiAction::OpenScreen(ShellScreen::AboutDevice)),
-                        (1090u32, 112u32, "Developer Details & Diagnostics", UiAction::OpenScreen(ShellScreen::HardwareDiagnostics)),
+                        (256u32, 84u32, "Wi-Fi & Network", UiAction::SetSettingsCategory(SettingsCategory::Network)),
+                        (340u32, 84u32, "Bluetooth", UiAction::SetSettingsCategory(SettingsCategory::Bluetooth)),
+                        (424u32, 84u32, "Sound & Audio", UiAction::SetSettingsCategory(SettingsCategory::Audio)),
+                        (508u32, 84u32, "Appearance & Display", UiAction::SetSettingsCategory(SettingsCategory::Appearance)),
+                        (592u32, 84u32, "Navigation & Touch", UiAction::SetSettingsCategory(SettingsCategory::Navigation)),
+                        (676u32, 84u32, "Privacy & Consents", UiAction::SetSettingsCategory(SettingsCategory::Privacy)),
+                        (760u32, 84u32, "Accessibility", UiAction::SetSettingsCategory(SettingsCategory::Accessibility)),
+                        (844u32, 84u32, "System & Storage", UiAction::SetSettingsCategory(SettingsCategory::System)),
+                        (992u32, 112u32, "About Ind OS", UiAction::OpenScreen(ShellScreen::AboutDevice)),
+                        (1104u32, 112u32, "Developer Details & Diagnostics", UiAction::OpenScreen(ShellScreen::HardwareDiagnostics)),
                     ];
                     for &(ry, rh, lbl, act) in root_rows.iter() {
                         t.push(UiTarget {
@@ -2445,6 +2468,61 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                             label: lbl,
                             role: UiRole::SecondaryCard,
                             action: act,
+                        });
+                        next_id += 1;
+                    }
+                }
+                SettingsCategory::Audio => {
+                    for (i, &mode) in SoundMode::ALL.iter().enumerate() {
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: mx + (i as u32) * 344,
+                            y: 572,
+                            w: 320,
+                            h: 84,
+                            label: mode.label(),
+                            role: UiRole::ActionBtn,
+                            action: UiAction::SetSoundMode(mode),
+                        });
+                        next_id += 1;
+                    }
+                    for (i, &stream) in AudioStreamKind::ALL.iter().enumerate() {
+                        let ry = 684 + (i as u32) * 152;
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: mx + 20,
+                            y: ry + 22,
+                            w: 120,
+                            h: 88,
+                            label: "-",
+                            role: UiRole::ActionBtn,
+                            action: UiAction::StepStreamVolume(stream, -10),
+                        });
+                        next_id += 1;
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: mx + 832,
+                            y: ry + 22,
+                            w: 156,
+                            h: 88,
+                            label: "+",
+                            role: UiRole::ActionBtn,
+                            action: UiAction::StepStreamVolume(stream, 10),
+                        });
+                        next_id += 1;
+                    }
+                    for (i, &route) in AudioOutputRoute::ALL.iter().enumerate() {
+                        let rx = if i % 2 == 0 { mx } else { col2_x };
+                        let ry = 1176 + ((i / 2) as u32) * 104;
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: rx,
+                            y: ry,
+                            w: col_w,
+                            h: 88,
+                            label: route.label(),
+                            role: UiRole::SecondaryCard,
+                            action: UiAction::SelectAudioRoute(route),
                         });
                         next_id += 1;
                     }
@@ -5316,6 +5394,7 @@ pub fn execute_ui_action(
             ui.status_banner = match cat {
                 SettingsCategory::Network => "Wi-Fi & Network (WCN3990 radio driver pending)",
                 SettingsCategory::Bluetooth => "Bluetooth (WCN3990 H4/HCI driver pending)",
+                SettingsCategory::Audio => "Sound & Audio (LPASS/WCD937x codec pending)",
                 _ => cat.title(),
             };
             ui.full_dirty = true;
@@ -5450,6 +5529,60 @@ pub fn execute_ui_action(
             if ui.bluetooth.unpair_device(id).is_ok() {
                 ui.persist_dirty_flags |= PERSIST_DIRTY_NETCFG;
                 ui.status_banner = "Unpaired Bluetooth device";
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::StepStreamVolume(kind, delta) => {
+            if let Ok(pct) = ui.settings.adjust_stream_volume(STORE_ALL_CAPS, kind, delta as i16) {
+                ui.persist_dirty_flags |= PERSIST_DIRTY_SETTINGS;
+                ui.status_banner = if pct == 0 {
+                    "Stream volume 0% (LPASS/WCD codec pending)"
+                } else {
+                    "Stream volume saved (LPASS/WCD codec pending)"
+                };
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::SetSoundMode(mode) => {
+            match ui.settings.set_sound_mode(STORE_ALL_CAPS, mode, ui.haptics_hw_ready) {
+                Ok(SoundMode::Silent) => {
+                    ui.persist_dirty_flags |= PERSIST_DIRTY_SETTINGS;
+                    ui.status_banner = "Silent mode saved (LPASS/WCD codec pending)";
+                }
+                Ok(SoundMode::Sound) => {
+                    ui.persist_dirty_flags |= PERSIST_DIRTY_SETTINGS;
+                    ui.status_banner = "Sound mode active (LPASS/WCD codec pending)";
+                }
+                Ok(SoundMode::VibrateOnly) => {
+                    ui.persist_dirty_flags |= PERSIST_DIRTY_SETTINGS;
+                    ui.status_banner = "Vibrate mode active (PM6150L @0x5300)";
+                }
+                Err(StoreError::HardwareDriverPending) => {
+                    ui.status_banner = "Vibrate unavailable: PM6150L @5300 SPMI driver pending";
+                }
+                Err(_) => {}
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::SelectAudioRoute(route) => {
+            match ui.settings.select_audio_route(
+                STORE_ALL_CAPS,
+                route,
+                ui.audio_hw_ready,
+                ui.bt_hw_ready,
+            ) {
+                Ok(_) => {
+                    ui.persist_dirty_flags |= PERSIST_DIRTY_SETTINGS;
+                    ui.status_banner = "Audio output route updated";
+                }
+                Err(StoreError::HardwareDriverPending) => {
+                    ui.status_banner = if route == AudioOutputRoute::BluetoothA2dp {
+                        "BT Audio unavailable: LPASS & WCN3990 BT A2DP pending"
+                    } else {
+                        "Route unavailable: LPASS/WCD937x codec driver pending"
+                    };
+                }
+                Err(_) => {}
             }
             ui.full_dirty = true;
         }
@@ -7790,7 +7923,7 @@ fn render_settings<S: PixelSurface + ?Sized>(
 
     match cat {
         SettingsCategory::Root => {
-            draw_elevated_card(surf, SCREEN_MARGIN_X, 256, CONTENT_W, 658, RADIUS_L, pal.base1, false, false, pal);
+            draw_elevated_card(surf, SCREEN_MARGIN_X, 256, CONTENT_W, 672, RADIUS_L, pal.base1, false, false, pal);
             let mut app_buf = [0u8; 40];
             let app_val = if ui.settings.high_contrast() { "High Contrast" } else { ui.theme().short_label() };
             let priv_cnt = ui.settings.granted_consent_count();
@@ -7811,9 +7944,16 @@ fn render_settings<S: PixelSurface + ?Sized>(
             } else {
                 "HW pending"
             };
+            let mut a_buf = [0u8; 40];
+            let aud_val = if ui.settings.silent_mode() {
+                "Silent"
+            } else {
+                format_count_label("Sound ", ui.settings.volume_percent() as usize, "%", &mut a_buf)
+            };
             let root_vals = [
                 (UiAction::SetSettingsCategory(SettingsCategory::Network), wifi_val, true),
                 (UiAction::SetSettingsCategory(SettingsCategory::Bluetooth), bt_val, true),
+                (UiAction::SetSettingsCategory(SettingsCategory::Audio), aud_val, true),
                 (UiAction::SetSettingsCategory(SettingsCategory::Appearance), app_val, true),
                 (UiAction::SetSettingsCategory(SettingsCategory::Navigation), ui.reticle_mode().label(), true),
                 (UiAction::SetSettingsCategory(SettingsCategory::Privacy), priv_val, true),
@@ -7826,8 +7966,8 @@ fn render_settings<S: PixelSurface + ?Sized>(
                 }
             }
 
-            draw_string_aa(surf, 52, 938, "Device & Engineering", pal.text1, pal.base0, 2);
-            draw_elevated_card(surf, SCREEN_MARGIN_X, 978, CONTENT_W, 224, RADIUS_L, pal.base1, false, false, pal);
+            draw_string_aa(surf, 52, 952, "Device & Engineering", pal.text1, pal.base0, 2);
+            draw_elevated_card(surf, SCREEN_MARGIN_X, 992, CONTENT_W, 224, RADIUS_L, pal.base1, false, false, pal);
             if let Some((idx, t)) = find_target_by_action(targets, UiAction::OpenScreen(ShellScreen::AboutDevice)) {
                 render_grouped_row(surf, t, "Moto G60", cap == Some(idx), k_focus == Some(idx), true, sc, pal);
             }
@@ -7837,6 +7977,7 @@ fn render_settings<S: PixelSurface + ?Sized>(
         }
         SettingsCategory::Network => render_settings_network(surf, ui, snap, targets, sc, pal),
         SettingsCategory::Bluetooth => render_settings_bluetooth(surf, ui, snap, targets, sc, pal),
+        SettingsCategory::Audio => render_settings_audio(surf, ui, snap, targets, sc, pal),
         SettingsCategory::Appearance => {
             for &th in [
                 ThemeId::LightCrisp,
@@ -7970,9 +8111,129 @@ fn render_settings<S: PixelSurface + ?Sized>(
         }
     }
 
-    if !matches!(cat, SettingsCategory::Network | SettingsCategory::Bluetooth) {
-        draw_string_centered_aa(surf, 100, 1244, 880, 44, ui.status_banner, pal.text1, pal.base0, 2);
+    if !matches!(
+        cat,
+        SettingsCategory::Network | SettingsCategory::Bluetooth | SettingsCategory::Audio
+    ) {
+        draw_string_centered_aa(surf, 100, 1268, 880, 44, ui.status_banner, pal.text1, pal.base0, 2);
     }
+}
+
+fn render_settings_audio<S: PixelSurface + ?Sized>(
+    surf: &mut S,
+    ui: &IndosShellState,
+    snap: &SystemSnapshot,
+    targets: &[UiTarget],
+    sc: usize,
+    pal: &ThemePalette,
+) {
+    let cap = ui.captured_target_idx;
+    let k_focus = if ui.pointer_k58 { Some(ui.focus_idx) } else { None };
+    let pcm = AudioPcmRingSpec::CANONICAL_48K;
+
+    // 1. LPASS / Bolero / WCD937x & Vibrator LDO Discovery Card (`y = 300..548`)
+    draw_elevated_card(surf, SCREEN_MARGIN_X, 300, CONTENT_W, 248, RADIUS_L, pal.base1, false, false, pal);
+    draw_string_aa(surf, SCREEN_MARGIN_X + 28, 326, "LPASS Audio & Haptics", pal.text0, pal.base1, sc);
+    let badge_bg = if snap.audio_driver_ready { pal.accent_soft } else { pal.saffron_soft };
+    let badge_fg = if snap.audio_driver_ready { pal.accent } else { pal.saffron };
+    draw_pill_badge(
+        surf,
+        740,
+        324,
+        42,
+        if snap.audio_driver_ready { "PCM Ready" } else { "HW Pending" },
+        badge_bg,
+        badge_fg,
+        2,
+    );
+    draw_string_aa(surf, SCREEN_MARGIN_X + 28, 386, snap.audio_status_label, pal.text1, pal.base1, 2);
+
+    let mut rbuf = [0u8; 40];
+    let ring_s = format_count_label("48kHz / 16b / 2ch  (", pcm.ring_bytes() / 1024, " KiB ring)", &mut rbuf);
+    draw_string_aa(surf, SCREEN_MARGIN_X + 28, 434, "PCM Ring", pal.text1, pal.base1, 2);
+    draw_right_aligned_str(surf, SCREEN_MARGIN_X + CONTENT_W - 28, 434, 620, ring_s, pal.text0, pal.base1, 2);
+
+    draw_string_aa(surf, SCREEN_MARGIN_X + 28, 482, "Haptics", pal.text1, pal.base1, 2);
+    draw_right_aligned_str(surf, SCREEN_MARGIN_X + CONTENT_W - 28, 482, 680, snap.haptics_status_label, pal.text1, pal.base1, 2);
+
+    // 2. Sound Mode Selector (`Sound | Silent | Vibrate`, `y = 572`)
+    for &mode in SoundMode::ALL.iter() {
+        if let Some((idx, t)) = find_target_by_action(targets, UiAction::SetSoundMode(mode)) {
+            let active = ui.settings.sound_mode() == mode;
+            let role = if mode == SoundMode::VibrateOnly && !snap.haptics_driver_ready {
+                ButtonRole::Unavailable
+            } else if active {
+                ButtonRole::Primary
+            } else {
+                ButtonRole::Secondary
+            };
+            draw_pill_button(
+                surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_M,
+                mode.label(), role, cap == Some(idx), k_focus == Some(idx), 2, pal,
+            );
+        }
+    }
+
+    // 3. Per-Stream Volume Steppers (`Media`, `Ring`, `Alarm`, `y = 684..1130`)
+    for (i, &stream) in AudioStreamKind::ALL.iter().enumerate() {
+        let ry = 684 + i * 152;
+        draw_elevated_card(surf, SCREEN_MARGIN_X, ry, CONTENT_W, 132, RADIUS_L, pal.base1, false, false, pal);
+        let pct = ui.settings.stream_volume(stream) as usize;
+        let muted = ui.settings.silent_mode() && matches!(stream, AudioStreamKind::Media | AudioStreamKind::Ring);
+        let disp_pct = if muted { 0 } else { pct };
+
+        if let Some((idx, vm)) = find_target_by_action(targets, UiAction::StepStreamVolume(stream, -10)) {
+            draw_pill_button(
+                surf, vm.x as usize, vm.y as usize, vm.w as usize, vm.h as usize, RADIUS_M,
+                "-", ButtonRole::Secondary, cap == Some(idx), k_focus == Some(idx), sc, pal,
+            );
+        }
+        let mut lbuf = [0u8; 40];
+        let lbl = format_count_label(
+            match stream {
+                AudioStreamKind::Media => "Media Volume: ",
+                AudioStreamKind::Ring => "Ring Volume: ",
+                AudioStreamKind::Alarm => "Alarm Volume: ",
+            },
+            disp_pct,
+            "%",
+            &mut lbuf,
+        );
+        draw_string_aa(surf, SCREEN_MARGIN_X + 168, ry + 26, lbl, pal.text0, pal.base1, sc);
+        fill_rounded_rect(surf, SCREEN_MARGIN_X + 168, ry + 84, 628, 22, 11, pal.surface_alt);
+        if disp_pct > 0 {
+            let bw = (628usize * disp_pct / 100).max(22);
+            fill_rounded_rect(surf, SCREEN_MARGIN_X + 168, ry + 84, bw, 22, 11, pal.accent);
+        }
+        if let Some((idx, vp)) = find_target_by_action(targets, UiAction::StepStreamVolume(stream, 10)) {
+            draw_pill_button(
+                surf, vp.x as usize, vp.y as usize, vp.w as usize, vp.h as usize, RADIUS_M,
+                "+", ButtonRole::Secondary, cap == Some(idx), k_focus == Some(idx), sc, pal,
+            );
+        }
+    }
+
+    // 4. Hardware-Gated Output Routing (`y = 1148..1396`)
+    draw_string_aa(surf, SCREEN_MARGIN_X + 8, 1136, "Output Routing (Hardware Gated)", pal.text1, pal.base0, 2);
+    for &route in AudioOutputRoute::ALL.iter() {
+        if let Some((idx, rt)) = find_target_by_action(targets, UiAction::SelectAudioRoute(route)) {
+            let avail = SystemSettingsStore::route_available(route, snap.audio_driver_ready, snap.bt_driver_ready);
+            let active = ui.settings.audio_route() == route && avail;
+            let role = if !avail {
+                ButtonRole::Unavailable
+            } else if active {
+                ButtonRole::Primary
+            } else {
+                ButtonRole::Secondary
+            };
+            draw_pill_button(
+                surf, rt.x as usize, rt.y as usize, rt.w as usize, rt.h as usize, RADIUS_M,
+                route.label(), role, cap == Some(idx), k_focus == Some(idx), 2, pal,
+            );
+        }
+    }
+
+    draw_string_centered_aa(surf, 80, 1424, 920, 44, ui.status_banner, pal.text1, pal.base0, 2);
 }
 
 fn render_settings_bluetooth<S: PixelSurface + ?Sized>(

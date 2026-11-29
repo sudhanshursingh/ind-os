@@ -286,7 +286,62 @@ impl BtProbeReport {
     }
 }
 
-/// Consolidated `SP-80` / `SP-82` / `SP-84` / `SP-86` / `SP-87` + `PM6150` RTC observer report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AudioProbeReport {
+    pub status: ProbeStatus,
+    pub lpass_dtb: bool,
+    pub lpass_base: u64,
+    pub bolero_dtb: bool,
+    pub wcd_mclk_dtb: bool,
+    pub adsp_pil_loaded: bool,
+    pub apr_ipc_ready: bool,
+    pub vibrator_dtb: bool,
+    pub vibrator_reg_base: u64,
+    pub vibrator_write_ready: bool,
+}
+
+impl AudioProbeReport {
+    pub const fn empty() -> Self {
+        Self {
+            status: ProbeStatus::Unprobed,
+            lpass_dtb: false,
+            lpass_base: 0,
+            bolero_dtb: false,
+            wcd_mclk_dtb: false,
+            adsp_pil_loaded: false,
+            apr_ipc_ready: false,
+            vibrator_dtb: false,
+            vibrator_reg_base: 0,
+            vibrator_write_ready: false,
+        }
+    }
+
+    pub const fn audio_label(&self) -> &'static str {
+        match self.status {
+            ProbeStatus::Unprobed => "UNPROBED (HOST)",
+            ProbeStatus::MissingDtbNode => "MISSING lpass@62400000 DTB",
+            ProbeStatus::HardwareDisabled => "DTB lpass+bolero (ADSP PIL/APR/SWR pending)",
+            ProbeStatus::ProbedReady => "LPASS + WCD937X READY",
+            _ => "UNAVAILABLE",
+        }
+    }
+
+    pub const fn haptics_label(&self) -> &'static str {
+        if !self.vibrator_dtb {
+            if matches!(self.status, ProbeStatus::Unprobed) {
+                "UNPROBED (HOST)"
+            } else {
+                "MISSING qpnp-vibrator DTB"
+            }
+        } else if !self.vibrator_write_ready {
+            "DTB pm6150@1/vibrator@5300 (SPMI write pending)"
+        } else {
+            "PM6150L HAPTICS READY"
+        }
+    }
+}
+
+/// Consolidated `SP-80` / `SP-82` / `SP-84` / `SP-86` / `SP-87` / `SP-91` observer report.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HanoipProbesReport {
     pub executed_on_target: bool,
@@ -296,6 +351,7 @@ pub struct HanoipProbesReport {
     pub pmic_rtc: Pm6150RtcProbeReport,
     pub wifi: WifiProbeReport,
     pub bt: BtProbeReport,
+    pub audio: AudioProbeReport,
 }
 
 impl HanoipProbesReport {
@@ -308,6 +364,7 @@ impl HanoipProbesReport {
             pmic_rtc: Pm6150RtcProbeReport::empty(),
             wifi: WifiProbeReport::empty(),
             bt: BtProbeReport::empty(),
+            audio: AudioProbeReport::empty(),
         }
     }
 }
@@ -742,12 +799,14 @@ pub fn probe_hanoip_silicon_ro() -> HanoipProbesReport {
     let pmic_rtc_wr_flag;
     let dt_wifi;
     let dt_bt;
+    let dt_audio;
 
     {
         let inv = crate::mm::HARDWARE_INVENTORY.lock();
         pmic_rtc_wr_flag = inv.dtb.pmic_rtc_write_enabled;
         dt_wifi = inv.dtb.wifi;
         dt_bt = inv.dtb.bt;
+        dt_audio = inv.dtb.audio;
         for i in 0..inv.dtb.mmio_count {
             let m = &inv.dtb.mmio_devices[i];
             if !m.status_ok {
@@ -843,6 +902,17 @@ pub fn probe_hanoip_silicon_ro() -> HanoipProbesReport {
         false,
         false,
     );
+    let audio = evaluate_audio_probe(
+        dt_audio.lpass_found && dt_audio.lpass_status_ok,
+        dt_audio.lpass_base,
+        dt_audio.bolero_found && dt_audio.bolero_status_ok,
+        dt_audio.wcd_mclk_found,
+        false, // ADSP PIL + APR/GLINK + SoundWire codec PCM driver pending
+        false,
+        dt_audio.vibrator_found && dt_audio.vibrator_status_ok,
+        dt_audio.vibrator_reg_base,
+        false, // PM6150L @0x5300 SPMI pulse write driver pending
+    );
 
     let report = HanoipProbesReport {
         executed_on_target: true,
@@ -852,9 +922,43 @@ pub fn probe_hanoip_silicon_ro() -> HanoipProbesReport {
         pmic_rtc,
         wifi,
         bt,
+        audio,
     };
     *PROBES_REPORT.lock() = report;
     report
+}
+
+/// Pure evaluator for `SP-91` LPASS Audio & `SP-95` PM6150L Vibrator LDO read-only discovery.
+pub const fn evaluate_audio_probe(
+    lpass_dtb: bool,
+    lpass_base: u64,
+    bolero_dtb: bool,
+    wcd_mclk_dtb: bool,
+    adsp_pil_loaded: bool,
+    apr_ipc_ready: bool,
+    vibrator_dtb: bool,
+    vibrator_reg_base: u64,
+    vibrator_write_ready: bool,
+) -> AudioProbeReport {
+    let status = if !lpass_dtb {
+        ProbeStatus::MissingDtbNode
+    } else if !adsp_pil_loaded || !apr_ipc_ready {
+        ProbeStatus::HardwareDisabled
+    } else {
+        ProbeStatus::ProbedReady
+    };
+    AudioProbeReport {
+        status,
+        lpass_dtb,
+        lpass_base,
+        bolero_dtb,
+        wcd_mclk_dtb,
+        adsp_pil_loaded,
+        apr_ipc_ready,
+        vibrator_dtb,
+        vibrator_reg_base,
+        vibrator_write_ready,
+    }
 }
 
 /// Pure evaluator for `SP-87` WCN3990 Bluetooth H4/HSUART hardware discovery & honest driver readiness.
@@ -1124,5 +1228,18 @@ mod tests {
         assert!(!pending.status.is_ready());
         assert_eq!(pending.hsuart_base, 0x0088_C000);
         assert!(pending.mac_found);
+    }
+
+    #[test]
+    fn sp91_audio_and_haptics_probe_honesty() {
+        let missing = evaluate_audio_probe(false, 0, false, false, false, false, false, 0, false);
+        assert_eq!(missing.status, ProbeStatus::MissingDtbNode);
+        assert!(!missing.vibrator_write_ready);
+
+        let pending = evaluate_audio_probe(true, 0x6240_0000, true, true, false, false, true, 0x5300, false);
+        assert_eq!(pending.status, ProbeStatus::HardwareDisabled);
+        assert!(!pending.status.is_ready());
+        assert!(pending.vibrator_dtb && !pending.vibrator_write_ready);
+        assert!(pending.haptics_label().contains("vibrator@5300"));
     }
 }

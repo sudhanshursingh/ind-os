@@ -52,6 +52,7 @@ pub enum SettingsCategory {
     Root,
     Network,
     Bluetooth,
+    Audio,
     Appearance,
     Navigation,
     Privacy,
@@ -65,6 +66,7 @@ impl SettingsCategory {
             Self::Root => "Settings",
             Self::Network => "Wi-Fi & Network",
             Self::Bluetooth => "Bluetooth",
+            Self::Audio => "Sound & Audio",
             Self::Appearance => "Appearance & Display",
             Self::Navigation => "Navigation & Touch",
             Self::Privacy => "Privacy & Consents",
@@ -75,15 +77,133 @@ impl SettingsCategory {
 
     pub const fn subtitle(self) -> &'static str {
         match self {
-            Self::Root => "Preferences, connectivity, privacy & device",
+            Self::Root => "Preferences, connectivity, audio & device",
             Self::Network => "Saved profiles & WCN3990 ICNSS status",
             Self::Bluetooth => "Paired devices & WCN3990 H4/HCI status",
+            Self::Audio => "Stream volumes, sound policy & LPASS/WCD codec",
             Self::Appearance => "Theme, typography size & display contrast",
             Self::Navigation => "Motion timing, touch ring & studio canvas",
             Self::Privacy => "Instant capability consent control (RAM session)",
             Self::Accessibility => "Legibility, contrast, motion & pointer aids",
             Self::System => "Language, checksum verification & persistence posture",
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioStreamKind {
+    Media,
+    Ring,
+    Alarm,
+}
+
+impl AudioStreamKind {
+    pub const ALL: [Self; 3] = [Self::Media, Self::Ring, Self::Alarm];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Media => "Media",
+            Self::Ring => "Ring",
+            Self::Alarm => "Alarm",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SoundMode {
+    Sound = 0,
+    Silent = 1,
+    VibrateOnly = 2,
+}
+
+impl SoundMode {
+    pub const ALL: [Self; 3] = [Self::Sound, Self::Silent, Self::VibrateOnly];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Sound => "Sound",
+            Self::Silent => "Silent",
+            Self::VibrateOnly => "Vibrate",
+        }
+    }
+
+    pub const fn from_code(v: u8) -> Self {
+        match v {
+            1 => Self::Silent,
+            2 => Self::VibrateOnly,
+            _ => Self::Sound,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioOutputRoute {
+    Speaker = 0,
+    Earpiece = 1,
+    WiredHeadset = 2,
+    BluetoothA2dp = 3,
+}
+
+impl AudioOutputRoute {
+    pub const ALL: [Self; 4] = [
+        Self::Speaker,
+        Self::Earpiece,
+        Self::WiredHeadset,
+        Self::BluetoothA2dp,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Speaker => "Speaker",
+            Self::Earpiece => "Earpiece",
+            Self::WiredHeadset => "Headset",
+            Self::BluetoothA2dp => "BT Audio",
+        }
+    }
+
+    pub const fn from_code(v: u8) -> Self {
+        match v {
+            1 => Self::Earpiece,
+            2 => Self::WiredHeadset,
+            3 => Self::BluetoothA2dp,
+            _ => Self::Speaker,
+        }
+    }
+}
+
+/// Canonical LPASS / SoundWire PCM ring configuration (`SP-91..94` / `INV-PCM-001..003`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AudioPcmRingSpec {
+    pub sample_rate_hz: u32,
+    pub channels: u8,
+    pub bits_per_sample: u8,
+    pub period_frames: u16,
+    pub period_count: u8,
+}
+
+impl AudioPcmRingSpec {
+    pub const CANONICAL_48K: Self = Self {
+        sample_rate_hz: 48_000,
+        channels: 2,
+        bits_per_sample: 16,
+        period_frames: 960,
+        period_count: 4,
+    };
+
+    pub const fn frame_bytes(self) -> usize {
+        (self.channels as usize) * ((self.bits_per_sample as usize) / 8)
+    }
+
+    pub const fn ring_bytes(self) -> usize {
+        self.frame_bytes() * (self.period_frames as usize) * (self.period_count as usize)
+    }
+
+    pub const fn is_valid(self) -> bool {
+        self.sample_rate_hz >= 8_000
+            && (self.channels == 1 || self.channels == 2)
+            && (self.bits_per_sample == 16 || self.bits_per_sample == 24)
+            && self.period_frames >= 64
+            && self.period_count >= 2
     }
 }
 
@@ -150,6 +270,7 @@ pub enum StoreError {
     MissingAdminCapability,
     MissingConsentCapability,
     IntegrityCorrupted,
+    HardwareDriverPending,
 }
 
 const fn fnv_mix_u64(mut hash: u64, val: u64) -> u64 {
@@ -246,6 +367,10 @@ pub struct SystemSettingsStore {
     clock_24h: bool,
     silent_mode: bool,
     volume_percent: u8,
+    ring_volume_percent: u8,
+    alarm_volume_percent: u8,
+    sound_mode: SoundMode,
+    audio_route: AudioOutputRoute,
     brightness_percent: u8,
     consents: [ConsentRecord; 4],
     revision: u32,
@@ -297,6 +422,10 @@ impl SystemSettingsStore {
             clock_24h: true,
             silent_mode: false,
             volume_percent: 70,
+            ring_volume_percent: 80,
+            alarm_volume_percent: 85,
+            sound_mode: SoundMode::Sound,
+            audio_route: AudioOutputRoute::Speaker,
             brightness_percent: 80,
             consents: Self::default_consents(),
             revision: 1,
@@ -307,7 +436,7 @@ impl SystemSettingsStore {
         s
     }
 
-    pub const fn compute_checksum_with_media(&self, include_media: bool) -> u64 {
+    pub const fn compute_checksum_with_tiers(&self, include_media: bool, include_audio_ext: bool) -> u64 {
         let mut h = FNV_OFFSET_BASIS;
         h = fnv_mix_u64(h, 0x494E_444F_535F_5354); // "INDOS_ST"
         h = fnv_mix_u64(h, theme_code(self.theme));
@@ -325,6 +454,12 @@ impl SystemSettingsStore {
             h = fnv_mix_u64(h, self.volume_percent as u64);
             h = fnv_mix_u64(h, self.brightness_percent as u64);
         }
+        if include_audio_ext {
+            h = fnv_mix_u64(h, self.ring_volume_percent as u64);
+            h = fnv_mix_u64(h, self.alarm_volume_percent as u64);
+            h = fnv_mix_u64(h, self.sound_mode as u64);
+            h = fnv_mix_u64(h, self.audio_route as u64);
+        }
         h = fnv_mix_u64(h, self.revision as u64);
         let mut i = 0;
         while i < 4 {
@@ -339,7 +474,7 @@ impl SystemSettingsStore {
     }
 
     pub const fn compute_checksum(&self) -> u64 {
-        self.compute_checksum_with_media(true)
+        self.compute_checksum_with_tiers(true, true)
     }
 
     pub const fn verify_integrity(&self) -> bool {
@@ -350,8 +485,24 @@ impl SystemSettingsStore {
         self.silent_mode
     }
 
+    pub const fn sound_mode(&self) -> SoundMode {
+        self.sound_mode
+    }
+
+    pub const fn audio_route(&self) -> AudioOutputRoute {
+        self.audio_route
+    }
+
     pub const fn volume_percent(&self) -> u8 {
         self.volume_percent
+    }
+
+    pub const fn stream_volume(&self, kind: AudioStreamKind) -> u8 {
+        match kind {
+            AudioStreamKind::Media => self.volume_percent,
+            AudioStreamKind::Ring => self.ring_volume_percent,
+            AudioStreamKind::Alarm => self.alarm_volume_percent,
+        }
     }
 
     pub const fn brightness_percent(&self) -> u8 {
@@ -543,25 +694,112 @@ impl SystemSettingsStore {
     pub fn toggle_silent_mode(&mut self, caps: u64) -> Result<bool, StoreError> {
         self.begin_write(caps, CAP_STORE_WRITE)?;
         self.silent_mode = !self.silent_mode;
+        self.sound_mode = if self.silent_mode {
+            SoundMode::Silent
+        } else {
+            SoundMode::Sound
+        };
         let cur = self.silent_mode;
         self.commit();
         Ok(cur)
     }
 
+    pub fn set_sound_mode(
+        &mut self,
+        caps: u64,
+        mode: SoundMode,
+        haptics_hw_ready: bool,
+    ) -> Result<SoundMode, StoreError> {
+        self.begin_write(caps, CAP_STORE_WRITE)?;
+        if mode == SoundMode::VibrateOnly && !haptics_hw_ready {
+            return Err(StoreError::HardwareDriverPending);
+        }
+        self.sound_mode = mode;
+        self.silent_mode = matches!(mode, SoundMode::Silent);
+        self.commit();
+        Ok(mode)
+    }
+
     pub fn set_volume_percent(&mut self, caps: u64, pct: u8) -> Result<u8, StoreError> {
+        self.set_stream_volume(caps, AudioStreamKind::Media, pct)
+    }
+
+    pub fn adjust_volume_percent(&mut self, caps: u64, delta: i16) -> Result<u8, StoreError> {
+        self.adjust_stream_volume(caps, AudioStreamKind::Media, delta)
+    }
+
+    pub fn set_stream_volume(
+        &mut self,
+        caps: u64,
+        kind: AudioStreamKind,
+        pct: u8,
+    ) -> Result<u8, StoreError> {
         self.begin_write(caps, CAP_STORE_WRITE)?;
         let clamped = pct.min(100);
-        self.volume_percent = clamped;
-        if clamped == 0 {
-            self.silent_mode = true;
+        match kind {
+            AudioStreamKind::Media => {
+                self.volume_percent = clamped;
+                if clamped == 0 {
+                    self.silent_mode = true;
+                    self.sound_mode = SoundMode::Silent;
+                }
+            }
+            AudioStreamKind::Ring => {
+                self.ring_volume_percent = clamped;
+                if clamped == 0 {
+                    self.silent_mode = true;
+                    self.sound_mode = SoundMode::Silent;
+                } else if self.sound_mode == SoundMode::Silent {
+                    self.silent_mode = false;
+                    self.sound_mode = SoundMode::Sound;
+                }
+            }
+            AudioStreamKind::Alarm => {
+                self.alarm_volume_percent = clamped;
+            }
         }
         self.commit();
         Ok(clamped)
     }
 
-    pub fn adjust_volume_percent(&mut self, caps: u64, delta: i16) -> Result<u8, StoreError> {
-        let next = (self.volume_percent as i16 + delta).clamp(0, 100) as u8;
-        self.set_volume_percent(caps, next)
+    pub fn adjust_stream_volume(
+        &mut self,
+        caps: u64,
+        kind: AudioStreamKind,
+        delta: i16,
+    ) -> Result<u8, StoreError> {
+        let cur = self.stream_volume(kind);
+        let next = (cur as i16 + delta).clamp(0, 100) as u8;
+        self.set_stream_volume(caps, kind, next)
+    }
+
+    pub const fn route_available(
+        route: AudioOutputRoute,
+        audio_hw_ready: bool,
+        bt_hw_ready: bool,
+    ) -> bool {
+        match route {
+            AudioOutputRoute::Speaker
+            | AudioOutputRoute::Earpiece
+            | AudioOutputRoute::WiredHeadset => audio_hw_ready,
+            AudioOutputRoute::BluetoothA2dp => audio_hw_ready && bt_hw_ready,
+        }
+    }
+
+    pub fn select_audio_route(
+        &mut self,
+        caps: u64,
+        route: AudioOutputRoute,
+        audio_hw_ready: bool,
+        bt_hw_ready: bool,
+    ) -> Result<AudioOutputRoute, StoreError> {
+        self.begin_write(caps, CAP_STORE_WRITE)?;
+        if !Self::route_available(route, audio_hw_ready, bt_hw_ready) {
+            return Err(StoreError::HardwareDriverPending);
+        }
+        self.audio_route = route;
+        self.commit();
+        Ok(route)
     }
 
     pub fn set_brightness_percent(&mut self, caps: u64, pct: u8) -> Result<u8, StoreError> {
@@ -663,7 +901,11 @@ impl SystemSettingsStore {
         out[pos..pos + 8].copy_from_slice(&self.integrity_checksum.to_le_bytes());
         out[pos + 8] = self.volume_percent;
         out[pos + 9] = self.brightness_percent;
-        pos += 10;
+        out[pos + 10] = self.ring_volume_percent;
+        out[pos + 11] = self.alarm_volume_percent;
+        out[pos + 12] = self.sound_mode as u8;
+        out[pos + 13] = self.audio_route as u8;
+        pos += 14;
         seal_ui_block(
             SETTINGS_MAGIC,
             SETTINGS_FORMAT_VERSION,
@@ -679,11 +921,12 @@ impl SystemSettingsStore {
     ) -> Result<u32, StoreError> {
         let p = verify_ui_block(SETTINGS_MAGIC, SETTINGS_FORMAT_VERSION, block)
             .ok_or(StoreError::IntegrityCorrupted)?;
-        // 4 (rev) + 12 (flags/enums/magnifier/tz/silent) + 4*10 (consents) + 8 (fnv1a) [+ 2 (vol, bright)]
+        // 4 (rev) + 12 (flags/enums/magnifier/tz/silent) + 4*10 (consents) + 8 (fnv1a) [+ 2 (media, bright) + 4 (ring, alarm, mode, route)]
         if p.len() < 64 {
             return Err(StoreError::IntegrityCorrupted);
         }
         let has_media_ext = p.len() >= 66;
+        let has_audio_ext = p.len() >= 70;
         let rev = u32::from_le_bytes([p[0], p[1], p[2], p[3]]);
         let theme = theme_from_code(p[4]).ok_or(StoreError::IntegrityCorrupted)?;
         let scale = scale_from_code(p[5]).ok_or(StoreError::IntegrityCorrupted)?;
@@ -714,6 +957,20 @@ impl SystemSettingsStore {
         ]);
         let volume_percent = if has_media_ext { p[off + 8].min(100) } else { 70 };
         let brightness_percent = if has_media_ext { p[off + 9].clamp(10, 100) } else { 80 };
+        let ring_volume_percent = if has_audio_ext { p[off + 10].min(100) } else { 80 };
+        let alarm_volume_percent = if has_audio_ext { p[off + 11].min(100) } else { 85 };
+        let sound_mode = if has_audio_ext {
+            SoundMode::from_code(p[off + 12])
+        } else if silent_mode {
+            SoundMode::Silent
+        } else {
+            SoundMode::Sound
+        };
+        let audio_route = if has_audio_ext {
+            AudioOutputRoute::from_code(p[off + 13])
+        } else {
+            AudioOutputRoute::Speaker
+        };
         let mut candidate = Self {
             theme,
             text_scale: scale,
@@ -727,13 +984,17 @@ impl SystemSettingsStore {
             clock_24h,
             silent_mode,
             volume_percent,
+            ring_volume_percent,
+            alarm_volume_percent,
+            sound_mode,
+            audio_route,
             brightness_percent,
             consents,
             revision: rev,
             integrity_checksum: stored_fnv,
             persistence_posture: self.persistence_posture,
         };
-        if candidate.compute_checksum_with_media(has_media_ext) != stored_fnv {
+        if candidate.compute_checksum_with_tiers(has_media_ext, has_audio_ext) != stored_fnv {
             return Err(StoreError::IntegrityCorrupted);
         }
         candidate.integrity_checksum = candidate.compute_checksum();
@@ -842,5 +1103,54 @@ mod tests {
         blk[24] ^= 0x1;
         assert_eq!(dst.deserialize_block(&blk), Err(StoreError::IntegrityCorrupted));
         assert_eq!(dst.theme(), ThemeId::IndigoDark);
+    }
+
+    #[test]
+    fn sp91_audio_sound_modes_streams_routes_haptics_gate_and_persistence() {
+        let mut st = SystemSettingsStore::new();
+        assert_eq!(st.sound_mode(), SoundMode::Sound);
+        assert_eq!(st.stream_volume(AudioStreamKind::Ring), 80);
+        assert_eq!(st.stream_volume(AudioStreamKind::Alarm), 85);
+
+        // Haptics hardware pending MUST reject VibrateOnly mode
+        assert_eq!(
+            st.set_sound_mode(STORE_ALL_CAPS, SoundMode::VibrateOnly, false),
+            Err(StoreError::HardwareDriverPending)
+        );
+        assert_eq!(st.sound_mode(), SoundMode::Sound);
+
+        // Sound/Silent toggle stays synchronized
+        assert_eq!(st.set_sound_mode(STORE_ALL_CAPS, SoundMode::Silent, false), Ok(SoundMode::Silent));
+        assert!(st.silent_mode());
+        assert_eq!(st.adjust_stream_volume(STORE_ALL_CAPS, AudioStreamKind::Ring, -30), Ok(50));
+        assert!(!st.silent_mode());
+        assert_eq!(st.adjust_stream_volume(STORE_ALL_CAPS, AudioStreamKind::Alarm, 25), Ok(100));
+
+        // Output route requires genuine subsystem readiness
+        assert_eq!(
+            st.select_audio_route(STORE_ALL_CAPS, AudioOutputRoute::WiredHeadset, false, false),
+            Err(StoreError::HardwareDriverPending)
+        );
+        assert_eq!(
+            st.select_audio_route(STORE_ALL_CAPS, AudioOutputRoute::BluetoothA2dp, true, false),
+            Err(StoreError::HardwareDriverPending)
+        );
+        assert_eq!(
+            st.select_audio_route(STORE_ALL_CAPS, AudioOutputRoute::BluetoothA2dp, true, true),
+            Ok(AudioOutputRoute::BluetoothA2dp)
+        );
+
+        let spec = AudioPcmRingSpec::CANONICAL_48K;
+        assert!(spec.is_valid());
+        assert_eq!(spec.frame_bytes(), 4);
+        assert_eq!(spec.ring_bytes(), 15_360);
+
+        let mut blk = [0u8; SETTINGS_BLOCK_BYTES];
+        st.serialize_block(&mut blk);
+        let mut restored = SystemSettingsStore::new();
+        restored.deserialize_block(&blk).unwrap();
+        assert_eq!(restored.stream_volume(AudioStreamKind::Ring), 50);
+        assert_eq!(restored.stream_volume(AudioStreamKind::Alarm), 100);
+        assert_eq!(restored.audio_route(), AudioOutputRoute::BluetoothA2dp);
     }
 }

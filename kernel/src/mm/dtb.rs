@@ -510,6 +510,37 @@ impl DtbBtInfo {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DtbAudioInfo {
+    pub lpass_found: bool,
+    pub lpass_status_ok: bool,
+    pub lpass_base: u64,
+    pub lpass_size: u64,
+    pub bolero_found: bool,
+    pub bolero_status_ok: bool,
+    pub wcd_mclk_found: bool,
+    pub vibrator_found: bool,
+    pub vibrator_status_ok: bool,
+    pub vibrator_reg_base: u64,
+}
+
+impl DtbAudioInfo {
+    pub const fn empty() -> Self {
+        Self {
+            lpass_found: false,
+            lpass_status_ok: false,
+            lpass_base: 0,
+            lpass_size: 0,
+            bolero_found: false,
+            bolero_status_ok: false,
+            wcd_mclk_found: false,
+            vibrator_found: false,
+            vibrator_status_ok: false,
+            vibrator_reg_base: 0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct DtbInventory {
     pub totalsize: usize,
@@ -553,6 +584,7 @@ pub struct DtbInventory {
     pub ufs: DtbUfsInfo,
     pub wifi: DtbWifiInfo,
     pub bt: DtbBtInfo,
+    pub audio: DtbAudioInfo,
 }
 
 impl DtbInventory {
@@ -599,6 +631,7 @@ impl DtbInventory {
             ufs: DtbUfsInfo::empty(),
             wifi: DtbWifiInfo::empty(),
             bt: DtbBtInfo::empty(),
+            audio: DtbAudioInfo::empty(),
         }
     }
 
@@ -1432,6 +1465,29 @@ impl<'a> DtbParser<'a> {
                             inv.bt.hsuart_status_ok = frame.status_ok;
                             inv.bt.hsuart_base = frame.reg_base;
                             inv.bt.hsuart_size = frame.reg_size;
+                        }
+                        if !frame.is_pinctrl_subtree
+                            && (name_s == "qcom,lpass@62400000"
+                                || (frame.has_reg && frame.reg_base == 0x6240_0000))
+                        {
+                            inv.audio.lpass_found = true;
+                            inv.audio.lpass_status_ok = frame.status_ok;
+                            inv.audio.lpass_base = frame.reg_base;
+                            inv.audio.lpass_size = frame.reg_size;
+                        }
+                        if (frame.has_compat && compat_s == "qcom,bolero-codec") || name_s == "bolero-cdc" {
+                            inv.audio.bolero_found = true;
+                            inv.audio.bolero_status_ok = frame.status_ok;
+                        }
+                        if name_s == "wcd934x_mclk" || name_s == "wcd934x_mclk_default" {
+                            inv.audio.wcd_mclk_found = true;
+                        }
+                        if (frame.has_compat && compat_s == "qcom,qpnp-vibrator-ldo")
+                            || name_s == "qcom,vibrator@5300"
+                        {
+                            inv.audio.vibrator_found = true;
+                            inv.audio.vibrator_status_ok = frame.status_ok;
+                            inv.audio.vibrator_reg_base = frame.reg_base;
                         }
 
                         if !frame.is_pinctrl_subtree
@@ -3068,5 +3124,39 @@ mod tests {
         assert_eq!(inv.bt.hsuart_size, 0x4000);
         assert!(inv.bt.mac_found);
         assert_eq!(inv.bt.mac_addr, [0xC8, 0x58, 0x95, 0xAA, 0xB2, 0xCC]);
+    }
+
+    #[test]
+    fn sp91_discovers_lpass_bolero_and_qpnp_vibrator() {
+        let mut b = FdtBuilder::new();
+        b.begin_node("");
+        b.prop_u32("#address-cells", 2);
+        b.prop_u32("#size-cells", 2);
+        b.begin_node("soc");
+        b.prop_u32("#address-cells", 1);
+        b.prop_u32("#size-cells", 1);
+        b.begin_node("qcom,lpass@62400000");
+        b.prop_str("compatible", "qcom,pil-tz-generic");
+        b.prop_u32_pairs("reg", &[(0x6240_0000, 0x100)]);
+        b.end_node();
+        b.begin_node("bolero-cdc");
+        b.prop_str("compatible", "qcom,bolero-codec");
+        b.end_node();
+        b.begin_node("qcom,vibrator@5300");
+        b.prop_str("compatible", "qcom,qpnp-vibrator-ldo");
+        b.prop_u32_pairs("reg", &[(0x5300, 0x100)]);
+        b.end_node();
+        b.end_node();
+        b.end_node();
+
+        let inv = DtbParser::from_bytes(&b.build(true, true))
+            .unwrap()
+            .discover_inventory()
+            .unwrap();
+        assert!(inv.audio.lpass_found && inv.audio.lpass_status_ok);
+        assert_eq!(inv.audio.lpass_base, 0x6240_0000);
+        assert!(inv.audio.bolero_found && inv.audio.bolero_status_ok);
+        assert!(inv.audio.vibrator_found && inv.audio.vibrator_status_ok);
+        assert_eq!(inv.audio.vibrator_reg_base, 0x5300);
     }
 }
