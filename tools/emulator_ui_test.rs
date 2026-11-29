@@ -1126,16 +1126,17 @@ mod ux01_shell_acceptance {
         );
         assert_eq!(ui.screen, ShellScreen::Settings);
 
-        // Open QuickSettings and tap unavailable brightness/radio control -> honest notice
+        // Open QuickSettings and expand to tap honest unavailable Vibrate tile -> honest notice
         ui.navigate_to(ShellScreen::QuickSettings);
-        let unavailable_btn = screen_layout_targets(ShellScreen::QuickSettings)
+        ui.shade_expanded = true;
+        let unavailable_btn = crate::ui::shell::layout_targets(&ui)
             .slice()
             .iter()
             .find(|t| matches!(t.action, UiAction::ShowUnavailable(_)))
             .copied()
             .expect("Unavailable tile");
         tap_target(&mut harness, &mut ui, unavailable_btn);
-        assert!(ui.status_banner.contains("driver"));
+        assert!(ui.status_banner.contains("driver") || ui.status_banner.contains("pending"));
     }
 
     #[test]
@@ -1599,6 +1600,7 @@ mod ux03_settings_and_personalization {
         for cat in [
             SettingsCategory::Root,
             SettingsCategory::Network,
+            SettingsCategory::Bluetooth,
             SettingsCategory::Appearance,
             SettingsCategory::Navigation,
             SettingsCategory::Privacy,
@@ -2047,6 +2049,7 @@ mod ux05_accessibility_and_cross_system_quality {
         for cat in [
             SettingsCategory::Root,
             SettingsCategory::Network,
+            SettingsCategory::Bluetooth,
             SettingsCategory::Appearance,
             SettingsCategory::Navigation,
             SettingsCategory::Privacy,
@@ -3956,5 +3959,92 @@ mod ux05_accessibility_and_cross_system_quality {
 
         crate::ui::shell::execute_ui_action(&mut ui, UiAction::WifiDeleteProfile(1), true, &mut noop);
         assert_eq!(ui.wifi.active_profile_count(), 0);
+    }
+
+    #[test]
+    fn sp87_bluetooth_settings_hci_codec_honest_hw_and_control_center() {
+        use crate::ui::{
+            decode_h4_event, deserialize_netcfg_block, encode_hci_le_set_scan_enable,
+            encode_hci_reset, serialize_netcfg_block, BtConfigState, BtDeviceClass, BtError,
+            BtRadioPhase, HciEvent, SettingsCategory, UiTarget, WifiConfigState,
+            HCI_OPCODE_RESET, NETCFG_BLOCK_BYTES, TOUCH_TARGET_MIN_H,
+        };
+        let overlap = |a: UiTarget, b: UiTarget| -> bool {
+            a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y
+        };
+        let mut ui = IndosShellState::new();
+        let mut fb = alloc_fb();
+        let mut noop = || {};
+
+        // 1. Control Center Bluetooth opens Settings -> Bluetooth cleanly
+        ui.navigate_to(ShellScreen::QuickSettings);
+        let qs_t = crate::ui::shell::layout_targets(&ui);
+        let bt_tile = qs_t.slice().iter().find(|t| t.label == "Bluetooth").copied().unwrap();
+        assert_eq!(bt_tile.action, UiAction::OpenSettingsCategory(SettingsCategory::Bluetooth));
+        crate::ui::shell::execute_ui_action(&mut ui, bt_tile.action, true, &mut noop);
+        assert_eq!(ui.screen, ShellScreen::Settings);
+        assert_eq!(ui.settings_category, SettingsCategory::Bluetooth);
+        assert!(ui.status_banner.contains("pending"));
+
+        // 2. Render with honest WCN3990 + HSUART@88c000 snapshot & verify zero fake devices
+        let mut snap = collect_system_snapshot(20, true);
+        snap.bt_dtb_present = true;
+        snap.bt_driver_ready = false;
+        snap.bt_hsuart_base = 0x0088_C000;
+        snap.bt_mac_valid = true;
+        snap.bt_mac = [0xC8, 0x58, 0x95, 0xAA, 0xB2, 0xCC];
+        snap.bt_status_label = "DTB bt_wcn3990 + UART@88c000 (HCI/NVM pending)";
+        ui.sync_time_tick(&snap);
+        render_snap(&mut fb, &ui, &snap);
+
+        crate::ui::shell::execute_ui_action(&mut ui, UiAction::BtToggleRadio, true, &mut noop);
+        assert_eq!(ui.bluetooth.phase, BtRadioPhase::HardwareUnavailable);
+        crate::ui::shell::execute_ui_action(&mut ui, UiAction::BtScanNow, true, &mut noop);
+        assert_eq!(ui.bluetooth.last_scan_count, 0);
+        crate::ui::shell::execute_ui_action(&mut ui, UiAction::BtVerifyHciCodec, true, &mut noop);
+        assert!(ui.bluetooth.hci_codec_verified);
+
+        let mut rst = [0u8; 4];
+        assert_eq!(encode_hci_reset(&mut rst), 4);
+        assert_eq!(rst, [0x01, 0x03, 0x0C, 0x00]);
+        let mut sc = [0u8; 6];
+        assert_eq!(encode_hci_le_set_scan_enable(true, false, &mut sc), 6);
+        assert_eq!(
+            decode_h4_event(&[0x04, 0x0E, 0x04, 0x01, 0x03, 0x0C, 0x00]),
+            Ok(HciEvent::CommandComplete {
+                num_pkts: 1,
+                opcode: HCI_OPCODE_RESET,
+                status: 0,
+            })
+        );
+        assert_eq!(decode_h4_event(&[0x04]), Err(BtError::InvalidHciFrame));
+
+        let did = ui
+            .bluetooth
+            .add_paired_record("IndOS Keys", [0x11, 0x22, 0x33, 0x44, 0x55, 0x66], BtDeviceClass::Keyboard, false)
+            .unwrap();
+        let bt_t = crate::ui::shell::layout_targets(&ui);
+        for (i, &t) in bt_t.slice().iter().enumerate() {
+            assert!(t.h as usize >= TOUCH_TARGET_MIN_H, "bt target {} too small", t.label);
+            for (j, &o) in bt_t.slice().iter().enumerate() {
+                if i != j {
+                    assert!(!overlap(t, o), "bt overlap {} vs {}", t.label, o.label);
+                }
+            }
+        }
+        render_snap(&mut fb, &ui, &snap);
+
+        crate::ui::shell::execute_ui_action(&mut ui, UiAction::BtAttemptConnect(did), true, &mut noop);
+        assert_eq!(ui.bluetooth.phase, BtRadioPhase::HardwareUnavailable);
+
+        let mut blk = [0u8; NETCFG_BLOCK_BYTES];
+        serialize_netcfg_block(&mut ui.wifi, &mut ui.bluetooth, &mut blk);
+        let mut w2 = WifiConfigState::new();
+        let mut b2 = BtConfigState::new();
+        assert_eq!(deserialize_netcfg_block(&mut w2, &mut b2, &blk).unwrap(), (0, 1));
+        assert_eq!(b2.find_device(did).unwrap().name_str(), "IndOS Keys");
+
+        crate::ui::shell::execute_ui_action(&mut ui, UiAction::BtUnpairDevice(did), true, &mut noop);
+        assert_eq!(ui.bluetooth.paired_count(), 0);
     }
 }

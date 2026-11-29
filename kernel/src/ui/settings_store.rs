@@ -51,6 +51,7 @@ impl ShellReticleMode {
 pub enum SettingsCategory {
     Root,
     Network,
+    Bluetooth,
     Appearance,
     Navigation,
     Privacy,
@@ -63,6 +64,7 @@ impl SettingsCategory {
         match self {
             Self::Root => "Settings",
             Self::Network => "Wi-Fi & Network",
+            Self::Bluetooth => "Bluetooth",
             Self::Appearance => "Appearance & Display",
             Self::Navigation => "Navigation & Touch",
             Self::Privacy => "Privacy & Consents",
@@ -75,6 +77,7 @@ impl SettingsCategory {
         match self {
             Self::Root => "Preferences, connectivity, privacy & device",
             Self::Network => "Saved profiles & WCN3990 ICNSS status",
+            Self::Bluetooth => "Paired devices & WCN3990 H4/HCI status",
             Self::Appearance => "Theme, typography size & display contrast",
             Self::Navigation => "Motion timing, touch ring & studio canvas",
             Self::Privacy => "Instant capability consent control (RAM session)",

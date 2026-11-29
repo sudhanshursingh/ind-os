@@ -2280,6 +2280,12 @@ pub fn collect_system_snapshot(uptime_sec: u32, timer_live: bool) -> crate::ui::
         wifi_mac_valid: probes.wifi.mac_found,
         wifi_mac: probes.wifi.mac_addr,
         wifi_status_label: probes.wifi.status_label(),
+        bt_dtb_present: probes.bt.wcn3990_dtb && probes.bt.hsuart_dtb,
+        bt_driver_ready: probes.bt.status.is_ready(),
+        bt_hsuart_base: probes.bt.hsuart_base,
+        bt_mac_valid: probes.bt.mac_found,
+        bt_mac: probes.bt.mac_addr,
+        bt_status_label: probes.bt.status_label(),
     }
 }
 

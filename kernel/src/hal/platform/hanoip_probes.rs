@@ -247,7 +247,46 @@ impl WifiProbeReport {
     }
 }
 
-/// Consolidated `SP-80` / `SP-82` / `SP-84` / `SP-86` + `PM6150` RTC read-only observer telemetry report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BtProbeReport {
+    pub status: ProbeStatus,
+    pub wcn3990_dtb: bool,
+    pub hsuart_dtb: bool,
+    pub hsuart_base: u64,
+    pub mac_found: bool,
+    pub mac_addr: [u8; 6],
+    pub hsuart_tx_ready: bool,
+    pub nvm_patch_loaded: bool,
+    pub hci_reset_ok: bool,
+}
+
+impl BtProbeReport {
+    pub const fn empty() -> Self {
+        Self {
+            status: ProbeStatus::Unprobed,
+            wcn3990_dtb: false,
+            hsuart_dtb: false,
+            hsuart_base: 0,
+            mac_found: false,
+            mac_addr: [0; 6],
+            hsuart_tx_ready: false,
+            nvm_patch_loaded: false,
+            hci_reset_ok: false,
+        }
+    }
+
+    pub const fn status_label(&self) -> &'static str {
+        match self.status {
+            ProbeStatus::Unprobed => "UNPROBED (HOST)",
+            ProbeStatus::MissingDtbNode => "MISSING bt_wcn3990 / hsuart0 DTB",
+            ProbeStatus::HardwareDisabled => "DTB bt_wcn3990 + UART@88c000 (HCI/NVM pending)",
+            ProbeStatus::ProbedReady => "WCN3990 H4/HCI READY",
+            _ => "UNAVAILABLE",
+        }
+    }
+}
+
+/// Consolidated `SP-80` / `SP-82` / `SP-84` / `SP-86` / `SP-87` + `PM6150` RTC observer report.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HanoipProbesReport {
     pub executed_on_target: bool,
@@ -256,6 +295,7 @@ pub struct HanoipProbesReport {
     pub usb_dwc3: UsbDwc3ProbeReport,
     pub pmic_rtc: Pm6150RtcProbeReport,
     pub wifi: WifiProbeReport,
+    pub bt: BtProbeReport,
 }
 
 impl HanoipProbesReport {
@@ -267,6 +307,7 @@ impl HanoipProbesReport {
             usb_dwc3: UsbDwc3ProbeReport::empty(),
             pmic_rtc: Pm6150RtcProbeReport::empty(),
             wifi: WifiProbeReport::empty(),
+            bt: BtProbeReport::empty(),
         }
     }
 }
@@ -700,11 +741,13 @@ pub fn probe_hanoip_silicon_ro() -> HanoipProbesReport {
     let mut pmic_rtc_dtb = false;
     let pmic_rtc_wr_flag;
     let dt_wifi;
+    let dt_bt;
 
     {
         let inv = crate::mm::HARDWARE_INVENTORY.lock();
         pmic_rtc_wr_flag = inv.dtb.pmic_rtc_write_enabled;
         dt_wifi = inv.dtb.wifi;
+        dt_bt = inv.dtb.bt;
         for i in 0..inv.dtb.mmio_count {
             let m = &inv.dtb.mmio_devices[i];
             if !m.status_ok {
@@ -790,6 +833,16 @@ pub fn probe_hanoip_silicon_ro() -> HanoipProbesReport {
         false, // ADSP/MSA PIL + QMI WLAN server + CE rings not implemented yet
         false,
     );
+    let bt = evaluate_bt_probe(
+        dt_bt.wcn3990_found && dt_bt.wcn3990_status_ok,
+        dt_bt.hsuart_found && dt_bt.hsuart_status_ok,
+        dt_bt.hsuart_base,
+        dt_bt.mac_found,
+        dt_bt.mac_addr,
+        false, // SE3 HSUART 4-wire flow control, PM6150 BT VREG, WCN3990 NVM patch not wired yet
+        false,
+        false,
+    );
 
     let report = HanoipProbesReport {
         executed_on_target: true,
@@ -798,9 +851,41 @@ pub fn probe_hanoip_silicon_ro() -> HanoipProbesReport {
         usb_dwc3,
         pmic_rtc,
         wifi,
+        bt,
     };
     *PROBES_REPORT.lock() = report;
     report
+}
+
+/// Pure evaluator for `SP-87` WCN3990 Bluetooth H4/HSUART hardware discovery & honest driver readiness.
+pub const fn evaluate_bt_probe(
+    wcn3990_dtb: bool,
+    hsuart_dtb: bool,
+    hsuart_base: u64,
+    mac_found: bool,
+    mac_addr: [u8; 6],
+    hsuart_tx_ready: bool,
+    nvm_patch_loaded: bool,
+    hci_reset_ok: bool,
+) -> BtProbeReport {
+    let status = if !wcn3990_dtb || !hsuart_dtb {
+        ProbeStatus::MissingDtbNode
+    } else if !hsuart_tx_ready || !nvm_patch_loaded || !hci_reset_ok {
+        ProbeStatus::HardwareDisabled
+    } else {
+        ProbeStatus::ProbedReady
+    };
+    BtProbeReport {
+        status,
+        wcn3990_dtb,
+        hsuart_dtb,
+        hsuart_base,
+        mac_found,
+        mac_addr,
+        hsuart_tx_ready,
+        nvm_patch_loaded,
+        hci_reset_ok,
+    }
 }
 
 /// Pure evaluator for `SP-86` WCN3990 / ICNSS Wi-Fi hardware discovery & honest driver readiness.
@@ -1016,6 +1101,28 @@ mod tests {
         assert_eq!(pending.status, ProbeStatus::HardwareDisabled);
         assert!(!pending.status.is_ready());
         assert_eq!(pending.icnss_base, 0x1880_0000);
+        assert!(pending.mac_found);
+    }
+
+    #[test]
+    fn sp87_bt_wcn3990_probe_honesty() {
+        let missing = evaluate_bt_probe(false, false, 0, false, [0; 6], false, false, false);
+        assert_eq!(missing.status, ProbeStatus::MissingDtbNode);
+        assert!(!missing.status.is_ready());
+
+        let pending = evaluate_bt_probe(
+            true,
+            true,
+            0x0088_C000,
+            true,
+            [0xC8, 0x58, 0x95, 0xAA, 0xB2, 0xCC],
+            false,
+            false,
+            false,
+        );
+        assert_eq!(pending.status, ProbeStatus::HardwareDisabled);
+        assert!(!pending.status.is_ready());
+        assert_eq!(pending.hsuart_base, 0x0088_C000);
         assert!(pending.mac_found);
     }
 }

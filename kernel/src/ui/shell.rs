@@ -24,7 +24,7 @@ use crate::ui::contacts::{
     ContactField, ContactGroup, ContactsState, ContactsView, MAX_CONTACTS,
 };
 use crate::ui::connectivity::{
-    format_mac_colon, WifiConfigState, WifiEditorField, WifiView,
+    format_mac_colon, BtConfigState, WifiConfigState, WifiEditorField, WifiView,
 };
 use crate::ui::components::{
     draw_elevated_card, draw_line_segment, draw_mono_string, draw_navigation_bar,
@@ -314,6 +314,12 @@ pub enum UiAction {
     WifiSaveProfile,
     WifiAttemptConnect(u32),
     WifiDeleteProfile(u32),
+    BtToggleRadio,
+    BtScanNow,
+    BtToggleDiscoverable,
+    BtVerifyHciCodec,
+    BtAttemptConnect(u32),
+    BtUnpairDevice(u32),
     ShowUnavailable(&'static str),
 }
 
@@ -773,6 +779,12 @@ pub struct SystemSnapshot {
     pub wifi_mac_valid: bool,
     pub wifi_mac: [u8; 6],
     pub wifi_status_label: &'static str,
+    pub bt_dtb_present: bool,
+    pub bt_driver_ready: bool,
+    pub bt_hsuart_base: u64,
+    pub bt_mac_valid: bool,
+    pub bt_mac: [u8; 6],
+    pub bt_status_label: &'static str,
 }
 
 pub const DMA_FLAG_ALIGNED_1K: u8 = 1 << 0;
@@ -940,6 +952,12 @@ impl SystemSnapshot {
             wifi_mac_valid: false,
             wifi_mac: [0; 6],
             wifi_status_label: "UNPROBED (HOST)",
+            bt_dtb_present: false,
+            bt_driver_ready: false,
+            bt_hsuart_base: 0,
+            bt_mac_valid: false,
+            bt_mac: [0; 6],
+            bt_status_label: "UNPROBED (HOST)",
         }
     }
 }
@@ -1080,6 +1098,8 @@ pub struct IndosShellState {
     pub contacts: ContactsState,
     pub wifi: WifiConfigState,
     pub wifi_hw_ready: bool,
+    pub bluetooth: BtConfigState,
+    pub bt_hw_ready: bool,
     pub kbd_symbols: bool,
     pub today_utc_sec: i64,
     pub today_valid: bool,
@@ -1155,6 +1175,8 @@ impl IndosShellState {
             contacts: ContactsState::new(),
             wifi: WifiConfigState::new(),
             wifi_hw_ready: false,
+            bluetooth: BtConfigState::new(),
+            bt_hw_ready: false,
             kbd_symbols: false,
             today_utc_sec: 0,
             today_valid: false,
@@ -1217,6 +1239,8 @@ impl IndosShellState {
         self.last_hw_valid = snap.wall_source.is_valid_wall_clock();
         self.wifi_hw_ready = snap.wifi_driver_ready;
         self.wifi.tick(snap.wifi_driver_ready, snap.monotonic_ms);
+        self.bt_hw_ready = snap.bt_driver_ready;
+        self.bluetooth.tick(snap.bt_driver_ready, snap.monotonic_ms);
         let (wall_epoch, _, wall_src) = self.resolve_wall_time(snap);
         let wall_valid = wall_src.is_valid_wall_clock();
         self.today_utc_sec = wall_epoch;
@@ -2219,8 +2243,8 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                         ),
                         (
                             "Bluetooth",
-                            UiRole::UnavailableBtn,
-                            UiAction::ShowUnavailable("Bluetooth unavailable: WCN3990 HCI driver pending (SP-87)"),
+                            UiRole::SecondaryCard,
+                            UiAction::OpenSettingsCategory(SettingsCategory::Bluetooth),
                         ),
                         ("Silent Mode", UiRole::ActionBtn, UiAction::ToggleSilentMode),
                         ("Do Not Disturb", UiRole::ActionBtn, UiAction::ToggleDnd),
@@ -2401,14 +2425,15 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
             match ui.settings_category {
                 SettingsCategory::Root => {
                     let root_rows = [
-                        (256u32, 100u32, "Wi-Fi & Network", UiAction::SetSettingsCategory(SettingsCategory::Network)),
-                        (356u32, 100u32, "Appearance & Display", UiAction::SetSettingsCategory(SettingsCategory::Appearance)),
-                        (456u32, 100u32, "Navigation & Touch", UiAction::SetSettingsCategory(SettingsCategory::Navigation)),
-                        (556u32, 100u32, "Privacy & Consents", UiAction::SetSettingsCategory(SettingsCategory::Privacy)),
-                        (656u32, 100u32, "Accessibility", UiAction::SetSettingsCategory(SettingsCategory::Accessibility)),
-                        (756u32, 100u32, "System & Storage", UiAction::SetSettingsCategory(SettingsCategory::System)),
-                        (922u32, 112u32, "About Ind OS", UiAction::OpenScreen(ShellScreen::AboutDevice)),
-                        (1034u32, 112u32, "Developer Details & Diagnostics", UiAction::OpenScreen(ShellScreen::HardwareDiagnostics)),
+                        (256u32, 94u32, "Wi-Fi & Network", UiAction::SetSettingsCategory(SettingsCategory::Network)),
+                        (350u32, 94u32, "Bluetooth", UiAction::SetSettingsCategory(SettingsCategory::Bluetooth)),
+                        (444u32, 94u32, "Appearance & Display", UiAction::SetSettingsCategory(SettingsCategory::Appearance)),
+                        (538u32, 94u32, "Navigation & Touch", UiAction::SetSettingsCategory(SettingsCategory::Navigation)),
+                        (632u32, 94u32, "Privacy & Consents", UiAction::SetSettingsCategory(SettingsCategory::Privacy)),
+                        (726u32, 94u32, "Accessibility", UiAction::SetSettingsCategory(SettingsCategory::Accessibility)),
+                        (820u32, 94u32, "System & Storage", UiAction::SetSettingsCategory(SettingsCategory::System)),
+                        (978u32, 112u32, "About Ind OS", UiAction::OpenScreen(ShellScreen::AboutDevice)),
+                        (1090u32, 112u32, "Developer Details & Diagnostics", UiAction::OpenScreen(ShellScreen::HardwareDiagnostics)),
                     ];
                     for &(ry, rh, lbl, act) in root_rows.iter() {
                         t.push(UiTarget {
@@ -2422,6 +2447,85 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                             action: act,
                         });
                         next_id += 1;
+                    }
+                }
+                SettingsCategory::Bluetooth => {
+                    t.push(UiTarget {
+                        id: next_id,
+                        x: mx,
+                        y: 564,
+                        w: col_w,
+                        h: 88,
+                        label: "Bluetooth Radio",
+                        role: UiRole::PrimaryCard,
+                        action: UiAction::BtToggleRadio,
+                    });
+                    next_id += 1;
+                    t.push(UiTarget {
+                        id: next_id,
+                        x: col2_x,
+                        y: 564,
+                        w: col_w,
+                        h: 88,
+                        label: "Scan LE Devices",
+                        role: UiRole::SecondaryCard,
+                        action: UiAction::BtScanNow,
+                    });
+                    next_id += 1;
+                    t.push(UiTarget {
+                        id: next_id,
+                        x: mx,
+                        y: 668,
+                        w: col_w,
+                        h: 84,
+                        label: "Discoverable",
+                        role: UiRole::ActionBtn,
+                        action: UiAction::BtToggleDiscoverable,
+                    });
+                    next_id += 1;
+                    t.push(UiTarget {
+                        id: next_id,
+                        x: col2_x,
+                        y: 668,
+                        w: col_w,
+                        h: 84,
+                        label: "Verify HCI Codec",
+                        role: UiRole::SecondaryCard,
+                        action: UiAction::BtVerifyHciCodec,
+                    });
+                    next_id += 1;
+                    let mut row = 0u32;
+                    for d in ui.bluetooth.devices.iter() {
+                        if !d.active {
+                            continue;
+                        }
+                        if row >= 4 {
+                            break;
+                        }
+                        let ry = 840 + row * 140;
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: 596,
+                            y: ry + 20,
+                            w: 212,
+                            h: 84,
+                            label: "Connect",
+                            role: UiRole::SecondaryCard,
+                            action: UiAction::BtAttemptConnect(d.id),
+                        });
+                        next_id += 1;
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: 824,
+                            y: ry + 20,
+                            w: 200,
+                            h: 84,
+                            label: "Unpair",
+                            role: UiRole::ActionBtn,
+                            action: UiAction::BtUnpairDevice(d.id),
+                        });
+                        next_id += 1;
+                        row += 1;
                     }
                 }
                 SettingsCategory::Network => {
@@ -5211,6 +5315,7 @@ pub fn execute_ui_action(
             ui.captured_target_idx = None;
             ui.status_banner = match cat {
                 SettingsCategory::Network => "Wi-Fi & Network (WCN3990 radio driver pending)",
+                SettingsCategory::Bluetooth => "Bluetooth (WCN3990 H4/HCI driver pending)",
                 _ => cat.title(),
             };
             ui.full_dirty = true;
@@ -5289,6 +5394,62 @@ pub fn execute_ui_action(
             if ui.wifi.delete_profile(id).is_ok() {
                 ui.persist_dirty_flags |= PERSIST_DIRTY_NETCFG;
                 ui.status_banner = "Forgot Wi-Fi profile & zeroed PSK";
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::BtToggleRadio => {
+            ui.bluetooth.request_toggle(ui.bt_hw_ready, ui.last_mono_ms);
+            ui.persist_dirty_flags |= PERSIST_DIRTY_NETCFG;
+            ui.status_banner = ui
+                .bluetooth
+                .last_error
+                .or(ui.bluetooth.last_notice)
+                .unwrap_or("Bluetooth updated");
+            ui.full_dirty = true;
+        }
+        UiAction::BtScanNow => {
+            match ui.bluetooth.trigger_scan(ui.bt_hw_ready, ui.last_mono_ms) {
+                Ok(_) => ui.status_banner = "LE Active Scan enabled (0x200C)...",
+                Err(_) => {
+                    ui.status_banner = ui
+                        .bluetooth
+                        .last_error
+                        .unwrap_or("Scan failed: WCN3990 HSUART/HCI pending");
+                }
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::BtToggleDiscoverable => {
+            ui.bluetooth.discoverable = !ui.bluetooth.discoverable;
+            ui.persist_dirty_flags |= PERSIST_DIRTY_NETCFG;
+            ui.status_banner = if ui.bluetooth.discoverable {
+                "Discoverable pref On (HCI page/inq scan pending)"
+            } else {
+                "Discoverable Off"
+            };
+            ui.full_dirty = true;
+        }
+        UiAction::BtVerifyHciCodec => {
+            ui.bluetooth.run_hci_codec_self_test();
+            ui.status_banner = ui.bluetooth.last_notice.unwrap_or("HCI codec tested");
+            ui.full_dirty = true;
+        }
+        UiAction::BtAttemptConnect(id) => {
+            match ui.bluetooth.attempt_connect(id, ui.bt_hw_ready, ui.last_mono_ms) {
+                Ok(_) => ui.status_banner = "Opening L2CAP ACL link...",
+                Err(_) => {
+                    ui.status_banner = ui
+                        .bluetooth
+                        .last_error
+                        .unwrap_or("Connect failed: WCN3990 HCI pending");
+                }
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::BtUnpairDevice(id) => {
+            if ui.bluetooth.unpair_device(id).is_ok() {
+                ui.persist_dirty_flags |= PERSIST_DIRTY_NETCFG;
+                ui.status_banner = "Unpaired Bluetooth device";
             }
             ui.full_dirty = true;
         }
@@ -7340,7 +7501,7 @@ fn render_quick_settings<S: PixelSurface + ?Sized>(
 
     // Consumer 3x2 Control Grid (`Wi-Fi | Bluetooth`, `Silent | DND`, `Theme | Text Size`)
     let wifi_act = UiAction::OpenSettingsCategory(SettingsCategory::Network);
-    let bt_act = UiAction::ShowUnavailable("Bluetooth unavailable: WCN3990 HCI driver pending (SP-87)");
+    let bt_act = UiAction::OpenSettingsCategory(SettingsCategory::Bluetooth);
     let silent = ui.settings.silent_mode();
     let mut wbuf = [0u8; 40];
     let wifi_sub = if ui.wifi_hw_ready {
@@ -7350,9 +7511,17 @@ fn render_quick_settings<S: PixelSurface + ?Sized>(
     } else {
         "HW pending"
     };
+    let mut bbuf = [0u8; 40];
+    let bt_sub = if ui.bt_hw_ready {
+        ui.bluetooth.phase.label()
+    } else if ui.bluetooth.paired_count() > 0 {
+        format_count_label("", ui.bluetooth.paired_count(), " paired (HW)", &mut bbuf)
+    } else {
+        "HW pending"
+    };
     let tiles = [
         (wifi_act, "Wi-Fi", wifi_sub, IconKind::Wifi, ui.wifi.desired_enabled, !ui.wifi_hw_ready),
-        (bt_act, "Bluetooth", "No WCN3990 driver", IconKind::Bluetooth, false, true),
+        (bt_act, "Bluetooth", bt_sub, IconKind::Bluetooth, ui.bluetooth.desired_enabled, !ui.bt_hw_ready),
         (
             UiAction::ToggleSilentMode,
             "Silent Mode",
@@ -7621,7 +7790,7 @@ fn render_settings<S: PixelSurface + ?Sized>(
 
     match cat {
         SettingsCategory::Root => {
-            draw_elevated_card(surf, SCREEN_MARGIN_X, 256, CONTENT_W, 600, RADIUS_L, pal.base1, false, false, pal);
+            draw_elevated_card(surf, SCREEN_MARGIN_X, 256, CONTENT_W, 658, RADIUS_L, pal.base1, false, false, pal);
             let mut app_buf = [0u8; 40];
             let app_val = if ui.settings.high_contrast() { "High Contrast" } else { ui.theme().short_label() };
             let priv_cnt = ui.settings.granted_consent_count();
@@ -7634,8 +7803,17 @@ fn render_settings<S: PixelSurface + ?Sized>(
             } else {
                 "HW pending"
             };
+            let mut b_buf = [0u8; 40];
+            let bt_val = if ui.bt_hw_ready {
+                ui.bluetooth.phase.label()
+            } else if ui.bluetooth.paired_count() > 0 {
+                format_count_label("", ui.bluetooth.paired_count(), " paired", &mut b_buf)
+            } else {
+                "HW pending"
+            };
             let root_vals = [
                 (UiAction::SetSettingsCategory(SettingsCategory::Network), wifi_val, true),
+                (UiAction::SetSettingsCategory(SettingsCategory::Bluetooth), bt_val, true),
                 (UiAction::SetSettingsCategory(SettingsCategory::Appearance), app_val, true),
                 (UiAction::SetSettingsCategory(SettingsCategory::Navigation), ui.reticle_mode().label(), true),
                 (UiAction::SetSettingsCategory(SettingsCategory::Privacy), priv_val, true),
@@ -7648,8 +7826,8 @@ fn render_settings<S: PixelSurface + ?Sized>(
                 }
             }
 
-            draw_string_aa(surf, 52, 882, "Device & Engineering", pal.text1, pal.base0, 2);
-            draw_elevated_card(surf, SCREEN_MARGIN_X, 922, CONTENT_W, 224, RADIUS_L, pal.base1, false, false, pal);
+            draw_string_aa(surf, 52, 938, "Device & Engineering", pal.text1, pal.base0, 2);
+            draw_elevated_card(surf, SCREEN_MARGIN_X, 978, CONTENT_W, 224, RADIUS_L, pal.base1, false, false, pal);
             if let Some((idx, t)) = find_target_by_action(targets, UiAction::OpenScreen(ShellScreen::AboutDevice)) {
                 render_grouped_row(surf, t, "Moto G60", cap == Some(idx), k_focus == Some(idx), true, sc, pal);
             }
@@ -7658,6 +7836,7 @@ fn render_settings<S: PixelSurface + ?Sized>(
             }
         }
         SettingsCategory::Network => render_settings_network(surf, ui, snap, targets, sc, pal),
+        SettingsCategory::Bluetooth => render_settings_bluetooth(surf, ui, snap, targets, sc, pal),
         SettingsCategory::Appearance => {
             for &th in [
                 ThemeId::LightCrisp,
@@ -7791,9 +7970,141 @@ fn render_settings<S: PixelSurface + ?Sized>(
         }
     }
 
-    if cat != SettingsCategory::Network {
+    if !matches!(cat, SettingsCategory::Network | SettingsCategory::Bluetooth) {
         draw_string_centered_aa(surf, 100, 1244, 880, 44, ui.status_banner, pal.text1, pal.base0, 2);
     }
+}
+
+fn render_settings_bluetooth<S: PixelSurface + ?Sized>(
+    surf: &mut S,
+    ui: &IndosShellState,
+    snap: &SystemSnapshot,
+    targets: &[UiTarget],
+    sc: usize,
+    pal: &ThemePalette,
+) {
+    let cap = ui.captured_target_idx;
+    let k_focus = if ui.pointer_k58 { Some(ui.focus_idx) } else { None };
+
+    // 1. WCN3990 H4/HSUART Hardware Discovery Card (`y = 300..540`)
+    draw_elevated_card(surf, SCREEN_MARGIN_X, 300, CONTENT_W, 240, RADIUS_L, pal.base1, false, false, pal);
+    draw_string_aa(surf, SCREEN_MARGIN_X + 28, 326, "WCN3990 Bluetooth HCI", pal.text0, pal.base1, sc);
+    let badge_bg = if snap.bt_driver_ready {
+        pal.accent_soft
+    } else {
+        pal.saffron_soft
+    };
+    let badge_fg = if snap.bt_driver_ready {
+        pal.accent
+    } else {
+        pal.saffron
+    };
+    draw_pill_badge(surf, 760, 324, 42, ui.bluetooth.phase.label(), badge_bg, badge_fg, 2);
+    draw_string_aa(surf, SCREEN_MARGIN_X + 28, 386, snap.bt_status_label, pal.text1, pal.base1, 2);
+
+    let mut mac_buf = [0u8; 17];
+    let mac_lbl = if snap.bt_mac_valid {
+        format_mac_colon(&snap.bt_mac, &mut mac_buf)
+    } else if snap.bt_dtb_present {
+        "BD_ADDR unset in bootargs"
+    } else {
+        "DTB unprobed (host)"
+    };
+    draw_string_aa(surf, SCREEN_MARGIN_X + 28, 434, "Bluetooth MAC", pal.text1, pal.base1, 2);
+    draw_right_aligned_str(surf, SCREEN_MARGIN_X + CONTENT_W - 28, 434, 620, mac_lbl, pal.text0, pal.base1, 2);
+
+    let uart_lbl = if snap.bt_dtb_present {
+        "qcom,qup_uart@0x88c000 (hsuart0)"
+    } else {
+        "Not probed on host"
+    };
+    draw_string_aa(surf, SCREEN_MARGIN_X + 28, 482, "Transport", pal.text1, pal.base1, 2);
+    draw_right_aligned_str(surf, SCREEN_MARGIN_X + CONTENT_W - 28, 482, 620, uart_lbl, pal.text1, pal.base1, 2);
+
+    // 2. Radio & Protocol Actions (`y = 564` & `y = 668`)
+    if let Some((idx, tg)) = find_target_by_action(targets, UiAction::BtToggleRadio) {
+        let lbl = if ui.bluetooth.desired_enabled {
+            "BT Pref: On"
+        } else {
+            "BT Pref: Off"
+        };
+        draw_pill_button(
+            surf, tg.x as usize, tg.y as usize, tg.w as usize, tg.h as usize, RADIUS_M, lbl,
+            if ui.bluetooth.desired_enabled { ButtonRole::Primary } else { ButtonRole::Secondary },
+            cap == Some(idx), k_focus == Some(idx), 2, pal,
+        );
+    }
+    if let Some((idx, sc_b)) = find_target_by_action(targets, UiAction::BtScanNow) {
+        draw_pill_button(
+            surf, sc_b.x as usize, sc_b.y as usize, sc_b.w as usize, sc_b.h as usize, RADIUS_M,
+            sc_b.label, ButtonRole::Secondary, cap == Some(idx), k_focus == Some(idx), 2, pal,
+        );
+    }
+    if let Some((idx, disc_b)) = find_target_by_action(targets, UiAction::BtToggleDiscoverable) {
+        let lbl = if ui.bluetooth.discoverable { "Discoverable: On" } else { "Discoverable: Off" };
+        draw_pill_button(
+            surf, disc_b.x as usize, disc_b.y as usize, disc_b.w as usize, disc_b.h as usize, RADIUS_M,
+            lbl, if ui.bluetooth.discoverable { ButtonRole::Primary } else { ButtonRole::Secondary },
+            cap == Some(idx), k_focus == Some(idx), 2, pal,
+        );
+    }
+    if let Some((idx, hci_b)) = find_target_by_action(targets, UiAction::BtVerifyHciCodec) {
+        let lbl = if ui.bluetooth.hci_codec_verified { "H4/HCI Codec OK" } else { hci_b.label };
+        draw_pill_button(
+            surf, hci_b.x as usize, hci_b.y as usize, hci_b.w as usize, hci_b.h as usize, RADIUS_M,
+            lbl, ButtonRole::Secondary, cap == Some(idx), k_focus == Some(idx), 2, pal,
+        );
+    }
+
+    // 3. Paired Devices (`y = 776..1420`)
+    let mut pbuf = [0u8; 40];
+    let p_hdr = format_count_label("Paired Devices (", ui.bluetooth.paired_count(), ")", &mut pbuf);
+    draw_string_aa(surf, SCREEN_MARGIN_X + 8, 782, p_hdr, pal.text0, pal.base0, sc);
+
+    if ui.bluetooth.paired_count() == 0 {
+        draw_elevated_card(surf, SCREEN_MARGIN_X, 840, CONTENT_W, 200, RADIUS_L, pal.base1, false, false, pal);
+        draw_string_centered_aa(surf, 64, 892, 952, 44, "No paired Bluetooth devices", pal.text0, pal.base1, sc);
+        draw_string_centered_aa(surf, 64, 952, 952, 40, "Pairing requires WCN3990 HSUART + NVM patch", pal.text1, pal.base1, 2);
+    } else {
+        let mut row = 0usize;
+        for d in ui.bluetooth.devices.iter() {
+            if !d.active || row >= 4 {
+                continue;
+            }
+            let ry = 840 + row * 140;
+            draw_elevated_card(surf, SCREEN_MARGIN_X, ry, CONTENT_W, 124, RADIUS_L, pal.base1, false, false, pal);
+            let mut nbuf = [0u8; 44];
+            draw_string_aa(surf, SCREEN_MARGIN_X + 28, ry + 22, truncate_ascii_preview(d.name_str(), 22, &mut nbuf), pal.text0, pal.base1, sc);
+            let mut dbuf = [0u8; 17];
+            let m_s = format_mac_colon(&d.addr, &mut dbuf);
+            draw_string_aa(surf, SCREEN_MARGIN_X + 28, ry + 72, m_s, pal.text1, pal.base1, 2);
+            draw_pill_badge(surf, SCREEN_MARGIN_X + 340, ry + 68, 36, d.class.label(), pal.surface_alt, pal.text1, 2);
+
+            if let Some((idx, c_b)) = find_target_by_action(targets, UiAction::BtAttemptConnect(d.id)) {
+                draw_pill_button(surf, c_b.x as usize, c_b.y as usize, c_b.w as usize, c_b.h as usize, RADIUS_M, c_b.label, ButtonRole::Secondary, cap == Some(idx), k_focus == Some(idx), 2, pal);
+            }
+            if let Some((idx, u_b)) = find_target_by_action(targets, UiAction::BtUnpairDevice(d.id)) {
+                draw_pill_button(surf, u_b.x as usize, u_b.y as usize, u_b.w as usize, u_b.h as usize, RADIUS_M, u_b.label, ButtonRole::Destructive, cap == Some(idx), k_focus == Some(idx), 2, pal);
+            }
+            row += 1;
+        }
+    }
+
+    // 4. Honest LE Scan Card (`y = 1440..1640`)
+    draw_elevated_card(surf, SCREEN_MARGIN_X, 1440, CONTENT_W, 192, RADIUS_L, pal.surface_alt, false, false, pal);
+    let mut sb = [0u8; 40];
+    let s_lbl = format_count_label("Live BT Scan: ", ui.bluetooth.last_scan_count, " devices discovered", &mut sb);
+    draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1470, s_lbl, pal.text0, pal.surface_alt, sc);
+    let bt_det = if snap.bt_driver_ready {
+        "WCN3990 H4/HCI ready (HCI_LE_Set_Scan_Enable)"
+    } else {
+        "HSUART SE3 / NVM patch pending (zero fake devices)"
+    };
+    draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1526, bt_det, pal.text1, pal.surface_alt, 2);
+    let mut ab = [0u8; 40];
+    draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1574, format_count_label("Scan requests: ", ui.bluetooth.scan_attempts as usize, "", &mut ab), pal.text1, pal.surface_alt, 2);
+
+    draw_string_centered_aa(surf, 80, 1684, 920, 44, ui.status_banner, pal.text1, pal.base0, 2);
 }
 
 fn render_settings_network<S: PixelSurface + ?Sized>(

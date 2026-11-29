@@ -44,8 +44,12 @@ pub use contacts::{
     CONTACTS_BLOCK_BYTES, MAX_CONTACTS,
 };
 pub use connectivity::{
-    format_mac_colon, WifiConfigState, WifiEditorField, WifiError, WifiProfile, WifiRadioPhase,
-    WifiSecurityKind, WifiView, MAX_WIFI_PROFILES, NETCFG_BLOCK_BYTES,
+    decode_h4_event, deserialize_netcfg_block, encode_hci_command, encode_hci_le_set_scan_enable,
+    encode_hci_reset, format_mac_colon, serialize_netcfg_block, BtConfigState, BtDeviceClass,
+    BtError, BtPairedDevice, BtRadioPhase, HciEvent, WifiConfigState, WifiEditorField, WifiError,
+    WifiProfile, WifiRadioPhase, WifiSecurityKind, WifiView, H4_PKT_CMD, H4_PKT_EVT,
+    HCI_OPCODE_LE_SET_SCAN_ENABLE, HCI_OPCODE_READ_BD_ADDR, HCI_OPCODE_RESET, MAX_BT_PAIRED,
+    MAX_WIFI_PROFILES, NETCFG_BLOCK_BYTES,
 };
 
 pub use components::PixelSurface;

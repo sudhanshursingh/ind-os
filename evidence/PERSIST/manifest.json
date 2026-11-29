@@ -2,24 +2,24 @@
   "milestone": "P0_PERSISTENT_OS_BOOT_STORAGE",
   "disk_image": "target/indos-qemu-persist.img",
   "boot1_log": "evidence/PERSIST/qemu_persist_boot1.log",
-  "boot1_seed_line": "[PERSIST-SEED] wrote settings=true calendar=true notes=true contacts=true netcfg=true boot=1 cal_crc=0x7caef94f contacts_crc=0xbe9b3709 netcfg_crc=0xc0ae933d blk_wr=117 blk_fl=21",
-  "boot1_line": "[PERSIST-BOOT] disk=1 slot=31 ver=1 blocks=256 formatted=true mounted_existing=false boot=1 settings=false cal_events=0 cal_crc=0x7caef94f notes=false contacts=0 wifi=0 netcfg_crc=0xc0ae933d reads=7 writes=117 flushes=21 posture=Persistent",
+  "boot1_seed_line": "[PERSIST-SEED] wrote settings=true calendar=true notes=true contacts=true netcfg=true boot=1 cal_crc=0x7caef94f contacts_crc=0xbe9b3709 netcfg_crc=0x1c3018fa blk_wr=117 blk_fl=21",
+  "boot1_line": "[PERSIST-BOOT] disk=1 slot=31 ver=1 blocks=256 formatted=true mounted_existing=false boot=1 settings=false cal_events=0 cal_crc=0x7caef94f notes=false contacts=0 wifi=0 netcfg_crc=0x1c3018fa reads=7 writes=117 flushes=21 posture=Persistent",
   "boot2_log": "evidence/PERSIST/qemu_persist_boot2.log",
-  "boot2_line": "[PERSIST-BOOT] disk=1 slot=31 ver=1 blocks=256 formatted=false mounted_existing=true boot=2 settings=true cal_events=2 cal_crc=0x7caef94f notes=true contacts=2 wifi=1 netcfg_crc=0xc0ae933d reads=13 writes=17 flushes=2 posture=Persistent",
+  "boot2_line": "[PERSIST-BOOT] disk=1 slot=31 ver=1 blocks=256 formatted=false mounted_existing=true boot=2 settings=true cal_events=2 cal_crc=0x7caef94f notes=true contacts=2 wifi=1 netcfg_crc=0x1c3018fa reads=13 writes=17 flushes=2 posture=Persistent",
   "frames": {
     "persist_cal_agenda": {
       "file": "evidence/PERSIST/qemu_persist_cal_agenda.png",
       "width": 540,
       "height": 1230,
-      "png_bytes": 13953,
-      "rgb_crc32": "0x36a2bef1"
+      "png_bytes": 13958,
+      "rgb_crc32": "0x7db5a289"
     },
     "persist_settings_sys": {
       "file": "evidence/PERSIST/qemu_persist_settings_sys.png",
       "width": 540,
       "height": 1230,
-      "png_bytes": 14748,
-      "rgb_crc32": "0x55ad5d5a"
+      "png_bytes": 14751,
+      "rgb_crc32": "0x1eba4122"
     }
   },
   "checks_passed": 10,

@@ -16,7 +16,7 @@ use crate::fs::indfs::{IndFs, Superblock, SUPERBLOCK_BLOCK_NUM};
 use crate::sync::Spinlock;
 use crate::ui::app_runtime::{seal_ui_block, verify_ui_block, UI_BLOCK_HDR_LEN};
 use crate::ui::calendar::CAL_BLOCK_BYTES;
-use crate::ui::connectivity::NETCFG_BLOCK_BYTES;
+use crate::ui::connectivity::{deserialize_netcfg_block, serialize_netcfg_block, NETCFG_BLOCK_BYTES};
 use crate::ui::contacts::CONTACTS_BLOCK_BYTES;
 use crate::ui::notifications::AisSafetyMode;
 use crate::ui::settings_store::{ConsentScope, PersistencePosture, SETTINGS_BLOCK_BYTES};
@@ -122,6 +122,7 @@ pub struct PersistentBootReport {
     pub loaded_notes: bool,
     pub loaded_contacts: usize,
     pub loaded_wifi_profiles: usize,
+    pub loaded_bt_devices: usize,
     pub loaded_manual_clock: bool,
 }
 
@@ -140,6 +141,7 @@ impl PersistentBootReport {
             loaded_notes: false,
             loaded_contacts: 0,
             loaded_wifi_profiles: 0,
+            loaded_bt_devices: 0,
             loaded_manual_clock: false,
         }
     }
@@ -253,8 +255,9 @@ pub fn boot_init_and_load_on<D: BlockDevice + ?Sized>(
 
     if read_named_block(&indfs, dev, FILE_NETCFG, &mut blk)? {
         let nc_blk: &[u8; NETCFG_BLOCK_BYTES] = &*blk;
-        if let Ok(cnt) = ui.wifi.deserialize_block(nc_blk) {
-            report.loaded_wifi_profiles = cnt;
+        if let Ok((w_cnt, bt_cnt)) = deserialize_netcfg_block(&mut ui.wifi, &mut ui.bluetooth, nc_blk) {
+            report.loaded_wifi_profiles = w_cnt;
+            report.loaded_bt_devices = bt_cnt;
             meta.netcfg_crc = ui.wifi.saved_crc32c;
         }
     }
@@ -282,7 +285,7 @@ pub fn boot_init_and_load_on<D: BlockDevice + ?Sized>(
         ui.contacts.serialize_block(&mut *blk);
         indfs.write_named_block(dev, FILE_CONTACTS, &*blk)?;
         meta.contacts_crc = ui.contacts.saved_crc32c;
-        ui.wifi.serialize_block(&mut *blk);
+        serialize_netcfg_block(&mut ui.wifi, &mut ui.bluetooth, &mut *blk);
         indfs.write_named_block(dev, FILE_NETCFG, &*blk)?;
         meta.netcfg_crc = ui.wifi.saved_crc32c;
     }
@@ -355,7 +358,7 @@ pub fn flush_state_on<D: BlockDevice + ?Sized>(
     }
 
     if (flags & PERSIST_DIRTY_NETCFG) != 0 {
-        ui.wifi.serialize_block(&mut *blk);
+        serialize_netcfg_block(&mut ui.wifi, &mut ui.bluetooth, &mut *blk);
         indfs.write_named_block(dev, FILE_NETCFG, &*blk)?;
         meta.netcfg_crc = ui.wifi.saved_crc32c;
         rep.netcfg_crc = meta.netcfg_crc;

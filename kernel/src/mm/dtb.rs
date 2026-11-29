@@ -483,6 +483,33 @@ impl DtbWifiInfo {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DtbBtInfo {
+    pub wcn3990_found: bool,
+    pub wcn3990_status_ok: bool,
+    pub hsuart_found: bool,
+    pub hsuart_status_ok: bool,
+    pub hsuart_base: u64,
+    pub hsuart_size: u64,
+    pub mac_found: bool,
+    pub mac_addr: [u8; 6],
+}
+
+impl DtbBtInfo {
+    pub const fn empty() -> Self {
+        Self {
+            wcn3990_found: false,
+            wcn3990_status_ok: false,
+            hsuart_found: false,
+            hsuart_status_ok: false,
+            hsuart_base: 0,
+            hsuart_size: 0,
+            mac_found: false,
+            mac_addr: [0; 6],
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct DtbInventory {
     pub totalsize: usize,
@@ -525,6 +552,7 @@ pub struct DtbInventory {
     pub dispcc_found: bool,
     pub ufs: DtbUfsInfo,
     pub wifi: DtbWifiInfo,
+    pub bt: DtbBtInfo,
 }
 
 impl DtbInventory {
@@ -570,6 +598,7 @@ impl DtbInventory {
             dispcc_found: false,
             ufs: DtbUfsInfo::empty(),
             wifi: DtbWifiInfo::empty(),
+            bt: DtbBtInfo::empty(),
         }
     }
 
@@ -1387,6 +1416,23 @@ impl<'a> DtbParser<'a> {
                             inv.wifi.icnss_size = frame.reg_size;
                             inv.wifi.icnss_iommus_present = frame.has_iommus;
                         }
+                        if !frame.is_pinctrl_subtree
+                            && ((frame.has_compat && compat_s == "qca,wcn3990")
+                                || name_s == "bt_wcn3990")
+                        {
+                            inv.bt.wcn3990_found = true;
+                            inv.bt.wcn3990_status_ok = frame.status_ok;
+                        }
+                        if !frame.is_pinctrl_subtree
+                            && frame.has_compat
+                            && compat_s == "qcom,msm-geni-serial-hs"
+                            && (frame.reg_base == 0x0088_C000 || name_s.contains("88c000"))
+                        {
+                            inv.bt.hsuart_found = true;
+                            inv.bt.hsuart_status_ok = frame.status_ok;
+                            inv.bt.hsuart_base = frame.reg_base;
+                            inv.bt.hsuart_size = frame.reg_size;
+                        }
 
                         if !frame.is_pinctrl_subtree
                             && frame.has_compat
@@ -1605,6 +1651,10 @@ impl<'a> DtbParser<'a> {
                             if let Some(mac) = parse_mac_from_bootargs(full_bs, "wifimacaddr=") {
                                 inv.wifi.mac_found = true;
                                 inv.wifi.mac_addr = mac;
+                            }
+                            if let Some(mac) = parse_mac_from_bootargs(full_bs, "androidboot.btmacaddr=") {
+                                inv.bt.mac_found = true;
+                                inv.bt.mac_addr = mac;
                             }
                         }
                     } else if prop_name == "qcom,qpnp-rtc-write" {
@@ -2978,5 +3028,45 @@ mod tests {
         assert!(inv.wifi.icnss_iommus_present);
         assert!(inv.wifi.mac_found);
         assert_eq!(inv.wifi.mac_addr, [0xC8, 0x58, 0x95, 0xAA, 0xB2, 0xCD]);
+    }
+
+    #[test]
+    fn sp87_discovers_wcn3990_bt_hsuart_and_btmacaddr() {
+        let mut b = FdtBuilder::new();
+        b.begin_node("");
+        b.prop_u32("#address-cells", 2);
+        b.prop_u32("#size-cells", 2);
+
+        b.begin_node("chosen");
+        b.prop_str(
+            "bootargs",
+            "console=null androidboot.btmacaddr=C8:58:95:AA:B2:CC androidboot.dtbo_idx=1",
+        );
+        b.end_node();
+
+        b.begin_node("soc");
+        b.prop_u32("#address-cells", 1);
+        b.prop_u32("#size-cells", 1);
+        b.begin_node("bt_wcn3990");
+        b.prop_str("compatible", "qca,wcn3990");
+        b.end_node();
+        b.begin_node("qcom,qup_uart@0x88c000");
+        b.prop_str("compatible", "qcom,msm-geni-serial-hs");
+        b.prop_str("status", "okay");
+        b.prop_u32_pairs("reg", &[(0x0088_C000, 0x4000)]);
+        b.end_node();
+        b.end_node();
+        b.end_node();
+
+        let inv = DtbParser::from_bytes(&b.build(true, true))
+            .unwrap()
+            .discover_inventory()
+            .unwrap();
+        assert!(inv.bt.wcn3990_found && inv.bt.wcn3990_status_ok);
+        assert!(inv.bt.hsuart_found && inv.bt.hsuart_status_ok);
+        assert_eq!(inv.bt.hsuart_base, 0x0088_C000);
+        assert_eq!(inv.bt.hsuart_size, 0x4000);
+        assert!(inv.bt.mac_found);
+        assert_eq!(inv.bt.mac_addr, [0xC8, 0x58, 0x95, 0xAA, 0xB2, 0xCC]);
     }
 }

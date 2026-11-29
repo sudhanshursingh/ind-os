@@ -15,12 +15,30 @@ pub const WIFI_SSID_CAP: usize = 32;
 pub const WIFI_PSK_CAP: usize = 32;
 pub const WIFI_STATE_TIMEOUT_MS: u64 = 5_000;
 
+pub const MAX_BT_PAIRED: usize = 8;
+pub const BT_NAME_CAP: usize = 24;
+pub const BT_HCI_TIMEOUT_MS: u64 = 5_000;
+
+pub const H4_PKT_CMD: u8 = 0x01;
+pub const H4_PKT_EVT: u8 = 0x04;
+pub const HCI_EVT_COMMAND_COMPLETE: u8 = 0x0E;
+pub const HCI_EVT_COMMAND_STATUS: u8 = 0x0F;
+pub const HCI_EVT_HARDWARE_ERROR: u8 = 0x10;
+
+pub const HCI_OPCODE_RESET: u16 = 0x0C03;
+pub const HCI_OPCODE_READ_BD_ADDR: u16 = 0x1009;
+pub const HCI_OPCODE_LE_SET_SCAN_PARAMS: u16 = 0x200B;
+pub const HCI_OPCODE_LE_SET_SCAN_ENABLE: u16 = 0x200C;
+
 const NETCFG_MAGIC: [u8; 4] = *b"INCF";
 const NETCFG_VERSION: u32 = 1;
 const NETCFG_HDR_BYTES: usize = 16;
-// Per slot (72 B): id(4) + flags(1) + sec(1) + ssid_len(1) + psk_len(1) + ssid(32) + psk(32) = 72 B
 const WIFI_SLOT_BYTES: usize = 72;
-// 16 + 8 * 72 = 592 B (bytes 600..3072 reserved for Sprint 11 BT paired devices inside same 4 KiB block)
+const NETCFG_WIFI_LEN: usize = NETCFG_HDR_BYTES + MAX_WIFI_PROFILES * WIFI_SLOT_BYTES; // 592 B
+// BT slot (40 B): id(4) + flags(1) + class(1) + name_len(1) + link_present(1) + addr(6) + name(24) + rsv(2)
+const BT_SLOT_BYTES: usize = 40;
+const NETCFG_BT_LEN: usize = MAX_BT_PAIRED * BT_SLOT_BYTES; // 320 B
+const NETCFG_FULL_LEN: usize = NETCFG_WIFI_LEN + NETCFG_BT_LEN; // 912 B <= 4080 B
 
 pub fn format_mac_colon<'a>(mac: &[u8; 6], out: &'a mut [u8; 17]) -> &'a str {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
@@ -500,26 +518,8 @@ impl WifiConfigState {
     pub fn serialize_block(&mut self, out: &mut [u8; NETCFG_BLOCK_BYTES]) -> usize {
         out.fill(0);
         let p = UI_BLOCK_HDR_LEN;
-        out[p] = u8::from(self.desired_enabled);
-        out[p + 1] = 0; // reserved BT desired_enabled in Sprint 11
-        out[p + 2..p + 6].copy_from_slice(&self.next_id.to_le_bytes());
-
-        let mut i = 0usize;
-        while i < MAX_WIFI_PROFILES {
-            let prof = &self.profiles[i];
-            let base = p + NETCFG_HDR_BYTES + i * WIFI_SLOT_BYTES;
-            out[base..base + 4].copy_from_slice(&prof.id.to_le_bytes());
-            out[base + 4] = u8::from(prof.active) | (u8::from(prof.auto_connect) << 1);
-            out[base + 5] = prof.security as u8;
-            out[base + 6] = prof.ssid_len;
-            out[base + 7] = prof.psk_len;
-            out[base + 8..base + 40].copy_from_slice(&prof.ssid);
-            out[base + 40..base + 72].copy_from_slice(&prof.psk);
-            i += 1;
-        }
-
-        let payload_len = NETCFG_HDR_BYTES + MAX_WIFI_PROFILES * WIFI_SLOT_BYTES;
-        let total = seal_ui_block(NETCFG_MAGIC, NETCFG_VERSION, payload_len, out);
+        self.write_to_payload(&mut out[p..p + NETCFG_WIFI_LEN]);
+        let total = seal_ui_block(NETCFG_MAGIC, NETCFG_VERSION, NETCFG_WIFI_LEN, out);
         self.saved_crc32c = u32::from_le_bytes([out[12], out[13], out[14], out[15]]);
         total
     }
@@ -528,10 +528,33 @@ impl WifiConfigState {
         let Some(payload) = verify_ui_block(NETCFG_MAGIC, NETCFG_VERSION, blk) else {
             return Err(WifiError::CorruptData);
         };
-        let expected = NETCFG_HDR_BYTES + MAX_WIFI_PROFILES * WIFI_SLOT_BYTES;
-        if payload.len() < expected {
+        if payload.len() < NETCFG_WIFI_LEN {
             return Err(WifiError::CorruptData);
         }
+        let loaded = self.read_from_payload(payload);
+        self.saved_crc32c = u32::from_le_bytes([blk[12], blk[13], blk[14], blk[15]]);
+        Ok(loaded)
+    }
+
+    pub fn write_to_payload(&self, payload: &mut [u8]) {
+        payload[0] = u8::from(self.desired_enabled);
+        payload[2..6].copy_from_slice(&self.next_id.to_le_bytes());
+        let mut i = 0usize;
+        while i < MAX_WIFI_PROFILES {
+            let prof = &self.profiles[i];
+            let base = NETCFG_HDR_BYTES + i * WIFI_SLOT_BYTES;
+            payload[base..base + 4].copy_from_slice(&prof.id.to_le_bytes());
+            payload[base + 4] = u8::from(prof.active) | (u8::from(prof.auto_connect) << 1);
+            payload[base + 5] = prof.security as u8;
+            payload[base + 6] = prof.ssid_len;
+            payload[base + 7] = prof.psk_len;
+            payload[base + 8..base + 40].copy_from_slice(&prof.ssid);
+            payload[base + 40..base + 72].copy_from_slice(&prof.psk);
+            i += 1;
+        }
+    }
+
+    fn read_from_payload(&mut self, payload: &[u8]) -> usize {
         self.desired_enabled = payload[0] != 0;
         let next_id = u32::from_le_bytes([payload[2], payload[3], payload[4], payload[5]]);
         self.next_id = next_id.max(1);
@@ -566,9 +589,504 @@ impl WifiConfigState {
         } else {
             WifiRadioPhase::Disabled
         };
-        self.saved_crc32c = u32::from_le_bytes([blk[12], blk[13], blk[14], blk[15]]);
-        Ok(loaded)
+        loaded
     }
+}
+
+/// Real H4 + HCI command encoder (`SP-87` / `INV-BT-001`): `[0x01, op_lo, op_hi, len, params...]`.
+pub fn encode_hci_command(opcode: u16, params: &[u8], out: &mut [u8]) -> Option<usize> {
+    if params.len() > 255 || out.len() < 4 + params.len() {
+        return None;
+    }
+    out[0] = H4_PKT_CMD;
+    out[1..3].copy_from_slice(&opcode.to_le_bytes());
+    out[3] = params.len() as u8;
+    if !params.is_empty() {
+        out[4..4 + params.len()].copy_from_slice(params);
+    }
+    Some(4 + params.len())
+}
+
+pub fn encode_hci_reset(out: &mut [u8; 4]) -> usize {
+    encode_hci_command(HCI_OPCODE_RESET, &[], out).unwrap_or(0)
+}
+
+pub fn encode_hci_le_set_scan_enable(enable: bool, filter_dup: bool, out: &mut [u8; 6]) -> usize {
+    let params = [u8::from(enable), u8::from(filter_dup)];
+    encode_hci_command(HCI_OPCODE_LE_SET_SCAN_ENABLE, &params, out).unwrap_or(0)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HciEvent {
+    CommandComplete {
+        num_pkts: u8,
+        opcode: u16,
+        status: u8,
+    },
+    CommandStatus {
+        status: u8,
+        num_pkts: u8,
+        opcode: u16,
+    },
+    HardwareError(u8),
+}
+
+/// Bounds-checked Bluetooth H4/HCI event frame decoder (`INV-BT-002`).
+pub fn decode_h4_event(frame: &[u8]) -> Result<HciEvent, BtError> {
+    if frame.len() < 3 || frame[0] != H4_PKT_EVT {
+        return Err(BtError::InvalidHciFrame);
+    }
+    let evt_code = frame[1];
+    let plen = frame[2] as usize;
+    if frame.len() < 3 + plen {
+        return Err(BtError::InvalidHciFrame);
+    }
+    let body = &frame[3..3 + plen];
+    match evt_code {
+        HCI_EVT_COMMAND_COMPLETE => {
+            if body.len() < 4 {
+                return Err(BtError::InvalidHciFrame);
+            }
+            Ok(HciEvent::CommandComplete {
+                num_pkts: body[0],
+                opcode: u16::from_le_bytes([body[1], body[2]]),
+                status: body[3],
+            })
+        }
+        HCI_EVT_COMMAND_STATUS => {
+            if body.len() < 4 {
+                return Err(BtError::InvalidHciFrame);
+            }
+            Ok(HciEvent::CommandStatus {
+                status: body[0],
+                num_pkts: body[1],
+                opcode: u16::from_le_bytes([body[2], body[3]]),
+            })
+        }
+        HCI_EVT_HARDWARE_ERROR => {
+            if body.is_empty() {
+                return Err(BtError::InvalidHciFrame);
+            }
+            Ok(HciEvent::HardwareError(body[0]))
+        }
+        _ => Err(BtError::InvalidHciFrame),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BtDeviceClass {
+    Audio = 0,
+    Keyboard = 1,
+    Wearable = 2,
+    Peripheral = 3,
+}
+
+impl BtDeviceClass {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Audio => "Audio",
+            Self::Keyboard => "Keyboard",
+            Self::Wearable => "Wearable",
+            Self::Peripheral => "Peripheral",
+        }
+    }
+
+    pub const fn from_code(v: u8) -> Self {
+        match v {
+            0 => Self::Audio,
+            1 => Self::Keyboard,
+            2 => Self::Wearable,
+            _ => Self::Peripheral,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BtRadioPhase {
+    Disabled,
+    HardwareUnavailable,
+    HciResetting,
+    Ready,
+    Scanning,
+    Pairing,
+    Connected,
+    ErrorTimeout,
+}
+
+impl BtRadioPhase {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Disabled => "Off",
+            Self::HardwareUnavailable => "HW Pending",
+            Self::HciResetting => "HCI Reset...",
+            Self::Ready => "Ready",
+            Self::Scanning => "Scanning...",
+            Self::Pairing => "Pairing...",
+            Self::Connected => "Connected",
+            Self::ErrorTimeout => "HCI Timeout",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BtError {
+    EmptyName,
+    StoreFull,
+    NotFound,
+    HardwareDriverPending,
+    InvalidHciFrame,
+    HciTimeout,
+    CorruptData,
+}
+
+impl BtError {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::EmptyName => "Device name required",
+            Self::StoreFull => "Paired devices full (max 8)",
+            Self::NotFound => "Paired device not found",
+            Self::HardwareDriverPending => "WCN3990 HSUART/HCI driver pending",
+            Self::InvalidHciFrame => "Invalid H4/HCI packet",
+            Self::HciTimeout => "HCI command timed out",
+            Self::CorruptData => "Corrupt netcfg CRC32C",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BtPairedDevice {
+    pub id: u32,
+    pub active: bool,
+    pub auto_connect: bool,
+    pub class: BtDeviceClass,
+    pub link_key_present: bool,
+    pub addr: [u8; 6],
+    pub name: [u8; BT_NAME_CAP],
+    pub name_len: u8,
+}
+
+impl BtPairedDevice {
+    pub const fn empty() -> Self {
+        Self {
+            id: 0,
+            active: false,
+            auto_connect: false,
+            class: BtDeviceClass::Peripheral,
+            link_key_present: false,
+            addr: [0; 6],
+            name: [0; BT_NAME_CAP],
+            name_len: 0,
+        }
+    }
+
+    pub fn name_str(&self) -> &str {
+        core::str::from_utf8(&self.name[..(self.name_len as usize).min(BT_NAME_CAP)]).unwrap_or("")
+    }
+
+    pub fn shred_zero(&mut self) {
+        self.id = 0;
+        self.active = false;
+        self.auto_connect = false;
+        self.class = BtDeviceClass::Peripheral;
+        self.link_key_present = false;
+        self.addr.fill(0);
+        self.name.fill(0);
+        self.name_len = 0;
+    }
+}
+
+pub struct BtConfigState {
+    pub desired_enabled: bool,
+    pub discoverable: bool,
+    pub phase: BtRadioPhase,
+    pub phase_since_ms: u64,
+    pub devices: [BtPairedDevice; MAX_BT_PAIRED],
+    pub next_id: u32,
+    pub selected_device_id: Option<u32>,
+    pub scan_attempts: u32,
+    pub last_scan_count: usize,
+    pub hci_codec_verified: bool,
+    pub last_error: Option<&'static str>,
+    pub last_notice: Option<&'static str>,
+    pub saved_crc32c: u32,
+}
+
+impl BtConfigState {
+    pub const fn new() -> Self {
+        Self {
+            desired_enabled: false,
+            discoverable: false,
+            phase: BtRadioPhase::Disabled,
+            phase_since_ms: 0,
+            devices: [BtPairedDevice::empty(); MAX_BT_PAIRED],
+            next_id: 1,
+            selected_device_id: None,
+            scan_attempts: 0,
+            last_scan_count: 0,
+            hci_codec_verified: false,
+            last_error: None,
+            last_notice: None,
+            saved_crc32c: 0,
+        }
+    }
+
+    pub fn paired_count(&self) -> usize {
+        self.devices.iter().filter(|d| d.active).count()
+    }
+
+    pub fn find_device(&self, id: u32) -> Option<&BtPairedDevice> {
+        self.devices.iter().find(|d| d.active && d.id == id)
+    }
+
+    pub fn add_paired_record(
+        &mut self,
+        name: &str,
+        addr: [u8; 6],
+        class: BtDeviceClass,
+        auto_connect: bool,
+    ) -> Result<u32, BtError> {
+        let trim = name.trim();
+        if trim.is_empty() {
+            return Err(BtError::EmptyName);
+        }
+        if let Some(existing) = self.devices.iter_mut().find(|d| d.active && d.addr == addr) {
+            existing.name_len = copy_ascii_clean(trim, &mut existing.name);
+            existing.class = class;
+            existing.auto_connect = auto_connect;
+            return Ok(existing.id);
+        }
+        let Some(slot) = self.devices.iter().position(|d| !d.active) else {
+            return Err(BtError::StoreFull);
+        };
+        let id = self.next_id;
+        self.next_id = self.next_id.saturating_add(1).max(1);
+        let mut dev = BtPairedDevice::empty();
+        dev.id = id;
+        dev.active = true;
+        dev.auto_connect = auto_connect;
+        dev.class = class;
+        dev.link_key_present = false;
+        dev.addr = addr;
+        dev.name_len = copy_ascii_clean(trim, &mut dev.name);
+        self.devices[slot] = dev;
+        Ok(id)
+    }
+
+    pub fn unpair_device(&mut self, id: u32) -> Result<(), BtError> {
+        let Some(dev) = self.devices.iter_mut().find(|d| d.active && d.id == id) else {
+            self.last_error = Some(BtError::NotFound.label());
+            return Err(BtError::NotFound);
+        };
+        dev.shred_zero();
+        if self.selected_device_id == Some(id) {
+            self.selected_device_id = None;
+        }
+        self.last_error = None;
+        self.last_notice = Some("Unpaired & wiped device record");
+        Ok(())
+    }
+
+    pub fn request_toggle(&mut self, hw_driver_ready: bool, now_ms: u64) -> BtRadioPhase {
+        self.desired_enabled = !self.desired_enabled;
+        self.phase_since_ms = now_ms;
+        if !self.desired_enabled {
+            self.phase = BtRadioPhase::Disabled;
+            self.last_scan_count = 0;
+            self.discoverable = false;
+            self.last_error = None;
+            self.last_notice = Some("Bluetooth preference off");
+            return self.phase;
+        }
+        if !hw_driver_ready {
+            self.phase = BtRadioPhase::HardwareUnavailable;
+            self.last_scan_count = 0;
+            self.last_error = Some(BtError::HardwareDriverPending.label());
+            self.last_notice = Some("BT pref saved (WCN3990 HSUART/NVM pending)");
+        } else {
+            self.phase = BtRadioPhase::HciResetting;
+            self.last_error = None;
+            self.last_notice = Some("Sending HCI_Reset 0x0C03...");
+        }
+        self.phase
+    }
+
+    pub fn trigger_scan(&mut self, hw_driver_ready: bool, now_ms: u64) -> Result<(), BtError> {
+        self.scan_attempts = self.scan_attempts.saturating_add(1);
+        self.phase_since_ms = now_ms;
+        self.last_scan_count = 0;
+        if !hw_driver_ready {
+            self.phase = BtRadioPhase::HardwareUnavailable;
+            self.last_error = Some("LE scan failed: HSUART SE3 & NVM pending");
+            self.last_notice = None;
+            return Err(BtError::HardwareDriverPending);
+        }
+        self.desired_enabled = true;
+        self.phase = BtRadioPhase::Scanning;
+        self.last_error = None;
+        self.last_notice = Some("LE Active Scan enabled (0x200C)...");
+        Ok(())
+    }
+
+    pub fn attempt_connect(&mut self, id: u32, hw_driver_ready: bool, now_ms: u64) -> Result<(), BtError> {
+        if self.find_device(id).is_none() {
+            self.last_error = Some(BtError::NotFound.label());
+            return Err(BtError::NotFound);
+        }
+        self.selected_device_id = Some(id);
+        self.desired_enabled = true;
+        self.phase_since_ms = now_ms;
+        if !hw_driver_ready {
+            self.phase = BtRadioPhase::HardwareUnavailable;
+            self.last_error = Some("Connect failed: WCN3990 H4/HCI driver pending");
+            self.last_notice = None;
+            return Err(BtError::HardwareDriverPending);
+        }
+        self.phase = BtRadioPhase::Pairing;
+        self.last_error = None;
+        self.last_notice = Some("Opening L2CAP link...");
+        Ok(())
+    }
+
+    pub fn run_hci_codec_self_test(&mut self) -> bool {
+        let mut rst = [0u8; 4];
+        let r_len = encode_hci_reset(&mut rst);
+        let mut scan = [0u8; 6];
+        let s_len = encode_hci_le_set_scan_enable(true, true, &mut scan);
+        let ok_evt = decode_h4_event(&[0x04, 0x0E, 0x04, 0x01, 0x03, 0x0C, 0x00]);
+        let passed = r_len == 4
+            && rst == [0x01, 0x03, 0x0C, 0x00]
+            && s_len == 6
+            && scan == [0x01, 0x0C, 0x20, 0x02, 0x01, 0x01]
+            && ok_evt
+                == Ok(HciEvent::CommandComplete {
+                    num_pkts: 1,
+                    opcode: HCI_OPCODE_RESET,
+                    status: 0,
+                });
+        self.hci_codec_verified = passed;
+        self.last_error = None;
+        self.last_notice = Some(if passed {
+            "H4/HCI codec OK (0x0C03 / 0x200C verified)"
+        } else {
+            "H4/HCI codec check failed"
+        });
+        passed
+    }
+
+    pub fn tick(&mut self, hw_driver_ready: bool, now_ms: u64) {
+        let transient = matches!(
+            self.phase,
+            BtRadioPhase::HciResetting | BtRadioPhase::Scanning | BtRadioPhase::Pairing
+        );
+        if !transient {
+            return;
+        }
+        if !hw_driver_ready {
+            self.phase = BtRadioPhase::HardwareUnavailable;
+            self.last_error = Some(BtError::HardwareDriverPending.label());
+            return;
+        }
+        if now_ms.saturating_sub(self.phase_since_ms) >= BT_HCI_TIMEOUT_MS {
+            self.phase = BtRadioPhase::ErrorTimeout;
+            self.last_error = Some(BtError::HciTimeout.label());
+        }
+    }
+
+    fn write_to_payload(&self, payload: &mut [u8]) {
+        payload[1] = u8::from(self.desired_enabled);
+        payload[6..10].copy_from_slice(&self.next_id.to_le_bytes());
+        payload[10] = u8::from(self.discoverable);
+        let mut i = 0usize;
+        while i < MAX_BT_PAIRED {
+            let d = &self.devices[i];
+            let base = NETCFG_WIFI_LEN + i * BT_SLOT_BYTES;
+            payload[base..base + 4].copy_from_slice(&d.id.to_le_bytes());
+            payload[base + 4] = u8::from(d.active) | (u8::from(d.auto_connect) << 1);
+            payload[base + 5] = d.class as u8;
+            payload[base + 6] = d.name_len;
+            payload[base + 7] = u8::from(d.link_key_present);
+            payload[base + 8..base + 14].copy_from_slice(&d.addr);
+            payload[base + 14..base + 38].copy_from_slice(&d.name);
+            i += 1;
+        }
+    }
+
+    fn read_from_payload(&mut self, payload: &[u8]) -> usize {
+        if payload.len() < NETCFG_FULL_LEN {
+            return 0;
+        }
+        self.desired_enabled = payload[1] != 0;
+        self.next_id = u32::from_le_bytes([payload[6], payload[7], payload[8], payload[9]]).max(1);
+        self.discoverable = payload[10] != 0;
+        let mut loaded = 0usize;
+        let mut i = 0usize;
+        while i < MAX_BT_PAIRED {
+            let base = NETCFG_WIFI_LEN + i * BT_SLOT_BYTES;
+            let flags = payload[base + 4];
+            let mut d = BtPairedDevice::empty();
+            if (flags & 1) != 0 {
+                d.id = u32::from_le_bytes([
+                    payload[base],
+                    payload[base + 1],
+                    payload[base + 2],
+                    payload[base + 3],
+                ]);
+                d.active = true;
+                d.auto_connect = (flags & 2) != 0;
+                d.class = BtDeviceClass::from_code(payload[base + 5]);
+                d.name_len = payload[base + 6].min(BT_NAME_CAP as u8);
+                d.link_key_present = payload[base + 7] != 0;
+                d.addr.copy_from_slice(&payload[base + 8..base + 14]);
+                d.name.copy_from_slice(&payload[base + 14..base + 38]);
+                loaded += 1;
+            }
+            self.devices[i] = d;
+            i += 1;
+        }
+        self.phase = if self.desired_enabled {
+            BtRadioPhase::HardwareUnavailable
+        } else {
+            BtRadioPhase::Disabled
+        };
+        loaded
+    }
+}
+
+/// Atomically seals both Wi-Fi (`SP-86`) and Bluetooth (`SP-87`) configuration into `"netcfg.db"`.
+pub fn serialize_netcfg_block(
+    wifi: &mut WifiConfigState,
+    bt: &mut BtConfigState,
+    out: &mut [u8; NETCFG_BLOCK_BYTES],
+) -> usize {
+    out.fill(0);
+    let p = UI_BLOCK_HDR_LEN;
+    wifi.write_to_payload(&mut out[p..p + NETCFG_FULL_LEN]);
+    bt.write_to_payload(&mut out[p..p + NETCFG_FULL_LEN]);
+    let total = seal_ui_block(NETCFG_MAGIC, NETCFG_VERSION, NETCFG_FULL_LEN, out);
+    let crc = u32::from_le_bytes([out[12], out[13], out[14], out[15]]);
+    wifi.saved_crc32c = crc;
+    bt.saved_crc32c = crc;
+    total
+}
+
+/// Verifies `CRC32C` and restores both Wi-Fi and Bluetooth state from `"netcfg.db"`.
+pub fn deserialize_netcfg_block(
+    wifi: &mut WifiConfigState,
+    bt: &mut BtConfigState,
+    blk: &[u8; NETCFG_BLOCK_BYTES],
+) -> Result<(usize, usize), WifiError> {
+    let Some(payload) = verify_ui_block(NETCFG_MAGIC, NETCFG_VERSION, blk) else {
+        return Err(WifiError::CorruptData);
+    };
+    if payload.len() < NETCFG_WIFI_LEN {
+        return Err(WifiError::CorruptData);
+    }
+    let wifi_cnt = wifi.read_from_payload(payload);
+    let bt_cnt = bt.read_from_payload(payload);
+    let crc = u32::from_le_bytes([blk[12], blk[13], blk[14], blk[15]]);
+    wifi.saved_crc32c = crc;
+    bt.saved_crc32c = crc;
+    Ok((wifi_cnt, bt_cnt))
 }
 
 #[cfg(test)]
@@ -617,5 +1135,49 @@ mod tests {
 
         let mut mb = [0u8; 17];
         assert_eq!(format_mac_colon(&[0xC8, 0x58, 0x95, 0xAA, 0xB2, 0xCD], &mut mb), "C8:58:95:AA:B2:CD");
+    }
+
+    #[test]
+    fn sp87_bt_hci_codec_honesty_timeout_shred_and_combined_netcfg() {
+        let mut bt = BtConfigState::new();
+        assert!(bt.run_hci_codec_self_test());
+        assert!(bt.hci_codec_verified);
+
+        assert_eq!(
+            decode_h4_event(&[0x04, 0x0F, 0x04, 0x00, 0x01, 0x0C, 0x20]),
+            Ok(HciEvent::CommandStatus {
+                status: 0,
+                num_pkts: 1,
+                opcode: HCI_OPCODE_LE_SET_SCAN_ENABLE,
+            })
+        );
+        assert_eq!(decode_h4_event(&[0x04, 0x0E, 0x02]), Err(BtError::InvalidHciFrame));
+
+        assert_eq!(bt.request_toggle(false, 100), BtRadioPhase::HardwareUnavailable);
+        assert_eq!(bt.trigger_scan(false, 200), Err(BtError::HardwareDriverPending));
+        assert_eq!(bt.last_scan_count, 0);
+
+        let did = bt
+            .add_paired_record("IndOS Buds", [0xAA, 0xBB, 0xCC, 0x11, 0x22, 0x33], BtDeviceClass::Audio, true)
+            .unwrap();
+        assert_eq!(bt.attempt_connect(did, false, 300), Err(BtError::HardwareDriverPending));
+
+        assert_eq!(bt.trigger_scan(true, 1000), Ok(()));
+        bt.tick(true, 1000 + BT_HCI_TIMEOUT_MS);
+        assert_eq!(bt.phase, BtRadioPhase::ErrorTimeout);
+
+        let mut wifi = WifiConfigState::new();
+        wifi.save_profile("IndOS-Lab", "quantum-732g", WifiSecurityKind::Wpa2Psk, true).unwrap();
+        let mut blk = [0u8; NETCFG_BLOCK_BYTES];
+        serialize_netcfg_block(&mut wifi, &mut bt, &mut blk);
+
+        let mut w2 = WifiConfigState::new();
+        let mut b2 = BtConfigState::new();
+        assert_eq!(deserialize_netcfg_block(&mut w2, &mut b2, &blk).unwrap(), (1, 1));
+        assert!(b2.desired_enabled);
+        assert_eq!(b2.find_device(did).unwrap().name_str(), "IndOS Buds");
+
+        bt.unpair_device(did).unwrap();
+        assert!(bt.devices[0].addr.iter().all(|&b| b == 0));
     }
 }
