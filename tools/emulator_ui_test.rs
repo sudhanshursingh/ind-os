@@ -1124,6 +1124,109 @@ mod ux01_shell_acceptance {
     }
 
     #[test]
+    fn sp114_indic_devanagari_tamil_script_rendering_and_titles() {
+        reset_telemetry_for_test();
+        let mut harness = KernelTouchControllerHarness::new();
+        let mut ui = IndosShellState::new();
+
+        // 1. Validate all locale names and localized screen titles contain genuine Indic scalars
+        // and every non-ASCII codepoint maps to a pre-baked 12x16 bitmap glyph.
+        assert!(LocaleId::Hindi.name().chars().any(|c| ('\u{0900}'..='\u{097F}').contains(&c)));
+        assert!(LocaleId::Tamil.name().chars().any(|c| ('\u{0B80}'..='\u{0BFF}').contains(&c)));
+
+        for &scr in &ALL_SHELL_SCREENS {
+            let hi = scr.title(LocaleId::Hindi);
+            let ta = scr.title(LocaleId::Tamil);
+            assert!(
+                hi.chars().any(|c| ('\u{0900}'..='\u{097F}').contains(&c)),
+                "Hindi title for {:?} must use genuine Devanagari script, got '{}'",
+                scr,
+                hi
+            );
+            assert!(
+                ta.chars().any(|c| ('\u{0B80}'..='\u{0BFF}').contains(&c)),
+                "Tamil title for {:?} must use genuine Tamil script, got '{}'",
+                scr,
+                ta
+            );
+            for ch in hi.chars().chain(ta.chars()).filter(|c| !c.is_ascii()) {
+                assert!(
+                    crate::ui::font::indic_glyph_bitmap(ch).is_some(),
+                    "missing 12x16 glyph for U+{:04X} on {:?}",
+                    ch as u32,
+                    scr
+                );
+            }
+        }
+
+        // 2. Render live UI screens in English, Hindi, and Tamil and verify pixel differences
+        // and non-empty title bar glyphs inside expected bounds.
+        let base_bg = ThemeId::LightCrisp.palette().base0;
+        let check_screens = [
+            ShellScreen::Settings,
+            ShellScreen::AppLauncher,
+            ShellScreen::Notifications,
+            ShellScreen::AboutDevice,
+            ShellScreen::TouchTest,
+        ];
+        for scr in check_screens {
+            let mut fb_en = alloc_fb();
+            let mut fb_hi = alloc_fb();
+            let mut fb_ta = alloc_fb();
+
+            ui.screen = scr;
+            ui.status_banner = scr.title(LocaleId::English);
+            render_full(&mut fb_en, &ui, 42);
+
+            ui.screen = ShellScreen::Settings;
+            ui.settings_category = crate::ui::SettingsCategory::System;
+            let loc_btn = crate::ui::shell::layout_targets(&ui)
+                .slice()
+                .iter()
+                .find(|t| t.action == UiAction::CycleLocale)
+                .copied()
+                .expect("System Settings CycleLocale target");
+            tap_target(&mut harness, &mut ui, loc_btn);
+            assert_eq!(ui.locale(), LocaleId::Hindi);
+            assert_eq!(ui.status_banner, "हिन्दी");
+            ui.screen = scr;
+            render_full(&mut fb_hi, &ui, 42);
+
+            ui.screen = ShellScreen::Settings;
+            tap_target(&mut harness, &mut ui, loc_btn);
+            assert_eq!(ui.locale(), LocaleId::Tamil);
+            assert_eq!(ui.status_banner, "தமிழ்");
+            ui.screen = scr;
+            render_full(&mut fb_ta, &ui, 42);
+
+            // Reset locale to English for next screen iteration.
+            ui.screen = ShellScreen::Settings;
+            tap_target(&mut harness, &mut ui, loc_btn);
+            assert_eq!(ui.locale(), LocaleId::English);
+
+            assert_ne!(fb_en, fb_hi, "Hindi frame on {:?} must differ from English", scr);
+            assert_ne!(fb_hi, fb_ta, "Tamil frame on {:?} must differ from Hindi", scr);
+            assert_ne!(fb_en, fb_ta, "Tamil frame on {:?} must differ from English", scr);
+
+            // Count ink pixels in header title region (y=112..180, x=40..900).
+            let count_header_ink = |fb: &[u32]| -> usize {
+                let mut n = 0usize;
+                for y in 112..180 {
+                    let row = &fb[y * HANOIP_PANEL_WIDTH..(y + 1) * HANOIP_PANEL_WIDTH];
+                    for &px in &row[40..900] {
+                        if px != base_bg {
+                            n += 1;
+                        }
+                    }
+                }
+                n
+            };
+            assert!(count_header_ink(&fb_hi) > 80, "Hindi title drew too little ink on {:?}", scr);
+            assert!(count_header_ink(&fb_ta) > 80, "Tamil title drew too little ink on {:?}", scr);
+        }
+    }
+
+    #[test]
     fn ux01_diagnostics_provenance_and_touch_canvas_isolation() {
         reset_telemetry_for_test();
         let mut harness = KernelTouchControllerHarness::new();

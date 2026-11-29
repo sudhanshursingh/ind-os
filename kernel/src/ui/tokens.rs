@@ -292,8 +292,8 @@ impl LocaleId {
     pub const fn name(self) -> &'static str {
         match self {
             Self::English => "English",
-            Self::Hindi => "Hindi",
-            Self::Tamil => "Tamil",
+            Self::Hindi => "हिन्दी",
+            Self::Tamil => "தமிழ்",
         }
     }
 }

@@ -187,6 +187,10 @@ pub fn draw_string_aa<S: PixelSurface + ?Sized>(
     bg_hint: u32,
     scale: usize,
 ) {
+    if !text.is_ascii() {
+        crate::ui::font::draw_unicode_str_aa(surf, x, y, text, fg, Some(bg_hint), scale);
+        return;
+    }
     let max_w = surf.width();
     let mut cx = x;
     for &b in text.as_bytes() {
