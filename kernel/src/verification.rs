@@ -3578,14 +3578,28 @@ fn run_persistent_os_storage_stage() {
         execute_ui_action(&mut ui, UiAction::CalEditorShiftEndSec(15 * 3600 + 1800), true, &mut noop);
         execute_ui_action(&mut ui, UiAction::CalEditorSave, true, &mut noop);
 
+        execute_ui_action(&mut ui, UiAction::OpenApp(AppSlot::Contacts), true, &mut noop);
+        execute_ui_action(&mut ui, UiAction::ContactsNew, true, &mut noop);
+        for &b in b"Asha Rao" {
+            execute_ui_action(&mut ui, UiAction::TextKeyChar(b), true, &mut noop);
+        }
+        execute_ui_action(&mut ui, UiAction::ContactsSetField(crate::ui::ContactField::Phone), true, &mut noop);
+        for &b in b"9876543210" {
+            execute_ui_action(&mut ui, UiAction::TextKeyChar(b), true, &mut noop);
+        }
+        execute_ui_action(&mut ui, UiAction::ContactsSaveDraft, true, &mut noop);
+        execute_ui_action(&mut ui, UiAction::ContactsImportSampleVcf, true, &mut noop);
+
         let flush_rep = crate::fs::flush_if_persistent(&mut ui, true).expect("Flush persistent OS state");
         println!(
-            " [PERSIST-SEED] wrote settings={} calendar={} notes={} boot={} cal_crc=0x{:08x} blk_wr={} blk_fl={}",
+            " [PERSIST-SEED] wrote settings={} calendar={} notes={} contacts={} boot={} cal_crc=0x{:08x} contacts_crc=0x{:08x} blk_wr={} blk_fl={}",
             flush_rep.wrote_settings,
             flush_rep.wrote_calendar,
             flush_rep.wrote_notes,
+            flush_rep.wrote_contacts,
             flush_rep.boot_count,
             flush_rep.calendar_crc,
+            flush_rep.contacts_crc,
             crate::drivers::virtio_blk::virtio_blk_info().writes,
             crate::drivers::virtio_blk::virtio_blk_info().flushes
         );
@@ -3596,6 +3610,7 @@ fn run_persistent_os_storage_stage() {
         assert!(boot_rep.boot_count >= 2, "boot_count must advance across real QEMU reboot");
         assert!(boot_rep.loaded_settings, "settings.db must load across reboot");
         assert_eq!(boot_rep.loaded_calendar_events, 2, "2 persisted calendar events expected across reboot");
+        assert_eq!(boot_rep.loaded_contacts, 2, "2 persisted contacts expected across reboot");
         assert!(boot_rep.loaded_notes, "notes.db must load across reboot");
         assert_eq!(ui.settings.persistence_posture(), PersistencePosture::IndFsPersistent);
         assert_eq!(ui.settings.theme(), ThemeId::IndigoDark);
@@ -3608,6 +3623,9 @@ fn run_persistent_os_storage_stage() {
         assert_eq!(ui.calendar.events[0].title_str(), "Sprint Planning");
         assert_eq!(ui.calendar.events[1].title_str(), "Deploy Window");
         assert!(ui.calendar.events[1].crosses_midnight(TimezoneId::Utc.offset_sec()));
+        assert_eq!(ui.contacts.active_count(), 2);
+        assert_eq!(ui.contacts.entries[0].name_str(), "Asha Rao");
+        assert_eq!(ui.contacts.entries[1].name_str(), "Emergency Desk");
         assert!(ui.runtime.notes.active().text().ends_with("IndFS Persistent"));
     }
 
@@ -3623,7 +3641,7 @@ fn run_persistent_os_storage_stage() {
 
     let post_info = crate::drivers::virtio_blk::virtio_blk_info();
     println!(
-        " [PERSIST-BOOT] disk=1 slot={} ver={} blocks={} formatted={} mounted_existing={} boot={} settings={} cal_events={} cal_crc=0x{:08x} notes={} reads={} writes={} flushes={} posture={}",
+        " [PERSIST-BOOT] disk=1 slot={} ver={} blocks={} formatted={} mounted_existing={} boot={} settings={} cal_events={} cal_crc=0x{:08x} notes={} contacts={} contacts_crc=0x{:08x} reads={} writes={} flushes={} posture={}",
         blk_info.slot,
         blk_info.version,
         blk_info.capacity_blocks_4k,
@@ -3634,6 +3652,8 @@ fn run_persistent_os_storage_stage() {
         boot_rep.loaded_calendar_events,
         ui.calendar.saved_crc32c,
         boot_rep.loaded_notes,
+        boot_rep.loaded_contacts,
+        ui.contacts.saved_crc32c,
         post_info.reads,
         post_info.writes,
         post_info.flushes,

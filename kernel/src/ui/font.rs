@@ -847,6 +847,7 @@ pub enum AppIconKind {
     Clock,
     Calculator,
     Calendar,
+    Contacts,
     ThemeSwatch,
 }
 
@@ -866,6 +867,7 @@ pub fn draw_app_icon<S: PixelSurface + ?Sized>(
         AppIconKind::Calendar => (0xFFFB_F9F4, 0xFF22_2634, 0xFFC4_4F3B),
         AppIconKind::Calculator => (0xFF1A_5952, 0xFFFF_FFFF, 0xFFD2_EEEA),
         AppIconKind::Notes => (0xFFC8_8526, 0xFFFC_F9F0, 0xFF6B_4310),
+        AppIconKind::Contacts => (0xFF2A_4D8F, 0xFFFF_FFFF, pal.saffron),
         AppIconKind::Settings => (0xFF3E_4558, 0xFFFF_FFFF, pal.accent_soft),
         AppIconKind::QuickSettings => (pal.accent, 0xFFFF_FFFF, 0xFFB8_D0FF),
         AppIconKind::Notifications => (0xFF47_45A8, 0xFFFF_FFFF, pal.saffron),
@@ -1054,6 +1056,22 @@ pub fn draw_app_icon<S: PixelSurface + ?Sized>(
             fill_rounded_rect(surf, ix + 4 + kw + gap, body_y + 6, kw, kh, 4, c_muted);
             fill_rounded_rect(surf, ix + 4, body_y + 6 + kh + gap, kw, kh, 4, pal.accent);
             fill_rounded_rect(surf, ix + 4 + kw + gap, body_y + 6 + kh + gap, kw, kh, 4, c_muted);
+        }
+        AppIconKind::Contacts => {
+            let cx = x + size / 2;
+            let head = (inner / 3).max(12);
+            fill_rounded_rect(surf, cx - head / 2, iy + 2, head, head, head / 2, fg);
+            let sh_w = (inner * 3) / 4;
+            let sh_h = (inner * 2) / 5;
+            fill_rounded_rect(
+                surf,
+                cx - sh_w / 2,
+                iy + head + (inner / 8).max(4),
+                sh_w,
+                sh_h,
+                sh_h / 2,
+                hi,
+            );
         }
         AppIconKind::ThemeSwatch => {
             let dot = (inner / 2).max(14);

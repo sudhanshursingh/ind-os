@@ -15,6 +15,7 @@ pub mod calculator;
 pub mod calendar;
 pub mod clock;
 pub mod components;
+pub mod contacts;
 pub mod font;
 pub mod notifications;
 pub mod security;
@@ -37,6 +38,10 @@ pub use app_runtime::{
 pub use calculator::{CalcError, CalcHistoryEntry, CalcKey, CalcTab, CalculatorState};
 pub use calendar::{CalEditorField, CalView, CalendarEditorDraft, CalendarError, CalendarEvent, CalendarState, CivilDate};
 pub use clock::{ClockAppState, ClockTab, DateTime, TimezoneId, WallClockSource};
+pub use contacts::{
+    ContactEntry, ContactField, ContactGroup, ContactsError, ContactsState, ContactsView,
+    CONTACTS_BLOCK_BYTES, MAX_CONTACTS,
+};
 
 pub use components::PixelSurface;
 pub use font::{measure_str_px, AppIconKind, IconKind};

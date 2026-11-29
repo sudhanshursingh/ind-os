@@ -16,21 +16,23 @@ use crate::fs::indfs::{IndFs, Superblock, SUPERBLOCK_BLOCK_NUM};
 use crate::sync::Spinlock;
 use crate::ui::app_runtime::{seal_ui_block, verify_ui_block, UI_BLOCK_HDR_LEN};
 use crate::ui::calendar::CAL_BLOCK_BYTES;
+use crate::ui::contacts::CONTACTS_BLOCK_BYTES;
 use crate::ui::notifications::AisSafetyMode;
 use crate::ui::settings_store::{ConsentScope, PersistencePosture, SETTINGS_BLOCK_BYTES};
 use crate::ui::shell::{
     IndosShellState, PERSIST_DIRTY_ALL, PERSIST_DIRTY_CALENDAR, PERSIST_DIRTY_CLOCK,
-    PERSIST_DIRTY_NOTES, PERSIST_DIRTY_SETTINGS,
+    PERSIST_DIRTY_CONTACTS, PERSIST_DIRTY_NOTES, PERSIST_DIRTY_SETTINGS,
 };
 
 pub const FILE_BOOTMETA: &str = "bootmeta.db";
 pub const FILE_SETTINGS: &str = "settings.db";
 pub const FILE_CALENDAR: &str = "calendar.db";
 pub const FILE_NOTES: &str = "notes.db";
+pub const FILE_CONTACTS: &str = "contacts.db";
 
 const BOOTMETA_MAGIC: [u8; 4] = *b"IBMT";
 const BOOTMETA_VERSION: u32 = 1;
-const BOOTMETA_PAYLOAD_LEN: usize = 36;
+const BOOTMETA_PAYLOAD_LEN: usize = 40;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PersistentBootMeta {
@@ -40,6 +42,7 @@ pub struct PersistentBootMeta {
     pub manual_epoch_sec: i64,
     pub calendar_crc: u32,
     pub notes_crc: u32,
+    pub contacts_crc: u32,
     pub settings_fnv: u64,
 }
 
@@ -52,6 +55,7 @@ impl PersistentBootMeta {
             manual_epoch_sec: 0,
             calendar_crc: 0,
             notes_crc: 0,
+            contacts_crc: 0,
             settings_fnv: 0,
         }
     }
@@ -65,15 +69,21 @@ impl PersistentBootMeta {
         out[p + 24..p + 28].copy_from_slice(&self.calendar_crc.to_le_bytes());
         out[p + 28..p + 32].copy_from_slice(&self.notes_crc.to_le_bytes());
         out[p + 32] = self.has_manual_clock as u8;
+        out[p + 36..p + 40].copy_from_slice(&self.contacts_crc.to_le_bytes());
         seal_ui_block(BOOTMETA_MAGIC, BOOTMETA_VERSION, BOOTMETA_PAYLOAD_LEN, out)
     }
 
     pub fn deserialize_block(block: &[u8; BLOCK_SIZE]) -> Result<Self, &'static str> {
         let p = verify_ui_block(BOOTMETA_MAGIC, BOOTMETA_VERSION, block)
             .ok_or("EIO: Corrupt bootmeta CRC32C or magic")?;
-        if p.len() < BOOTMETA_PAYLOAD_LEN {
+        if p.len() < 36 {
             return Err("EINVAL: Truncated bootmeta block");
         }
+        let contacts_crc = if p.len() >= 40 {
+            u32::from_le_bytes([p[36], p[37], p[38], p[39]])
+        } else {
+            0
+        };
         Ok(Self {
             boot_count: u64::from_le_bytes([p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7]]),
             last_boot_utc_sec: i64::from_le_bytes([p[8], p[9], p[10], p[11], p[12], p[13], p[14], p[15]]),
@@ -81,6 +91,7 @@ impl PersistentBootMeta {
             calendar_crc: u32::from_le_bytes([p[24], p[25], p[26], p[27]]),
             notes_crc: u32::from_le_bytes([p[28], p[29], p[30], p[31]]),
             has_manual_clock: p[32] != 0,
+            contacts_crc,
             settings_fnv: 0,
         })
     }
@@ -98,6 +109,7 @@ pub struct PersistentBootReport {
     pub loaded_settings: bool,
     pub loaded_calendar_events: usize,
     pub loaded_notes: bool,
+    pub loaded_contacts: usize,
     pub loaded_manual_clock: bool,
 }
 
@@ -114,6 +126,7 @@ impl PersistentBootReport {
             loaded_settings: false,
             loaded_calendar_events: 0,
             loaded_notes: false,
+            loaded_contacts: 0,
             loaded_manual_clock: false,
         }
     }
@@ -124,10 +137,12 @@ pub struct PersistentFlushReport {
     pub wrote_settings: bool,
     pub wrote_calendar: bool,
     pub wrote_notes: bool,
+    pub wrote_contacts: bool,
     pub wrote_bootmeta: bool,
     pub boot_count: u64,
     pub calendar_crc: u32,
     pub notes_crc: u32,
+    pub contacts_crc: u32,
 }
 
 struct PersistMountState {
@@ -213,6 +228,14 @@ pub fn boot_init_and_load_on<D: BlockDevice + ?Sized>(
         }
     }
 
+    if read_named_block(&indfs, dev, FILE_CONTACTS, &mut blk)? {
+        let ct_blk: &[u8; CONTACTS_BLOCK_BYTES] = &*blk;
+        if let Ok(cnt) = ui.contacts.deserialize_block(ct_blk) {
+            report.loaded_contacts = cnt;
+            meta.contacts_crc = ui.contacts.saved_crc32c;
+        }
+    }
+
     if meta.has_manual_clock {
         ui.manual_epoch_override = Some((meta.manual_epoch_sec, now_mono_ms));
         report.loaded_manual_clock = true;
@@ -233,6 +256,9 @@ pub fn boot_init_and_load_on<D: BlockDevice + ?Sized>(
         ui.runtime.notes.serialize_block(&mut *blk);
         indfs.write_named_block(dev, FILE_NOTES, &*blk)?;
         meta.notes_crc = ui.runtime.notes.active().current_crc32c();
+        ui.contacts.serialize_block(&mut *blk);
+        indfs.write_named_block(dev, FILE_CONTACTS, &*blk)?;
+        meta.contacts_crc = ui.contacts.saved_crc32c;
     }
 
     meta.serialize_block(&mut *blk);
@@ -261,10 +287,12 @@ pub fn flush_state_on<D: BlockDevice + ?Sized>(
         wrote_settings: false,
         wrote_calendar: false,
         wrote_notes: false,
+        wrote_contacts: false,
         wrote_bootmeta: false,
         boot_count: meta.boot_count,
         calendar_crc: meta.calendar_crc,
         notes_crc: meta.notes_crc,
+        contacts_crc: meta.contacts_crc,
     };
 
     if (flags & PERSIST_DIRTY_SETTINGS) != 0 {
@@ -288,6 +316,14 @@ pub fn flush_state_on<D: BlockDevice + ?Sized>(
         meta.notes_crc = ui.runtime.notes.active().current_crc32c();
         rep.notes_crc = meta.notes_crc;
         rep.wrote_notes = true;
+    }
+
+    if (flags & PERSIST_DIRTY_CONTACTS) != 0 {
+        ui.contacts.serialize_block(&mut *blk);
+        indfs.write_named_block(dev, FILE_CONTACTS, &*blk)?;
+        meta.contacts_crc = ui.contacts.saved_crc32c;
+        rep.contacts_crc = meta.contacts_crc;
+        rep.wrote_contacts = true;
     }
 
     if (flags & PERSIST_DIRTY_CLOCK) != 0 {
@@ -392,10 +428,12 @@ pub fn flush_if_persistent(
             wrote_settings: false,
             wrote_calendar: false,
             wrote_notes: false,
+            wrote_contacts: false,
             wrote_bootmeta: false,
             boot_count: meta.boot_count,
             calendar_crc: meta.calendar_crc,
             notes_crc: meta.notes_crc,
+            contacts_crc: meta.contacts_crc,
         });
     }
 

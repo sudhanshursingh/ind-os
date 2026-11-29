@@ -20,6 +20,9 @@ use crate::ui::clock::{
     format_date_and_tz, format_stopwatch_ms, format_time_hhmm, format_time_hhmmss,
     format_weekday_date, ClockAppState, ClockTab, DateTime, TimezoneId, WallClockSource,
 };
+use crate::ui::contacts::{
+    ContactField, ContactGroup, ContactsState, ContactsView, MAX_CONTACTS,
+};
 use crate::ui::components::{
     draw_elevated_card, draw_line_segment, draw_mono_string, draw_navigation_bar,
     draw_pill_badge, draw_pill_button, draw_pointer_reticle, draw_rounded_ring, draw_status_bar,
@@ -84,6 +87,7 @@ pub enum ShellScreen {
     ClockApp,
     CalculatorApp,
     CalendarApp,
+    ContactsApp,
 }
 
 impl ShellScreen {
@@ -104,6 +108,7 @@ impl ShellScreen {
             Self::ClockApp => "Clock",
             Self::CalculatorApp => "Calc",
             Self::CalendarApp => "Cal",
+            Self::ContactsApp => "Contacts",
         }
     }
 
@@ -124,6 +129,7 @@ impl ShellScreen {
             (LocaleId::Hindi, Self::ClockApp) => "घड़ी",
             (LocaleId::Hindi, Self::CalculatorApp) => "कैलकुलेटर",
             (LocaleId::Hindi, Self::CalendarApp) => "कैलेंडर",
+            (LocaleId::Hindi, Self::ContactsApp) => "संपर्क",
             (LocaleId::Tamil, Self::Home) => "முகப்பு",
             (LocaleId::Tamil, Self::AppLauncher) => "செயலிகள்",
             (LocaleId::Tamil, Self::QuickSettings) => "விரைவு",
@@ -139,6 +145,7 @@ impl ShellScreen {
             (LocaleId::Tamil, Self::ClockApp) => "கடிகாரம்",
             (LocaleId::Tamil, Self::CalculatorApp) => "கணிப்பான்",
             (LocaleId::Tamil, Self::CalendarApp) => "நாட்காட்டி",
+            (LocaleId::Tamil, Self::ContactsApp) => "தொடர்புகள்",
             (_, Self::Home) => "Ind OS",
             (_, Self::AppLauncher) => "Applications",
             (_, Self::QuickSettings) => "Quick Settings",
@@ -154,11 +161,12 @@ impl ShellScreen {
             (_, Self::ClockApp) => "Clock",
             (_, Self::CalculatorApp) => "Calculator",
             (_, Self::CalendarApp) => "Calendar",
+            (_, Self::ContactsApp) => "Contacts",
         }
     }
 }
 
-pub const ALL_SHELL_SCREENS: [ShellScreen; 15] = [
+pub const ALL_SHELL_SCREENS: [ShellScreen; 16] = [
     ShellScreen::Home,
     ShellScreen::AppLauncher,
     ShellScreen::QuickSettings,
@@ -174,6 +182,7 @@ pub const ALL_SHELL_SCREENS: [ShellScreen; 15] = [
     ShellScreen::ClockApp,
     ShellScreen::CalculatorApp,
     ShellScreen::CalendarApp,
+    ShellScreen::ContactsApp,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -259,6 +268,32 @@ pub enum UiAction {
     LauncherSearchChar(u8),
     LauncherSearchBackspace,
     LauncherSearchClear,
+    TextKeyChar(u8),
+    TextKeyBackspace,
+    TextKeyClear,
+    TextKeyToggleSymbols,
+    TextKeyDone,
+    ContactsToggleSearch,
+    ContactsSearchClear,
+    ContactsSetGroup(ContactGroup),
+    ContactsToggleFavFilter,
+    ContactsStepPage(i8),
+    ContactsNew,
+    ContactsOpenDetail(u32),
+    ContactsEdit(u32),
+    ContactsDelete(u32),
+    ContactsToggleFavorite(u32),
+    ContactsSetField(ContactField),
+    ContactsCycleDraftGroup,
+    ContactsToggleDraftFav,
+    ContactsSaveDraft,
+    ContactsCancelEdit,
+    ContactsCloseSubView,
+    ContactsOpenVcf,
+    ContactsExportSingleVcf(u32),
+    ContactsExportAllVcf,
+    ContactsImportSampleVcf,
+    ContactsRoundtripVcf,
     SetShadeExpanded(bool),
     ToggleSilentMode,
     StepVolume(i8),
@@ -301,7 +336,7 @@ pub struct LauncherAppEntry {
     pub badge_slot: Option<AppSlot>,
 }
 
-pub const LAUNCHER_CATALOG_LEN: usize = 13;
+pub const LAUNCHER_CATALOG_LEN: usize = 14;
 pub const LAUNCHER_CATALOG: [LauncherAppEntry; LAUNCHER_CATALOG_LEN] = [
     LauncherAppEntry {
         title: "Clock",
@@ -332,6 +367,16 @@ pub const LAUNCHER_CATALOG: [LauncherAppEntry; LAUNCHER_CATALOG_LEN] = [
         icon: AppIconKind::Calculator,
         action: UiAction::OpenApp(AppSlot::Calculator),
         badge_slot: Some(AppSlot::Calculator),
+    },
+    LauncherAppEntry {
+        title: "Contacts",
+        short_label: "Contacts",
+        subtitle: "People, groups & .vcf address book",
+        keywords: "contacts phone people email address vcf card groups",
+        category: LauncherCategory::Everyday,
+        icon: AppIconKind::Contacts,
+        action: UiAction::OpenApp(AppSlot::Contacts),
+        badge_slot: Some(AppSlot::Contacts),
     },
     LauncherAppEntry {
         title: "Notes",
@@ -930,6 +975,7 @@ pub const fn screen_to_app_slot(screen: ShellScreen) -> Option<AppSlot> {
         ShellScreen::ClockApp => Some(AppSlot::Clock),
         ShellScreen::CalculatorApp => Some(AppSlot::Calculator),
         ShellScreen::CalendarApp => Some(AppSlot::Calendar),
+        ShellScreen::ContactsApp => Some(AppSlot::Contacts),
         ShellScreen::Home | ShellScreen::AppLauncher | ShellScreen::QuickSettings | ShellScreen::Recents => None,
     }
 }
@@ -947,6 +993,7 @@ pub const fn app_slot_to_screen(slot: AppSlot) -> ShellScreen {
         AppSlot::Clock => ShellScreen::ClockApp,
         AppSlot::Calculator => ShellScreen::CalculatorApp,
         AppSlot::Calendar => ShellScreen::CalendarApp,
+        AppSlot::Contacts => ShellScreen::ContactsApp,
     }
 }
 
@@ -954,8 +1001,12 @@ pub const PERSIST_DIRTY_SETTINGS: u8 = 1 << 0;
 pub const PERSIST_DIRTY_CALENDAR: u8 = 1 << 1;
 pub const PERSIST_DIRTY_NOTES: u8 = 1 << 2;
 pub const PERSIST_DIRTY_CLOCK: u8 = 1 << 3;
-pub const PERSIST_DIRTY_ALL: u8 =
-    PERSIST_DIRTY_SETTINGS | PERSIST_DIRTY_CALENDAR | PERSIST_DIRTY_NOTES | PERSIST_DIRTY_CLOCK;
+pub const PERSIST_DIRTY_CONTACTS: u8 = 1 << 4;
+pub const PERSIST_DIRTY_ALL: u8 = PERSIST_DIRTY_SETTINGS
+    | PERSIST_DIRTY_CALENDAR
+    | PERSIST_DIRTY_NOTES
+    | PERSIST_DIRTY_CLOCK
+    | PERSIST_DIRTY_CONTACTS;
 
 pub struct IndosShellState {
     pub screen: ShellScreen,
@@ -998,6 +1049,8 @@ pub struct IndosShellState {
     pub last_hw_valid: bool,
     pub calculator: CalculatorState,
     pub calendar: CalendarState,
+    pub contacts: ContactsState,
+    pub kbd_symbols: bool,
     pub today_utc_sec: i64,
     pub today_valid: bool,
     pub persisted_boot_count: u64,
@@ -1069,6 +1122,8 @@ impl IndosShellState {
             last_hw_valid: false,
             calculator: CalculatorState::new(),
             calendar: CalendarState::new(),
+            contacts: ContactsState::new(),
+            kbd_symbols: false,
             today_utc_sec: 0,
             today_valid: false,
             persisted_boot_count: 0,
@@ -1362,6 +1417,28 @@ impl IndosShellState {
             self.status_banner = "Returned to Calendar";
             self.full_dirty = true;
             return;
+        }
+        if self.screen == ShellScreen::ContactsApp {
+            if !matches!(self.contacts.view, ContactsView::List) {
+                self.contacts.view = match self.contacts.view {
+                    ContactsView::Editor => self.contacts.return_view,
+                    _ => ContactsView::List,
+                };
+                self.contacts.last_error = None;
+                self.focus_idx = 0;
+                self.captured_target_idx = None;
+                self.status_banner = "Returned to Contacts";
+                self.full_dirty = true;
+                return;
+            }
+            if self.contacts.search_active {
+                self.contacts.search_active = false;
+                self.focus_idx = 0;
+                self.captured_target_idx = None;
+                self.status_banner = "Search keyboard closed";
+                self.full_dirty = true;
+                return;
+            }
         }
         if self.screen == ShellScreen::AppLauncher && self.launcher_search_open {
             self.launcher_search_open = false;
@@ -1704,7 +1781,7 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
             let row_apps = [
                 ("Notes", UiAction::OpenApp(AppSlot::Notes)),
                 ("Notifications", UiAction::OpenScreen(ShellScreen::Notifications)),
-                ("Why Log", UiAction::OpenApp(AppSlot::WhyExplorer)),
+                ("Contacts", UiAction::OpenApp(AppSlot::Contacts)),
                 ("Settings", UiAction::OpenScreen(ShellScreen::Settings)),
             ];
             for (i, &(lbl, act)) in row_apps.iter().enumerate() {
@@ -1848,15 +1925,15 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                 && !ui.launcher_search_open;
 
             if default_sectioned {
-                // Section 1: Everyday (4 columns, `y = 508`)
-                let row4_xs = [36u32, 294, 552, 810];
-                for i in 0..4 {
+                // Section 1: Everyday (5 columns cleanly across `y = 508`, w=190, gap=14)
+                let row5_xs = [36u32, 240, 444, 648, 852];
+                for i in 0..5 {
                     let e = LAUNCHER_CATALOG[i];
                     t.push(UiTarget {
                         id: next_id,
-                        x: row4_xs[i],
+                        x: row5_xs[i],
                         y: 508,
-                        w: 234,
+                        w: 190,
                         h: 232,
                         label: e.short_label,
                         role: UiRole::PrimaryCard,
@@ -1867,7 +1944,7 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                 // Section 2: System & Intelligence (3 columns x 2 rows, `y = 836` and `y = 1074`)
                 let row3_xs = [36u32, 380, 724];
                 for slot in 0..6 {
-                    let e = LAUNCHER_CATALOG[4 + slot];
+                    let e = LAUNCHER_CATALOG[5 + slot];
                     let r = slot / 3;
                     let c = slot % 3;
                     t.push(UiTarget {
@@ -1884,7 +1961,7 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                 }
                 // Section 3: Device Utilities (3 columns inside muted utilities band, `y = 1424 < 1700`)
                 for slot in 0..3 {
-                    let e = LAUNCHER_CATALOG[10 + slot];
+                    let e = LAUNCHER_CATALOG[11 + slot];
                     t.push(UiTarget {
                         id: next_id,
                         x: row3_xs[slot],
@@ -3325,8 +3402,452 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
             }
             let _ = next_id;
         }
+        ShellScreen::ContactsApp => {
+            match ui.contacts.view {
+                ContactsView::List => {
+                    t.push(UiTarget {
+                        id: next_id,
+                        x: 616,
+                        y: 104,
+                        w: 188,
+                        h: 80,
+                        label: "vCard",
+                        role: UiRole::SecondaryCard,
+                        action: UiAction::ContactsOpenVcf,
+                    });
+                    next_id += 1;
+                    t.push(UiTarget {
+                        id: next_id,
+                        x: 820,
+                        y: 104,
+                        w: 224,
+                        h: 80,
+                        label: "+ New",
+                        role: UiRole::PrimaryCard,
+                        action: UiAction::ContactsNew,
+                    });
+                    next_id += 1;
+
+                    let has_q = ui.contacts.search_len > 0;
+                    t.push(UiTarget {
+                        id: next_id,
+                        x: mx,
+                        y: 228,
+                        w: if has_q { 820 } else { cw },
+                        h: 96,
+                        label: "Search Contacts",
+                        role: UiRole::SecondaryCard,
+                        action: UiAction::ContactsToggleSearch,
+                    });
+                    next_id += 1;
+                    if has_q {
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: mx + 836,
+                            y: 228,
+                            w: 172,
+                            h: 96,
+                            label: "Clear",
+                            role: UiRole::ActionBtn,
+                            action: UiAction::ContactsSearchClear,
+                        });
+                        next_id += 1;
+                    }
+
+                    for (i, &grp) in ContactGroup::ALL.iter().enumerate() {
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: mx + (i as u32) * 204,
+                            y: 340,
+                            w: 192,
+                            h: 68,
+                            label: grp.filter_label(),
+                            role: UiRole::ActionBtn,
+                            action: UiAction::ContactsSetGroup(grp),
+                        });
+                        next_id += 1;
+                    }
+
+                    t.push(UiTarget {
+                        id: next_id,
+                        x: mx,
+                        y: 420,
+                        w: 292,
+                        h: 68,
+                        label: "Favorites Only",
+                        role: UiRole::ActionBtn,
+                        action: UiAction::ContactsToggleFavFilter,
+                    });
+                    next_id += 1;
+
+                    let mut matched = [0usize; MAX_CONTACTS];
+                    let cnt = ui.contacts.filtered_indices(&mut matched);
+                    let per_page = if ui.contacts.search_active { 7 } else { 10 };
+                    let start = (ui.contacts.list_page * per_page).min(cnt);
+                    if start > 0 {
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: 760,
+                            y: 420,
+                            w: 132,
+                            h: 68,
+                            label: "Prev",
+                            role: UiRole::ActionBtn,
+                            action: UiAction::ContactsStepPage(-1),
+                        });
+                        next_id += 1;
+                    }
+                    if start + per_page < cnt {
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: 912,
+                            y: 420,
+                            w: 132,
+                            h: 68,
+                            label: "Next",
+                            role: UiRole::ActionBtn,
+                            action: UiAction::ContactsStepPage(1),
+                        });
+                        next_id += 1;
+                    }
+
+                    if cnt == 0 {
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: 84,
+                            y: 776,
+                            w: 444,
+                            h: 96,
+                            label: "+ New Contact",
+                            role: UiRole::PrimaryCard,
+                            action: UiAction::ContactsNew,
+                        });
+                        next_id += 1;
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: 552,
+                            y: 776,
+                            w: 444,
+                            h: 96,
+                            label: "Import .vcf",
+                            role: UiRole::SecondaryCard,
+                            action: UiAction::ContactsOpenVcf,
+                        });
+                        next_id += 1;
+                    } else {
+                        let show_end = (start + per_page).min(cnt);
+                        for (row, &idx) in matched[start..show_end].iter().enumerate() {
+                            let c = ui.contacts.entries[idx];
+                            t.push(UiTarget {
+                                id: next_id,
+                                x: mx,
+                                y: 508 + (row as u32) * 144,
+                                w: cw,
+                                h: 132,
+                                label: "Open Contact",
+                                role: UiRole::SecondaryCard,
+                                action: UiAction::ContactsOpenDetail(c.id),
+                            });
+                            next_id += 1;
+                        }
+                    }
+
+                    if ui.contacts.search_active {
+                        push_text_keyboard_targets(&mut t, &mut next_id, ui.kbd_symbols);
+                    }
+                }
+                ContactsView::Detail(id) => {
+                    for (i, &(x, y, lbl, act)) in [
+                        (mx, 768u32, "Edit Contact", UiAction::ContactsEdit(id)),
+                        (col2_x, 768, "Toggle Star", UiAction::ContactsToggleFavorite(id)),
+                        (mx, 896, "Export .vcf", UiAction::ContactsExportSingleVcf(id)),
+                        (col2_x, 896, "Delete Contact", UiAction::ContactsDelete(id)),
+                    ]
+                    .iter()
+                    .enumerate()
+                    {
+                        t.push(UiTarget {
+                            id: next_id,
+                            x,
+                            y,
+                            w: col_w,
+                            h: 112,
+                            label: lbl,
+                            role: if i == 0 { UiRole::PrimaryCard } else { UiRole::ActionBtn },
+                            action: act,
+                        });
+                        next_id += 1;
+                    }
+                    t.push(UiTarget {
+                        id: next_id,
+                        x: mx,
+                        y: 1044,
+                        w: cw,
+                        h: 104,
+                        label: "Back to All Contacts",
+                        role: UiRole::SecondaryCard,
+                        action: UiAction::ContactsCloseSubView,
+                    });
+                    next_id += 1;
+                }
+                ContactsView::Editor => {
+                    t.push(UiTarget {
+                        id: next_id,
+                        x: 588,
+                        y: 104,
+                        w: 212,
+                        h: 80,
+                        label: "Cancel",
+                        role: UiRole::SecondaryCard,
+                        action: UiAction::ContactsCancelEdit,
+                    });
+                    next_id += 1;
+                    t.push(UiTarget {
+                        id: next_id,
+                        x: 816,
+                        y: 104,
+                        w: 228,
+                        h: 80,
+                        label: "Save",
+                        role: UiRole::PrimaryCard,
+                        action: UiAction::ContactsSaveDraft,
+                    });
+                    next_id += 1;
+                    for (i, &(field, y)) in [
+                        (ContactField::Name, 232u32),
+                        (ContactField::Phone, 358),
+                        (ContactField::Email, 484),
+                        (ContactField::Notes, 610),
+                    ]
+                    .iter()
+                    .enumerate()
+                    {
+                        let _ = i;
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: mx,
+                            y,
+                            w: cw,
+                            h: 112,
+                            label: field.label(),
+                            role: UiRole::SecondaryCard,
+                            action: UiAction::ContactsSetField(field),
+                        });
+                        next_id += 1;
+                    }
+                    t.push(UiTarget {
+                        id: next_id,
+                        x: mx,
+                        y: 744,
+                        w: col_w,
+                        h: 96,
+                        label: "Cycle Group",
+                        role: UiRole::ActionBtn,
+                        action: UiAction::ContactsCycleDraftGroup,
+                    });
+                    next_id += 1;
+                    t.push(UiTarget {
+                        id: next_id,
+                        x: col2_x,
+                        y: 744,
+                        w: col_w,
+                        h: 96,
+                        label: "Toggle Star",
+                        role: UiRole::ActionBtn,
+                        action: UiAction::ContactsToggleDraftFav,
+                    });
+                    next_id += 1;
+                    t.push(UiTarget {
+                        id: next_id,
+                        x: mx,
+                        y: 880,
+                        w: col_w,
+                        h: 100,
+                        label: "Cancel",
+                        role: UiRole::SecondaryCard,
+                        action: UiAction::ContactsCancelEdit,
+                    });
+                    next_id += 1;
+                    t.push(UiTarget {
+                        id: next_id,
+                        x: col2_x,
+                        y: 880,
+                        w: col_w,
+                        h: 100,
+                        label: "Save Contact",
+                        role: UiRole::PrimaryCard,
+                        action: UiAction::ContactsSaveDraft,
+                    });
+                    next_id += 1;
+                    push_text_keyboard_targets(&mut t, &mut next_id, ui.kbd_symbols);
+                }
+                ContactsView::VcfSheet => {
+                    for &(y, lbl, act) in &[
+                        (988u32, "Export All Contacts (.vcf)", UiAction::ContactsExportAllVcf),
+                        (1112, "Verify .vcf Roundtrip", UiAction::ContactsRoundtripVcf),
+                        (1236, "Import Sample vCard", UiAction::ContactsImportSampleVcf),
+                        (1360, "Back to Contacts", UiAction::ContactsCloseSubView),
+                    ] {
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: mx,
+                            y,
+                            w: cw,
+                            h: 108,
+                            label: lbl,
+                            role: if y == 988 { UiRole::PrimaryCard } else { UiRole::SecondaryCard },
+                            action: act,
+                        });
+                        next_id += 1;
+                    }
+                }
+            }
+            let _ = next_id;
+        }
     }
     t
+}
+
+fn push_text_keyboard_targets(t: &mut TargetList, next_id: &mut u8, sym_mode: bool) {
+    let row1: [(&str, u8); 10] = if sym_mode {
+        [
+            ("1", b'1'), ("2", b'2'), ("3", b'3'), ("4", b'4'), ("5", b'5'),
+            ("6", b'6'), ("7", b'7'), ("8", b'8'), ("9", b'9'), ("0", b'0'),
+        ]
+    } else {
+        [
+            ("Q", b'q'), ("W", b'w'), ("E", b'e'), ("R", b'r'), ("T", b't'),
+            ("Y", b'y'), ("U", b'u'), ("I", b'i'), ("O", b'o'), ("P", b'p'),
+        ]
+    };
+    for (i, &(lbl, ch)) in row1.iter().enumerate() {
+        t.push(UiTarget {
+            id: *next_id,
+            x: 36 + (i as u32) * 102,
+            y: 1744,
+            w: 90,
+            h: 108,
+            label: lbl,
+            role: UiRole::ActionBtn,
+            action: UiAction::TextKeyChar(ch),
+        });
+        *next_id += 1;
+    }
+    let row2: [(&str, u8); 9] = if sym_mode {
+        [
+            ("+", b'+'), ("-", b'-'), ("(", b'('), (")", b')'), (".", b'.'),
+            ("_", b'_'), ("@", b'@'), ("/", b'/'), ("#", b'#'),
+        ]
+    } else {
+        [
+            ("A", b'a'), ("S", b's'), ("D", b'd'), ("F", b'f'), ("G", b'g'),
+            ("H", b'h'), ("J", b'j'), ("K", b'k'), ("L", b'l'),
+        ]
+    };
+    for (i, &(lbl, ch)) in row2.iter().enumerate() {
+        t.push(UiTarget {
+            id: *next_id,
+            x: 60 + (i as u32) * 108,
+            y: 1868,
+            w: 96,
+            h: 108,
+            label: lbl,
+            role: UiRole::ActionBtn,
+            action: UiAction::TextKeyChar(ch),
+        });
+        *next_id += 1;
+    }
+    let row3: [(&str, u8); 7] = if sym_mode {
+        [
+            (",", b','), (":", b':'), (";", b';'), ("!", b'!'),
+            ("&", b'&'), ("?", b'?'), ("*", b'*'),
+        ]
+    } else {
+        [
+            ("Z", b'z'), ("X", b'x'), ("C", b'c'), ("V", b'v'),
+            ("B", b'b'), ("N", b'n'), ("M", b'm'),
+        ]
+    };
+    for (i, &(lbl, ch)) in row3.iter().enumerate() {
+        t.push(UiTarget {
+            id: *next_id,
+            x: 36 + (i as u32) * 114,
+            y: 1992,
+            w: 102,
+            h: 108,
+            label: lbl,
+            role: UiRole::ActionBtn,
+            action: UiAction::TextKeyChar(ch),
+        });
+        *next_id += 1;
+    }
+    t.push(UiTarget {
+        id: *next_id,
+        x: 834,
+        y: 1992,
+        w: 210,
+        h: 108,
+        label: "Del",
+        role: UiRole::ActionBtn,
+        action: UiAction::TextKeyBackspace,
+    });
+    *next_id += 1;
+
+    t.push(UiTarget {
+        id: *next_id,
+        x: 36,
+        y: 2116,
+        w: 168,
+        h: 104,
+        label: if sym_mode { "ABC" } else { "123/@" },
+        role: UiRole::SecondaryCard,
+        action: UiAction::TextKeyToggleSymbols,
+    });
+    *next_id += 1;
+    t.push(UiTarget {
+        id: *next_id,
+        x: 216,
+        y: 2116,
+        w: 164,
+        h: 104,
+        label: "Clear",
+        role: UiRole::SecondaryCard,
+        action: UiAction::TextKeyClear,
+    });
+    *next_id += 1;
+    t.push(UiTarget {
+        id: *next_id,
+        x: 392,
+        y: 2116,
+        w: 340,
+        h: 104,
+        label: "Space",
+        role: UiRole::ActionBtn,
+        action: UiAction::TextKeyChar(b' '),
+    });
+    *next_id += 1;
+    t.push(UiTarget {
+        id: *next_id,
+        x: 744,
+        y: 2116,
+        w: 116,
+        h: 104,
+        label: if sym_mode { "@" } else { "." },
+        role: UiRole::ActionBtn,
+        action: UiAction::TextKeyChar(if sym_mode { b'@' } else { b'.' }),
+    });
+    *next_id += 1;
+    t.push(UiTarget {
+        id: *next_id,
+        x: 872,
+        y: 2116,
+        w: 172,
+        h: 104,
+        label: "Done",
+        role: UiRole::PrimaryCard,
+        action: UiAction::TextKeyDone,
+    });
+    *next_id += 1;
 }
 
 /// Static layout snapshot for default state on a given `ShellScreen`.
@@ -4257,6 +4778,219 @@ pub fn execute_ui_action(
             ui.status_banner = msg;
             ui.full_dirty = true;
         }
+        UiAction::TextKeyChar(ch) => {
+            if ui.screen == ShellScreen::ContactsApp {
+                match ui.contacts.view {
+                    ContactsView::Editor => ui.contacts.draft_push_byte(ch),
+                    ContactsView::List => ui.contacts.search_push_byte(ch),
+                    _ => {}
+                }
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::TextKeyBackspace => {
+            if ui.screen == ShellScreen::ContactsApp {
+                match ui.contacts.view {
+                    ContactsView::Editor => ui.contacts.draft_backspace(),
+                    ContactsView::List => ui.contacts.search_backspace(),
+                    _ => {}
+                }
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::TextKeyClear => {
+            if ui.screen == ShellScreen::ContactsApp {
+                match ui.contacts.view {
+                    ContactsView::Editor => ui.contacts.draft_clear_field(),
+                    ContactsView::List => ui.contacts.search_clear(),
+                    _ => {}
+                }
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::TextKeyToggleSymbols => {
+            ui.kbd_symbols = !ui.kbd_symbols;
+            ui.full_dirty = true;
+        }
+        UiAction::TextKeyDone => {
+            if ui.screen == ShellScreen::ContactsApp {
+                if matches!(ui.contacts.view, ContactsView::Editor) {
+                    if let Err(e) = ui.contacts.commit_draft() {
+                        ui.contacts.last_error = Some(e.label());
+                        ui.status_banner = e.label();
+                    } else {
+                        ui.persist_dirty_flags |= PERSIST_DIRTY_CONTACTS;
+                        ui.status_banner = "Contact saved";
+                    }
+                } else {
+                    ui.contacts.search_active = false;
+                }
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::ContactsToggleSearch => {
+            ui.contacts.search_active = !ui.contacts.search_active;
+            ui.status_banner = if ui.contacts.search_active {
+                "Search contacts"
+            } else {
+                "Contacts"
+            };
+            ui.full_dirty = true;
+        }
+        UiAction::ContactsSearchClear => {
+            ui.contacts.search_clear();
+            ui.status_banner = "Search cleared";
+            ui.full_dirty = true;
+        }
+        UiAction::ContactsSetGroup(grp) => {
+            ui.contacts.filter_group = grp;
+            ui.contacts.list_page = 0;
+            ui.status_banner = grp.label();
+            ui.full_dirty = true;
+        }
+        UiAction::ContactsToggleFavFilter => {
+            ui.contacts.favorites_only = !ui.contacts.favorites_only;
+            ui.contacts.list_page = 0;
+            ui.status_banner = if ui.contacts.favorites_only {
+                "Favorites only"
+            } else {
+                "All contacts"
+            };
+            ui.full_dirty = true;
+        }
+        UiAction::ContactsStepPage(delta) => {
+            if delta < 0 && ui.contacts.list_page > 0 {
+                ui.contacts.list_page -= 1;
+            } else if delta > 0 {
+                ui.contacts.list_page += 1;
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::ContactsNew => {
+            ui.contacts.begin_new_draft();
+            ui.kbd_symbols = false;
+            ui.status_banner = "New contact";
+            ui.full_dirty = true;
+        }
+        UiAction::ContactsOpenDetail(id) => {
+            ui.contacts.view = ContactsView::Detail(id);
+            ui.contacts.last_error = None;
+            ui.status_banner = "Contact details";
+            ui.full_dirty = true;
+        }
+        UiAction::ContactsEdit(id) => {
+            if ui.contacts.begin_edit_draft(id).is_ok() {
+                ui.kbd_symbols = false;
+                ui.status_banner = "Edit contact";
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::ContactsDelete(id) => {
+            if ui.contacts.delete_contact(id).is_ok() {
+                ui.persist_dirty_flags |= PERSIST_DIRTY_CONTACTS;
+                ui.status_banner = "Contact shredded & deleted";
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::ContactsToggleFavorite(id) => {
+            if let Ok(fav) = ui.contacts.toggle_favorite(id) {
+                ui.persist_dirty_flags |= PERSIST_DIRTY_CONTACTS;
+                ui.status_banner = if fav { "Starred contact" } else { "Unstarred contact" };
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::ContactsSetField(f) => {
+            ui.contacts.active_field = f;
+            ui.kbd_symbols = matches!(f, ContactField::Phone);
+            ui.status_banner = f.label();
+            ui.full_dirty = true;
+        }
+        UiAction::ContactsCycleDraftGroup => {
+            ui.contacts.draft_group = ui.contacts.draft_group.next();
+            ui.status_banner = ui.contacts.draft_group.label();
+            ui.full_dirty = true;
+        }
+        UiAction::ContactsToggleDraftFav => {
+            ui.contacts.draft_favorite = !ui.contacts.draft_favorite;
+            ui.full_dirty = true;
+        }
+        UiAction::ContactsSaveDraft => {
+            match ui.contacts.commit_draft() {
+                Ok(_) => {
+                    ui.persist_dirty_flags |= PERSIST_DIRTY_CONTACTS;
+                    ui.status_banner = "Contact saved";
+                }
+                Err(e) => {
+                    ui.contacts.last_error = Some(e.label());
+                    ui.status_banner = e.label();
+                }
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::ContactsCancelEdit | UiAction::ContactsCloseSubView => {
+            ui.contacts.view = match ui.contacts.view {
+                ContactsView::Editor => ui.contacts.return_view,
+                _ => ContactsView::List,
+            };
+            ui.contacts.last_error = None;
+            ui.status_banner = "Contacts";
+            ui.full_dirty = true;
+        }
+        UiAction::ContactsOpenVcf => {
+            let mut tmp = [0u8; 2048];
+            let _ = ui.contacts.export_all_vcf(&mut tmp);
+            ui.contacts.view = ContactsView::VcfSheet;
+            ui.status_banner = "vCard (.vcf) utility";
+            ui.full_dirty = true;
+        }
+        UiAction::ContactsExportSingleVcf(id) => {
+            let mut tmp = [0u8; 512];
+            if ui.contacts.export_contact_vcf(id, &mut tmp).is_ok() {
+                ui.contacts.view = ContactsView::VcfSheet;
+                ui.status_banner = "Exported contact .vcf";
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::ContactsExportAllVcf => {
+            let mut tmp = [0u8; 2048];
+            let n = ui.contacts.export_all_vcf(&mut tmp);
+            ui.status_banner = if n == 0 {
+                "No contacts to export"
+            } else {
+                "Exported all contacts to .vcf"
+            };
+            ui.full_dirty = true;
+        }
+        UiAction::ContactsImportSampleVcf => {
+            const SAMPLE_VCF: &str = "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Emergency Desk\r\nTEL;TYPE=CELL:112\r\nEMAIL;TYPE=WORK:help@indos.local\r\nCATEGORIES:Emergency\r\nNOTE:24x7 dispatch\r\nEND:VCARD\r\n";
+            match ui.contacts.import_vcf(SAMPLE_VCF) {
+                Ok(_) => {
+                    ui.persist_dirty_flags |= PERSIST_DIRTY_CONTACTS;
+                    ui.status_banner = "Imported vCard contact";
+                }
+                Err(e) => ui.status_banner = e.label(),
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::ContactsRoundtripVcf => {
+            let mut tmp = [0u8; 2048];
+            let n = ui.contacts.export_all_vcf(&mut tmp);
+            if n == 0 {
+                ui.status_banner = "Add a contact before .vcf roundtrip";
+            } else if let Ok(s) = core::str::from_utf8(&tmp[..n]) {
+                let mut verify_buf = [0u8; 2048];
+                verify_buf[..n].copy_from_slice(s.as_bytes());
+                let s_ref = core::str::from_utf8(&verify_buf[..n]).unwrap_or("");
+                match ui.contacts.import_vcf(s_ref) {
+                    Ok(_) => {
+                        ui.persist_dirty_flags |= PERSIST_DIRTY_CONTACTS;
+                        ui.status_banner = "vCard 3.0 export/import verified";
+                    }
+                    Err(e) => ui.status_banner = e.label(),
+                }
+            }
+            ui.full_dirty = true;
+        }
     }
 }
 
@@ -4869,6 +5603,7 @@ const fn app_slot_icon(slot: AppSlot) -> AppIconKind {
         AppSlot::Clock => AppIconKind::Clock,
         AppSlot::Calculator => AppIconKind::Calculator,
         AppSlot::Calendar => AppIconKind::Calendar,
+        AppSlot::Contacts => AppIconKind::Contacts,
     }
 }
 
@@ -5170,7 +5905,7 @@ fn render_home_screen<S: PixelSurface + ?Sized>(
     let pinned_icons = [
         (AppIconKind::Notes, "Notes"),
         (AppIconKind::Notifications, "Notifications"),
-        (AppIconKind::WhyExplorer, "Why Log"),
+        (AppIconKind::Contacts, "Contacts"),
         (AppIconKind::Settings, "Settings"),
     ];
     for (slot, &(ic, lbl)) in pinned_icons.iter().enumerate() {
@@ -5457,7 +6192,7 @@ fn render_app_launcher<S: PixelSurface + ?Sized>(
     if default_sectioned {
         draw_string_aa(surf, SCREEN_MARGIN_X + 6, 456, "Everyday", pal.text1, pal.base0, 2);
         surf.fill_rect(SCREEN_MARGIN_X + 6, 492, CONTENT_W - 12, 1, pal.border_subtle);
-        for e in &LAUNCHER_CATALOG[..4] {
+        for e in &LAUNCHER_CATALOG[..5] {
             if let Some((idx, t)) = find_launcher_body_target(targets, e.action) {
                 render_launcher_tile(surf, e, t, cap == Some(idx), k_focus == Some(idx), pal.base0, 132, ui, pal);
             }
@@ -5465,7 +6200,7 @@ fn render_app_launcher<S: PixelSurface + ?Sized>(
 
         draw_string_aa(surf, SCREEN_MARGIN_X + 6, 780, "System & Intelligence", pal.text1, pal.base0, 2);
         surf.fill_rect(SCREEN_MARGIN_X + 6, 816, CONTENT_W - 12, 1, pal.border_subtle);
-        for e in &LAUNCHER_CATALOG[4..10] {
+        for e in &LAUNCHER_CATALOG[5..11] {
             if let Some((idx, t)) = find_launcher_body_target(targets, e.action) {
                 render_launcher_tile(surf, e, t, cap == Some(idx), k_focus == Some(idx), pal.base0, 122, ui, pal);
             }
@@ -5474,7 +6209,7 @@ fn render_app_launcher<S: PixelSurface + ?Sized>(
         // Subtle warm stone container cleanly setting Device Utilities apart from daily apps
         fill_rounded_rect(surf, SCREEN_MARGIN_X, 1348, CONTENT_W, 340, RADIUS_L, pal.surface_alt);
         draw_string_aa(surf, SCREEN_MARGIN_X + 24, 1374, "Device Utilities", pal.text1, pal.surface_alt, 2);
-        for e in &LAUNCHER_CATALOG[10..13] {
+        for e in &LAUNCHER_CATALOG[11..14] {
             if let Some((idx, t)) = find_launcher_body_target(targets, e.action) {
                 render_launcher_tile(surf, e, t, cap == Some(idx), k_focus == Some(idx), pal.surface_alt, 114, ui, pal);
             }
@@ -5595,6 +6330,16 @@ fn format_recents_summary<'a>(
             } else {
                 let mut cb = [0u8; 40];
                 let s = format_count_label("", n, " scheduled events", &mut cb);
+                truncate_ascii_preview(s, 36, buf)
+            }
+        }
+        AppSlot::Contacts => {
+            let n = ui.contacts.active_count();
+            if n == 0 {
+                "No saved contacts"
+            } else {
+                let mut cb = [0u8; 40];
+                let s = format_count_label("", n, " saved contacts", &mut cb);
                 truncate_ascii_preview(s, 36, buf)
             }
         }
@@ -8706,6 +9451,454 @@ fn render_calendar_app<S: PixelSurface + ?Sized>(
     draw_string_centered_aa(surf, 100, 1666, 880, 44, ui.status_banner, pal.text1, pal.base0, 2);
 }
 
+fn format_text_with_cursor<'a>(val: &str, show_cursor: bool, max_chars: usize, buf: &'a mut [u8; 44]) -> &'a str {
+    let mut len = 0usize;
+    let take = val.len().min(max_chars).min(buf.len().saturating_sub(2));
+    buf[..take].copy_from_slice(&val.as_bytes()[..take]);
+    len += take;
+    if show_cursor && len < buf.len() {
+        buf[len] = b'_';
+        len += 1;
+    }
+    core::str::from_utf8(&buf[..len]).unwrap_or("")
+}
+
+fn render_text_keyboard<S: PixelSurface + ?Sized>(
+    surf: &mut S,
+    ui: &IndosShellState,
+    targets: &[UiTarget],
+    pal: &ThemePalette,
+) {
+    let cap = ui.captured_target_idx;
+    let k_focus = if ui.pointer_k58 { Some(ui.focus_idx) } else { None };
+    fill_rounded_rect(surf, 20, 1720, HANOIP_WIDTH - 40, 520, RADIUS_XL, pal.surface_alt);
+    draw_rounded_ring(surf, 20, 1720, HANOIP_WIDTH - 40, 520, RADIUS_XL, 2, pal.border_subtle);
+
+    for (idx, &t) in targets.iter().enumerate() {
+        let is_kbd = matches!(
+            t.action,
+            UiAction::TextKeyChar(_)
+                | UiAction::TextKeyBackspace
+                | UiAction::TextKeyClear
+                | UiAction::TextKeyToggleSymbols
+                | UiAction::TextKeyDone
+        );
+        if !is_kbd {
+            continue;
+        }
+        let role = match t.action {
+            UiAction::TextKeyDone => ButtonRole::Primary,
+            _ => ButtonRole::Secondary,
+        };
+        draw_pill_button(
+            surf,
+            t.x as usize,
+            t.y as usize,
+            t.w as usize,
+            t.h as usize,
+            RADIUS_M,
+            t.label,
+            role,
+            cap == Some(idx),
+            k_focus == Some(idx),
+            2,
+            pal,
+        );
+    }
+}
+
+fn render_contacts_app<S: PixelSurface + ?Sized>(
+    surf: &mut S,
+    ui: &IndosShellState,
+    targets: &[UiTarget],
+    pal: &ThemePalette,
+) {
+    let sc = ui.text_scale().body_scale().min(3);
+    let cap = ui.captured_target_idx;
+    let k_focus = if ui.pointer_k58 { Some(ui.focus_idx) } else { None };
+
+    let mut sub_buf = [0u8; 40];
+    match ui.contacts.view {
+        ContactsView::List => {
+            let sub = if ui.contacts.is_loading {
+                "Loading IndFS address book..."
+            } else if ui.contacts.active_count() == 0 {
+                "No contacts saved (IndFS persisted)"
+            } else {
+                format_count_label("", ui.contacts.active_count(), " contacts saved", &mut sub_buf)
+            };
+            render_screen_title(surf, ui.screen.title(ui.locale()), Some(sub), ui, pal);
+
+            for &(act, role) in &[
+                (UiAction::ContactsOpenVcf, ButtonRole::Secondary),
+                (UiAction::ContactsNew, ButtonRole::Primary),
+            ] {
+                if let Some((idx, t)) = find_target_by_action(targets, act) {
+                    if t.y < 220 {
+                        draw_pill_button(
+                            surf,
+                            t.x as usize,
+                            t.y as usize,
+                            t.w as usize,
+                            t.h as usize,
+                            36,
+                            t.label,
+                            role,
+                            cap == Some(idx),
+                            k_focus == Some(idx),
+                            2,
+                            pal,
+                        );
+                    }
+                }
+            }
+
+            if let Some((idx, sb)) = find_target_by_action(targets, UiAction::ContactsToggleSearch) {
+                let pressed = cap == Some(idx) || k_focus == Some(idx);
+                draw_elevated_card(
+                    surf,
+                    sb.x as usize,
+                    sb.y as usize,
+                    sb.w as usize,
+                    sb.h as usize,
+                    RADIUS_M,
+                    pal.base1,
+                    pressed,
+                    ui.contacts.search_active,
+                    pal,
+                );
+                if ui.contacts.search_active {
+                    draw_rounded_ring(surf, sb.x as usize, sb.y as usize, sb.w as usize, sb.h as usize, RADIUS_M, 3, pal.border_focus);
+                }
+                let q = ui.contacts.search_str();
+                if q.is_empty() && !ui.contacts.search_active {
+                    draw_string_aa(surf, sb.x as usize + 28, sb.y as usize + 30, "Search name, phone, email, notes...", pal.text1, pal.base1, 2);
+                } else {
+                    let mut qb = [0u8; 44];
+                    let disp = format_text_with_cursor(q, ui.contacts.search_active, 24, &mut qb);
+                    draw_string_aa(surf, sb.x as usize + 28, sb.y as usize + 28, disp, pal.text0, pal.base1, sc);
+                }
+            }
+            if let Some((idx, clr)) = find_target_by_action(targets, UiAction::ContactsSearchClear) {
+                draw_pill_button(
+                    surf,
+                    clr.x as usize,
+                    clr.y as usize,
+                    clr.w as usize,
+                    clr.h as usize,
+                    RADIUS_M,
+                    clr.label,
+                    ButtonRole::Secondary,
+                    cap == Some(idx),
+                    k_focus == Some(idx),
+                    2,
+                    pal,
+                );
+            }
+
+            for &grp in ContactGroup::ALL.iter() {
+                if let Some((idx, t)) = find_target_by_action(targets, UiAction::ContactsSetGroup(grp)) {
+                    let active = ui.contacts.filter_group == grp;
+                    draw_pill_button(
+                        surf,
+                        t.x as usize,
+                        t.y as usize,
+                        t.w as usize,
+                        t.h as usize,
+                        32,
+                        t.label,
+                        if active { ButtonRole::Primary } else { ButtonRole::Secondary },
+                        cap == Some(idx),
+                        k_focus == Some(idx),
+                        2,
+                        pal,
+                    );
+                }
+            }
+
+            if let Some((idx, fav_btn)) = find_target_by_action(targets, UiAction::ContactsToggleFavFilter) {
+                draw_pill_button(
+                    surf,
+                    fav_btn.x as usize,
+                    fav_btn.y as usize,
+                    fav_btn.w as usize,
+                    fav_btn.h as usize,
+                    28,
+                    fav_btn.label,
+                    if ui.contacts.favorites_only { ButtonRole::Primary } else { ButtonRole::Secondary },
+                    cap == Some(idx),
+                    k_focus == Some(idx),
+                    2,
+                    pal,
+                );
+            }
+            for &act in &[UiAction::ContactsStepPage(-1), UiAction::ContactsStepPage(1)] {
+                if let Some((idx, pg)) = find_target_by_action(targets, act) {
+                    draw_pill_button(
+                        surf,
+                        pg.x as usize,
+                        pg.y as usize,
+                        pg.w as usize,
+                        pg.h as usize,
+                        28,
+                        pg.label,
+                        ButtonRole::Secondary,
+                        cap == Some(idx),
+                        k_focus == Some(idx),
+                        2,
+                        pal,
+                    );
+                }
+            }
+
+            let mut matched = [0usize; MAX_CONTACTS];
+            let cnt = ui.contacts.filtered_indices(&mut matched);
+            let mut m_buf = [0u8; 40];
+            let m_lbl = format_count_label("Matches: ", cnt, "", &mut m_buf);
+            draw_string_aa(surf, 356, 434, m_lbl, pal.text1, pal.base0, 2);
+
+            if ui.contacts.is_loading {
+                draw_elevated_card(surf, SCREEN_MARGIN_X, 524, CONTENT_W, 240, RADIUS_L, pal.base1, false, false, pal);
+                draw_string_centered_aa(surf, 60, 596, 960, 44, "Loading contacts from IndFS...", pal.text0, pal.base1, sc);
+            } else if cnt == 0 {
+                draw_elevated_card(surf, SCREEN_MARGIN_X, 524, CONTENT_W, 396, RADIUS_L, pal.base1, false, false, pal);
+                let (head, desc) = if ui.contacts.active_count() == 0 {
+                    ("No contacts yet", "Create a contact or import a .vcf vCard 3.0 file")
+                } else {
+                    ("No matching contacts", "Try clearing your search text or group filter")
+                };
+                draw_string_centered_aa(surf, 60, 582, 960, 48, head, pal.text0, pal.base1, sc);
+                draw_string_centered_aa(surf, 60, 650, 960, 40, desc, pal.text1, pal.base1, 2);
+                for (idx, &t) in targets.iter().enumerate() {
+                    if t.y >= 700 && matches!(t.action, UiAction::ContactsNew | UiAction::ContactsOpenVcf) {
+                        let role = if matches!(t.action, UiAction::ContactsNew) {
+                            ButtonRole::Primary
+                        } else {
+                            ButtonRole::Secondary
+                        };
+                        draw_pill_button(
+                            surf,
+                            t.x as usize,
+                            t.y as usize,
+                            t.w as usize,
+                            t.h as usize,
+                            RADIUS_M,
+                            t.label,
+                            role,
+                            cap == Some(idx),
+                            k_focus == Some(idx),
+                            2,
+                            pal,
+                        );
+                    }
+                }
+            } else {
+                for (idx, &t) in targets.iter().enumerate() {
+                    if let UiAction::ContactsOpenDetail(cid) = t.action {
+                        let Some(c) = ui.contacts.find(cid) else {
+                            continue;
+                        };
+                        let pressed = cap == Some(idx);
+                        let bg = if pressed { pal.accent_soft } else { pal.base1 };
+                        draw_elevated_card(surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_L, pal.base1, pressed, k_focus == Some(idx), pal);
+
+                        let av_bg = if c.favorite { pal.saffron_soft } else { pal.accent_soft };
+                        let av_fg = if c.favorite { pal.saffron } else { pal.accent };
+                        fill_rounded_rect(surf, t.x as usize + 22, t.y as usize + 22, 92, 92, 46, av_bg);
+                        let mut ibuf = [0u8; 2];
+                        let init = c.initials(&mut ibuf);
+                        draw_string_centered_aa(surf, t.x as usize + 22, t.y as usize + 44, 92, 48, init, av_fg, av_bg, sc);
+
+                        let mut nbuf = [0u8; 44];
+                        let n_pv = truncate_ascii_preview(c.name_str(), 24, &mut nbuf);
+                        draw_string_aa(surf, t.x as usize + 136, t.y as usize + 22, n_pv, pal.text0, bg, sc);
+
+                        if c.favorite {
+                            draw_pill_badge(surf, t.x as usize + t.w as usize - 280, t.y as usize + 24, 36, "FAV", pal.saffron_soft, pal.saffron, 2);
+                        }
+                        draw_pill_badge(surf, t.x as usize + t.w as usize - 172, t.y as usize + 24, 36, c.group.filter_label(), pal.surface_alt, pal.text1, 2);
+
+                        let sub_line = if !c.phone_str().is_empty() {
+                            c.phone_str()
+                        } else {
+                            c.email_str()
+                        };
+                        let mut pbuf = [0u8; 44];
+                        let p_pv = truncate_ascii_preview(sub_line, 34, &mut pbuf);
+                        draw_string_aa(surf, t.x as usize + 136, t.y as usize + 78, p_pv, pal.text1, bg, 2);
+                    }
+                }
+            }
+
+            if ui.contacts.search_active {
+                render_text_keyboard(surf, ui, targets, pal);
+            } else {
+                draw_string_centered_aa(surf, 80, 1996, 920, 44, ui.status_banner, pal.text1, pal.base0, 2);
+            }
+        }
+        ContactsView::Detail(cid) => {
+            render_screen_title(surf, "Contact", Some("Stored in IndFS contacts.db"), ui, pal);
+            draw_elevated_card(surf, SCREEN_MARGIN_X, 232, CONTENT_W, 504, RADIUS_L, pal.base1, false, false, pal);
+
+            if let Some(c) = ui.contacts.find(cid) {
+                let av_bg = if c.favorite { pal.saffron_soft } else { pal.accent_soft };
+                let av_fg = if c.favorite { pal.saffron } else { pal.accent };
+                fill_rounded_rect(surf, SCREEN_MARGIN_X + 32, 268, 108, 108, 54, av_bg);
+                let mut ibuf = [0u8; 2];
+                draw_string_centered_aa(surf, SCREEN_MARGIN_X + 32, 294, 108, 56, c.initials(&mut ibuf), av_fg, av_bg, sc);
+
+                let mut nbuf = [0u8; 44];
+                let name_pv = truncate_ascii_preview(c.name_str(), 22, &mut nbuf);
+                draw_string_aa(surf, SCREEN_MARGIN_X + 164, 278, name_pv, pal.text0, pal.base1, sc);
+                draw_pill_badge(surf, SCREEN_MARGIN_X + 164, 340, 40, c.group.label(), pal.surface_alt, pal.text1, 2);
+                if c.favorite {
+                    draw_pill_badge(surf, SCREEN_MARGIN_X + 360, 340, 40, "Favorite", pal.saffron_soft, pal.saffron, 2);
+                }
+
+                let rows: [(&str, &str); 3] = [
+                    ("Phone", if c.phone_str().is_empty() { "Not set" } else { c.phone_str() }),
+                    ("Email", if c.email_str().is_empty() { "Not set" } else { c.email_str() }),
+                    ("Notes", if c.notes_str().is_empty() { "None" } else { c.notes_str() }),
+                ];
+                for (i, &(k, v)) in rows.iter().enumerate() {
+                    let ry = 420 + i * 98;
+                    surf.fill_rect(SCREEN_MARGIN_X + 28, ry - 12, CONTENT_W - 56, 1, pal.border_subtle);
+                    draw_string_aa(surf, SCREEN_MARGIN_X + 32, ry, k, pal.text1, pal.base1, 2);
+                    let mut vbuf = [0u8; 44];
+                    let v_pv = truncate_ascii_preview(v, 30, &mut vbuf);
+                    draw_right_aligned_str(surf, SCREEN_MARGIN_X + CONTENT_W - 32, ry, 680, v_pv, pal.text0, pal.base1, 2);
+                }
+            } else {
+                draw_string_centered_aa(surf, 64, 440, 952, 48, "Contact not found", pal.alert, pal.base1, sc);
+            }
+
+            for (idx, &t) in targets.iter().enumerate() {
+                let role = match t.action {
+                    UiAction::ContactsEdit(_) => ButtonRole::Primary,
+                    UiAction::ContactsDelete(_) => ButtonRole::Destructive,
+                    UiAction::ContactsToggleFavorite(_)
+                    | UiAction::ContactsExportSingleVcf(_)
+                    | UiAction::ContactsCloseSubView => ButtonRole::Secondary,
+                    _ => continue,
+                };
+                draw_pill_button(surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_M, t.label, role, cap == Some(idx), k_focus == Some(idx), 2, pal);
+            }
+
+            draw_elevated_card(surf, SCREEN_MARGIN_X, 1184, CONTENT_W, 180, RADIUS_L, pal.surface_alt, false, false, pal);
+            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1218, "Cryptographic Delete & Privacy", pal.text0, pal.surface_alt, 2);
+            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1268, "Delete zeroes all field bytes before freeing slot in IndFS.", pal.text1, pal.surface_alt, 2);
+            draw_string_centered_aa(surf, 80, 1412, 920, 44, ui.status_banner, pal.text1, pal.base0, 2);
+        }
+        ContactsView::Editor => {
+            let heading = if ui.contacts.editing_id.is_some() {
+                "Edit Contact"
+            } else {
+                "New Contact"
+            };
+            render_screen_title(surf, heading, Some("Tap a field below to edit"), ui, pal);
+
+            for (idx, &t) in targets.iter().enumerate() {
+                match t.action {
+                    UiAction::ContactsSetField(field) => {
+                        let active = ui.contacts.active_field == field;
+                        let bg = if active { pal.accent_soft } else { pal.base1 };
+                        draw_elevated_card(surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_M, bg, cap == Some(idx), active, pal);
+                        if active {
+                            draw_rounded_ring(surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_M, 3, pal.border_focus);
+                        }
+                        let fld_lbl = if field == ContactField::Name { "Name *" } else { field.label() };
+                        draw_string_aa(surf, t.x as usize + 24, t.y as usize + 16, fld_lbl, if active { pal.accent } else { pal.text1 }, bg, 2);
+                        let raw = ui.contacts.draft_field_str(field);
+                        if raw.is_empty() && !active {
+                            let hint = match field {
+                                ContactField::Name => "Required contact name",
+                                ContactField::Phone => "Optional phone (e.g. +91...)",
+                                ContactField::Email => "Optional email (user@domain)",
+                                ContactField::Notes => "Optional notes",
+                            };
+                            draw_string_aa(surf, t.x as usize + 24, t.y as usize + 56, hint, pal.text1, bg, 2);
+                        } else {
+                            let mut fb = [0u8; 44];
+                            let val = format_text_with_cursor(raw, active, 32, &mut fb);
+                            draw_string_aa(surf, t.x as usize + 24, t.y as usize + 54, val, pal.text0, bg, 2);
+                        }
+                    }
+                    UiAction::ContactsCycleDraftGroup => {
+                        let mut gbuf = [0u8; 44];
+                        let gl = ui.contacts.draft_group.label();
+                        let mut pos = 0usize;
+                        for seg in ["Group: ", gl] {
+                            for &b in seg.as_bytes() {
+                                if pos < gbuf.len() {
+                                    gbuf[pos] = b;
+                                    pos += 1;
+                                }
+                            }
+                        }
+                        let lbl = core::str::from_utf8(&gbuf[..pos]).unwrap_or("Group");
+                        draw_pill_button(surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_M, lbl, ButtonRole::Secondary, cap == Some(idx), k_focus == Some(idx), 2, pal);
+                    }
+                    UiAction::ContactsToggleDraftFav => {
+                        let lbl = if ui.contacts.draft_favorite {
+                            "Favorite: Starred"
+                        } else {
+                            "Favorite: Off"
+                        };
+                        let role = if ui.contacts.draft_favorite { ButtonRole::Primary } else { ButtonRole::Secondary };
+                        draw_pill_button(surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_M, lbl, role, cap == Some(idx), k_focus == Some(idx), 2, pal);
+                    }
+                    UiAction::ContactsSaveDraft => {
+                        draw_pill_button(surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_M, t.label, ButtonRole::Primary, cap == Some(idx), k_focus == Some(idx), 2, pal);
+                    }
+                    UiAction::ContactsCancelEdit => {
+                        draw_pill_button(surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_M, t.label, ButtonRole::Secondary, cap == Some(idx), k_focus == Some(idx), 2, pal);
+                    }
+                    _ => {}
+                }
+            }
+
+            if let Some(err) = ui.contacts.last_error {
+                draw_string_centered_aa(surf, 64, 1004, 952, 44, err, pal.alert, pal.base0, 2);
+            } else {
+                draw_string_centered_aa(surf, 64, 1004, 952, 44, ui.status_banner, pal.text1, pal.base0, 2);
+            }
+            render_text_keyboard(surf, ui, targets, pal);
+        }
+        ContactsView::VcfSheet => {
+            render_screen_title(surf, "vCard (.vcf)", Some("vCard 3.0 zero-heap export & import"), ui, pal);
+            draw_elevated_card(surf, SCREEN_MARGIN_X, 232, CONTENT_W, 716, RADIUS_L, pal.base1, false, false, pal);
+            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 260, "vCard 3.0 Buffer", pal.text0, pal.base1, sc);
+            let mut b_buf = [0u8; 40];
+            let b_lbl = format_count_label("", ui.contacts.vcf_last_bytes, " bytes", &mut b_buf);
+            draw_pill_badge(surf, SCREEN_MARGIN_X + 760, 260, 40, b_lbl, pal.accent_soft, pal.accent, 2);
+            surf.fill_rect(SCREEN_MARGIN_X + 24, 316, CONTENT_W - 48, 1, pal.border_subtle);
+
+            let vcf_txt = ui.contacts.vcf_preview_str();
+            if vcf_txt.is_empty() {
+                draw_string_centered_aa(surf, 64, 520, 952, 44, "No vCard exported yet", pal.text1, pal.base1, sc);
+                draw_string_centered_aa(surf, 64, 584, 952, 40, "Use Export All or Import Sample below", pal.text1, pal.base1, 2);
+            } else {
+                for (row, line) in vcf_txt.lines().take(12).enumerate() {
+                    let trimmed = if line.len() > 46 { &line[..46] } else { line };
+                    draw_mono_string(surf, SCREEN_MARGIN_X + 28, 344 + row * 46, trimmed, pal.text0, 2);
+                }
+            }
+
+            for (idx, &t) in targets.iter().enumerate() {
+                let role = match t.action {
+                    UiAction::ContactsExportAllVcf => ButtonRole::Primary,
+                    UiAction::ContactsRoundtripVcf
+                    | UiAction::ContactsImportSampleVcf
+                    | UiAction::ContactsCloseSubView => ButtonRole::Secondary,
+                    _ => continue,
+                };
+                draw_pill_button(surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_M, t.label, role, cap == Some(idx), k_focus == Some(idx), 2, pal);
+            }
+            draw_string_centered_aa(surf, 80, 1510, 920, 44, ui.status_banner, pal.text1, pal.base0, 2);
+        }
+    }
+}
+
 fn render_gesture_feedback<S: PixelSurface + ?Sized>(
     surf: &mut S,
     ui: &IndosShellState,
@@ -8799,6 +9992,7 @@ pub fn render_shell_frame<S: PixelSurface + ?Sized>(
         ShellScreen::ClockApp => render_clock_app(surf, ui, snap, t_slice, &pal),
         ShellScreen::CalculatorApp => render_calculator_app(surf, ui, t_slice, &pal),
         ShellScreen::CalendarApp => render_calendar_app(surf, ui, t_slice, &pal),
+        ShellScreen::ContactsApp => render_contacts_app(surf, ui, t_slice, &pal),
     }
 
     let captured_nav = match ui.captured_target_idx {

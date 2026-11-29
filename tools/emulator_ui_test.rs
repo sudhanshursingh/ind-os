@@ -3733,4 +3733,144 @@ mod ux05_accessibility_and_cross_system_quality {
         crate::ui::shell::execute_ui_action(&mut ui, UiAction::ToggleDiagUfsPage, true, &mut reprobe);
         assert!(!ui.diag_ufs_page);
     }
+
+    #[test]
+    fn sp139_contacts_crud_search_groups_favorites_shred_and_ui_flow() {
+        use crate::ui::shell::screen_layout_targets;
+        use crate::ui::{
+            AppSlot, ContactField, ContactGroup, ContactsView, UiTarget, CONTACTS_BLOCK_BYTES,
+            TOUCH_TARGET_MIN_H,
+        };
+        let overlap = |a: UiTarget, b: UiTarget| -> bool {
+            a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y
+        };
+        let mut ui = IndosShellState::new();
+        let mut fb = alloc_fb();
+        let mut noop = || {};
+
+        // 1. Launch Contacts from Home pinned essentials
+        let home_t = screen_layout_targets(ShellScreen::Home);
+        let pin_ct = home_t
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::OpenApp(AppSlot::Contacts))
+            .expect("Home pinned Contacts icon");
+        crate::ui::shell::execute_ui_action(&mut ui, pin_ct.action, true, &mut noop);
+        assert_eq!(ui.screen, ShellScreen::ContactsApp);
+        assert_eq!(ui.contacts.view, ContactsView::List);
+        assert_eq!(ui.contacts.active_count(), 0);
+        render_full(&mut fb, &ui, 0);
+
+        // 2. Create contact with empty validation rejection then valid input via keyboard
+        crate::ui::shell::execute_ui_action(&mut ui, UiAction::ContactsNew, true, &mut noop);
+        assert_eq!(ui.contacts.view, ContactsView::Editor);
+        crate::ui::shell::execute_ui_action(&mut ui, UiAction::ContactsSaveDraft, true, &mut noop);
+        assert!(ui.contacts.last_error.is_some());
+        render_full(&mut fb, &ui, 0);
+
+        for &b in b"Meera Nair" {
+            crate::ui::shell::execute_ui_action(&mut ui, UiAction::TextKeyChar(b), true, &mut noop);
+        }
+        crate::ui::shell::execute_ui_action(&mut ui, UiAction::ContactsSetField(ContactField::Phone), true, &mut noop);
+        for &b in b"9845011223" {
+            crate::ui::shell::execute_ui_action(&mut ui, UiAction::TextKeyChar(b), true, &mut noop);
+        }
+        crate::ui::shell::execute_ui_action(&mut ui, UiAction::ContactsSetField(ContactField::Email), true, &mut noop);
+        for &b in b"meera@indos.org" {
+            crate::ui::shell::execute_ui_action(&mut ui, UiAction::TextKeyChar(b), true, &mut noop);
+        }
+        crate::ui::shell::execute_ui_action(&mut ui, UiAction::ContactsCycleDraftGroup, true, &mut noop); // All -> Family
+        crate::ui::shell::execute_ui_action(&mut ui, UiAction::ContactsToggleDraftFav, true, &mut noop);
+        crate::ui::shell::execute_ui_action(&mut ui, UiAction::ContactsSaveDraft, true, &mut noop);
+        assert!(ui.contacts.last_error.is_none());
+        assert_eq!(ui.contacts.active_count(), 1);
+        assert_eq!(ui.contacts.view, ContactsView::Detail(1));
+        render_full(&mut fb, &ui, 0);
+
+        // 3. Edit contact phone and toggle favorite in Detail
+        crate::ui::shell::execute_ui_action(&mut ui, UiAction::ContactsEdit(1), true, &mut noop);
+        assert_eq!(ui.contacts.view, ContactsView::Editor);
+        crate::ui::shell::execute_ui_action(&mut ui, UiAction::ContactsSetField(ContactField::Notes), true, &mut noop);
+        for &b in b"Kernel Lead" {
+            crate::ui::shell::execute_ui_action(&mut ui, UiAction::TextKeyChar(b), true, &mut noop);
+        }
+        crate::ui::shell::execute_ui_action(&mut ui, UiAction::ContactsSaveDraft, true, &mut noop);
+        assert_eq!(ui.contacts.find(1).unwrap().notes_str(), "Kernel Lead");
+
+        // 4. Import .vcf, search, group filter, and block serialization across fresh state
+        crate::ui::shell::execute_ui_action(&mut ui, UiAction::ContactsImportSampleVcf, true, &mut noop);
+        assert_eq!(ui.contacts.active_count(), 2);
+        crate::ui::shell::execute_ui_action(&mut ui, UiAction::ContactsCloseSubView, true, &mut noop);
+        assert_eq!(ui.contacts.view, ContactsView::List);
+
+        crate::ui::shell::execute_ui_action(&mut ui, UiAction::ContactsToggleSearch, true, &mut noop);
+        assert!(ui.contacts.search_active);
+        for &b in b"meera" {
+            crate::ui::shell::execute_ui_action(&mut ui, UiAction::TextKeyChar(b), true, &mut noop);
+        }
+        render_full(&mut fb, &ui, 0);
+
+        let search_targets = crate::ui::shell::layout_targets(&ui);
+        for (i, &t) in search_targets.slice().iter().enumerate() {
+            assert!(t.h as usize >= TOUCH_TARGET_MIN_H, "search target {} too small", t.label);
+            for (j, &o) in search_targets.slice().iter().enumerate() {
+                if i != j {
+                    assert!(!overlap(t, o), "overlap {} vs {} in search list", t.label, o.label);
+                }
+            }
+        }
+        let mut matched = [0usize; crate::ui::MAX_CONTACTS];
+        assert_eq!(ui.contacts.filtered_indices(&mut matched), 1);
+
+        crate::ui::shell::execute_ui_action(&mut ui, UiAction::ContactsSearchClear, true, &mut noop);
+        crate::ui::shell::execute_ui_action(&mut ui, UiAction::ContactsSetGroup(ContactGroup::Emergency), true, &mut noop);
+        assert_eq!(ui.contacts.filtered_indices(&mut matched), 1);
+
+        // 5. Block codec roundtrip + Recents summary + Cryptographic Delete byte shredding
+        let mut blk = [0u8; CONTACTS_BLOCK_BYTES];
+        ui.contacts.serialize_block(&mut blk);
+        let mut restored = crate::ui::ContactsState::new();
+        assert_eq!(restored.deserialize_block(&blk).unwrap(), 2);
+        assert_eq!(restored.find(1).unwrap().name_str(), "Meera Nair");
+
+        let slot_idx = ui.contacts.entries.iter().position(|c| c.active && c.id == 1).unwrap();
+        crate::ui::shell::execute_ui_action(&mut ui, UiAction::ContactsDelete(1), true, &mut noop);
+        assert_eq!(ui.contacts.active_count(), 1);
+        let shredded = &ui.contacts.entries[slot_idx];
+        assert!(!shredded.active);
+        assert_eq!(shredded.id, 0);
+        assert!(shredded.name.iter().all(|&b| b == 0));
+        assert!(shredded.phone.iter().all(|&b| b == 0));
+        assert!(shredded.email.iter().all(|&b| b == 0));
+        assert!(shredded.notes.iter().all(|&b| b == 0));
+
+        // 6. All subviews non-overlapping & bounded
+        for view in [
+            ContactsView::List,
+            ContactsView::Detail(2),
+            ContactsView::Editor,
+            ContactsView::VcfSheet,
+        ] {
+            ui.contacts.search_active = false;
+            ui.contacts.view = view;
+            let tl = crate::ui::shell::layout_targets(&ui);
+            let ts = tl.slice();
+            for (i, &t) in ts.iter().enumerate() {
+                assert!(t.h as usize >= TOUCH_TARGET_MIN_H, "{:?} target {} small", view, t.label);
+                assert!(
+                    t.x as usize + t.w as usize <= HANOIP_PANEL_WIDTH
+                        && t.y as usize + t.h as usize <= HANOIP_PANEL_HEIGHT,
+                    "{:?} target {} out of bounds",
+                    view,
+                    t.label
+                );
+                for (j, &o) in ts.iter().enumerate() {
+                    if i != j {
+                        assert!(!overlap(t, o), "{:?} overlap {} vs {}", view, t.label, o.label);
+                    }
+                }
+            }
+            render_full(&mut fb, &ui, 0);
+        }
+    }
 }
