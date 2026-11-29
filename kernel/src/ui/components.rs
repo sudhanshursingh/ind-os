@@ -362,6 +362,37 @@ pub fn format_hex32_buf(val: u64, buf: &mut [u8; 10]) -> &str {
     core::str::from_utf8(buf).unwrap_or("0x00000000")
 }
 
+/// Format integer deci-Celsius (e.g. 345 -> "34.5C", -102 -> "-10.2C") without floats.
+pub fn format_deci_c_buf(deci_c: i32, buf: &mut [u8; 12]) -> &str {
+    let neg = deci_c < 0;
+    let abs_val = deci_c.unsigned_abs();
+    let whole = abs_val / 10;
+    let frac = abs_val % 10;
+    let mut idx = 12usize;
+    idx -= 1;
+    buf[idx] = b'C';
+    idx -= 1;
+    buf[idx] = b'0' + (frac as u8);
+    idx -= 1;
+    buf[idx] = b'.';
+    if whole == 0 {
+        idx -= 1;
+        buf[idx] = b'0';
+    } else {
+        let mut w = whole;
+        while w > 0 && idx > 0 {
+            idx -= 1;
+            buf[idx] = b'0' + (w % 10) as u8;
+            w /= 10;
+        }
+    }
+    if neg && idx > 0 {
+        idx -= 1;
+        buf[idx] = b'-';
+    }
+    core::str::from_utf8(&buf[idx..]).unwrap_or("0.0C")
+}
+
 pub fn format_bytes_hex_buf<'a>(bytes: &[u8], buf: &'a mut [u8; 24]) -> &'a str {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let mut pos = 0usize;

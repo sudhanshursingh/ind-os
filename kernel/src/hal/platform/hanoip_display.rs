@@ -2100,6 +2100,7 @@ pub fn dispatch_harness_event(ui: &mut ShellUiState, ev: KernelTouchPoint) -> bo
 #[cfg(not(test))]
 pub fn collect_system_snapshot(uptime_sec: u32, timer_live: bool) -> crate::ui::SystemSnapshot {
     let tp = super::ilitek_tddi::get_report();
+    let probes = super::hanoip_probes::hanoip_probes_report();
     let (disp_ok, dsi_mode) = telemetry_display_panel();
     let (irq_ticks, gic_live) = telemetry_irq_ticks_and_gic();
     let (k58, vol_down, vol_up) = unsafe { get_key_levels() };
@@ -2154,6 +2155,15 @@ pub fn collect_system_snapshot(uptime_sec: u32, timer_live: bool) -> crate::ui::
         rx_24: tp.rx_24,
         rx_22: tp.rx_22,
         rx_21: tp.rx_21,
+        spmi_probed_ok: probes.spmi.status.is_ready(),
+        spmi_status_label: probes.spmi.status.as_label(),
+        spmi_arb_ver: probes.spmi.arb_version_raw,
+        tsens_probed_ok: probes.tsens.status.is_ready(),
+        tsens_status_label: probes.tsens.status.as_label(),
+        tsens0_deci_c: probes.tsens.tsens0.temp_deci_c,
+        usb_dwc3_probed_ok: probes.usb_dwc3.status.is_ready(),
+        usb_dwc3_status_label: probes.usb_dwc3.status.as_label(),
+        usb_dwc3_id: probes.usb_dwc3.gsnpsid_raw,
     }
 }
 
@@ -2209,6 +2219,15 @@ pub fn collect_system_snapshot(uptime_sec: u32, timer_live: bool) -> crate::ui::
         rx_24: tp.rx_24,
         rx_22: tp.rx_22,
         rx_21: tp.rx_21,
+        spmi_probed_ok: false,
+        spmi_status_label: "UNPROBED (HOST)",
+        spmi_arb_ver: 0,
+        tsens_probed_ok: false,
+        tsens_status_label: "UNPROBED (HOST)",
+        tsens0_deci_c: None,
+        usb_dwc3_probed_ok: false,
+        usb_dwc3_status_label: "UNPROBED (HOST)",
+        usb_dwc3_id: 0,
     }
 }
 
@@ -2329,6 +2348,7 @@ pub fn run_interactive_display_loop() -> ! {
             let _ = super::hanoip::verify_sp73_kernel_core();
             let _ = super::ufs_hanoip::probe_ufs_and_resilience();
             let _ = super::display_panel::probe_display_panel();
+            let _ = super::hanoip_probes::probe_hanoip_silicon_ro();
             touch_harness.init_hardware_pins();
             let _ = super::ilitek_tddi::probe_and_init_touch();
             ui_state.full_dirty = true;

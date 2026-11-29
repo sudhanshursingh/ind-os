@@ -16,7 +16,7 @@ const FDT_END: u32 = 0x0000_0009;
 
 pub const MAX_RAM_BANKS: usize = 16;
 pub const MAX_RESERVED_REGIONS: usize = 32;
-pub const MAX_MMIO_DEVICES: usize = 64;
+pub const MAX_MMIO_DEVICES: usize = 96;
 pub const MAX_GICR_REGIONS: usize = 4;
 pub const MAX_DTB_CPUS: usize = 16;
 pub const MAX_TIMER_INT_WORDS: usize = 16;
@@ -288,6 +288,9 @@ pub enum MmioCategory {
     TouchOrBus,
     Uart,
     Storage,
+    PmicSpmi,
+    ThermalTsens,
+    UsbDwc3,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1477,6 +1480,15 @@ fn classify_mmio_node(name: &str, compat: &str, has_compat: bool) -> Option<Mmio
         if compat == "qcom,ufshc" || compat.starts_with("qcom,sdhci") {
             return Some(MmioCategory::Storage);
         }
+        if compat == "qcom,spmi-pmic-arb" {
+            return Some(MmioCategory::PmicSpmi);
+        }
+        if compat.starts_with("qcom,tsens") {
+            return Some(MmioCategory::ThermalTsens);
+        }
+        if compat == "snps,dwc3" {
+            return Some(MmioCategory::UsbDwc3);
+        }
     }
     if name.contains("touch") {
         return Some(MmioCategory::TouchOrBus);
@@ -1789,6 +1801,14 @@ mod tests {
         assert!(inv.find_first_by_category(MmioCategory::Display).is_some());
         assert!(inv.find_first_by_category(MmioCategory::Uart).is_some());
         assert!(inv.find_first_by_category(MmioCategory::Storage).is_some());
+        let spmi = inv.find_first_by_category(MmioCategory::PmicSpmi).expect("SPMI PMIC Arbiter found");
+        assert_eq!(spmi.base, 0x0C44_0000);
+        let tsens = inv.find_first_by_category(MmioCategory::ThermalTsens).expect("TSENS thermal sensor found");
+        assert_eq!(tsens.base, 0x0C22_2000);
+        assert_eq!(tsens.aux_base, 0x0C26_3000);
+        let dwc3 = inv.find_first_by_category(MmioCategory::UsbDwc3).expect("USB DWC3 controller found");
+        assert_eq!(dwc3.base, 0x0A60_0000);
+        assert_eq!(dwc3.size, 0xCD00);
         assert!(matches!(parser.discover_memory(), Err(DtbError::MemoryNodeNotFound)));
     }
 

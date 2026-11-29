@@ -246,6 +246,8 @@ pub fn run_early_bootstrap(dtb_addr: usize) -> (usize, arch::aarch64::CpuFeature
         // SP-76: Qualcomm MDSS MDP (0x0AE0_0000, 16KB RO id) + MDSS DSI0/PHY0/PLL0 (0x0AE9_4000, 16KB)
         let _ = kernel_pt_mgr.map_device_mmio_region(0x0AE0_0000, 0x4000);
         let _ = kernel_pt_mgr.map_device_mmio_region(0x0AE9_4000, 0x4000);
+        // SP-80/82/84: Strictly read-only silicon observer MMIO apertures (SPMI Core, TSENS0/1 SROT+TM, USB DWC3)
+        let _ = crate::hal::platform::hanoip_probes::map_hanoip_probe_apertures(&mut kernel_pt_mgr);
     }
 
     // Test 16KB Kernel Page Mapping

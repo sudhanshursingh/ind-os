@@ -1,0 +1,843 @@
+//! Qualcomm SM7150 / Moto G60 (`hanoip`) Strictly Read-Only Silicon Discovery Probes (`SP-80`, `SP-82`, `SP-84`)
+//!
+//! Hardware-grounded against `tools/hanoip_assets/hanoip.dts` and `tools/hanoip_assets/linux_ref/gcc-sm7150.c`:
+//! - `SP-80`: SPMI PMIC Arbiter (`qcom,spmi@c440000`, `0x0C44_0000` core ID register ONLY; zero bus transactions)
+//! - `SP-82`: TSENS Thermal Sensors (`tsens@c222000` / `tsens@c223000`, SROT + TM status, gated on SROT EN + TRDY + VALID)
+//! - `SP-84`: SuperSpeed USB DWC3 (`dwc3@a600000`, `0x0A60_0000`, strictly gated on `USB30_PRIM_GDSCR` PWR_ON + `MASTER_CBCR` active)
+//!
+//! ENGINEERING & SAFETY CONTRACT:
+//! - Strictly read-only observation: ZERO MMIO writes anywhere in this module.
+//! - Zero blind MMIO accesses: every probe verifies (1) DTB node presence & `status_ok`,
+//!   (2) explicit TTBR1 16KB `DEVICE_MMIO` page mapping recorded by `map_hanoip_probe_apertures()`,
+//!   and (3) active hardware clock / power / enable gates BEFORE reading peripheral ID/status registers.
+//! - Zero unbounded polling loops or blocking busy-waits.
+//! - Never synthesizes placeholder temperatures, revisions, or pass states on unavailable/host hardware.
+
+pub const HANOIP_SPMI_ARB_CORE_BASE: usize = 0x0C44_0000;
+pub const HANOIP_SPMI_ARB_CORE_MAP_SIZE: usize = 0x4000;
+pub const SPMI_REG_ARB_VERSION: usize = 0x0000;
+
+pub const HANOIP_TSENS_SROT_MAP_BASE: usize = 0x0C22_0000;
+pub const HANOIP_TSENS_SROT_MAP_SIZE: usize = 0x4000;
+pub const HANOIP_TSENS_TM_MAP_BASE: usize = 0x0C26_0000;
+pub const HANOIP_TSENS_TM_MAP_SIZE: usize = 0x8000;
+
+pub const HANOIP_TSENS0_SROT_BASE: usize = 0x0C22_2000;
+pub const HANOIP_TSENS0_TM_BASE: usize = 0x0C26_3000;
+pub const HANOIP_TSENS1_SROT_BASE: usize = 0x0C22_3000;
+pub const HANOIP_TSENS1_TM_BASE: usize = 0x0C26_5000;
+
+pub const TSENS_SROT_HW_VER_OFF: usize = 0x0000;
+pub const TSENS_SROT_CTRL_OFF: usize = 0x0004;
+pub const TSENS_SROT_CTRL_EN_BIT: u32 = 1 << 0;
+
+pub const TSENS_TM_SN_STATUS_OFF: usize = 0x00A0;
+pub const TSENS_TM_TRDY_OFF: usize = 0x00E4;
+pub const TSENS_TM_TRDY_READY_BIT: u32 = 1 << 0;
+pub const TSENS_TM_SN_VALID_BIT: u32 = 1 << 21;
+pub const TSENS_TM_SN_TEMP_MASK: u32 = 0x0FFF;
+
+pub const HANOIP_SSUSB_DWC3_BASE: usize = 0x0A60_0000;
+pub const HANOIP_SSUSB_DWC3_MAP_SIZE: usize = 0x1_0000;
+pub const DWC3_REG_GSNPSID: usize = 0xC120;
+pub const DWC3_REG_GHWPARAMS0: usize = 0xC140;
+
+pub const SM7150_GCC_BASE: usize = 0x0010_0000;
+pub const GCC_USB30_PRIM_GDSCR: usize = SM7150_GCC_BASE + 0xF004;
+pub const GCC_USB30_PRIM_MASTER_CBCR: usize = SM7150_GCC_BASE + 0xF010;
+pub const GCC_GDSCR_PWR_ON_BIT: u32 = 1 << 31;
+pub const GCC_CBCR_CLK_ENABLE_BIT: u32 = 1 << 0;
+pub const GCC_CBCR_CLK_OFF_BIT: u32 = 1 << 31;
+
+/// Honest discovery outcome for a read-only silicon observer probe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProbeStatus {
+    Unprobed,
+    MissingDtbNode,
+    UnmappedMmio,
+    ClockGatedUnavailable,
+    HardwareDisabled,
+    InvalidSample,
+    ProbedReady,
+}
+
+impl ProbeStatus {
+    pub const fn as_label(self) -> &'static str {
+        match self {
+            Self::Unprobed => "UNPROBED (NOT EXECUTED)",
+            Self::MissingDtbNode => "UNAVAILABLE (DTB ABSENT)",
+            Self::UnmappedMmio => "UNAVAILABLE (MMIO UNMAPPED)",
+            Self::ClockGatedUnavailable => "UNAVAILABLE (CLK/PWR GATED)",
+            Self::HardwareDisabled => "UNAVAILABLE (HW DISABLED)",
+            Self::InvalidSample => "UNAVAILABLE (INVALID REG)",
+            Self::ProbedReady => "PROBED READY (RO)",
+        }
+    }
+
+    pub const fn is_ready(self) -> bool {
+        matches!(self, Self::ProbedReady)
+    }
+}
+
+/// Read-only `SP-80` SPMI PMIC Arbiter observer report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpmiProbeReport {
+    pub status: ProbeStatus,
+    pub dtb_present: bool,
+    pub mmio_mapped: bool,
+    pub arb_version_raw: u32,
+    pub major: u8,
+    pub minor: u16,
+    pub step: u16,
+}
+
+impl SpmiProbeReport {
+    pub const fn empty() -> Self {
+        Self {
+            status: ProbeStatus::Unprobed,
+            dtb_present: false,
+            mmio_mapped: false,
+            arb_version_raw: 0,
+            major: 0,
+            minor: 0,
+            step: 0,
+        }
+    }
+}
+
+/// Read-only single TSENS controller observer snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TsensUnitReport {
+    pub status: ProbeStatus,
+    pub dtb_present: bool,
+    pub mmio_mapped: bool,
+    pub srot_base: usize,
+    pub tm_base: usize,
+    pub hw_ver_raw: u32,
+    pub srot_ctrl_raw: u32,
+    pub trdy_raw: u32,
+    pub sn0_status_raw: u32,
+    pub temp_deci_c: Option<i32>,
+}
+
+impl TsensUnitReport {
+    pub const fn empty(srot_base: usize, tm_base: usize) -> Self {
+        Self {
+            status: ProbeStatus::Unprobed,
+            dtb_present: false,
+            mmio_mapped: false,
+            srot_base,
+            tm_base,
+            hw_ver_raw: 0,
+            srot_ctrl_raw: 0,
+            trdy_raw: 0,
+            sn0_status_raw: 0,
+            temp_deci_c: None,
+        }
+    }
+}
+
+/// Combined `SP-82` dual-TSENS controller report (`tsens0` + `tsens1`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TsensProbeReport {
+    pub status: ProbeStatus,
+    pub tsens0: TsensUnitReport,
+    pub tsens1: TsensUnitReport,
+}
+
+impl TsensProbeReport {
+    pub const fn empty() -> Self {
+        Self {
+            status: ProbeStatus::Unprobed,
+            tsens0: TsensUnitReport::empty(HANOIP_TSENS0_SROT_BASE, HANOIP_TSENS0_TM_BASE),
+            tsens1: TsensUnitReport::empty(HANOIP_TSENS1_SROT_BASE, HANOIP_TSENS1_TM_BASE),
+        }
+    }
+}
+
+/// Read-only `SP-84` USB DWC3 core revision observer report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UsbDwc3ProbeReport {
+    pub status: ProbeStatus,
+    pub dtb_present: bool,
+    pub mmio_mapped: bool,
+    pub gdscr_raw: u32,
+    pub master_cbcr_raw: u32,
+    pub pwr_on: bool,
+    pub clk_active: bool,
+    pub gsnpsid_raw: u32,
+    pub ghwparams0_raw: u32,
+}
+
+impl UsbDwc3ProbeReport {
+    pub const fn empty() -> Self {
+        Self {
+            status: ProbeStatus::Unprobed,
+            dtb_present: false,
+            mmio_mapped: false,
+            gdscr_raw: 0,
+            master_cbcr_raw: 0,
+            pwr_on: false,
+            clk_active: false,
+            gsnpsid_raw: 0,
+            ghwparams0_raw: 0,
+        }
+    }
+}
+
+/// Consolidated `SP-80` / `SP-82` / `SP-84` read-only observer telemetry report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HanoipProbesReport {
+    pub executed_on_target: bool,
+    pub spmi: SpmiProbeReport,
+    pub tsens: TsensProbeReport,
+    pub usb_dwc3: UsbDwc3ProbeReport,
+}
+
+impl HanoipProbesReport {
+    pub const fn empty() -> Self {
+        Self {
+            executed_on_target: false,
+            spmi: SpmiProbeReport::empty(),
+            tsens: TsensProbeReport::empty(),
+            usb_dwc3: UsbDwc3ProbeReport::empty(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProbeApertureMapResult {
+    pub spmi_core_mapped: bool,
+    pub tsens_srot_mapped: bool,
+    pub tsens_tm_mapped: bool,
+    pub usb_dwc3_mapped: bool,
+}
+
+impl ProbeApertureMapResult {
+    pub const fn unmapped() -> Self {
+        Self {
+            spmi_core_mapped: false,
+            tsens_srot_mapped: false,
+            tsens_tm_mapped: false,
+            usb_dwc3_mapped: false,
+        }
+    }
+}
+
+/// Pure decoder: check whether a Qualcomm GCC GDSCR register reports `PWR_ON` (bit 31 = 1).
+#[inline]
+pub const fn is_gdsc_pwr_on(gdscr: u32) -> bool {
+    gdscr != 0xFFFF_FFFF && (gdscr & GCC_GDSCR_PWR_ON_BIT) != 0
+}
+
+/// Pure decoder: check whether a Qualcomm GCC CBCR branch register is enabled and actively toggling.
+#[inline]
+pub const fn is_gcc_clk_active(cbcr: u32) -> bool {
+    cbcr != 0xFFFF_FFFF
+        && (cbcr & GCC_CBCR_CLK_ENABLE_BIT) != 0
+        && (cbcr & GCC_CBCR_CLK_OFF_BIT) == 0
+}
+
+/// Pure decoder: extract signed 12-bit deci-Celsius sample if and only if TSENS VALID bit (bit 21) is set
+/// and reading lies inside sane silicon bounds (`-40.0 C .. +150.0 C`).
+pub const fn decode_tsens_temp_deci_c(raw_status: u32) -> Option<i32> {
+    if raw_status == 0xFFFF_FFFF || (raw_status & TSENS_TM_SN_VALID_BIT) == 0 {
+        return None;
+    }
+    let raw12 = (raw_status & TSENS_TM_SN_TEMP_MASK) as i32;
+    let signed = if (raw12 & 0x0800) != 0 {
+        raw12 - 0x1000
+    } else {
+        raw12
+    };
+    if signed < -400 || signed > 1500 {
+        None
+    } else {
+        Some(signed)
+    }
+}
+
+/// Pure decoder: evaluate `SP-80` SPMI PMIC Arbiter core revision without performing MMIO.
+pub const fn evaluate_spmi_probe(
+    dtb_present: bool,
+    mmio_mapped: bool,
+    arb_version_raw: u32,
+) -> SpmiProbeReport {
+    if !dtb_present {
+        return SpmiProbeReport {
+            status: ProbeStatus::MissingDtbNode,
+            dtb_present: false,
+            mmio_mapped,
+            arb_version_raw: 0,
+            major: 0,
+            minor: 0,
+            step: 0,
+        };
+    }
+    if !mmio_mapped {
+        return SpmiProbeReport {
+            status: ProbeStatus::UnmappedMmio,
+            dtb_present: true,
+            mmio_mapped: false,
+            arb_version_raw: 0,
+            major: 0,
+            minor: 0,
+            step: 0,
+        };
+    }
+    let major = ((arb_version_raw >> 28) & 0x0F) as u8;
+    let minor = ((arb_version_raw >> 16) & 0x0FFF) as u16;
+    let step = (arb_version_raw & 0xFFFF) as u16;
+    if arb_version_raw == 0 || arb_version_raw == 0xFFFF_FFFF || major == 0 {
+        return SpmiProbeReport {
+            status: ProbeStatus::HardwareDisabled,
+            dtb_present: true,
+            mmio_mapped: true,
+            arb_version_raw,
+            major,
+            minor,
+            step,
+        };
+    }
+    SpmiProbeReport {
+        status: ProbeStatus::ProbedReady,
+        dtb_present: true,
+        mmio_mapped: true,
+        arb_version_raw,
+        major,
+        minor,
+        step,
+    }
+}
+
+/// Pure decoder: evaluate a single `SP-82` TSENS controller observation from pre-read gate/status registers.
+pub const fn evaluate_tsens_unit(
+    srot_base: usize,
+    tm_base: usize,
+    dtb_present: bool,
+    mmio_mapped: bool,
+    hw_ver_raw: u32,
+    srot_ctrl_raw: u32,
+    trdy_raw: u32,
+    sn0_status_raw: u32,
+) -> TsensUnitReport {
+    if !dtb_present {
+        return TsensUnitReport {
+            status: ProbeStatus::MissingDtbNode,
+            dtb_present: false,
+            mmio_mapped,
+            srot_base,
+            tm_base,
+            hw_ver_raw: 0,
+            srot_ctrl_raw: 0,
+            trdy_raw: 0,
+            sn0_status_raw: 0,
+            temp_deci_c: None,
+        };
+    }
+    if !mmio_mapped {
+        return TsensUnitReport {
+            status: ProbeStatus::UnmappedMmio,
+            dtb_present: true,
+            mmio_mapped: false,
+            srot_base,
+            tm_base,
+            hw_ver_raw: 0,
+            srot_ctrl_raw: 0,
+            trdy_raw: 0,
+            sn0_status_raw: 0,
+            temp_deci_c: None,
+        };
+    }
+    if hw_ver_raw == 0 || hw_ver_raw == 0xFFFF_FFFF || (srot_ctrl_raw & TSENS_SROT_CTRL_EN_BIT) == 0 {
+        return TsensUnitReport {
+            status: ProbeStatus::HardwareDisabled,
+            dtb_present: true,
+            mmio_mapped: true,
+            srot_base,
+            tm_base,
+            hw_ver_raw,
+            srot_ctrl_raw,
+            trdy_raw: 0,
+            sn0_status_raw: 0,
+            temp_deci_c: None,
+        };
+    }
+    if trdy_raw == 0xFFFF_FFFF || (trdy_raw & TSENS_TM_TRDY_READY_BIT) == 0 {
+        return TsensUnitReport {
+            status: ProbeStatus::ClockGatedUnavailable,
+            dtb_present: true,
+            mmio_mapped: true,
+            srot_base,
+            tm_base,
+            hw_ver_raw,
+            srot_ctrl_raw,
+            trdy_raw,
+            sn0_status_raw: 0,
+            temp_deci_c: None,
+        };
+    }
+    match decode_tsens_temp_deci_c(sn0_status_raw) {
+        Some(temp_deci_c) => TsensUnitReport {
+            status: ProbeStatus::ProbedReady,
+            dtb_present: true,
+            mmio_mapped: true,
+            srot_base,
+            tm_base,
+            hw_ver_raw,
+            srot_ctrl_raw,
+            trdy_raw,
+            sn0_status_raw,
+            temp_deci_c: Some(temp_deci_c),
+        },
+        None => TsensUnitReport {
+            status: ProbeStatus::InvalidSample,
+            dtb_present: true,
+            mmio_mapped: true,
+            srot_base,
+            tm_base,
+            hw_ver_raw,
+            srot_ctrl_raw,
+            trdy_raw,
+            sn0_status_raw,
+            temp_deci_c: None,
+        },
+    }
+}
+
+/// Pure decoder: combine dual TSENS unit statuses honestly.
+pub const fn aggregate_tsens_status(u0: &TsensUnitReport, u1: &TsensUnitReport) -> ProbeStatus {
+    if u0.status.is_ready() || u1.status.is_ready() {
+        ProbeStatus::ProbedReady
+    } else if !u0.dtb_present && !u1.dtb_present {
+        ProbeStatus::MissingDtbNode
+    } else if !u0.mmio_mapped && !u1.mmio_mapped {
+        ProbeStatus::UnmappedMmio
+    } else if matches!(u0.status, ProbeStatus::ClockGatedUnavailable)
+        || matches!(u1.status, ProbeStatus::ClockGatedUnavailable)
+    {
+        ProbeStatus::ClockGatedUnavailable
+    } else if matches!(u0.status, ProbeStatus::InvalidSample)
+        || matches!(u1.status, ProbeStatus::InvalidSample)
+    {
+        ProbeStatus::InvalidSample
+    } else {
+        ProbeStatus::HardwareDisabled
+    }
+}
+
+/// Pure validator: check Synopsys DWC3 / DWC31 / DWC32 core ID signature (`GSNPSID`).
+#[inline]
+pub const fn is_valid_dwc3_gsnpsid(gsnpsid: u32) -> bool {
+    if gsnpsid == 0 || gsnpsid == 0xFFFF_FFFF {
+        return false;
+    }
+    let prefix = (gsnpsid >> 16) as u16;
+    prefix == 0x5533 || prefix == 0x3331 || prefix == 0x3332
+}
+
+/// Pure decoder: evaluate `SP-84` USB DWC3 observation from pre-read GCC + ID registers.
+pub const fn evaluate_usb_dwc3_probe(
+    dtb_present: bool,
+    mmio_mapped: bool,
+    gdscr_raw: u32,
+    master_cbcr_raw: u32,
+    gsnpsid_raw: u32,
+    ghwparams0_raw: u32,
+) -> UsbDwc3ProbeReport {
+    if !dtb_present {
+        return UsbDwc3ProbeReport {
+            status: ProbeStatus::MissingDtbNode,
+            dtb_present: false,
+            mmio_mapped,
+            gdscr_raw: 0,
+            master_cbcr_raw: 0,
+            pwr_on: false,
+            clk_active: false,
+            gsnpsid_raw: 0,
+            ghwparams0_raw: 0,
+        };
+    }
+    if !mmio_mapped {
+        return UsbDwc3ProbeReport {
+            status: ProbeStatus::UnmappedMmio,
+            dtb_present: true,
+            mmio_mapped: false,
+            gdscr_raw: 0,
+            master_cbcr_raw: 0,
+            pwr_on: false,
+            clk_active: false,
+            gsnpsid_raw: 0,
+            ghwparams0_raw: 0,
+        };
+    }
+    let pwr_on = is_gdsc_pwr_on(gdscr_raw);
+    let clk_active = is_gcc_clk_active(master_cbcr_raw);
+    if !pwr_on || !clk_active {
+        return UsbDwc3ProbeReport {
+            status: ProbeStatus::ClockGatedUnavailable,
+            dtb_present: true,
+            mmio_mapped: true,
+            gdscr_raw,
+            master_cbcr_raw,
+            pwr_on,
+            clk_active,
+            gsnpsid_raw: 0,
+            ghwparams0_raw: 0,
+        };
+    }
+    if !is_valid_dwc3_gsnpsid(gsnpsid_raw) {
+        return UsbDwc3ProbeReport {
+            status: ProbeStatus::InvalidSample,
+            dtb_present: true,
+            mmio_mapped: true,
+            gdscr_raw,
+            master_cbcr_raw,
+            pwr_on,
+            clk_active,
+            gsnpsid_raw,
+            ghwparams0_raw,
+        };
+    }
+    UsbDwc3ProbeReport {
+        status: ProbeStatus::ProbedReady,
+        dtb_present: true,
+        mmio_mapped: true,
+        gdscr_raw,
+        master_cbcr_raw,
+        pwr_on,
+        clk_active,
+        gsnpsid_raw,
+        ghwparams0_raw,
+    }
+}
+
+#[cfg(not(test))]
+static PROBE_APERTURES: crate::sync::Spinlock<ProbeApertureMapResult> =
+    crate::sync::Spinlock::new(ProbeApertureMapResult::unmapped());
+
+#[cfg(not(test))]
+static PROBES_REPORT: crate::sync::Spinlock<HanoipProbesReport> =
+    crate::sync::Spinlock::new(HanoipProbesReport::empty());
+
+#[cfg(not(test))]
+pub fn hanoip_probes_report() -> HanoipProbesReport {
+    *PROBES_REPORT.lock()
+}
+
+#[cfg(not(test))]
+pub fn probe_aperture_map_status() -> ProbeApertureMapResult {
+    *PROBE_APERTURES.lock()
+}
+
+/// Map `SP-80`/`SP-82`/`SP-84` 16KB `DEVICE_MMIO` apertures into TTBR1_EL1 on `hanoip`.
+/// Must ONLY be called when booting on `PLATFORM == "hanoip"`.
+#[cfg(not(test))]
+pub fn map_hanoip_probe_apertures(
+    pt_mgr: &mut crate::mm::PageTableManager16K,
+) -> ProbeApertureMapResult {
+    let spmi_core_mapped = pt_mgr
+        .map_device_mmio_region(HANOIP_SPMI_ARB_CORE_BASE, HANOIP_SPMI_ARB_CORE_MAP_SIZE)
+        .is_ok();
+    let tsens_srot_mapped = pt_mgr
+        .map_device_mmio_region(HANOIP_TSENS_SROT_MAP_BASE, HANOIP_TSENS_SROT_MAP_SIZE)
+        .is_ok();
+    let tsens_tm_mapped = pt_mgr
+        .map_device_mmio_region(HANOIP_TSENS_TM_MAP_BASE, HANOIP_TSENS_TM_MAP_SIZE)
+        .is_ok();
+    let usb_dwc3_mapped = pt_mgr
+        .map_device_mmio_region(HANOIP_SSUSB_DWC3_BASE, HANOIP_SSUSB_DWC3_MAP_SIZE)
+        .is_ok();
+
+    let res = ProbeApertureMapResult {
+        spmi_core_mapped,
+        tsens_srot_mapped,
+        tsens_tm_mapped,
+        usb_dwc3_mapped,
+    };
+    *PROBE_APERTURES.lock() = res;
+    res
+}
+
+#[cfg(not(test))]
+#[inline]
+unsafe fn mmio_read_ro(phys: usize) -> u32 {
+    core::ptr::read_volatile((crate::mm::PHYS_DIRECT_MAP + phys) as *const u32)
+}
+
+#[cfg(not(test))]
+fn probe_single_tsens_ro(
+    srot_base: usize,
+    tm_base: usize,
+    dtb_present: bool,
+    mmio_mapped: bool,
+) -> TsensUnitReport {
+    if !dtb_present {
+        return evaluate_tsens_unit(srot_base, tm_base, false, mmio_mapped, 0, 0, 0, 0);
+    }
+    if !mmio_mapped {
+        return evaluate_tsens_unit(srot_base, tm_base, true, false, 0, 0, 0, 0);
+    }
+    // Single-shot read-only gate check BEFORE sampling TM registers.
+    let (hw_ver_raw, srot_ctrl_raw) = unsafe {
+        (
+            mmio_read_ro(srot_base + TSENS_SROT_HW_VER_OFF),
+            mmio_read_ro(srot_base + TSENS_SROT_CTRL_OFF),
+        )
+    };
+    if hw_ver_raw == 0 || hw_ver_raw == 0xFFFF_FFFF || (srot_ctrl_raw & TSENS_SROT_CTRL_EN_BIT) == 0 {
+        return evaluate_tsens_unit(
+            srot_base,
+            tm_base,
+            true,
+            true,
+            hw_ver_raw,
+            srot_ctrl_raw,
+            0,
+            0,
+        );
+    }
+    let trdy_raw = unsafe { mmio_read_ro(tm_base + TSENS_TM_TRDY_OFF) };
+    if trdy_raw == 0xFFFF_FFFF || (trdy_raw & TSENS_TM_TRDY_READY_BIT) == 0 {
+        return evaluate_tsens_unit(
+            srot_base,
+            tm_base,
+            true,
+            true,
+            hw_ver_raw,
+            srot_ctrl_raw,
+            trdy_raw,
+            0,
+        );
+    }
+    let sn0_status_raw = unsafe { mmio_read_ro(tm_base + TSENS_TM_SN_STATUS_OFF) };
+    evaluate_tsens_unit(
+        srot_base,
+        tm_base,
+        true,
+        true,
+        hw_ver_raw,
+        srot_ctrl_raw,
+        trdy_raw,
+        sn0_status_raw,
+    )
+}
+
+/// Execute clock-gated, DTB-validated, strictly read-only silicon probes on SM7150 (`hanoip`).
+/// Must ONLY be called after TTBR1 MMIO setup on target `hanoip`. Never performs writes or polling loops.
+#[cfg(not(test))]
+pub fn probe_hanoip_silicon_ro() -> HanoipProbesReport {
+    let mut spmi_dtb = false;
+    let mut tsens0_dtb = false;
+    let mut tsens1_dtb = false;
+    let mut dwc3_dtb = false;
+
+    {
+        let inv = crate::mm::HARDWARE_INVENTORY.lock();
+        for i in 0..inv.dtb.mmio_count {
+            let m = &inv.dtb.mmio_devices[i];
+            if !m.status_ok {
+                continue;
+            }
+            if m.base == HANOIP_SPMI_ARB_CORE_BASE as u64 {
+                spmi_dtb = true;
+            } else if m.base == HANOIP_TSENS0_SROT_BASE as u64 && m.aux_base == HANOIP_TSENS0_TM_BASE as u64 {
+                tsens0_dtb = true;
+            } else if m.base == HANOIP_TSENS1_SROT_BASE as u64 && m.aux_base == HANOIP_TSENS1_TM_BASE as u64 {
+                tsens1_dtb = true;
+            } else if m.base == HANOIP_SSUSB_DWC3_BASE as u64 {
+                dwc3_dtb = true;
+            }
+        }
+    }
+
+    let maps = probe_aperture_map_status();
+
+    // SP-80: Read-only PMIC Arbiter core ID (never issue chnls/obsrvr SPMI transactions).
+    let spmi_arb_ver = if spmi_dtb && maps.spmi_core_mapped {
+        unsafe { mmio_read_ro(HANOIP_SPMI_ARB_CORE_BASE + SPMI_REG_ARB_VERSION) }
+    } else {
+        0
+    };
+    let spmi = evaluate_spmi_probe(spmi_dtb, maps.spmi_core_mapped, spmi_arb_ver);
+
+    // SP-82: TSENS0 + TSENS1 dual thermal observer.
+    let tsens_mapped = maps.tsens_srot_mapped && maps.tsens_tm_mapped;
+    let tsens0 = probe_single_tsens_ro(HANOIP_TSENS0_SROT_BASE, HANOIP_TSENS0_TM_BASE, tsens0_dtb, tsens_mapped);
+    let tsens1 = probe_single_tsens_ro(HANOIP_TSENS1_SROT_BASE, HANOIP_TSENS1_TM_BASE, tsens1_dtb, tsens_mapped);
+    let tsens = TsensProbeReport {
+        status: aggregate_tsens_status(&tsens0, &tsens1),
+        tsens0,
+        tsens1,
+    };
+
+    // SP-84: Read-only DWC3 revision gated strictly on GCC GDSC + Master CBCR.
+    let (gdscr_raw, cbcr_raw) = if dwc3_dtb && maps.usb_dwc3_mapped {
+        unsafe {
+            (
+                mmio_read_ro(GCC_USB30_PRIM_GDSCR),
+                mmio_read_ro(GCC_USB30_PRIM_MASTER_CBCR),
+            )
+        }
+    } else {
+        (0, 0)
+    };
+    let (gsnpsid_raw, ghwparams0_raw) =
+        if dwc3_dtb && maps.usb_dwc3_mapped && is_gdsc_pwr_on(gdscr_raw) && is_gcc_clk_active(cbcr_raw) {
+            unsafe {
+                (
+                    mmio_read_ro(HANOIP_SSUSB_DWC3_BASE + DWC3_REG_GSNPSID),
+                    mmio_read_ro(HANOIP_SSUSB_DWC3_BASE + DWC3_REG_GHWPARAMS0),
+                )
+            }
+        } else {
+            (0, 0)
+        };
+    let usb_dwc3 = evaluate_usb_dwc3_probe(
+        dwc3_dtb,
+        maps.usb_dwc3_mapped,
+        gdscr_raw,
+        cbcr_raw,
+        gsnpsid_raw,
+        ghwparams0_raw,
+    );
+
+    let report = HanoipProbesReport {
+        executed_on_target: true,
+        spmi,
+        tsens,
+        usb_dwc3,
+    };
+    *PROBES_REPORT.lock() = report;
+    report
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_honest_unprobed_defaults_never_synthesize_ready() {
+        let rep = HanoipProbesReport::empty();
+        assert!(!rep.executed_on_target);
+        assert_eq!(rep.spmi.status, ProbeStatus::Unprobed);
+        assert_eq!(rep.tsens.status, ProbeStatus::Unprobed);
+        assert_eq!(rep.usb_dwc3.status, ProbeStatus::Unprobed);
+        assert!(!rep.spmi.status.is_ready());
+        assert!(rep.tsens.tsens0.temp_deci_c.is_none());
+        assert_eq!(rep.usb_dwc3.gsnpsid_raw, 0);
+    }
+
+    #[test]
+    fn test_spmi_probe_gates_and_decode() {
+        assert_eq!(evaluate_spmi_probe(false, true, 0x5001_0000).status, ProbeStatus::MissingDtbNode);
+        assert_eq!(evaluate_spmi_probe(true, false, 0x5001_0000).status, ProbeStatus::UnmappedMmio);
+        assert_eq!(evaluate_spmi_probe(true, true, 0).status, ProbeStatus::HardwareDisabled);
+        assert_eq!(evaluate_spmi_probe(true, true, 0xFFFF_FFFF).status, ProbeStatus::HardwareDisabled);
+        assert_eq!(evaluate_spmi_probe(true, true, 0x0001_0000).status, ProbeStatus::HardwareDisabled);
+
+        let ok = evaluate_spmi_probe(true, true, 0x5001_0000);
+        assert_eq!(ok.status, ProbeStatus::ProbedReady);
+        assert_eq!(ok.major, 5);
+        assert_eq!(ok.minor, 1);
+        assert_eq!(ok.step, 0);
+    }
+
+    #[test]
+    fn test_tsens_probe_safety_refusals_and_signed_decode() {
+        // Missing DTB / unmapped MMIO / disabled SROT / TRDY=0 / VALID=0 must refuse
+        assert_eq!(
+            evaluate_tsens_unit(HANOIP_TSENS0_SROT_BASE, HANOIP_TSENS0_TM_BASE, false, true, 0x0204_0000, 1, 1, (1 << 21) | 350).status,
+            ProbeStatus::MissingDtbNode
+        );
+        assert_eq!(
+            evaluate_tsens_unit(HANOIP_TSENS0_SROT_BASE, HANOIP_TSENS0_TM_BASE, true, false, 0x0204_0000, 1, 1, (1 << 21) | 350).status,
+            ProbeStatus::UnmappedMmio
+        );
+        let dis = evaluate_tsens_unit(HANOIP_TSENS0_SROT_BASE, HANOIP_TSENS0_TM_BASE, true, true, 0x0204_0000, 0, 1, (1 << 21) | 350);
+        assert_eq!(dis.status, ProbeStatus::HardwareDisabled);
+        assert!(dis.temp_deci_c.is_none());
+
+        let unready = evaluate_tsens_unit(HANOIP_TSENS0_SROT_BASE, HANOIP_TSENS0_TM_BASE, true, true, 0x0204_0000, 1, 0, (1 << 21) | 350);
+        assert_eq!(unready.status, ProbeStatus::ClockGatedUnavailable);
+        assert!(unready.temp_deci_c.is_none());
+
+        let invalid = evaluate_tsens_unit(HANOIP_TSENS0_SROT_BASE, HANOIP_TSENS0_TM_BASE, true, true, 0x0204_0000, 1, 1, 350);
+        assert_eq!(invalid.status, ProbeStatus::InvalidSample);
+        assert!(invalid.temp_deci_c.is_none());
+
+        // +34.5 C = 345
+        let pos = evaluate_tsens_unit(HANOIP_TSENS0_SROT_BASE, HANOIP_TSENS0_TM_BASE, true, true, 0x0204_0000, 1, 1, TSENS_TM_SN_VALID_BIT | 345);
+        assert_eq!(pos.status, ProbeStatus::ProbedReady);
+        assert_eq!(pos.temp_deci_c, Some(345));
+
+        // -10.2 C = -102 = 0xF9A in 12-bit two's complement
+        let neg = evaluate_tsens_unit(HANOIP_TSENS1_SROT_BASE, HANOIP_TSENS1_TM_BASE, true, true, 0x0204_0000, 1, 1, TSENS_TM_SN_VALID_BIT | 0xF9A);
+        assert_eq!(neg.status, ProbeStatus::ProbedReady);
+        assert_eq!(neg.temp_deci_c, Some(-102));
+
+        // Out-of-bounds (+200.0 C = 2000 > 1500) must be rejected cleanly
+        assert_eq!(decode_tsens_temp_deci_c(TSENS_TM_SN_VALID_BIT | 2000), None);
+    }
+
+    #[test]
+    fn test_usb_dwc3_clock_power_gates_and_signature() {
+        assert_eq!(
+            evaluate_usb_dwc3_probe(false, true, GCC_GDSCR_PWR_ON_BIT, GCC_CBCR_CLK_ENABLE_BIT, 0x5533_320A, 0x10).status,
+            ProbeStatus::MissingDtbNode
+        );
+        assert_eq!(
+            evaluate_usb_dwc3_probe(true, false, GCC_GDSCR_PWR_ON_BIT, GCC_CBCR_CLK_ENABLE_BIT, 0x5533_320A, 0x10).status,
+            ProbeStatus::UnmappedMmio
+        );
+        // GDSC power off must refuse BEFORE trusting core ID
+        let pwr_off = evaluate_usb_dwc3_probe(true, true, 0, GCC_CBCR_CLK_ENABLE_BIT, 0x5533_320A, 0x10);
+        assert_eq!(pwr_off.status, ProbeStatus::ClockGatedUnavailable);
+        assert!(!pwr_off.pwr_on);
+        assert_eq!(pwr_off.gsnpsid_raw, 0);
+
+        // CLK_OFF bit 31 = 1 or CLK_ENABLE = 0 must refuse BEFORE touching controller
+        let clk_off = evaluate_usb_dwc3_probe(
+            true,
+            true,
+            GCC_GDSCR_PWR_ON_BIT,
+            GCC_CBCR_CLK_ENABLE_BIT | GCC_CBCR_CLK_OFF_BIT,
+            0x5533_320A,
+            0x10,
+        );
+        assert_eq!(clk_off.status, ProbeStatus::ClockGatedUnavailable);
+        assert!(!clk_off.clk_active);
+        assert_eq!(clk_off.gsnpsid_raw, 0);
+
+        // Corrupt/unrecognized GSNPSID rejected
+        let bad_id = evaluate_usb_dwc3_probe(true, true, GCC_GDSCR_PWR_ON_BIT, GCC_CBCR_CLK_ENABLE_BIT, 0xDEAD_BEEF, 0);
+        assert_eq!(bad_id.status, ProbeStatus::InvalidSample);
+
+        // Valid DWC3 ("U3" 0x5533_320A) and DWC31 ("31" 0x3331_180A)
+        let ok = evaluate_usb_dwc3_probe(true, true, GCC_GDSCR_PWR_ON_BIT, GCC_CBCR_CLK_ENABLE_BIT, 0x5533_320A, 0x2020_4008);
+        assert_eq!(ok.status, ProbeStatus::ProbedReady);
+        assert!(ok.pwr_on && ok.clk_active);
+        assert_eq!(ok.gsnpsid_raw, 0x5533_320A);
+        assert!(is_valid_dwc3_gsnpsid(0x3331_180A));
+    }
+
+    #[test]
+    fn test_static_read_only_and_non_blocking_guarantees() {
+        let full_src = include_str!("hanoip_probes.rs");
+        let prod_src = full_src.split("#[cfg(test)]").next().unwrap_or(full_src);
+        let forbidden = [
+            ["write", "_volatile"].concat(),
+            ["mmio", "_write"].concat(),
+            ["write", "_bytes"].concat(),
+            ["loop", " {"].concat(),
+            ["while", " "].concat(),
+        ];
+        for needle in &forbidden {
+            assert!(
+                !prod_src.contains(needle.as_str()),
+                "SP-80/82/84 production code must not contain forbidden primitive: {}",
+                needle
+            );
+        }
+    }
+}

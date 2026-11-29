@@ -152,6 +152,8 @@ def main():
     print("\n[3] HAL & SM7150 protocol unit tests")
     hal_test_targets = [
         ("kernel/src/hal/platform/hanoip_subsystems.rs", 5),
+        ("kernel/src/hal/platform/hanoip_probes.rs", 5),
+        ("kernel/src/mm/dtb.rs", 15),
         ("kernel/src/hal/platform/hanoip.rs", 1),
         ("kernel/src/hal/platform/ufs_hanoip.rs", 1),
         ("kernel/src/hal/platform/display_panel.rs", 1),
@@ -232,9 +234,11 @@ def main():
     os.makedirs("evidence/G9", exist_ok=True)
     tracked = REQUIRED_G9_DOCS + [
         "kernel/src/hal/platform/hanoip_subsystems.rs",
+        "kernel/src/hal/platform/hanoip_probes.rs",
         "kernel/src/hal/platform/hanoip.rs",
         "kernel/src/hal/platform/ufs_hanoip.rs",
         "kernel/src/hal/platform/display_panel.rs",
+        "kernel/src/mm/dtb.rs",
     ]
     manifest = {
         "gate": "GATE-G9",

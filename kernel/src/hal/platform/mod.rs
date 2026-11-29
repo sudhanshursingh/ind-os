@@ -12,3 +12,4 @@ pub mod qcom_watchdog;
 pub mod touch_controller_core;
 pub mod ufs_hanoip;
 pub mod hanoip_subsystems;
+pub mod hanoip_probes;

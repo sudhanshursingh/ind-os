@@ -15,7 +15,7 @@ use crate::ui::components::{
     draw_elevated_card, draw_line_segment, draw_mono_string, draw_navigation_bar,
     draw_pill_badge, draw_pill_button, draw_pointer_reticle, draw_rounded_ring, draw_status_bar,
     draw_string_aa, draw_string_centered_aa, fill_rounded_rect, format_bytes_hex_buf,
-    format_hex32_buf, format_mmss, format_u64_buf, ButtonRole, PixelSurface,
+    format_deci_c_buf, format_hex32_buf, format_mmss, format_u64_buf, ButtonRole, PixelSurface,
 };
 use crate::ui::font::{draw_app_icon, draw_hero_clock, draw_icon, AppIconKind, IconKind};
 use crate::ui::notifications::{
@@ -319,6 +319,15 @@ pub struct SystemSnapshot {
     pub rx_24: [u8; 8],
     pub rx_22: [u8; 8],
     pub rx_21: [u8; 8],
+    pub spmi_probed_ok: bool,
+    pub spmi_status_label: &'static str,
+    pub spmi_arb_ver: u32,
+    pub tsens_probed_ok: bool,
+    pub tsens_status_label: &'static str,
+    pub tsens0_deci_c: Option<i32>,
+    pub usb_dwc3_probed_ok: bool,
+    pub usb_dwc3_status_label: &'static str,
+    pub usb_dwc3_id: u32,
 }
 
 impl SystemSnapshot {
@@ -371,6 +380,15 @@ impl SystemSnapshot {
             rx_24: [0; 8],
             rx_22: [0; 8],
             rx_21: [0; 8],
+            spmi_probed_ok: false,
+            spmi_status_label: "UNPROBED (HOST)",
+            spmi_arb_ver: 0,
+            tsens_probed_ok: false,
+            tsens_status_label: "UNPROBED (HOST)",
+            tsens0_deci_c: None,
+            usb_dwc3_probed_ok: false,
+            usb_dwc3_status_label: "UNPROBED (HOST)",
+            usb_dwc3_id: 0,
         }
     }
 }
@@ -3741,6 +3759,48 @@ fn render_diagnostics<S: PixelSurface + ?Sized>(
     draw_mono_string(surf, 300, 1464, if snap.ufs_ro_guard { "RAM BOOT (0 NAND WRITES)" } else { "RW" }, pal.ok, 2);
     draw_mono_string(surf, 64, 1520, "FROZEN HAL:", pal.text1, 2);
     draw_mono_string(surf, 280, 1520, "geni_spi, ilitek_tddi, touch_core", pal.text1, 2);
+
+    let mut b_spmi = [0u8; 10];
+    let mut b_usb = [0u8; 10];
+    let mut b_tmp = [0u8; 12];
+    draw_mono_string(surf, 64, 1572, "SPMI PMIC:", pal.text1, 2);
+    draw_mono_string(
+        surf,
+        280,
+        1572,
+        snap.spmi_status_label,
+        if snap.spmi_probed_ok { pal.ok } else { pal.warn },
+        2,
+    );
+    if snap.spmi_probed_ok {
+        draw_mono_string(surf, 660, 1572, format_hex32_buf(snap.spmi_arb_ver as u64, &mut b_spmi), pal.ok, 2);
+    }
+
+    draw_mono_string(surf, 64, 1624, "TSENS THR:", pal.text1, 2);
+    draw_mono_string(
+        surf,
+        280,
+        1624,
+        snap.tsens_status_label,
+        if snap.tsens_probed_ok { pal.ok } else { pal.warn },
+        2,
+    );
+    if let Some(deci) = snap.tsens0_deci_c {
+        draw_mono_string(surf, 660, 1624, format_deci_c_buf(deci, &mut b_tmp), pal.ok, 2);
+    }
+
+    draw_mono_string(surf, 64, 1676, "USB DWC3 :", pal.text1, 2);
+    draw_mono_string(
+        surf,
+        280,
+        1676,
+        snap.usb_dwc3_status_label,
+        if snap.usb_dwc3_probed_ok { pal.ok } else { pal.warn },
+        2,
+    );
+    if snap.usb_dwc3_probed_ok {
+        draw_mono_string(surf, 660, 1676, format_hex32_buf(snap.usb_dwc3_id as u64, &mut b_usb), pal.ok, 2);
+    }
 
     let sc = ui.text_scale().body_scale();
     let cap = ui.captured_target_idx;
