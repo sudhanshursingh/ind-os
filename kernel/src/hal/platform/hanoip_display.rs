@@ -2356,6 +2356,12 @@ pub fn run_interactive_display_loop() -> ! {
         } else {
             0
         };
+        let loop_mono_ms = if timer_live && timer_freq > 0 {
+            cntpct.wrapping_sub(boot_cnt).saturating_mul(1000) / timer_freq
+        } else {
+            0
+        };
+        ui_state.last_mono_ms = loop_mono_ms;
 
         if !first_frame && !hw_initialized {
             hw_initialized = true;
@@ -2397,6 +2403,9 @@ pub fn run_interactive_display_loop() -> ! {
                 }
                 let _ = dispatch_shell_harness_event(&mut ui_state, ev);
             }
+            crate::ui::tick_active_gesture(&mut ui_state, loop_mono_ms, &mut || {
+                reprobe_touch_ic_action();
+            });
         }
 
         let snap = collect_system_snapshot(current_second as u32, timer_live);

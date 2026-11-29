@@ -50,7 +50,21 @@ pub const LAUNCHER_QUERY_CAP: usize = 20;
 pub const NAV_STACK_DEPTH: usize = 16;
 pub const TOUCH_TRACE_CAP: usize = 48;
 pub const UX_SWIPE_THRESHOLD_PX: u32 = 96;
+pub const PANEL_DISMISS_THRESHOLD_PX: u32 = 112;
+pub const EDGE_SWIPE_ZONE_PX: u32 = 36;
+pub const GESTURE_HOLD_RECENTS_MS: u64 = 240;
 pub const TAP_DRAG_SLOP_PX: u32 = 24;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActiveGestureKind {
+    None,
+    BottomNav,
+    EdgeBackLeft,
+    EdgeBackRight,
+    TopShade,
+    PanelDismiss,
+    SurfaceControl,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShellScreen {
@@ -244,6 +258,7 @@ pub enum UiAction {
     LauncherSearchChar(u8),
     LauncherSearchBackspace,
     LauncherSearchClear,
+    SetShadeExpanded(bool),
     ShowUnavailable(&'static str),
 }
 
@@ -825,6 +840,13 @@ pub struct IndosShellState {
     pub launcher_search_open: bool,
     pub launcher_query: [u8; LAUNCHER_QUERY_CAP],
     pub launcher_query_len: usize,
+    pub active_gesture: ActiveGestureKind,
+    pub gesture_down_ms: u64,
+    pub gesture_hold_start_ms: Option<u64>,
+    pub gesture_hold_anchor_x: u32,
+    pub gesture_hold_anchor_y: u32,
+    pub gesture_committed: bool,
+    pub shade_expanded: bool,
 }
 
 impl IndosShellState {
@@ -888,6 +910,13 @@ impl IndosShellState {
             launcher_search_open: false,
             launcher_query: [0u8; LAUNCHER_QUERY_CAP],
             launcher_query_len: 0,
+            active_gesture: ActiveGestureKind::None,
+            gesture_down_ms: 0,
+            gesture_hold_start_ms: None,
+            gesture_hold_anchor_x: 0,
+            gesture_hold_anchor_y: 0,
+            gesture_committed: false,
+            shade_expanded: false,
         }
     }
 
@@ -1110,12 +1139,22 @@ impl IndosShellState {
         });
     }
 
+    pub fn reset_active_gesture(&mut self) {
+        self.active_gesture = ActiveGestureKind::None;
+        self.gesture_hold_start_ms = None;
+        self.gesture_committed = false;
+    }
+
     pub fn navigate_to(&mut self, next: ShellScreen) {
+        self.reset_active_gesture();
         if self.screen == next {
             return;
         }
         if next == ShellScreen::Settings {
             self.settings_category = SettingsCategory::Root;
+        }
+        if next == ShellScreen::QuickSettings {
+            self.shade_expanded = false;
         }
         if next != ShellScreen::AppLauncher {
             self.launcher_search_open = false;
@@ -1139,6 +1178,38 @@ impl IndosShellState {
     }
 
     pub fn navigate_back(&mut self) {
+        self.reset_active_gesture();
+        if self.screen == ShellScreen::Home {
+            self.captured_target_idx = None;
+            self.status_banner = "Home";
+            return;
+        }
+        if self.screen == ShellScreen::CalendarApp
+            && matches!(self.calendar.view, CalView::Detail(_) | CalView::Editor)
+        {
+            self.calendar.view = self.calendar.return_view;
+            self.focus_idx = 0;
+            self.captured_target_idx = None;
+            self.status_banner = "Returned to Calendar";
+            self.full_dirty = true;
+            return;
+        }
+        if self.screen == ShellScreen::AppLauncher && self.launcher_search_open {
+            self.launcher_search_open = false;
+            self.focus_idx = 0;
+            self.captured_target_idx = None;
+            self.status_banner = "Search keyboard closed";
+            self.full_dirty = true;
+            return;
+        }
+        if self.screen == ShellScreen::QuickSettings && self.shade_expanded {
+            self.shade_expanded = false;
+            self.focus_idx = 0;
+            self.captured_target_idx = None;
+            self.status_banner = "Collapsed Control Center";
+            self.full_dirty = true;
+            return;
+        }
         if self.screen == ShellScreen::Settings && self.settings_category != SettingsCategory::Root {
             self.settings_category = SettingsCategory::Root;
             self.focus_idx = 0;
@@ -1170,10 +1241,12 @@ impl IndosShellState {
     }
 
     pub fn navigate_home(&mut self) {
+        self.reset_active_gesture();
         self.prev_screen = self.screen;
         self.screen = ShellScreen::Home;
         self.settings_category = SettingsCategory::Root;
         self.launcher_search_open = false;
+        self.shade_expanded = false;
         self.sync_runtime_screen();
         self.nav_depth = 0;
         self.focus_idx = 0;
@@ -1763,7 +1836,7 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
             let _ = next_id;
         }
         ShellScreen::QuickSettings => {
-            // Segmented Shade Bar (`targets[4..=6]`, `y = 204, h = 68`)
+            // Segmented Shade Bar (`targets[4..=6]`, `y = 232, h = 68`)
             let tab_w = 328u32;
             let tabs = [
                 (mx, "Controls", ShadeViewTab::QuickControls),
@@ -1774,7 +1847,7 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                 t.push(UiTarget {
                     id: next_id,
                     x: tx,
-                    y: 204,
+                    y: 232,
                     w: tab_w,
                     h: 68,
                     label: lbl,
@@ -1783,6 +1856,19 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                 });
                 next_id += 1;
             }
+
+            // Header Expand / Collapse pill (`y = 114, h = 68`)
+            t.push(UiTarget {
+                id: next_id,
+                x: 764,
+                y: 114,
+                w: 280,
+                h: 68,
+                label: if ui.shade_expanded { "Collapse" } else { "Expand" },
+                role: UiRole::ActionBtn,
+                action: UiAction::SetShadeExpanded(!ui.shade_expanded),
+            });
+            next_id += 1;
 
             match ui.notifications.active_tab {
                 ShadeViewTab::QuickControls => {
@@ -1798,7 +1884,7 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                         t.push(UiTarget {
                             id: next_id,
                             x: if col == 0 { mx } else { col2_x },
-                            y: 296 + (row as u32) * 176,
+                            y: 324 + (row as u32) * 176,
                             w: col_w,
                             h: 156,
                             label: lbl,
@@ -1807,11 +1893,11 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                         });
                         next_id += 1;
                     }
-                    // Synchronized AIS Policy + 1-Tap Kill Switch Banner (`y = 648, h = 164`)
+                    // Synchronized AIS Policy + 1-Tap Kill Switch Banner (`y = 676, h = 164`)
                     t.push(UiTarget {
                         id: next_id,
                         x: mx,
-                        y: 648,
+                        y: 676,
                         w: 668,
                         h: 164,
                         label: "AIS Policy",
@@ -1822,7 +1908,7 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                     t.push(UiTarget {
                         id: next_id,
                         x: mx + 684,
-                        y: 648,
+                        y: 676,
                         w: 324,
                         h: 164,
                         label: "AIS Kill Switch",
@@ -1831,59 +1917,94 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                     });
                     next_id += 1;
 
-                    // Honest Unavailable Brightness control card
-                    t.push(UiTarget {
-                        id: next_id,
-                        x: mx,
-                        y: 832,
-                        w: cw,
-                        h: 192,
-                        label: "Display Brightness",
-                        role: UiRole::UnavailableBtn,
-                        action: UiAction::ShowUnavailable("Brightness control requires panel backlight driver"),
-                    });
-                    next_id += 1;
-                    // Honest Unavailable Radios / Sound notice card
-                    t.push(UiTarget {
-                        id: next_id,
-                        x: mx,
-                        y: 1044,
-                        w: cw,
-                        h: 172,
-                        label: "Radios & Sound",
-                        role: UiRole::UnavailableBtn,
-                        action: UiAction::ShowUnavailable("Wi-Fi, Bluetooth & Audio unavailable (no driver)"),
-                    });
-                    next_id += 1;
-                    // Bottom action pair
-                    t.push(UiTarget {
-                        id: next_id,
-                        x: mx,
-                        y: 1244,
-                        w: col_w,
-                        h: 104,
-                        label: "Check Touch",
-                        role: UiRole::SecondaryCard,
-                        action: UiAction::ReprobeTouchIc,
-                    });
-                    next_id += 1;
-                    t.push(UiTarget {
-                        id: next_id,
-                        x: col2_x,
-                        y: 1244,
-                        w: col_w,
-                        h: 104,
-                        label: "All Settings",
-                        role: UiRole::PrimaryCard,
-                        action: UiAction::OpenScreen(ShellScreen::Settings),
-                    });
-                    let _ = next_id;
+                    if ui.shade_expanded {
+                        // Expanded Control Center: full Display Brightness + Connectivity cards
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: mx,
+                            y: 860,
+                            w: cw,
+                            h: 192,
+                            label: "Display Brightness",
+                            role: UiRole::UnavailableBtn,
+                            action: UiAction::ShowUnavailable("Brightness control requires panel backlight driver"),
+                        });
+                        next_id += 1;
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: mx,
+                            y: 1072,
+                            w: cw,
+                            h: 172,
+                            label: "Radios & Sound",
+                            role: UiRole::UnavailableBtn,
+                            action: UiAction::ShowUnavailable("Wi-Fi, Bluetooth & Audio unavailable (no driver)"),
+                        });
+                        next_id += 1;
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: mx,
+                            y: 1272,
+                            w: col_w,
+                            h: 104,
+                            label: "Check Touch",
+                            role: UiRole::SecondaryCard,
+                            action: UiAction::ReprobeTouchIc,
+                        });
+                        next_id += 1;
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: col2_x,
+                            y: 1272,
+                            w: col_w,
+                            h: 104,
+                            label: "All Settings",
+                            role: UiRole::PrimaryCard,
+                            action: UiAction::OpenScreen(ShellScreen::Settings),
+                        });
+                        let _ = next_id;
+                    } else {
+                        // Compact shade: condensed Brightness strip + Expand Control Center / All Settings
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: mx,
+                            y: 860,
+                            w: cw,
+                            h: 116,
+                            label: "Display Brightness",
+                            role: UiRole::UnavailableBtn,
+                            action: UiAction::ShowUnavailable("Brightness control requires panel backlight driver"),
+                        });
+                        next_id += 1;
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: mx,
+                            y: 996,
+                            w: col_w,
+                            h: 104,
+                            label: "Full Controls",
+                            role: UiRole::SecondaryCard,
+                            action: UiAction::SetShadeExpanded(true),
+                        });
+                        next_id += 1;
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: col2_x,
+                            y: 996,
+                            w: col_w,
+                            h: 104,
+                            label: "All Settings",
+                            role: UiRole::PrimaryCard,
+                            action: UiAction::OpenScreen(ShellScreen::Settings),
+                        });
+                        let _ = next_id;
+                    }
                 }
                 ShadeViewTab::Notifications => {
-                    push_notif_list_targets(ui, &mut t, &mut next_id, 296);
+                    push_notif_list_targets(ui, &mut t, &mut next_id, 324);
                 }
                 ShadeViewTab::ConsentReceipts => {
-                    push_receipt_list_targets(ui, &mut t, &mut next_id, 296);
+                    push_receipt_list_targets(ui, &mut t, &mut next_id, 324);
                 }
             }
         }
@@ -3833,11 +3954,185 @@ pub fn execute_ui_action(
             ui.status_banner = "Search cleared";
             ui.full_dirty = true;
         }
+        UiAction::SetShadeExpanded(expanded) => {
+            ui.shade_expanded = expanded;
+            if expanded && ui.notifications.active_tab == ShadeViewTab::QuickControls {
+                ui.status_banner = "Control Center expanded";
+            } else if expanded {
+                ui.notifications.active_tab = ShadeViewTab::QuickControls;
+                ui.status_banner = "Control Center expanded";
+            } else {
+                ui.status_banner = "Quick Controls compact";
+            }
+            ui.focus_idx = 0;
+            ui.captured_target_idx = None;
+            ui.full_dirty = true;
+        }
         UiAction::ShowUnavailable(msg) => {
             ui.status_banner = msg;
             ui.full_dirty = true;
         }
     }
+}
+
+fn gesture_drag_distance(ui: &IndosShellState) -> u32 {
+    let dx = ui.pointer_x.abs_diff(ui.down_start_x);
+    let dy = ui.pointer_y.abs_diff(ui.down_start_y);
+    dx.max(dy)
+}
+
+fn gesture_feedback_visible(ui: &IndosShellState) -> bool {
+    ui.pointer_down
+        && !matches!(
+            ui.active_gesture,
+            ActiveGestureKind::None | ActiveGestureKind::SurfaceControl
+        )
+        && (ui.gesture_committed || gesture_drag_distance(ui) > TAP_DRAG_SLOP_PX)
+}
+
+fn gesture_feedback_rect(kind: ActiveGestureKind, py: u32) -> DirtyRect {
+    let cy = (py as usize).clamp(160, NAV_BAR_Y.saturating_sub(120));
+    match kind {
+        ActiveGestureKind::BottomNav | ActiveGestureKind::PanelDismiss => DirtyRect {
+            x: 356,
+            y: NAV_BAR_Y.saturating_sub(104),
+            w: 368,
+            h: 92,
+        },
+        ActiveGestureKind::EdgeBackLeft => DirtyRect {
+            x: 0,
+            y: cy.saturating_sub(68),
+            w: 88,
+            h: 136,
+        },
+        ActiveGestureKind::EdgeBackRight => DirtyRect {
+            x: HANOIP_WIDTH.saturating_sub(88),
+            y: cy.saturating_sub(68),
+            w: 88,
+            h: 136,
+        },
+        ActiveGestureKind::TopShade => DirtyRect {
+            x: 356,
+            y: 92,
+            w: 368,
+            h: 56,
+        },
+        ActiveGestureKind::None | ActiveGestureKind::SurfaceControl => DirtyRect {
+            x: 0,
+            y: 0,
+            w: 1,
+            h: 1,
+        },
+    }
+}
+
+fn classify_gesture_on_down(
+    ui: &IndosShellState,
+    px: u32,
+    py: u32,
+    cap_tgt: Option<UiTarget>,
+) -> ActiveGestureKind {
+    let on_touch_canvas = ui.screen == ShellScreen::TouchTest
+        && cap_tgt.map_or(false, |t| t.role == UiRole::CanvasSurface);
+    let edge_w = if ui.screen == ShellScreen::TouchTest {
+        24u32
+    } else {
+        EDGE_SWIPE_ZONE_PX
+    };
+    let in_top_zone = py <= (STATUS_BAR_H as u32) + 8;
+    let in_content_y = py > (STATUS_BAR_H as u32) + 8 && py < NAV_BAR_Y as u32;
+    let in_left_edge = in_content_y && px < edge_w;
+    let in_right_edge = in_content_y && px >= (HANOIP_WIDTH as u32).saturating_sub(edge_w);
+    let in_bottom_zone = py >= (NAV_BAR_Y as u32).saturating_sub(24);
+
+    if on_touch_canvas && !in_left_edge && !in_right_edge && !in_bottom_zone && !in_top_zone {
+        return ActiveGestureKind::SurfaceControl;
+    }
+    if in_top_zone {
+        return ActiveGestureKind::TopShade;
+    }
+    if in_left_edge {
+        return ActiveGestureKind::EdgeBackLeft;
+    }
+    if in_right_edge {
+        return ActiveGestureKind::EdgeBackRight;
+    }
+    if in_bottom_zone {
+        return ActiveGestureKind::BottomNav;
+    }
+    if ui.screen == ShellScreen::QuickSettings && !ui.shade_expanded && py <= 480 {
+        return ActiveGestureKind::TopShade;
+    }
+    if matches!(
+        ui.screen,
+        ShellScreen::QuickSettings | ShellScreen::Notifications | ShellScreen::Recents
+    ) && py >= 480
+        && py < (NAV_BAR_Y as u32).saturating_sub(24)
+    {
+        return ActiveGestureKind::PanelDismiss;
+    }
+    ActiveGestureKind::None
+}
+
+fn update_bottom_hold_state(
+    ui: &mut IndosShellState,
+    now_mono_ms: u64,
+    on_reprobe_touch: &mut dyn FnMut(),
+) {
+    if !ui.pointer_down || ui.active_gesture != ActiveGestureKind::BottomNav || ui.gesture_committed
+    {
+        return;
+    }
+    let dy_neg = ui.down_start_y.saturating_sub(ui.pointer_y);
+    if dy_neg < UX_SWIPE_THRESHOLD_PX {
+        ui.gesture_hold_start_ms = None;
+        return;
+    }
+    match ui.gesture_hold_start_ms {
+        None => {
+            ui.gesture_hold_start_ms = Some(now_mono_ms);
+            ui.gesture_hold_anchor_x = ui.pointer_x;
+            ui.gesture_hold_anchor_y = ui.pointer_y;
+            ui.mark_region_dirty(gesture_feedback_rect(ui.active_gesture, ui.pointer_y));
+        }
+        Some(t0) => {
+            let drift = ui
+                .pointer_x
+                .abs_diff(ui.gesture_hold_anchor_x)
+                .max(ui.pointer_y.abs_diff(ui.gesture_hold_anchor_y));
+            if drift > TAP_DRAG_SLOP_PX {
+                ui.gesture_hold_start_ms = Some(now_mono_ms);
+                ui.gesture_hold_anchor_x = ui.pointer_x;
+                ui.gesture_hold_anchor_y = ui.pointer_y;
+            } else if now_mono_ms.saturating_sub(t0) >= GESTURE_HOLD_RECENTS_MS {
+                ui.captured_target_idx = None;
+                execute_ui_action(
+                    ui,
+                    UiAction::OpenScreen(ShellScreen::Recents),
+                    ui.pointer_real_finger,
+                    on_reprobe_touch,
+                );
+                // Preserve committed hold state until pointer Up so releasing does not navigate Home.
+                ui.active_gesture = ActiveGestureKind::BottomNav;
+                ui.gesture_committed = true;
+                ui.status_banner = "Recents overview (release finger)";
+                ui.full_dirty = true;
+            }
+        }
+    }
+}
+
+/// Evaluates stationary hold gestures (e.g. bottom swipe-and-hold -> Recents) on wall/monotonic ticks.
+pub fn tick_active_gesture(
+    ui: &mut IndosShellState,
+    now_mono_ms: u64,
+    on_reprobe_touch: &mut dyn FnMut(),
+) {
+    ui.last_mono_ms = now_mono_ms;
+    if !ui.is_scope_enforced(ConsentScope::TouchInput) && !ui.pointer_k58 {
+        return;
+    }
+    update_bottom_hold_state(ui, now_mono_ms, on_reprobe_touch);
 }
 
 pub fn handle_pointer_input(
@@ -3855,6 +4150,7 @@ pub fn handle_pointer_input(
         ui.pointer_down = false;
         ui.captured_target_idx = None;
         ui.active_stroke_open = false;
+        ui.reset_active_gesture();
         ui.status_banner = "Touch blocked (consent revoked - use K58)";
         ui.full_dirty = true;
         return;
@@ -3865,6 +4161,8 @@ pub fn handle_pointer_input(
 
     let prev_px = ui.pointer_x;
     let prev_py = ui.pointer_y;
+    let was_feedback_visible = gesture_feedback_visible(ui);
+    let prev_gesture_kind = ui.active_gesture;
     let overlay_ok = ui.is_scope_enforced(ConsentScope::DisplayOverlay);
     let reticle_visible =
         overlay_ok && (ui.reticle_mode() == ShellReticleMode::Always || ui.pointer_down || is_k58);
@@ -3885,7 +4183,15 @@ pub fn handle_pointer_input(
             ui.pointer_down = true;
             ui.down_start_x = px;
             ui.down_start_y = py;
+            ui.gesture_down_ms = ui.last_mono_ms;
+            ui.gesture_hold_start_ms = None;
+            ui.gesture_hold_anchor_x = px;
+            ui.gesture_hold_anchor_y = py;
+            ui.gesture_committed = false;
             ui.captured_target_idx = hit_test_targets(t_slice, px, py);
+
+            let cap_tgt = ui.captured_target_idx.map(|i| t_slice[i]);
+            ui.active_gesture = classify_gesture_on_down(ui, px, py, cap_tgt);
 
             if let Some(idx) = ui.captured_target_idx {
                 let tgt = t_slice[idx];
@@ -3919,32 +4225,60 @@ pub fn handle_pointer_input(
                     }
                 }
             }
+            let moved_far = gesture_drag_distance(ui) > TAP_DRAG_SLOP_PX;
             if let Some(cap_idx) = ui.captured_target_idx {
                 let cap_tgt = t_slice[cap_idx];
-                let moved_far = px.abs_diff(ui.down_start_x) > TAP_DRAG_SLOP_PX
-                    || py.abs_diff(ui.down_start_y) > TAP_DRAG_SLOP_PX;
-                if !cap_tgt.contains(px, py) && moved_far {
+                if moved_far
+                    && (!cap_tgt.contains(px, py)
+                        || !matches!(
+                            ui.active_gesture,
+                            ActiveGestureKind::None | ActiveGestureKind::SurfaceControl
+                        ))
+                {
                     ui.captured_target_idx = None;
-                    ui.status_banner = "Cancelled";
+                    if matches!(ui.active_gesture, ActiveGestureKind::None) {
+                        ui.status_banner = "Cancelled";
+                    }
                     ui.mark_region_dirty(target_dirty_rect(cap_tgt));
                 }
+            }
+
+            let now_ms = ui.last_mono_ms;
+            update_bottom_hold_state(ui, now_ms, on_reprobe_touch);
+
+            let now_feedback_visible = gesture_feedback_visible(ui);
+            if was_feedback_visible || now_feedback_visible {
+                let r_prev = gesture_feedback_rect(prev_gesture_kind, prev_py);
+                let r_cur = gesture_feedback_rect(ui.active_gesture, py);
+                ui.mark_region_dirty(r_prev.union(r_cur));
             }
         }
         PointerInputKind::Cancel => {
             if let Some(cap_idx) = ui.captured_target_idx {
                 ui.mark_region_dirty(target_dirty_rect(t_slice[cap_idx]));
             }
+            if was_feedback_visible {
+                ui.mark_region_dirty(gesture_feedback_rect(prev_gesture_kind, prev_py));
+            }
             ui.pointer_down = false;
             ui.captured_target_idx = None;
             ui.active_stroke_open = false;
+            ui.reset_active_gesture();
             ui.status_banner = "Touch cancelled";
             ui.mark_region_dirty(reticle_dirty_rect(px, py));
         }
         PointerInputKind::Up => {
             let was_down = ui.pointer_down;
-            ui.pointer_down = false;
+            let gesture_kind = ui.active_gesture;
+            let was_committed = ui.gesture_committed;
             let cap_opt = ui.captured_target_idx;
+
+            if was_feedback_visible {
+                ui.mark_region_dirty(gesture_feedback_rect(prev_gesture_kind, prev_py));
+            }
+            ui.pointer_down = false;
             ui.captured_target_idx = None;
+            ui.reset_active_gesture();
 
             if let Some(cap_idx) = cap_opt {
                 ui.mark_region_dirty(target_dirty_rect(t_slice[cap_idx]));
@@ -3965,31 +4299,108 @@ pub fn handle_pointer_input(
             }
             ui.active_stroke_open = false;
 
-            if !was_down {
+            if !was_down || was_committed {
                 return;
             }
 
             let dx_pos = px.saturating_sub(ui.down_start_x);
+            let dx_neg = ui.down_start_x.saturating_sub(px);
             let dy_pos = py.saturating_sub(ui.down_start_y);
             let dy_neg = ui.down_start_y.saturating_sub(py);
+            let dx_abs = px.abs_diff(ui.down_start_x);
+            let dy_abs = py.abs_diff(ui.down_start_y);
 
-            let allow_left_back = if ui.screen == ShellScreen::TouchTest {
-                ui.down_start_x <= 32
-            } else {
-                ui.down_start_x <= 56
-            };
-
-            if ui.down_start_y <= 96 && dy_pos >= UX_SWIPE_THRESHOLD_PX {
-                execute_ui_action(ui, UiAction::OpenScreen(ShellScreen::QuickSettings), is_real_finger, on_reprobe_touch);
-                return;
-            }
-            if allow_left_back && dx_pos >= UX_SWIPE_THRESHOLD_PX && dy_pos < 180 && dy_neg < 180 {
-                execute_ui_action(ui, UiAction::NavBack, is_real_finger, on_reprobe_touch);
-                return;
-            }
-            if ui.down_start_y >= (NAV_BAR_Y as u32).saturating_sub(40) && dy_neg >= UX_SWIPE_THRESHOLD_PX {
-                execute_ui_action(ui, UiAction::ToggleLauncher, is_real_finger, on_reprobe_touch);
-                return;
+            match gesture_kind {
+                ActiveGestureKind::TopShade => {
+                    if dy_pos >= UX_SWIPE_THRESHOLD_PX && dy_pos >= dx_abs {
+                        if ui.screen == ShellScreen::QuickSettings {
+                            if !ui.shade_expanded {
+                                execute_ui_action(
+                                    ui,
+                                    UiAction::SetShadeExpanded(true),
+                                    is_real_finger,
+                                    on_reprobe_touch,
+                                );
+                            } else if ui.notifications.active_tab != ShadeViewTab::QuickControls {
+                                execute_ui_action(
+                                    ui,
+                                    UiAction::SetShadeTab(ShadeViewTab::QuickControls),
+                                    is_real_finger,
+                                    on_reprobe_touch,
+                                );
+                            }
+                        } else {
+                            execute_ui_action(
+                                ui,
+                                UiAction::OpenScreen(ShellScreen::QuickSettings),
+                                is_real_finger,
+                                on_reprobe_touch,
+                            );
+                        }
+                        return;
+                    }
+                }
+                ActiveGestureKind::EdgeBackLeft => {
+                    if dx_pos >= UX_SWIPE_THRESHOLD_PX && dy_abs < 180 {
+                        execute_ui_action(ui, UiAction::NavBack, is_real_finger, on_reprobe_touch);
+                        return;
+                    }
+                }
+                ActiveGestureKind::EdgeBackRight => {
+                    if dx_neg >= UX_SWIPE_THRESHOLD_PX && dy_abs < 180 {
+                        execute_ui_action(ui, UiAction::NavBack, is_real_finger, on_reprobe_touch);
+                        return;
+                    }
+                }
+                ActiveGestureKind::BottomNav => {
+                    if dy_neg >= UX_SWIPE_THRESHOLD_PX && dy_neg >= dx_abs {
+                        execute_ui_action(ui, UiAction::NavHome, is_real_finger, on_reprobe_touch);
+                        return;
+                    }
+                }
+                ActiveGestureKind::PanelDismiss => {
+                    if dy_neg >= PANEL_DISMISS_THRESHOLD_PX && dy_neg >= dx_abs {
+                        if ui.screen == ShellScreen::QuickSettings && ui.shade_expanded {
+                            execute_ui_action(
+                                ui,
+                                UiAction::SetShadeExpanded(false),
+                                is_real_finger,
+                                on_reprobe_touch,
+                            );
+                        } else {
+                            execute_ui_action(
+                                ui,
+                                UiAction::NavBack,
+                                is_real_finger,
+                                on_reprobe_touch,
+                            );
+                        }
+                        return;
+                    }
+                    if ui.screen == ShellScreen::QuickSettings
+                        && !ui.shade_expanded
+                        && dy_pos >= UX_SWIPE_THRESHOLD_PX
+                        && dy_pos >= dx_abs
+                    {
+                        execute_ui_action(
+                            ui,
+                            UiAction::SetShadeExpanded(true),
+                            is_real_finger,
+                            on_reprobe_touch,
+                        );
+                        return;
+                    }
+                }
+                ActiveGestureKind::SurfaceControl => {
+                    if let Some(cap_idx) = cap_opt {
+                        let tgt = t_slice[cap_idx];
+                        if tgt.role != UiRole::CanvasSurface && tgt.contains(px, py) {
+                            execute_ui_action(ui, tgt.action, is_real_finger, on_reprobe_touch);
+                        }
+                    }
+                    return;
+                }
+                ActiveGestureKind::None => {}
             }
 
             if let Some(cap_idx) = cap_opt {
@@ -5302,11 +5713,33 @@ fn render_quick_settings<S: PixelSurface + ?Sized>(
 ) {
     // Centered grab handle pill
     fill_rounded_rect(surf, 500, 82, 80, 10, 5, pal.border_subtle);
-    render_screen_title(surf, ui.screen.title(ui.locale()), Some(ui.status_banner), ui, pal);
+    let title = if ui.shade_expanded {
+        "Control Center"
+    } else {
+        ui.screen.title(ui.locale())
+    };
+    render_screen_title(surf, title, Some(ui.status_banner), ui, pal);
 
     let sc = ui.text_scale().body_scale();
     let cap = ui.captured_target_idx;
     let k_focus = if ui.pointer_k58 { Some(ui.focus_idx) } else { None };
+
+    if let Some((idx, exp_btn)) = find_target_by_action(targets, UiAction::SetShadeExpanded(!ui.shade_expanded)) {
+        draw_pill_button(
+            surf,
+            exp_btn.x as usize,
+            exp_btn.y as usize,
+            exp_btn.w as usize,
+            exp_btn.h as usize,
+            RADIUS_M,
+            exp_btn.label,
+            if ui.shade_expanded { ButtonRole::Primary } else { ButtonRole::Secondary },
+            cap == Some(idx),
+            k_focus == Some(idx),
+            2,
+            pal,
+        );
+    }
 
     // Segmented Top Shade Tabs (`Controls | Notifications | Receipts`)
     let mut nbuf = [0u8; 40];
@@ -5331,17 +5764,17 @@ fn render_quick_settings<S: PixelSurface + ?Sized>(
 
     match ui.notifications.active_tab {
         ShadeViewTab::Notifications => {
-            render_notif_panel(surf, ui, targets, 296, pal);
+            render_notif_panel(surf, ui, targets, 324, pal);
             return;
         }
         ShadeViewTab::ConsentReceipts => {
-            render_receipts_panel(surf, ui, targets, 296, pal);
+            render_receipts_panel(surf, ui, targets, 324, pal);
             return;
         }
         ShadeViewTab::QuickControls => {}
     }
 
-    // 2x2 Quick Control Tiles (`targets[7..=10]`)
+    // 2x2 Quick Control Tiles (`Theme | Large Text | Touch Ring | Do Not Disturb`)
     let tiles = [
         (UiAction::CycleTheme, "Theme", ui.theme().short_label(), IconKind::ThemeSunMoon, ui.theme() != ThemeId::LightCrisp),
         (UiAction::CycleTextScale, "Large Text", ui.text_scale().short_label(), IconKind::QuickSliders, ui.text_scale() != TextScale::Standard),
@@ -5390,40 +5823,72 @@ fn render_quick_settings<S: PixelSurface + ?Sized>(
         );
     }
 
-    // Honest Unavailable Brightness control card
-    if let Some((idx, br)) = find_target_by_action(targets, UiAction::ShowUnavailable("Brightness control requires panel backlight driver")) {
-        draw_elevated_card(
-            surf, br.x as usize, br.y as usize, br.w as usize, br.h as usize, RADIUS_L, pal.base1,
-            cap == Some(idx), k_focus == Some(idx), pal,
-        );
-        draw_string_aa(surf, br.x as usize + 28, br.y as usize + 28, "Display Brightness", pal.text0, pal.base1, sc);
-        draw_pill_badge(surf, br.x as usize + 740, br.y as usize + 24, 42, "Driver Pending", pal.surface_alt, pal.text1, 2);
-        fill_rounded_rect(surf, br.x as usize + 28, br.y as usize + 90, 952, 42, 21, pal.disabled_bg);
-        fill_rounded_rect(surf, br.x as usize + 36, br.y as usize + 98, 26, 26, 13, pal.disabled_fg);
-        draw_string_aa(surf, br.x as usize + 28, br.y as usize + 146, "Panel backlight PWM driver not active in RAM boot", pal.text1, pal.base1, 2);
-    }
+    if ui.shade_expanded {
+        // Full Display Brightness card
+        if let Some((idx, br)) = find_target_by_action(targets, UiAction::ShowUnavailable("Brightness control requires panel backlight driver")) {
+            draw_elevated_card(
+                surf, br.x as usize, br.y as usize, br.w as usize, br.h as usize, RADIUS_L, pal.base1,
+                cap == Some(idx), k_focus == Some(idx), pal,
+            );
+            draw_string_aa(surf, br.x as usize + 28, br.y as usize + 28, "Display Brightness", pal.text0, pal.base1, sc);
+            draw_pill_badge(surf, br.x as usize + 740, br.y as usize + 24, 42, "Driver Pending", pal.surface_alt, pal.text1, 2);
+            fill_rounded_rect(surf, br.x as usize + 28, br.y as usize + 90, 952, 42, 21, pal.disabled_bg);
+            fill_rounded_rect(surf, br.x as usize + 36, br.y as usize + 98, 26, 26, 13, pal.disabled_fg);
+            draw_string_aa(surf, br.x as usize + 28, br.y as usize + 146, "Panel backlight PWM driver not active in RAM boot", pal.text1, pal.base1, 2);
+        }
 
-    // Honest connectivity / sound unavailability card
-    if let Some((_, conn)) = find_target_by_action(targets, UiAction::ShowUnavailable("Wi-Fi, Bluetooth & Audio unavailable (no driver)")) {
-        fill_rounded_rect(surf, conn.x as usize, conn.y as usize, conn.w as usize, conn.h as usize, RADIUS_L, pal.surface_alt);
-        draw_string_aa(surf, conn.x as usize + 28, conn.y as usize + 28, "Connectivity & Audio", pal.text0, pal.surface_alt, sc);
-        draw_pill_badge(surf, conn.x as usize + 28, conn.y as usize + 84, 52, "Wi-Fi: Unavailable", pal.disabled_bg, pal.disabled_fg, 2);
-        draw_pill_badge(surf, conn.x as usize + 356, conn.y as usize + 84, 52, "Bluetooth: Unavailable", pal.disabled_bg, pal.disabled_fg, 2);
-        draw_pill_badge(surf, conn.x as usize + 730, conn.y as usize + 84, 52, "Audio: N/A", pal.disabled_bg, pal.disabled_fg, 2);
-    }
+        // Honest connectivity / sound unavailability card
+        if let Some((_, conn)) = find_target_by_action(targets, UiAction::ShowUnavailable("Wi-Fi, Bluetooth & Audio unavailable (no driver)")) {
+            fill_rounded_rect(surf, conn.x as usize, conn.y as usize, conn.w as usize, conn.h as usize, RADIUS_L, pal.surface_alt);
+            draw_string_aa(surf, conn.x as usize + 28, conn.y as usize + 28, "Connectivity & Audio", pal.text0, pal.surface_alt, sc);
+            draw_pill_badge(surf, conn.x as usize + 28, conn.y as usize + 84, 52, "Wi-Fi: Unavailable", pal.disabled_bg, pal.disabled_fg, 2);
+            draw_pill_badge(surf, conn.x as usize + 356, conn.y as usize + 84, 52, "Bluetooth: Unavailable", pal.disabled_bg, pal.disabled_fg, 2);
+            draw_pill_badge(surf, conn.x as usize + 730, conn.y as usize + 84, 52, "Audio: N/A", pal.disabled_bg, pal.disabled_fg, 2);
+        }
 
-    // Bottom clean actions
-    if let Some((idx, chk)) = find_target_by_action(targets, UiAction::ReprobeTouchIc) {
-        draw_pill_button(
-            surf, chk.x as usize, chk.y as usize, chk.w as usize, chk.h as usize, RADIUS_M,
-            chk.label, ButtonRole::Secondary, cap == Some(idx), k_focus == Some(idx), sc, pal,
-        );
-    }
-    if let Some((idx, set)) = find_target_by_action(targets, UiAction::OpenScreen(ShellScreen::Settings)) {
-        draw_pill_button(
-            surf, set.x as usize, set.y as usize, set.w as usize, set.h as usize, RADIUS_M,
-            set.label, ButtonRole::Primary, cap == Some(idx), k_focus == Some(idx), sc, pal,
-        );
+        // Bottom clean actions
+        if let Some((idx, chk)) = find_target_by_action(targets, UiAction::ReprobeTouchIc) {
+            draw_pill_button(
+                surf, chk.x as usize, chk.y as usize, chk.w as usize, chk.h as usize, RADIUS_M,
+                chk.label, ButtonRole::Secondary, cap == Some(idx), k_focus == Some(idx), sc, pal,
+            );
+        }
+        if let Some((idx, set)) = find_target_by_action(targets, UiAction::OpenScreen(ShellScreen::Settings)) {
+            draw_pill_button(
+                surf, set.x as usize, set.y as usize, set.w as usize, set.h as usize, RADIUS_M,
+                set.label, ButtonRole::Primary, cap == Some(idx), k_focus == Some(idx), sc, pal,
+            );
+        }
+
+        fill_rounded_rect(surf, 480, 1408, 120, 10, 5, pal.border_focus);
+        draw_string_centered_aa(surf, 120, 1432, 840, 36, "Swipe up to collapse Control Center", pal.text1, pal.base0, 2);
+    } else {
+        // Compact shade brightness strip + full-control expander
+        if let Some((idx, br)) = find_target_by_action(targets, UiAction::ShowUnavailable("Brightness control requires panel backlight driver")) {
+            draw_elevated_card(
+                surf, br.x as usize, br.y as usize, br.w as usize, br.h as usize, RADIUS_L, pal.base1,
+                cap == Some(idx), k_focus == Some(idx), pal,
+            );
+            draw_string_aa(surf, br.x as usize + 28, br.y as usize + 22, "Display Brightness", pal.text0, pal.base1, sc);
+            draw_pill_badge(surf, br.x as usize + 740, br.y as usize + 18, 36, "Driver Pending", pal.surface_alt, pal.text1, 2);
+            fill_rounded_rect(surf, br.x as usize + 28, br.y as usize + 72, 952, 24, 12, pal.disabled_bg);
+            fill_rounded_rect(surf, br.x as usize + 34, br.y as usize + 76, 16, 16, 8, pal.disabled_fg);
+        }
+        if let Some((idx, full_btn)) = targets.iter().enumerate().find(|(_, t)| t.label == "Full Controls") {
+            draw_pill_button(
+                surf, full_btn.x as usize, full_btn.y as usize, full_btn.w as usize, full_btn.h as usize, RADIUS_M,
+                full_btn.label, ButtonRole::Secondary, cap == Some(idx), k_focus == Some(idx), sc, pal,
+            );
+        }
+        if let Some((idx, set)) = find_target_by_action(targets, UiAction::OpenScreen(ShellScreen::Settings)) {
+            draw_pill_button(
+                surf, set.x as usize, set.y as usize, set.w as usize, set.h as usize, RADIUS_M,
+                set.label, ButtonRole::Primary, cap == Some(idx), k_focus == Some(idx), sc, pal,
+            );
+        }
+
+        fill_rounded_rect(surf, 480, 1134, 120, 10, 5, pal.border_focus);
+        draw_string_centered_aa(surf, 100, 1158, 880, 36, "Swipe down for full controls  |  Swipe up to dismiss", pal.text1, pal.base0, 2);
     }
 }
 
@@ -7141,6 +7606,70 @@ fn render_calendar_app<S: PixelSurface + ?Sized>(
     draw_string_centered_aa(surf, 100, 1666, 880, 44, ui.status_banner, pal.text1, pal.base0, 2);
 }
 
+fn render_gesture_feedback<S: PixelSurface + ?Sized>(
+    surf: &mut S,
+    ui: &IndosShellState,
+    pal: &ThemePalette,
+) {
+    if !gesture_feedback_visible(ui) {
+        return;
+    }
+    let cy = (ui.pointer_y as usize).clamp(160, NAV_BAR_Y.saturating_sub(120));
+    match ui.active_gesture {
+        ActiveGestureKind::BottomNav => {
+            let y_top = NAV_BAR_Y.saturating_sub(92);
+            let lbl = if ui.gesture_committed {
+                "Recents ready"
+            } else if ui.gesture_hold_start_ms.is_some() {
+                "Hold -> Recents"
+            } else {
+                "Swipe up -> Home"
+            };
+            fill_rounded_rect(surf, 372, y_top, 336, 56, 28, pal.accent);
+            draw_string_centered_aa(surf, 384, y_top + 10, 312, 36, lbl, pal.on_accent, pal.accent, 2);
+            fill_rounded_rect(surf, 460, NAV_BAR_Y.saturating_sub(26), 160, 8, 4, pal.accent);
+        }
+        ActiveGestureKind::PanelDismiss => {
+            let y_top = NAV_BAR_Y.saturating_sub(92);
+            let lbl = if ui.screen == ShellScreen::QuickSettings && ui.shade_expanded {
+                "Swipe up -> Collapse"
+            } else {
+                "Swipe up -> Dismiss"
+            };
+            fill_rounded_rect(surf, 372, y_top, 336, 56, 28, pal.surface_alt);
+            draw_rounded_ring(surf, 372, y_top, 336, 56, 28, 3, pal.accent);
+            draw_string_centered_aa(surf, 384, y_top + 10, 312, 36, lbl, pal.accent, pal.surface_alt, 2);
+        }
+        ActiveGestureKind::EdgeBackLeft => {
+            let y0 = cy.saturating_sub(56);
+            fill_rounded_rect(surf, 0, y0, 68, 112, 28, pal.accent);
+            draw_icon(surf, 16, cy.saturating_sub(17), 34, IconKind::BackChevron, pal.on_accent);
+        }
+        ActiveGestureKind::EdgeBackRight => {
+            let y0 = cy.saturating_sub(56);
+            fill_rounded_rect(surf, HANOIP_WIDTH.saturating_sub(68), y0, 68, 112, 28, pal.accent);
+            draw_icon(
+                surf,
+                HANOIP_WIDTH.saturating_sub(52),
+                cy.saturating_sub(17),
+                34,
+                IconKind::BackChevron,
+                pal.on_accent,
+            );
+        }
+        ActiveGestureKind::TopShade => {
+            let lbl = if ui.screen == ShellScreen::QuickSettings {
+                "Pull -> Expand Controls"
+            } else {
+                "Pull -> Quick Controls"
+            };
+            fill_rounded_rect(surf, 372, 98, 336, 44, 22, pal.accent);
+            draw_string_centered_aa(surf, 384, 104, 312, 32, lbl, pal.on_accent, pal.accent, 2);
+        }
+        ActiveGestureKind::None | ActiveGestureKind::SurfaceControl => {}
+    }
+}
+
 /// Renders active Ind OS Shell screen via pure `PixelSurface` (`zero unsafe`).
 pub fn render_shell_frame<S: PixelSurface + ?Sized>(
     surf: &mut S,
@@ -7186,6 +7715,8 @@ pub fn render_shell_frame<S: PixelSurface + ?Sized>(
         captured_nav,
         &pal,
     );
+
+    render_gesture_feedback(surf, ui, &pal);
 
     if ui.pointer_k58 && !t_slice.is_empty() {
         let f = t_slice[ui.focus_idx % t_slice.len()];

@@ -926,7 +926,7 @@ mod ux01_shell_acceptance {
         let mut harness = KernelTouchControllerHarness::new();
         let mut ui = IndosShellState::new();
 
-        // 1. Top status pull-down -> QuickSettings
+        // 1. Top status pull-down -> compact QuickSettings
         inject_pts(
             &mut harness,
             &mut ui,
@@ -937,6 +937,7 @@ mod ux01_shell_acceptance {
             ],
         );
         assert_eq!(ui.screen, ShellScreen::QuickSettings);
+        assert!(!ui.shade_expanded);
 
         // 2. Left-edge swipe right -> NavBack to Home
         inject_pts(
@@ -950,7 +951,11 @@ mod ux01_shell_acceptance {
         );
         assert_eq!(ui.screen, ShellScreen::Home);
 
-        // 3. Bottom-zone swipe up -> AppLauncher, then swipe up again -> Home
+        // 3. Bottom-zone swipe up from an app -> Home (and on Home stays safely on Home)
+        let apps_btn = screen_layout_targets(ShellScreen::Home).slice()[3];
+        tap_target(&mut harness, &mut ui, apps_btn);
+        assert_eq!(ui.screen, ShellScreen::AppLauncher);
+
         inject_pts(
             &mut harness,
             &mut ui,
@@ -959,7 +964,8 @@ mod ux01_shell_acceptance {
                 (540, (NAV_BAR_Y - 140) as u32, KernelTouchAction::Up),
             ],
         );
-        assert_eq!(ui.screen, ShellScreen::AppLauncher);
+        assert_eq!(ui.screen, ShellScreen::Home);
+
         inject_pts(
             &mut harness,
             &mut ui,
@@ -3219,5 +3225,242 @@ mod ux05_accessibility_and_cross_system_quality {
             assert_eq!(ui.launcher_category, cat);
             render_snap(&mut fb, &ui, &snap);
         }
+    }
+
+    #[test]
+    fn sprint5_gesture_navigation_boundaries_hold_and_dismiss() {
+        use crate::ui::shell::{
+            layout_targets, tick_active_gesture, ActiveGestureKind, EDGE_SWIPE_ZONE_PX,
+            GESTURE_HOLD_RECENTS_MS, PANEL_DISMISS_THRESHOLD_PX,
+        };
+        use crate::ui::{AppSlot, CalView, CalcKey, UiRole, HANOIP_WIDTH, NAV_BAR_Y};
+
+        fn inject_pts(
+            harness: &mut KernelTouchControllerHarness,
+            ui: &mut IndosShellState,
+            seq: &[(u32, u32, KernelTouchAction)],
+        ) {
+            for &(x, y, action) in seq {
+                harness
+                    .post_event(KernelTouchPoint {
+                        id: SIMULATED_TOUCH_ID,
+                        x,
+                        y,
+                        pressure: if action == KernelTouchAction::Up { 0 } else { 128 },
+                        action,
+                    })
+                    .expect("post event");
+            }
+            while let Some(ev) = harness.pop_event() {
+                let _ = dispatch_shell_harness_event(ui, ev);
+            }
+        }
+
+        reset_telemetry_for_test();
+        let mut harness = KernelTouchControllerHarness::new();
+        let mut ui = IndosShellState::new();
+        let mut noop = || {};
+        let mut fb = alloc_fb();
+        let snap = collect_system_snapshot(12, true);
+
+        // 1. Button fallback coexists: Apps nav button opens Launcher; Quick swipe from bottom returns Home
+        let apps_btn = layout_targets(&ui).slice()[3];
+        assert_eq!(apps_btn.action, UiAction::ToggleLauncher);
+        tap_target(&mut harness, &mut ui, apps_btn);
+        assert_eq!(ui.screen, ShellScreen::AppLauncher);
+
+        ui.last_mono_ms = 1_000;
+        inject_pts(
+            &mut harness,
+            &mut ui,
+            &[
+                (540, (NAV_BAR_Y + 40) as u32, KernelTouchAction::Down),
+                (540, (NAV_BAR_Y - 130) as u32, KernelTouchAction::Move),
+            ],
+        );
+        assert_eq!(ui.active_gesture, ActiveGestureKind::BottomNav);
+        ui.last_mono_ms = 1_080; // Quick flick < GESTURE_HOLD_RECENTS_MS
+        inject_pts(&mut harness, &mut ui, &[(540, (NAV_BAR_Y - 150) as u32, KernelTouchAction::Up)]);
+        assert_eq!(ui.screen, ShellScreen::Home);
+
+        // 2. Bottom swipe & hold (>= 240 ms) via stationary timer tick -> Recents, survives finger Up
+        ui.navigate_to(ShellScreen::ClockApp);
+        ui.last_mono_ms = 2_000;
+        inject_pts(
+            &mut harness,
+            &mut ui,
+            &[
+                (540, (NAV_BAR_Y + 42) as u32, KernelTouchAction::Down),
+                (540, (NAV_BAR_Y - 140) as u32, KernelTouchAction::Move),
+            ],
+        );
+        assert_eq!(ui.screen, ShellScreen::ClockApp);
+        assert!(ui.gesture_hold_start_ms.is_some());
+        render_snap(&mut fb, &ui, &snap); // Render live hold feedback indicator cleanly
+
+        tick_active_gesture(&mut ui, 2_000 + GESTURE_HOLD_RECENTS_MS - 10, &mut noop);
+        assert_eq!(ui.screen, ShellScreen::ClockApp);
+        tick_active_gesture(&mut ui, 2_000 + GESTURE_HOLD_RECENTS_MS + 5, &mut noop);
+        assert_eq!(ui.screen, ShellScreen::Recents);
+        assert!(ui.gesture_committed);
+
+        inject_pts(&mut harness, &mut ui, &[(540, (NAV_BAR_Y - 140) as u32, KernelTouchAction::Up)]);
+        assert_eq!(ui.screen, ShellScreen::Recents, "Finger release must keep Recents after hold commit");
+
+        // 3. Body swipe-up dismisses Recents panel back to previous screen, and left/right edge Back works
+        inject_pts(
+            &mut harness,
+            &mut ui,
+            &[
+                (540, 1400, KernelTouchAction::Down),
+                (540, 1400 - PANEL_DISMISS_THRESHOLD_PX - 30, KernelTouchAction::Move),
+                (540, 1400 - PANEL_DISMISS_THRESHOLD_PX - 40, KernelTouchAction::Up),
+            ],
+        );
+        assert_eq!(ui.screen, ShellScreen::ClockApp);
+
+        // Right-edge bezel swipe (<-> left) returns Home from ClockApp
+        inject_pts(
+            &mut harness,
+            &mut ui,
+            &[
+                ((HANOIP_WIDTH as u32) - EDGE_SWIPE_ZONE_PX + 10, 1100, KernelTouchAction::Down),
+                (900, 1105, KernelTouchAction::Move),
+                (820, 1110, KernelTouchAction::Up),
+            ],
+        );
+        assert_eq!(ui.screen, ShellScreen::Home);
+
+        // Left-edge swipe on Home is a safe no-op
+        inject_pts(
+            &mut harness,
+            &mut ui,
+            &[
+                (16, 1100, KernelTouchAction::Down),
+                (220, 1100, KernelTouchAction::Up),
+            ],
+        );
+        assert_eq!(ui.screen, ShellScreen::Home);
+
+        // 4. Contextual Back safety: Calendar Editor & Launcher Search Keyboard
+        crate::ui::shell::execute_ui_action(&mut ui, UiAction::OpenApp(AppSlot::Calendar), true, &mut noop);
+        assert_eq!(ui.screen, ShellScreen::CalendarApp);
+        crate::ui::shell::execute_ui_action(&mut ui, UiAction::CalNewEvent, true, &mut noop);
+        assert_eq!(ui.calendar.view, CalView::Editor);
+        inject_pts(
+            &mut harness,
+            &mut ui,
+            &[
+                ((HANOIP_WIDTH as u32) - 18, 900, KernelTouchAction::Down),
+                (860, 902, KernelTouchAction::Up),
+            ],
+        );
+        assert_eq!(ui.screen, ShellScreen::CalendarApp, "Edge Back must close Editor first without leaving Calendar");
+        assert_ne!(ui.calendar.view, CalView::Editor);
+
+        ui.navigate_to(ShellScreen::AppLauncher);
+        crate::ui::shell::execute_ui_action(&mut ui, UiAction::LauncherOpenSearch, true, &mut noop);
+        assert!(ui.launcher_search_open);
+        inject_pts(
+            &mut harness,
+            &mut ui,
+            &[
+                (18, 900, KernelTouchAction::Down),
+                (220, 904, KernelTouchAction::Up),
+            ],
+        );
+        assert_eq!(ui.screen, ShellScreen::AppLauncher);
+        assert!(!ui.launcher_search_open, "Edge Back must dismiss search keyboard before exiting Launcher");
+
+        // 5. Top shade pull-down -> Expand -> Collapse -> Dismiss
+        inject_pts(
+            &mut harness,
+            &mut ui,
+            &[
+                (300, 36, KernelTouchAction::Down),
+                (300, 260, KernelTouchAction::Move),
+                (300, 320, KernelTouchAction::Up),
+            ],
+        );
+        assert_eq!(ui.screen, ShellScreen::QuickSettings);
+        assert!(!ui.shade_expanded);
+        render_snap(&mut fb, &ui, &snap);
+
+        // Subsequent pull down expands Control Center
+        inject_pts(
+            &mut harness,
+            &mut ui,
+            &[
+                (540, 220, KernelTouchAction::Down),
+                (540, 420, KernelTouchAction::Move),
+                (540, 460, KernelTouchAction::Up),
+            ],
+        );
+        assert_eq!(ui.screen, ShellScreen::QuickSettings);
+        assert!(ui.shade_expanded);
+        render_snap(&mut fb, &ui, &snap);
+
+        // Upward swipe in panel collapses Control Center back to compact
+        inject_pts(
+            &mut harness,
+            &mut ui,
+            &[
+                (540, 1420, KernelTouchAction::Down),
+                (540, 1220, KernelTouchAction::Move),
+                (540, 1200, KernelTouchAction::Up),
+            ],
+        );
+        assert_eq!(ui.screen, ShellScreen::QuickSettings);
+        assert!(!ui.shade_expanded);
+
+        // Second upward swipe dismisses QuickSettings back to AppLauncher
+        inject_pts(
+            &mut harness,
+            &mut ui,
+            &[
+                (540, 1200, KernelTouchAction::Down),
+                (540, 1000, KernelTouchAction::Up),
+            ],
+        );
+        assert_eq!(ui.screen, ShellScreen::AppLauncher);
+
+        // 6. Interaction boundaries: outer Calculator keypad buttons & TouchTest CanvasSurface never misfire
+        crate::ui::shell::execute_ui_action(&mut ui, UiAction::OpenApp(AppSlot::Calculator), true, &mut noop);
+        assert_eq!(ui.screen, ShellScreen::CalculatorApp);
+        let clear_key = layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::CalcPress(CalcKey::ClearAll))
+            .copied()
+            .expect("AC key");
+        let digit7 = layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::CalcPress(CalcKey::Digit(7)))
+            .copied()
+            .expect("Digit 7 key");
+        tap_target(&mut harness, &mut ui, clear_key);
+        tap_target(&mut harness, &mut ui, digit7);
+        assert_eq!(ui.screen, ShellScreen::CalculatorApp);
+        assert_eq!(ui.calculator.expr_str(), "7");
+
+        ui.navigate_to(ShellScreen::TouchTest);
+        let canvas = layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.role == UiRole::CanvasSurface)
+            .copied()
+            .expect("TouchTest canvas");
+        inject_pts(
+            &mut harness,
+            &mut ui,
+            &[
+                (canvas.x + 12, canvas.y + 80, KernelTouchAction::Down),
+                (canvas.x + 360, canvas.y + 80, KernelTouchAction::Move),
+                (canvas.x + 700, canvas.y + 240, KernelTouchAction::Up),
+            ],
+        );
+        assert_eq!(ui.screen, ShellScreen::TouchTest, "Canvas stroke must never trigger edge Back");
+        assert!(ui.trace_count >= 2);
     }
 }

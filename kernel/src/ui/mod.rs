@@ -52,8 +52,9 @@ pub use settings_store::{
     CAP_STORE_WRITE, STORE_ALL_CAPS,
 };
 pub use shell::{
-    IndosShellState, LauncherCategory, ShellRefreshKind, ShellScreen, SystemSnapshot, UiAction,
-    UiRole, UiTarget, MAX_UI_TARGETS,
+    tick_active_gesture, ActiveGestureKind, IndosShellState, LauncherCategory, ShellRefreshKind,
+    ShellScreen, SystemSnapshot, UiAction, UiRole, UiTarget, EDGE_SWIPE_ZONE_PX,
+    GESTURE_HOLD_RECENTS_MS, MAX_UI_TARGETS, PANEL_DISMISS_THRESHOLD_PX,
 };
 pub use tokens::{
     LocaleId, TextScale, ThemeId, ThemePalette, HANOIP_HEIGHT, HANOIP_WIDTH, NAV_BAR_H,
