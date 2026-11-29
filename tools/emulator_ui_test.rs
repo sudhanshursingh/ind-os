@@ -3668,15 +3668,68 @@ mod ux05_accessibility_and_cross_system_quality {
         snap_dtbo.ufs_probed_ok = true;
         snap_dtbo.ufs_dtbo_merged = true;
         snap_dtbo.ufs_handoff_label = "ABL INITIALIZED (HCE=1 DP=1)";
-        snap_dtbo.ufs_gdsc_reg = 0x8000_0000;
+        snap_dtbo.ufs_gdsc_reg = 0xF822_2000;
         snap_dtbo.ufs_clk_mask = 0x01FF;
-        snap_dtbo.ufs_tlmm_rst = 0x0003;
+        snap_dtbo.ufs_tlmm_rst = 0x0000_0000;
+        snap_dtbo.ufs_tlmm_rst_ctl = 0x0000_0203;
         snap_dtbo.ufs_hce = 0x0000_0001;
         snap_dtbo.ufs_hcs = 0x0000_010F;
         snap_dtbo.ufs_ver = 0x0000_0210;
-        snap_dtbo.ufs_cap = 0x0187_031F;
-        snap_dtbo.ufs_utrlba = 0x8050_0000;
+        snap_dtbo.ufs_cap = 0x1587_031F;
+        snap_dtbo.ufs_utrlba = 0x9999_1000;
+        snap_dtbo.ufs_utrlbau = 0x0000_0000;
         snap_dtbo.ufs_utrlrsr = 0x0000_0001;
+        snap_dtbo.ufs_utrldbr = 0x0000_0000;
+        snap_dtbo.ufs_utrlcnr = 0x0000_0000;
+        snap_dtbo.ufs_utmrlba = 0x9999_2000;
+        snap_dtbo.ufs_utmrlrsr = 0x0000_0001;
+        snap_dtbo.ufs_queue_label = "IDLE ABL QUEUE (DBR=0)";
+        snap_dtbo.ufs_utrl_class_label = "DRAM_UNMAPPED";
+        snap_dtbo.ufs_utrl_flags_mask = crate::ui::shell::pack_dma_flags(
+            true, true, false, false, false, true, false, false,
+        );
+        snap_dtbo.ufs_utrl_ram_base = 0x9771_7000;
+        snap_dtbo.ufs_utrl_ram_size = 0x048E_9000;
+        snap_dtbo.ufs_utrl_prev_base = 0x9771_5000;
+        snap_dtbo.ufs_utrl_prev_size = 0x2000;
+        snap_dtbo.ufs_utrl_prev_label = *b"gpu_region@97715000\0\0\0\0\0";
+        snap_dtbo.ufs_utrl_prev_label_len = 19;
+        snap_dtbo.ufs_utrl_next_base = 0x9C00_0000;
+        snap_dtbo.ufs_utrl_next_size = 0x0200_0000;
+        snap_dtbo.ufs_utrl_next_label = *b"cont_splash@9c000000\0\0\0\0";
+        snap_dtbo.ufs_utrl_next_label_len = 20;
+        snap_dtbo.ufs_utmrl_class_label = "DRAM_UNMAPPED";
+        snap_dtbo.ufs_utmrl_flags_mask = snap_dtbo.ufs_utrl_flags_mask;
+        snap_dtbo.ufs_utmrl_ram_base = 0x9771_7000;
+        snap_dtbo.ufs_utmrl_ram_size = 0x048E_9000;
+        snap_dtbo.ufs_alloc_base = 0x8000_0000;
+        snap_dtbo.ufs_alloc_size = 0x0570_0000;
+        snap_dtbo.ufs_safe_ceiling = 0x8570_0000;
+        snap_dtbo.ufs_dtb_addr = 0x9A00_0000;
+        snap_dtbo.ufs_dtb_size = 0x0012_0000;
+        snap_dtbo.ufs_ram_bank_count = 12;
+        snap_dtbo.ufs_reserved_count = 30;
+        snap_dtbo.ufs_memreserve_count = 8;
+        snap_dtbo.ufs_ram_banks[0] = (0x8000_0000, 0x0570_0000);
+        snap_dtbo.ufs_ram_banks[1] = (0x9771_7000, 0x048E_9000);
+        snap_dtbo.ufs_ram_banks[10] = (0x1_0000_0000, 0x8000_0000);
+        snap_dtbo.ufs_ram_banks[11] = (0x1_8000_0000, 0x8000_0000);
         render_snap(&mut fb, &ui, &snap_dtbo);
+
+        assert!(!ui.diag_ufs_page);
+        let t_u0b = crate::ui::shell::layout_targets(&ui);
+        let u0b_btn = t_u0b.slice().iter().find(|t| t.action == UiAction::ToggleDiagUfsPage).unwrap();
+        assert_eq!(u0b_btn.label, "UFS U0-B Map");
+        let mut reprobe = || {};
+        crate::ui::shell::execute_ui_action(&mut ui, UiAction::ToggleDiagUfsPage, true, &mut reprobe);
+        assert!(ui.diag_ufs_page);
+        let t_ov = crate::ui::shell::layout_targets(&ui);
+        assert_eq!(
+            t_ov.slice().iter().find(|t| t.action == UiAction::ToggleDiagUfsPage).unwrap().label,
+            "Overview"
+        );
+        render_snap(&mut fb, &ui, &snap_dtbo);
+        crate::ui::shell::execute_ui_action(&mut ui, UiAction::ToggleDiagUfsPage, true, &mut reprobe);
+        assert!(!ui.diag_ufs_page);
     }
 }

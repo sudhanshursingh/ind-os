@@ -15,7 +15,7 @@ const FDT_NOP: u32 = 0x0000_0004;
 const FDT_END: u32 = 0x0000_0009;
 
 pub const MAX_RAM_BANKS: usize = 16;
-pub const MAX_RESERVED_REGIONS: usize = 32;
+pub const MAX_RESERVED_REGIONS: usize = 64;
 pub const MAX_MMIO_DEVICES: usize = 112;
 pub const MAX_GICR_REGIONS: usize = 4;
 pub const MAX_DTB_CPUS: usize = 16;
@@ -326,6 +326,72 @@ impl DtbMmioDevice {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DmaAddressClass {
+    ZeroUnset,
+    Misaligned,
+    IovaUnderIommu,
+    OutsideRuntimeMemory,
+    MemreservePool,
+    ReservedNoMap,
+    ReservedMappedPool,
+    ValidDramMappedByKernel,
+    ValidDramUnmappedByKernel,
+}
+
+impl DmaAddressClass {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::ZeroUnset => "ZERO_UNSET",
+            Self::Misaligned => "MISALIGNED",
+            Self::IovaUnderIommu => "IOVA_IOMMU",
+            Self::OutsideRuntimeMemory => "OUTSIDE_MEM",
+            Self::MemreservePool => "MEMRESERVE_POOL",
+            Self::ReservedNoMap => "RSV_NOMAP",
+            Self::ReservedMappedPool => "RSV_MAPPED",
+            Self::ValidDramMappedByKernel => "DRAM_KMAP",
+            Self::ValidDramUnmappedByKernel => "DRAM_UNMAPPED",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DmaAddressResolution {
+    pub addr: u64,
+    pub span_bytes: u64,
+    pub class: DmaAddressClass,
+    pub aligned_1k: bool,
+    pub in_ram_bank: bool,
+    pub ram_bank: DtbRamBank,
+    pub in_reserved: bool,
+    pub reserved: DtbReservedRegion,
+    pub prev_reserved: DtbReservedRegion,
+    pub next_reserved: DtbReservedRegion,
+    pub in_kernel_ttbr1_map: bool,
+    pub in_frame_allocator: bool,
+    pub unsafe_to_dereference: bool,
+}
+
+impl DmaAddressResolution {
+    pub const fn empty() -> Self {
+        Self {
+            addr: 0,
+            span_bytes: 0,
+            class: DmaAddressClass::ZeroUnset,
+            aligned_1k: false,
+            in_ram_bank: false,
+            ram_bank: DtbRamBank::empty(),
+            in_reserved: false,
+            reserved: DtbReservedRegion::empty(),
+            prev_reserved: DtbReservedRegion::empty(),
+            next_reserved: DtbReservedRegion::empty(),
+            in_kernel_ttbr1_map: false,
+            in_frame_allocator: false,
+            unsafe_to_dereference: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DtbUfsInfo {
     pub hc_found: bool,
     pub hc_status_ok: bool,
@@ -523,6 +589,100 @@ impl DtbInventory {
             i += 1;
         }
         self.find_first_by_category(category)
+    }
+
+    /// Classifies a controller DMA base address against runtime `/memory`,
+    /// `/reserved-memory`, `/memreserve/`, active IOMMU metadata, kernel
+    /// TTBR1 direct-map limits, and the frame-allocator window without
+    /// dereferencing the address.
+    pub fn resolve_dma_address(
+        &self,
+        addr: u64,
+        span_bytes: u64,
+        alloc_base: u64,
+        alloc_size: u64,
+        kernel_ram_limit: u64,
+        iommus_present: bool,
+    ) -> DmaAddressResolution {
+        let mut out = DmaAddressResolution::empty();
+        out.addr = addr;
+        out.span_bytes = span_bytes;
+        if addr == 0 {
+            return out;
+        }
+
+        let end = addr.saturating_add(span_bytes.max(1));
+        out.aligned_1k = (addr & 0x3FF) == 0;
+        out.in_kernel_ttbr1_map =
+            addr >= 0x8000_0000 && kernel_ram_limit > 0x8000_0000 && end <= kernel_ram_limit;
+        out.in_frame_allocator =
+            alloc_size > 0 && addr >= alloc_base && end <= alloc_base.saturating_add(alloc_size);
+
+        let mut i = 0;
+        while i < self.ram_bank_count {
+            let b = self.ram_banks[i];
+            if let Some(b_end) = b.end() {
+                if addr >= b.base && end <= b_end {
+                    out.in_ram_bank = true;
+                    out.ram_bank = b;
+                    break;
+                }
+            }
+            i += 1;
+        }
+
+        let mut best_overlap: Option<DtbReservedRegion> = None;
+        let mut prev_end = 0u64;
+        let mut next_base = u64::MAX;
+        let mut j = 0;
+        while j < self.reserved_count {
+            let r = self.reserved_regions[j];
+            if let Some(r_end) = r.end() {
+                if ranges_overlap(addr, end, r.base, r_end) {
+                    best_overlap = Some(match best_overlap {
+                        Some(cur) if cur.from_memreserve && !r.from_memreserve => cur,
+                        Some(cur) if cur.no_map && !r.from_memreserve && !r.no_map => cur,
+                        _ => r,
+                    });
+                } else if r_end <= addr && r_end > prev_end {
+                    prev_end = r_end;
+                    out.prev_reserved = r;
+                } else if r.base >= end && r.base < next_base {
+                    next_base = r.base;
+                    out.next_reserved = r;
+                }
+            }
+            j += 1;
+        }
+
+        if let Some(rsv) = best_overlap {
+            out.in_reserved = true;
+            out.reserved = rsv;
+        }
+
+        out.class = if iommus_present {
+            DmaAddressClass::IovaUnderIommu
+        } else if !out.aligned_1k {
+            DmaAddressClass::Misaligned
+        } else if out.in_reserved {
+            if out.reserved.from_memreserve {
+                DmaAddressClass::MemreservePool
+            } else if out.reserved.no_map {
+                DmaAddressClass::ReservedNoMap
+            } else {
+                DmaAddressClass::ReservedMappedPool
+            }
+        } else if !out.in_ram_bank {
+            DmaAddressClass::OutsideRuntimeMemory
+        } else if out.in_kernel_ttbr1_map {
+            DmaAddressClass::ValidDramMappedByKernel
+        } else {
+            DmaAddressClass::ValidDramUnmappedByKernel
+        };
+
+        out.unsafe_to_dereference =
+            !out.in_kernel_ttbr1_map || iommus_present || !out.in_ram_bank;
+        out
     }
 
     pub fn count_overlapping_reserved(&self, start: u64, end: u64) -> usize {
@@ -2629,5 +2789,85 @@ mod tests {
         assert!(rt_inv.ufs.bootargs_full_len > 120);
         assert!(rt_inv.ufs.hc_vcc_supply && rt_inv.ufs.hc_vccq2_supply && rt_inv.ufs.hc_vdd_hba_supply);
         assert!(!rt_inv.ufs.hc_iommus_present);
+    }
+
+    #[test]
+    fn u0b_resolves_abl_utrlba_across_ram_reserved_memreserve_and_ttbr1() {
+        let mut inv = DtbInventory::empty();
+        inv.ram_banks[0] = DtbRamBank {
+            base: 0x8000_0000,
+            size: 0x0570_0000,
+        };
+        inv.ram_banks[1] = DtbRamBank {
+            base: 0x9771_7000,
+            size: 0x048E_9000,
+        };
+        inv.ram_bank_count = 2;
+
+        let mut gpu_rsv = DtbReservedRegion::empty();
+        gpu_rsv.base = 0x9771_5000;
+        gpu_rsv.size = 0x2000;
+        gpu_rsv.no_map = true;
+        gpu_rsv.label = *b"gpu_region@97715000\0\0\0\0\0";
+        gpu_rsv.label_len = 19;
+        inv.reserved_regions[0] = gpu_rsv;
+
+        let mut splash = DtbReservedRegion::empty();
+        splash.base = 0x9C00_0000;
+        splash.size = 0x0200_0000;
+        splash.label = *b"cont_splash@9c000000\0\0\0\0";
+        splash.label_len = 20;
+        inv.reserved_regions[1] = splash;
+        inv.reserved_count = 2;
+
+        // 1) Unreserved ABL DRAM outside current kernel 128 MiB TTBR1 direct map
+        let res = inv.resolve_dma_address(0x9999_1000, 1024, 0x8000_0000, 0x0570_0000, 0x8800_0000, false);
+        assert_eq!(res.class, DmaAddressClass::ValidDramUnmappedByKernel);
+        assert!(res.aligned_1k);
+        assert!(res.in_ram_bank);
+        assert_eq!(res.ram_bank.base, 0x9771_7000);
+        assert!(!res.in_reserved);
+        assert!(!res.in_kernel_ttbr1_map);
+        assert!(!res.in_frame_allocator);
+        assert!(res.unsafe_to_dereference);
+        assert_eq!(res.prev_reserved.base, 0x9771_5000);
+        assert_eq!(res.next_reserved.base, 0x9C00_0000);
+
+        // 2) Enclosing /memreserve/ at 0x9999_1000 overrides unreserved DRAM
+        let mut mr = DtbReservedRegion::empty();
+        mr.base = 0x9999_0000;
+        mr.size = 0x10_000;
+        mr.no_map = true;
+        mr.from_memreserve = true;
+        mr.label = *b"abl-memreserve\0\0\0\0\0\0\0\0\0\0";
+        mr.label_len = 14;
+        inv.reserved_regions[2] = mr;
+        inv.reserved_count = 3;
+        let res_mr = inv.resolve_dma_address(0x9999_1000, 1024, 0x8000_0000, 0x0570_0000, 0x8800_0000, false);
+        assert_eq!(res_mr.class, DmaAddressClass::MemreservePool);
+        assert!(res_mr.in_reserved);
+        assert!(res_mr.reserved.from_memreserve);
+        assert!(res_mr.unsafe_to_dereference);
+
+        // 3) IndOS-owned kernel TTBR1 direct-mapped frame below 0x8570_0000
+        let res_k = inv.resolve_dma_address(0x8200_0000, 1024, 0x8000_0000, 0x0570_0000, 0x8800_0000, false);
+        assert_eq!(res_k.class, DmaAddressClass::ValidDramMappedByKernel);
+        assert!(res_k.in_kernel_ttbr1_map);
+        assert!(res_k.in_frame_allocator);
+        assert!(!res_k.unsafe_to_dereference);
+
+        // 4) Zero / IOMMU / Outside-memory edge checks
+        assert_eq!(
+            inv.resolve_dma_address(0, 640, 0x8000_0000, 0x0570_0000, 0x8800_0000, false).class,
+            DmaAddressClass::ZeroUnset
+        );
+        assert_eq!(
+            inv.resolve_dma_address(0x9999_1000, 1024, 0x8000_0000, 0x0570_0000, 0x8800_0000, true).class,
+            DmaAddressClass::IovaUnderIommu
+        );
+        assert_eq!(
+            inv.resolve_dma_address(0x7000_0000, 1024, 0x8000_0000, 0x0570_0000, 0x8800_0000, false).class,
+            DmaAddressClass::OutsideRuntimeMemory
+        );
     }
 }

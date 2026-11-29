@@ -366,6 +366,27 @@ pub fn format_hex32_buf(val: u64, buf: &mut [u8; 10]) -> &str {
     core::str::from_utf8(buf).unwrap_or("0x00000000")
 }
 
+/// Format a 64-bit value as `0xHHHHHHHH_LLLLLLLL` (19 chars) without heap allocation.
+pub fn format_hex64_buf(val: u64, buf: &mut [u8; 19]) -> &str {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    buf[0] = b'0';
+    buf[1] = b'x';
+    for i in 0..8 {
+        buf[2 + i] = HEX[((val >> ((15 - i) * 4)) & 0xF) as usize];
+    }
+    buf[10] = b'_';
+    for i in 0..8 {
+        buf[11 + i] = HEX[((val >> ((7 - i) * 4)) & 0xF) as usize];
+    }
+    core::str::from_utf8(buf).unwrap_or("0x00000000_00000000")
+}
+
+/// Format a fixed-length ASCII byte buffer bounded by `len`.
+pub fn fixed_ascii_str(buf: &[u8], len: u8) -> &str {
+    let n = (len as usize).min(buf.len());
+    core::str::from_utf8(&buf[..n]).unwrap_or("")
+}
+
 /// Format integer deci-Celsius (e.g. 345 -> "34.5C", -102 -> "-10.2C") without floats.
 pub fn format_deci_c_buf(deci_c: i32, buf: &mut [u8; 12]) -> &str {
     let neg = deci_c < 0;

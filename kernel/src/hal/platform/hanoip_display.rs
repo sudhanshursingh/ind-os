@@ -2115,10 +2115,29 @@ pub fn dispatch_harness_event(ui: &mut ShellUiState, ev: KernelTouchPoint) -> bo
 }
 
 #[cfg(not(test))]
+fn resolution_flags_mask(r: &crate::mm::dtb::DmaAddressResolution) -> u8 {
+    crate::ui::shell::pack_dma_flags(
+        r.aligned_1k,
+        r.in_ram_bank,
+        r.in_reserved,
+        r.in_kernel_ttbr1_map,
+        r.in_frame_allocator,
+        r.unsafe_to_dereference,
+        r.reserved.no_map,
+        r.reserved.from_memreserve,
+    )
+}
+
+#[cfg(not(test))]
 pub fn collect_system_snapshot(uptime_sec: u32, timer_live: bool) -> crate::ui::SystemSnapshot {
     let tp = super::ilitek_tddi::get_report();
     let probes = super::hanoip_probes::hanoip_probes_report();
     let ufs_rep = telemetry_ufs_u0();
+    let mut ufs_ram_banks = [(0u64, 0u64); 16];
+    let n_banks = (ufs_rep.dtb_ram_bank_count as usize).min(16);
+    for i in 0..n_banks {
+        ufs_ram_banks[i] = (ufs_rep.dtb_ram_banks[i].base, ufs_rep.dtb_ram_banks[i].size);
+    }
     let (disp_ok, dsi_mode) = telemetry_display_panel();
     let (backlight_mode_label, backlight_hw_label) = telemetry_backlight();
     let (irq_ticks, gic_live) = telemetry_irq_ticks_and_gic();
@@ -2202,6 +2221,58 @@ pub fn collect_system_snapshot(uptime_sec: u32, timer_live: bool) -> crate::ui::
         ufs_cap: ufs_rep.reg_cap,
         ufs_utrlba: ufs_rep.reg_utrlba,
         ufs_utrlrsr: ufs_rep.reg_utrlrsr,
+        ufs_tlmm_rst_ctl: ufs_rep.tlmm_reset_ctl,
+        ufs_utrlbau: ufs_rep.reg_utrlbau,
+        ufs_utrldbr: ufs_rep.reg_utrldbr,
+        ufs_utrlcnr: ufs_rep.reg_utrlcnr,
+        ufs_utmrlba: ufs_rep.reg_utmrlba,
+        ufs_utmrlbau: ufs_rep.reg_utmrlbau,
+        ufs_utmrlrsr: ufs_rep.reg_utmrlrsr,
+        ufs_utmrldbr: ufs_rep.reg_utmrldbr,
+        ufs_is: ufs_rep.reg_is,
+        ufs_ie: ufs_rep.reg_ie,
+        ufs_uecpa: ufs_rep.reg_uecpa,
+        ufs_uecdl: ufs_rep.reg_uecdl,
+        ufs_uecn: ufs_rep.reg_uecn,
+        ufs_uect: ufs_rep.reg_uect,
+        ufs_uecdme: ufs_rep.reg_uecdme,
+        ufs_hcpid: ufs_rep.reg_hcpid,
+        ufs_hcmid: ufs_rep.reg_hcmid,
+        ufs_dt_iommus: ufs_rep.dt_iommus_present,
+        ufs_queue_label: ufs_rep.queue_ownership.as_label(),
+        ufs_utrl_class_label: ufs_rep.utrl_resolution.class.label(),
+        ufs_utrl_flags_mask: resolution_flags_mask(&ufs_rep.utrl_resolution),
+        ufs_utrl_ram_base: ufs_rep.utrl_resolution.ram_bank.base,
+        ufs_utrl_ram_size: ufs_rep.utrl_resolution.ram_bank.size,
+        ufs_utrl_rsv_base: ufs_rep.utrl_resolution.reserved.base,
+        ufs_utrl_rsv_size: ufs_rep.utrl_resolution.reserved.size,
+        ufs_utrl_rsv_label: ufs_rep.utrl_resolution.reserved.label,
+        ufs_utrl_rsv_label_len: ufs_rep.utrl_resolution.reserved.label_len,
+        ufs_utrl_prev_base: ufs_rep.utrl_resolution.prev_reserved.base,
+        ufs_utrl_prev_size: ufs_rep.utrl_resolution.prev_reserved.size,
+        ufs_utrl_prev_label: ufs_rep.utrl_resolution.prev_reserved.label,
+        ufs_utrl_prev_label_len: ufs_rep.utrl_resolution.prev_reserved.label_len,
+        ufs_utrl_next_base: ufs_rep.utrl_resolution.next_reserved.base,
+        ufs_utrl_next_size: ufs_rep.utrl_resolution.next_reserved.size,
+        ufs_utrl_next_label: ufs_rep.utrl_resolution.next_reserved.label,
+        ufs_utrl_next_label_len: ufs_rep.utrl_resolution.next_reserved.label_len,
+        ufs_utmrl_class_label: ufs_rep.utmrl_resolution.class.label(),
+        ufs_utmrl_flags_mask: resolution_flags_mask(&ufs_rep.utmrl_resolution),
+        ufs_utmrl_ram_base: ufs_rep.utmrl_resolution.ram_bank.base,
+        ufs_utmrl_ram_size: ufs_rep.utmrl_resolution.ram_bank.size,
+        ufs_utmrl_rsv_base: ufs_rep.utmrl_resolution.reserved.base,
+        ufs_utmrl_rsv_size: ufs_rep.utmrl_resolution.reserved.size,
+        ufs_utmrl_rsv_label: ufs_rep.utmrl_resolution.reserved.label,
+        ufs_utmrl_rsv_label_len: ufs_rep.utmrl_resolution.reserved.label_len,
+        ufs_alloc_base: ufs_rep.alloc_window_base,
+        ufs_alloc_size: ufs_rep.alloc_window_size,
+        ufs_safe_ceiling: ufs_rep.safe_ceiling,
+        ufs_dtb_addr: ufs_rep.dtb_addr,
+        ufs_dtb_size: ufs_rep.dtb_size,
+        ufs_ram_bank_count: ufs_rep.dtb_ram_bank_count,
+        ufs_reserved_count: ufs_rep.dtb_reserved_count,
+        ufs_memreserve_count: ufs_rep.dtb_memreserve_count,
+        ufs_ram_banks,
     }
 }
 
@@ -2286,6 +2357,7 @@ pub fn collect_system_snapshot(uptime_sec: u32, timer_live: bool) -> crate::ui::
         ufs_cap: 0,
         ufs_utrlba: 0,
         ufs_utrlrsr: 0,
+        ..crate::ui::SystemSnapshot::empty()
     }
 }
 

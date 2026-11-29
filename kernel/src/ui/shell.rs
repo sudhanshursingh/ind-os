@@ -23,8 +23,9 @@ use crate::ui::clock::{
 use crate::ui::components::{
     draw_elevated_card, draw_line_segment, draw_mono_string, draw_navigation_bar,
     draw_pill_badge, draw_pill_button, draw_pointer_reticle, draw_rounded_ring, draw_status_bar,
-    draw_string_aa, draw_string_centered_aa, fill_rounded_rect, format_bytes_hex_buf,
-    format_deci_c_buf, format_hex32_buf, format_u64_buf, ButtonRole, PixelSurface,
+    draw_string_aa, draw_string_centered_aa, fill_rounded_rect, fixed_ascii_str,
+    format_bytes_hex_buf, format_deci_c_buf, format_hex32_buf, format_hex64_buf, format_u64_buf,
+    ButtonRole, PixelSurface,
 };
 use crate::ui::font::{
     draw_app_icon, draw_hero_clock, draw_hero_digits, draw_icon, measure_str_px, AppIconKind,
@@ -263,6 +264,7 @@ pub enum UiAction {
     StepVolume(i8),
     StepBrightness(i8),
     ApplyBrightnessBar,
+    ToggleDiagUfsPage,
     ShowUnavailable(&'static str),
 }
 
@@ -653,6 +655,87 @@ pub struct SystemSnapshot {
     pub ufs_cap: u32,
     pub ufs_utrlba: u32,
     pub ufs_utrlrsr: u32,
+    pub ufs_tlmm_rst_ctl: u32,
+    pub ufs_utrlbau: u32,
+    pub ufs_utrldbr: u32,
+    pub ufs_utrlcnr: u32,
+    pub ufs_utmrlba: u32,
+    pub ufs_utmrlbau: u32,
+    pub ufs_utmrlrsr: u32,
+    pub ufs_utmrldbr: u32,
+    pub ufs_is: u32,
+    pub ufs_ie: u32,
+    pub ufs_uecpa: u32,
+    pub ufs_uecdl: u32,
+    pub ufs_uecn: u32,
+    pub ufs_uect: u32,
+    pub ufs_uecdme: u32,
+    pub ufs_hcpid: u32,
+    pub ufs_hcmid: u32,
+    pub ufs_dt_iommus: bool,
+    pub ufs_queue_label: &'static str,
+    pub ufs_utrl_class_label: &'static str,
+    pub ufs_utrl_flags_mask: u8,
+    pub ufs_utrl_ram_base: u64,
+    pub ufs_utrl_ram_size: u64,
+    pub ufs_utrl_rsv_base: u64,
+    pub ufs_utrl_rsv_size: u64,
+    pub ufs_utrl_rsv_label: [u8; 24],
+    pub ufs_utrl_rsv_label_len: u8,
+    pub ufs_utrl_prev_base: u64,
+    pub ufs_utrl_prev_size: u64,
+    pub ufs_utrl_prev_label: [u8; 24],
+    pub ufs_utrl_prev_label_len: u8,
+    pub ufs_utrl_next_base: u64,
+    pub ufs_utrl_next_size: u64,
+    pub ufs_utrl_next_label: [u8; 24],
+    pub ufs_utrl_next_label_len: u8,
+    pub ufs_utmrl_class_label: &'static str,
+    pub ufs_utmrl_flags_mask: u8,
+    pub ufs_utmrl_ram_base: u64,
+    pub ufs_utmrl_ram_size: u64,
+    pub ufs_utmrl_rsv_base: u64,
+    pub ufs_utmrl_rsv_size: u64,
+    pub ufs_utmrl_rsv_label: [u8; 24],
+    pub ufs_utmrl_rsv_label_len: u8,
+    pub ufs_alloc_base: u64,
+    pub ufs_alloc_size: u64,
+    pub ufs_safe_ceiling: u64,
+    pub ufs_dtb_addr: u64,
+    pub ufs_dtb_size: u64,
+    pub ufs_ram_bank_count: u8,
+    pub ufs_reserved_count: u8,
+    pub ufs_memreserve_count: u8,
+    pub ufs_ram_banks: [(u64, u64); 16],
+}
+
+pub const DMA_FLAG_ALIGNED_1K: u8 = 1 << 0;
+pub const DMA_FLAG_IN_RAM: u8 = 1 << 1;
+pub const DMA_FLAG_IN_RSV: u8 = 1 << 2;
+pub const DMA_FLAG_IN_KMAP: u8 = 1 << 3;
+pub const DMA_FLAG_IN_ALLOC: u8 = 1 << 4;
+pub const DMA_FLAG_UNSAFE_DEREF: u8 = 1 << 5;
+pub const DMA_FLAG_RSV_NOMAP: u8 = 1 << 6;
+pub const DMA_FLAG_RSV_MEMRESERVE: u8 = 1 << 7;
+
+pub const fn pack_dma_flags(
+    aligned_1k: bool,
+    in_ram: bool,
+    in_rsv: bool,
+    in_kmap: bool,
+    in_alloc: bool,
+    unsafe_deref: bool,
+    no_map: bool,
+    memreserve: bool,
+) -> u8 {
+    (if aligned_1k { DMA_FLAG_ALIGNED_1K } else { 0 })
+        | (if in_ram { DMA_FLAG_IN_RAM } else { 0 })
+        | (if in_rsv { DMA_FLAG_IN_RSV } else { 0 })
+        | (if in_kmap { DMA_FLAG_IN_KMAP } else { 0 })
+        | (if in_alloc { DMA_FLAG_IN_ALLOC } else { 0 })
+        | (if unsafe_deref { DMA_FLAG_UNSAFE_DEREF } else { 0 })
+        | (if no_map { DMA_FLAG_RSV_NOMAP } else { 0 })
+        | (if memreserve { DMA_FLAG_RSV_MEMRESERVE } else { 0 })
 }
 
 impl SystemSnapshot {
@@ -732,6 +815,58 @@ impl SystemSnapshot {
             ufs_cap: 0,
             ufs_utrlba: 0,
             ufs_utrlrsr: 0,
+            ufs_tlmm_rst_ctl: 0,
+            ufs_utrlbau: 0,
+            ufs_utrldbr: 0,
+            ufs_utrlcnr: 0,
+            ufs_utmrlba: 0,
+            ufs_utmrlbau: 0,
+            ufs_utmrlrsr: 0,
+            ufs_utmrldbr: 0,
+            ufs_is: 0,
+            ufs_ie: 0,
+            ufs_uecpa: 0,
+            ufs_uecdl: 0,
+            ufs_uecn: 0,
+            ufs_uect: 0,
+            ufs_uecdme: 0,
+            ufs_hcpid: 0,
+            ufs_hcmid: 0,
+            ufs_dt_iommus: false,
+            ufs_queue_label: "GATED / UNPROBED",
+            ufs_utrl_class_label: "ZERO_UNSET",
+            ufs_utrl_flags_mask: DMA_FLAG_UNSAFE_DEREF,
+            ufs_utrl_ram_base: 0,
+            ufs_utrl_ram_size: 0,
+            ufs_utrl_rsv_base: 0,
+            ufs_utrl_rsv_size: 0,
+            ufs_utrl_rsv_label: [0; 24],
+            ufs_utrl_rsv_label_len: 0,
+            ufs_utrl_prev_base: 0,
+            ufs_utrl_prev_size: 0,
+            ufs_utrl_prev_label: [0; 24],
+            ufs_utrl_prev_label_len: 0,
+            ufs_utrl_next_base: 0,
+            ufs_utrl_next_size: 0,
+            ufs_utrl_next_label: [0; 24],
+            ufs_utrl_next_label_len: 0,
+            ufs_utmrl_class_label: "ZERO_UNSET",
+            ufs_utmrl_flags_mask: DMA_FLAG_UNSAFE_DEREF,
+            ufs_utmrl_ram_base: 0,
+            ufs_utmrl_ram_size: 0,
+            ufs_utmrl_rsv_base: 0,
+            ufs_utmrl_rsv_size: 0,
+            ufs_utmrl_rsv_label: [0; 24],
+            ufs_utmrl_rsv_label_len: 0,
+            ufs_alloc_base: 0,
+            ufs_alloc_size: 0,
+            ufs_safe_ceiling: 0,
+            ufs_dtb_addr: 0,
+            ufs_dtb_size: 0,
+            ufs_ram_bank_count: 0,
+            ufs_reserved_count: 0,
+            ufs_memreserve_count: 0,
+            ufs_ram_banks: [(0, 0); 16],
         }
     }
 }
@@ -877,6 +1012,7 @@ pub struct IndosShellState {
     pub gesture_hold_anchor_y: u32,
     pub gesture_committed: bool,
     pub shade_expanded: bool,
+    pub diag_ufs_page: bool,
 }
 
 impl IndosShellState {
@@ -947,6 +1083,7 @@ impl IndosShellState {
             gesture_hold_anchor_y: 0,
             gesture_committed: false,
             shade_expanded: false,
+            diag_ufs_page: false,
         }
     }
 
@@ -2466,26 +2603,38 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
             let _ = next_id;
         }
         ShellScreen::HardwareDiagnostics => {
+            let btn3_w = (cw - 32) / 3;
             t.push(UiTarget {
                 id: next_id,
                 x: mx,
                 y: 1860,
-                w: col_w,
+                w: btn3_w,
                 h: 104,
-                label: "Re-probe Touch IC",
+                label: "Re-probe Touch",
                 role: UiRole::PrimaryCard,
                 action: UiAction::ReprobeTouchIc,
             });
             next_id += 1;
             t.push(UiTarget {
                 id: next_id,
-                x: col2_x,
+                x: mx + btn3_w + 16,
                 y: 1860,
-                w: col_w,
+                w: btn3_w,
                 h: 104,
                 label: "Touch Canvas",
                 role: UiRole::SecondaryCard,
                 action: UiAction::OpenScreen(ShellScreen::TouchTest),
+            });
+            next_id += 1;
+            t.push(UiTarget {
+                id: next_id,
+                x: mx + (btn3_w + 16) * 2,
+                y: 1860,
+                w: btn3_w,
+                h: 104,
+                label: if ui.diag_ufs_page { "Overview" } else { "UFS U0-B Map" },
+                role: UiRole::SecondaryCard,
+                action: UiAction::ToggleDiagUfsPage,
             });
             let _ = next_id;
         }
@@ -4092,6 +4241,15 @@ pub fn execute_ui_action(
             let cur = ui.settings.brightness_percent();
             let next = if cur >= 100 { 10 } else { cur.saturating_add(10).min(100) };
             set_brightness_pref(ui, next);
+        }
+        UiAction::ToggleDiagUfsPage => {
+            ui.diag_ufs_page = !ui.diag_ufs_page;
+            ui.status_banner = if ui.diag_ufs_page {
+                "UFS U0-B DMA & memory map"
+            } else {
+                "Diagnostics overview"
+            };
+            ui.full_dirty = true;
         }
         UiAction::ShowUnavailable(msg) => {
             ui.status_banner = msg;
@@ -6625,13 +6783,46 @@ fn render_diagnostics<S: PixelSurface + ?Sized>(
     targets: &[UiTarget],
     pal: &ThemePalette,
 ) {
-    render_screen_title(surf, "Developer Diagnostics", Some("Isolated engineering telemetry"), ui, pal);
+    render_screen_title(
+        surf,
+        "Developer Diagnostics",
+        Some(if ui.diag_ufs_page {
+            "UFS U0-B DMA & memory map (Read-Only)"
+        } else {
+            "Isolated engineering telemetry"
+        }),
+        ui,
+        pal,
+    );
 
     if !ui.is_scope_enforced(ConsentScope::DevDiagnostics) {
         draw_elevated_card(surf, SCREEN_MARGIN_X, 260, CONTENT_W, 240, RADIUS_L, pal.base1, false, false, pal);
         draw_pill_badge(surf, SCREEN_MARGIN_X + 32, 292, 48, "Access Revoked", pal.alert, pal.on_accent, 2);
         draw_string_aa(surf, SCREEN_MARGIN_X + 32, 360, "Developer Telemetry View is revoked in Privacy & Consents", pal.text0, pal.base1, 2);
         draw_string_aa(surf, SCREEN_MARGIN_X + 32, 412, "SoC registers, SPI RX buffers, and HW reprobe are blocked", pal.text1, pal.base1, 2);
+        return;
+    }
+
+    let sc = ui.text_scale().body_scale();
+    let cap = ui.captured_target_idx;
+    let k_focus = if ui.pointer_k58 { Some(ui.focus_idx) } else { None };
+    for idx in 4..targets.len().min(7) {
+        let t = targets[idx];
+        let role = if ui.diag_ufs_page {
+            if idx == 6 { ButtonRole::Primary } else { ButtonRole::Secondary }
+        } else if idx == 4 {
+            ButtonRole::Primary
+        } else {
+            ButtonRole::Secondary
+        };
+        draw_pill_button(
+            surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_M, t.label,
+            role, cap == Some(idx), k_focus == Some(idx), sc, pal,
+        );
+    }
+
+    if ui.diag_ufs_page {
+        render_diagnostics_ufs_u0b(surf, snap, pal);
         return;
     }
 
@@ -6793,18 +6984,6 @@ fn render_diagnostics<S: PixelSurface + ?Sized>(
         2,
     );
 
-    let sc = ui.text_scale().body_scale();
-    let cap = ui.captured_target_idx;
-    let k_focus = if ui.pointer_k58 { Some(ui.focus_idx) } else { None };
-    for idx in [4usize, 5usize] {
-        let t = targets[idx];
-        draw_pill_button(
-            surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_M, t.label,
-            if idx == 4 { ButtonRole::Primary } else { ButtonRole::Secondary },
-            cap == Some(idx), k_focus == Some(idx), sc, pal,
-        );
-    }
-
     // Panel 4: SP-74 Stage U0 Read-Only Post-ABL UFS Handoff Discovery (`y = 1984..2244`)
     draw_elevated_card(surf, SCREEN_MARGIN_X, 1984, CONTENT_W, 260, RADIUS_L, pal.base1, false, false, pal);
     draw_string_aa(surf, 64, 2002, "UFS U0 Post-ABL Handoff (Read-Only)", pal.accent, pal.base1, 2);
@@ -6843,6 +7022,431 @@ fn render_diagnostics<S: PixelSurface + ?Sized>(
         draw_mono_string(surf, 488, ry, format_hex32_buf(v2 as u64, &mut b_hx), pal.text0, 2);
         draw_mono_string(surf, 712, ry, l3, pal.text1, 2);
         draw_mono_string(surf, 804, ry, format_hex32_buf(v3 as u64, &mut b_hx), pal.text0, 2);
+    }
+}
+
+struct FixedDiagBuf<'a> {
+    buf: &'a mut [u8],
+    len: usize,
+}
+
+impl<'a> FixedDiagBuf<'a> {
+    fn new(buf: &'a mut [u8]) -> Self {
+        Self { buf, len: 0 }
+    }
+
+    fn push_byte(&mut self, b: u8) {
+        if self.len < self.buf.len() {
+            self.buf[self.len] = b;
+            self.len += 1;
+        }
+    }
+
+    fn push_str(&mut self, s: &str) {
+        for &b in s.as_bytes() {
+            self.push_byte(b);
+        }
+    }
+
+    fn push_u64(&mut self, v: u64) {
+        let mut ub = [0u8; 20];
+        self.push_str(format_u64_buf(v, &mut ub));
+    }
+
+    fn push_hex_compact(&mut self, v: u64) {
+        const HEX: &[u8; 16] = b"0123456789ABCDEF";
+        let hi = (v >> 32) as u32;
+        if hi == 0 {
+            let mut hx = [0u8; 10];
+            self.push_str(format_hex32_buf(v, &mut hx));
+            return;
+        }
+        self.push_str("0x");
+        let mut started = false;
+        for i in 0..8 {
+            let nib = ((hi >> ((7 - i) * 4)) & 0xF) as usize;
+            if nib != 0 || started {
+                self.push_byte(HEX[nib]);
+                started = true;
+            }
+        }
+        self.push_byte(b'_');
+        for i in 0..8 {
+            let nib = ((v >> ((7 - i) * 4)) & 0xF) as usize;
+            self.push_byte(HEX[nib]);
+        }
+    }
+
+    fn push_size_human(&mut self, size: u64) {
+        if size >= (1 << 20) {
+            self.push_u64(size >> 20);
+            self.push_byte(b'M');
+        } else {
+            self.push_u64(size >> 10);
+            self.push_byte(b'K');
+        }
+    }
+
+    fn finish(self) -> &'a str {
+        core::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
+    }
+}
+
+fn format_dma_flags_line(flags: u8, buf: &mut [u8; 42]) -> &str {
+    let mut f = FixedDiagBuf::new(buf);
+    let yn = |mask: u8| if (flags & mask) != 0 { "Y" } else { "N" };
+    f.push_str("1K:");
+    f.push_str(yn(DMA_FLAG_ALIGNED_1K));
+    f.push_str(" RAM:");
+    f.push_str(yn(DMA_FLAG_IN_RAM));
+    f.push_str(" RSV:");
+    f.push_str(yn(DMA_FLAG_IN_RSV));
+    f.push_str(" KMAP:");
+    f.push_str(yn(DMA_FLAG_IN_KMAP));
+    f.push_str(" AL:");
+    f.push_str(yn(DMA_FLAG_IN_ALLOC));
+    f.push_str(" DRF:");
+    f.push_str(if (flags & DMA_FLAG_UNSAFE_DEREF) != 0 { "NO" } else { "OK" });
+    f.finish()
+}
+
+fn format_rsv_line<'a>(
+    base: u64,
+    size: u64,
+    flags: Option<u8>,
+    lbl: &[u8; 24],
+    lbl_len: u8,
+    none_msg: &'a str,
+    buf: &'a mut [u8; 42],
+) -> &'a str {
+    if size == 0 {
+        return none_msg;
+    }
+    let mut f = FixedDiagBuf::new(buf);
+    if let Some(fl) = flags {
+        let tag = if (fl & DMA_FLAG_RSV_MEMRESERVE) != 0 {
+            "MR "
+        } else if (fl & DMA_FLAG_RSV_NOMAP) != 0 {
+            "NM "
+        } else {
+            "MP "
+        };
+        f.push_str(tag);
+    }
+    f.push_hex_compact(base);
+    f.push_str("..");
+    f.push_hex_compact(base.saturating_add(size));
+    let name = fixed_ascii_str(lbl, lbl_len);
+    if !name.is_empty() {
+        f.push_byte(b' ');
+        f.push_str(name);
+    }
+    f.finish()
+}
+
+fn format_bank_row<'a>(idx: Option<usize>, base: u64, size: u64, buf: &'a mut [u8; 48]) -> &'a str {
+    if size == 0 {
+        return "NONE";
+    }
+    let mut f = FixedDiagBuf::new(buf);
+    if let Some(i) = idx {
+        f.push_byte(b'0' + ((i / 10) as u8));
+        f.push_byte(b'0' + ((i % 10) as u8));
+        f.push_str(": ");
+    }
+    f.push_hex_compact(base);
+    f.push_str("..");
+    f.push_hex_compact(base.saturating_add(size));
+    f.push_str(" (");
+    f.push_size_human(size);
+    f.push_byte(b')');
+    f.finish()
+}
+
+fn render_diagnostics_ufs_u0b<S: PixelSurface + ?Sized>(
+    surf: &mut S,
+    snap: &SystemSnapshot,
+    pal: &ThemePalette,
+) {
+    let mut b_hx = [0u8; 10];
+    let mut b64 = [0u8; 19];
+    let mut b_line = [0u8; 42];
+    let mut b_bank = [0u8; 48];
+
+    // Card A (`y = 236..772`): All 26 U0-B UFSHCI, UIC-error, GCC & TLMM registers (read-only)
+    draw_elevated_card(surf, SCREEN_MARGIN_X, 236, CONTENT_W, 536, RADIUS_L, pal.base1, false, false, pal);
+    draw_string_aa(surf, 56, 254, "UFS U0-B Registers (0 Writes)", pal.accent, pal.base1, 2);
+    let q_ok = (snap.ufs_hce & 1) != 0 && snap.ufs_utrldbr == 0 && snap.ufs_utmrldbr == 0 && snap.ufs_probed_ok;
+    let q_w = crate::ui::font::measure_str_px(snap.ufs_queue_label, 2) + 32;
+    draw_pill_badge(
+        surf,
+        (SCREEN_MARGIN_X + CONTENT_W - 24).saturating_sub(q_w),
+        248,
+        34,
+        snap.ufs_queue_label,
+        pal.surface_alt,
+        if q_ok { pal.ok } else { pal.warn },
+        2,
+    );
+
+    let reg_pairs = [
+        ("UTRLBA  :", snap.ufs_utrlba, "UTRLBAU :", snap.ufs_utrlbau),
+        ("UTRLRSR :", snap.ufs_utrlrsr, "UTRLDBR :", snap.ufs_utrldbr),
+        ("UTRLCNR :", snap.ufs_utrlcnr, "HCE     :", snap.ufs_hce),
+        ("UTMRLBA :", snap.ufs_utmrlba, "UTMRLBAU:", snap.ufs_utmrlbau),
+        ("UTMRLRSR:", snap.ufs_utmrlrsr, "UTMRLDBR:", snap.ufs_utmrldbr),
+        ("HCS     :", snap.ufs_hcs, "IS      :", snap.ufs_is),
+        ("IE      :", snap.ufs_ie, "VER     :", snap.ufs_ver),
+        ("CAP     :", snap.ufs_cap, "GDSC    :", snap.ufs_gdsc_reg),
+        ("UECPA   :", snap.ufs_uecpa, "UECDL   :", snap.ufs_uecdl),
+        ("UECN    :", snap.ufs_uecn, "UECT    :", snap.ufs_uect),
+        ("UECDME  :", snap.ufs_uecdme, "CLKS    :", snap.ufs_clk_mask as u32),
+        ("RST_CTL :", snap.ufs_tlmm_rst_ctl, "RST_IO  :", snap.ufs_tlmm_rst),
+        ("HCPID   :", snap.ufs_hcpid, "HCMID   :", snap.ufs_hcmid),
+    ];
+    for (row_idx, &(l1, v1, l2, v2)) in reg_pairs.iter().enumerate() {
+        let ry = 298 + row_idx * 36;
+        draw_mono_string(surf, 56, ry, l1, pal.text1, 2);
+        draw_mono_string(surf, 236, ry, format_hex32_buf(v1 as u64, &mut b_hx), pal.text0, 2);
+        draw_mono_string(surf, 548, ry, l2, pal.text1, 2);
+        draw_mono_string(surf, 728, ry, format_hex32_buf(v2 as u64, &mut b_hx), pal.text0, 2);
+    }
+
+    // Card B (`y = 784..1344`): 64-bit UTRL/UTMRL DMA classification, reserved bounds & TTBR1 window
+    draw_elevated_card(surf, SCREEN_MARGIN_X, 784, CONTENT_W, 560, RADIUS_L, pal.base1, false, false, pal);
+    draw_string_aa(surf, 56, 802, "UTRL / UTMRL 64-bit DMA & Bounds", pal.accent, pal.base1, 2);
+    let iommu_tag = if snap.ufs_dt_iommus { "IOMMU:PRESENT" } else { "IOMMU:NONE (1:1 PA)" };
+    let iommu_w = crate::ui::font::measure_str_px(iommu_tag, 2) + 32;
+    draw_pill_badge(
+        surf,
+        (SCREEN_MARGIN_X + CONTENT_W - 24).saturating_sub(iommu_w),
+        796,
+        34,
+        iommu_tag,
+        pal.surface_alt,
+        if snap.ufs_dt_iommus { pal.warn } else { pal.ok },
+        2,
+    );
+
+    let utrl_64 = ((snap.ufs_utrlbau as u64) << 32) | (snap.ufs_utrlba as u64);
+    let utmrl_64 = ((snap.ufs_utmrlbau as u64) << 32) | (snap.ufs_utmrlba as u64);
+    draw_mono_string(surf, 56, 846, "UTRL64 :", pal.text1, 2);
+    draw_mono_string(surf, 212, 846, format_hex64_buf(utrl_64, &mut b64), pal.text0, 2);
+    draw_mono_string(surf, 592, 846, snap.ufs_utrl_class_label, pal.warn, 2);
+
+    draw_mono_string(surf, 56, 882, "U_FLAGS:", pal.text1, 2);
+    draw_mono_string(surf, 212, 882, format_dma_flags_line(snap.ufs_utrl_flags_mask, &mut b_line), pal.text0, 2);
+
+    draw_mono_string(surf, 56, 918, "U_BANK :", pal.text1, 2);
+    draw_mono_string(
+        surf,
+        212,
+        918,
+        format_bank_row(None, snap.ufs_utrl_ram_base, snap.ufs_utrl_ram_size, &mut b_bank),
+        pal.text0,
+        2,
+    );
+
+    draw_mono_string(surf, 56, 954, "U_RSV  :", pal.text1, 2);
+    draw_mono_string(
+        surf,
+        212,
+        954,
+        format_rsv_line(
+            snap.ufs_utrl_rsv_base,
+            snap.ufs_utrl_rsv_size,
+            if (snap.ufs_utrl_flags_mask & DMA_FLAG_IN_RSV) != 0 {
+                Some(snap.ufs_utrl_flags_mask)
+            } else {
+                None
+            },
+            &snap.ufs_utrl_rsv_label,
+            snap.ufs_utrl_rsv_label_len,
+            "NONE (UNRESERVED IN RAM)",
+            &mut b_line,
+        ),
+        if (snap.ufs_utrl_flags_mask & DMA_FLAG_IN_RSV) != 0 { pal.warn } else { pal.text0 },
+        2,
+    );
+
+    draw_mono_string(surf, 56, 990, "U_PREV :", pal.text1, 2);
+    draw_mono_string(
+        surf,
+        212,
+        990,
+        format_rsv_line(
+            snap.ufs_utrl_prev_base,
+            snap.ufs_utrl_prev_size,
+            None,
+            &snap.ufs_utrl_prev_label,
+            snap.ufs_utrl_prev_label_len,
+            "NONE",
+            &mut b_line,
+        ),
+        pal.text1,
+        2,
+    );
+
+    draw_mono_string(surf, 56, 1026, "U_NEXT :", pal.text1, 2);
+    draw_mono_string(
+        surf,
+        212,
+        1026,
+        format_rsv_line(
+            snap.ufs_utrl_next_base,
+            snap.ufs_utrl_next_size,
+            None,
+            &snap.ufs_utrl_next_label,
+            snap.ufs_utrl_next_label_len,
+            "NONE",
+            &mut b_line,
+        ),
+        pal.text1,
+        2,
+    );
+
+    draw_mono_string(surf, 56, 1066, "UTMRL64:", pal.text1, 2);
+    draw_mono_string(surf, 212, 1066, format_hex64_buf(utmrl_64, &mut b64), pal.text0, 2);
+    draw_mono_string(surf, 592, 1066, snap.ufs_utmrl_class_label, pal.warn, 2);
+
+    draw_mono_string(surf, 56, 1102, "T_FLAGS:", pal.text1, 2);
+    draw_mono_string(surf, 212, 1102, format_dma_flags_line(snap.ufs_utmrl_flags_mask, &mut b_line), pal.text0, 2);
+
+    draw_mono_string(surf, 56, 1138, "T_BANK :", pal.text1, 2);
+    draw_mono_string(
+        surf,
+        212,
+        1138,
+        format_bank_row(None, snap.ufs_utmrl_ram_base, snap.ufs_utmrl_ram_size, &mut b_bank),
+        pal.text0,
+        2,
+    );
+
+    draw_mono_string(surf, 56, 1174, "T_RSV  :", pal.text1, 2);
+    draw_mono_string(
+        surf,
+        212,
+        1174,
+        format_rsv_line(
+            snap.ufs_utmrl_rsv_base,
+            snap.ufs_utmrl_rsv_size,
+            if (snap.ufs_utmrl_flags_mask & DMA_FLAG_IN_RSV) != 0 {
+                Some(snap.ufs_utmrl_flags_mask)
+            } else {
+                None
+            },
+            &snap.ufs_utmrl_rsv_label,
+            snap.ufs_utmrl_rsv_label_len,
+            "NONE",
+            &mut b_line,
+        ),
+        if (snap.ufs_utmrl_flags_mask & DMA_FLAG_IN_RSV) != 0 { pal.warn } else { pal.text0 },
+        2,
+    );
+
+    draw_mono_string(surf, 56, 1214, "KMAP   :", pal.text1, 2);
+    draw_mono_string(surf, 212, 1214, "0x80000000..0x88000000 (128M TTBR1)", pal.text0, 2);
+
+    {
+        let mut f = FixedDiagBuf::new(&mut b_line);
+        f.push_hex_compact(snap.ufs_alloc_base);
+        f.push_str("..");
+        f.push_hex_compact(snap.ufs_alloc_base.saturating_add(snap.ufs_alloc_size));
+        f.push_str(" C:");
+        f.push_hex_compact(snap.ufs_safe_ceiling);
+        draw_mono_string(surf, 56, 1250, "ALLOC  :", pal.text1, 2);
+        draw_mono_string(surf, 212, 1250, f.finish(), pal.text0, 2);
+    }
+
+    {
+        let mut f = FixedDiagBuf::new(&mut b_line);
+        f.push_hex_compact(snap.ufs_dtb_addr);
+        f.push_str("+");
+        f.push_hex_compact(snap.ufs_dtb_size);
+        f.push_str(if snap.ufs_dtbo_merged { " DTBO:YES" } else { " DTBO:NO" });
+        draw_mono_string(surf, 56, 1286, "DTB    :", pal.text1, 2);
+        draw_mono_string(surf, 212, 1286, f.finish(), pal.text0, 2);
+    }
+
+    // Card C (`y = 1356..1844`): Runtime `/memory` banks `[0..10)`
+    draw_elevated_card(surf, SCREEN_MARGIN_X, 1356, CONTENT_W, 488, RADIUS_L, pal.base1, false, false, pal);
+    draw_string_aa(surf, 56, 1374, "Runtime /memory Banks (0..9)", pal.accent, pal.base1, 2);
+    {
+        let mut f = FixedDiagBuf::new(&mut b_line);
+        f.push_str("BK:");
+        f.push_u64(snap.ufs_ram_bank_count as u64);
+        f.push_str(" RSV:");
+        f.push_u64(snap.ufs_reserved_count as u64);
+        f.push_str(" MR:");
+        f.push_u64(snap.ufs_memreserve_count as u64);
+        let cnt_str = f.finish();
+        let cnt_w = crate::ui::font::measure_str_px(cnt_str, 2) + 32;
+        draw_pill_badge(
+            surf,
+            (SCREEN_MARGIN_X + CONTENT_W - 24).saturating_sub(cnt_w),
+            1368,
+            34,
+            cnt_str,
+            pal.surface_alt,
+            pal.text0,
+            2,
+        );
+    }
+    let bank_total = (snap.ufs_ram_bank_count as usize).min(16);
+    for row in 0..bank_total.min(10) {
+        let (b, s) = snap.ufs_ram_banks[row];
+        draw_mono_string(
+            surf,
+            56,
+            1420 + row * 38,
+            format_bank_row(Some(row), b, s, &mut b_bank),
+            pal.text0,
+            2,
+        );
+    }
+    if bank_total == 0 {
+        draw_mono_string(surf, 56, 1420, "NO RUNTIME DTB /memory BANKS CAPTURED", pal.warn, 2);
+    }
+
+    // Card D (`y = 1984..2244`): Remaining `/memory` banks `[10..15)` & U1 handoff gate note
+    draw_elevated_card(surf, SCREEN_MARGIN_X, 1984, CONTENT_W, 260, RADIUS_L, pal.base1, false, false, pal);
+    draw_string_aa(surf, 56, 2002, "Runtime /memory Banks (10..14) & U1 Gate", pal.accent, pal.base1, 2);
+    let ro_tag = if snap.ufs_ro_guard { "0 WRITES (RO)" } else { "ERR" };
+    let ro_w = crate::ui::font::measure_str_px(ro_tag, 2) + 32;
+    draw_pill_badge(
+        surf,
+        (SCREEN_MARGIN_X + CONTENT_W - 24).saturating_sub(ro_w),
+        1996,
+        34,
+        ro_tag,
+        pal.surface_alt,
+        if snap.ufs_ro_guard { pal.ok } else { pal.alert },
+        2,
+    );
+    let rem_rows = bank_total.saturating_sub(10).min(4);
+    for r in 0..rem_rows {
+        let bi = 10 + r;
+        let (b, s) = snap.ufs_ram_banks[bi];
+        draw_mono_string(
+            surf,
+            56,
+            2046 + r * 38,
+            format_bank_row(Some(bi), b, s, &mut b_bank),
+            pal.text0,
+            2,
+        );
+    }
+    if bank_total > 14 {
+        draw_mono_string(surf, 56, 2046 + 4 * 38, "+ EXTRA /memory BANKS BEYOND 14", pal.text1, 2);
+    } else {
+        draw_mono_string(
+            surf,
+            56,
+            2046 + rem_rows * 38,
+            "U1 GATE: Need DBR=0 & UTRL/UTMRL PA resolved",
+            pal.text1,
+            2,
+        );
     }
 }
 

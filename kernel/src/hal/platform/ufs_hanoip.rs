@@ -19,9 +19,11 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use crate::drivers::ufshci::{
     PhysDirectUfsBus, UfsCapacityInfo, UfsError, UfshciController, REG_CAP, REG_HCE, REG_HCMID,
     REG_HCPID, REG_HCS, REG_IE, REG_IS, REG_UECDL, REG_UECDME, REG_UECN, REG_UECPA, REG_UECT,
-    REG_UTMRLBA, REG_UTMRLBAU, REG_UTMRLDBR, REG_UTMRLRSR, REG_UTRLBA, REG_UTRLBAU, REG_UTRLDBR,
-    REG_UTRLRSR, REG_VER, REG_VS_UFS_CFG1, REG_VS_UFS_DBG, REG_VS_UFS_SYS1CLK_1US,
+    REG_UTMRLBA, REG_UTMRLBAU, REG_UTMRLDBR, REG_UTMRLRSR, REG_UTRLBA, REG_UTRLBAU, REG_UTRLCNR,
+    REG_UTRLDBR, REG_UTRLRSR, REG_VER, REG_VS_UFS_CFG1, REG_VS_UFS_DBG, REG_VS_UFS_SYS1CLK_1US,
 };
+#[cfg(not(test))]
+use crate::mm::dtb::{DmaAddressResolution, DtbRamBank};
 
 #[cfg(test)]
 #[path = "../../drivers/ufshci.rs"]
@@ -31,9 +33,18 @@ mod test_ufshci;
 use test_ufshci::{
     PhysDirectUfsBus, UfsCapacityInfo, UfsError, UfshciController, REG_CAP, REG_HCE, REG_HCMID,
     REG_HCPID, REG_HCS, REG_IE, REG_IS, REG_UECDL, REG_UECDME, REG_UECN, REG_UECPA, REG_UECT,
-    REG_UTMRLBA, REG_UTMRLBAU, REG_UTMRLDBR, REG_UTMRLRSR, REG_UTRLBA, REG_UTRLBAU, REG_UTRLDBR,
-    REG_UTRLRSR, REG_VER, REG_VS_UFS_CFG1, REG_VS_UFS_DBG, REG_VS_UFS_SYS1CLK_1US,
+    REG_UTMRLBA, REG_UTMRLBAU, REG_UTMRLDBR, REG_UTMRLRSR, REG_UTRLBA, REG_UTRLBAU, REG_UTRLCNR,
+    REG_UTRLDBR, REG_UTRLRSR, REG_VER, REG_VS_UFS_CFG1, REG_VS_UFS_DBG, REG_VS_UFS_SYS1CLK_1US,
 };
+#[cfg(test)]
+#[path = "../../mm/dtb.rs"]
+mod test_dtb;
+#[cfg(test)]
+#[allow(unused_imports)]
+use test_dtb::{DmaAddressClass, DmaAddressResolution, DtbRamBank, DtbReservedRegion};
+
+/// End of IndOS's current TTBR1 `PHYS_DIRECT_MAP` DRAM window (`0x8000_0000..0x8800_0000`).
+pub const INDOS_KERNEL_RAM_LIMIT: u64 = 0x8800_0000;
 
 pub const HANOIP_UFS_MEM_BASE: usize = 0x01D8_4000;
 pub const HANOIP_UFS_PHY_BASE: usize = 0x01D8_7000;
@@ -184,6 +195,47 @@ pub const fn classify_abl_handoff(
     }
 }
 
+/// U0-B classification of ABL-configured UTP/UTMR queues.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UfsQueueOwnership {
+    GatedOrUnprobed,
+    ControllerNotReady,
+    IdleReadyToAdopt,
+    RequestsInFlight,
+}
+
+impl UfsQueueOwnership {
+    pub const fn as_label(self) -> &'static str {
+        match self {
+            Self::GatedOrUnprobed => "GATED / UNPROBED",
+            Self::ControllerNotReady => "CTRL NOT READY (RDY=0)",
+            Self::IdleReadyToAdopt => "IDLE ABL QUEUE (DBR=0)",
+            Self::RequestsInFlight => "IN-FLIGHT CMD (DBR!=0)",
+        }
+    }
+}
+
+/// Classify ABL queue activity purely from read-only UFSHCI register state.
+pub const fn classify_queue_ownership(
+    status: UfsProbeStatus,
+    caps: UfshciDecodedCaps,
+    reg_utrldbr: u32,
+    reg_utmrldbr: u32,
+) -> UfsQueueOwnership {
+    match status {
+        UfsProbeStatus::ReadOnlyVerified => {
+            if !caps.hce_enabled || !caps.utrl_ready || !caps.utmrl_ready || !caps.uic_cmd_ready {
+                UfsQueueOwnership::ControllerNotReady
+            } else if reg_utrldbr == 0 && reg_utmrldbr == 0 {
+                UfsQueueOwnership::IdleReadyToAdopt
+            } else {
+                UfsQueueOwnership::RequestsInFlight
+            }
+        }
+        _ => UfsQueueOwnership::GatedOrUnprobed,
+    }
+}
+
 /// Pure decoder for JEDEC `UFSHCI_CAP` / `VER` / `HCS` / `HCE`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UfshciDecodedCaps {
@@ -227,6 +279,7 @@ pub const fn decode_ufshci_regs(cap: u32, ver: u32, hcs: u32, hce: u32) -> Ufshc
 pub struct UfsHanoipReport {
     pub status: UfsProbeStatus,
     pub handoff_state: UfsAblHandoffState,
+    pub queue_ownership: UfsQueueOwnership,
     pub dt_found: bool,
     pub dt_status_ok: bool,
     pub dt_base: u64,
@@ -276,6 +329,7 @@ pub struct UfsHanoipReport {
     pub reg_utrlba: u32,
     pub reg_utrlbau: u32,
     pub reg_utrldbr: u32,
+    pub reg_utrlcnr: u32,
     pub reg_utrlrsr: u32,
     pub reg_utmrlba: u32,
     pub reg_utmrlbau: u32,
@@ -285,6 +339,18 @@ pub struct UfsHanoipReport {
     pub reg_vs_cfg1: u32,
     pub reg_vs_dbg: u32,
     pub caps: UfshciDecodedCaps,
+    // U0-B DMA address & runtime memory resolution
+    pub utrl_resolution: DmaAddressResolution,
+    pub utmrl_resolution: DmaAddressResolution,
+    pub alloc_window_base: u64,
+    pub alloc_window_size: u64,
+    pub safe_ceiling: u64,
+    pub dtb_addr: u64,
+    pub dtb_size: u64,
+    pub dtb_ram_banks: [DtbRamBank; 16],
+    pub dtb_ram_bank_count: u8,
+    pub dtb_reserved_count: u8,
+    pub dtb_memreserve_count: u8,
     // SP-75 Resilience & IndFS checks
     pub write_guard_active: bool,
     pub blocked_write_attempts: u32,
@@ -303,6 +369,7 @@ impl UfsHanoipReport {
         Self {
             status: UfsProbeStatus::NotProbed,
             handoff_state: UfsAblHandoffState::Unprobed,
+            queue_ownership: UfsQueueOwnership::GatedOrUnprobed,
             dt_found: false,
             dt_status_ok: false,
             dt_base: 0,
@@ -352,6 +419,7 @@ impl UfsHanoipReport {
             reg_utrlba: 0,
             reg_utrlbau: 0,
             reg_utrldbr: 0,
+            reg_utrlcnr: 0,
             reg_utrlrsr: 0,
             reg_utmrlba: 0,
             reg_utmrlbau: 0,
@@ -361,6 +429,17 @@ impl UfsHanoipReport {
             reg_vs_cfg1: 0,
             reg_vs_dbg: 0,
             caps: decode_ufshci_regs(0, 0, 0, 0),
+            utrl_resolution: DmaAddressResolution::empty(),
+            utmrl_resolution: DmaAddressResolution::empty(),
+            alloc_window_base: 0,
+            alloc_window_size: 0,
+            safe_ceiling: 0,
+            dtb_addr: 0,
+            dtb_size: 0,
+            dtb_ram_banks: [DtbRamBank::empty(); 16],
+            dtb_ram_bank_count: 0,
+            dtb_reserved_count: 0,
+            dtb_memreserve_count: 0,
             write_guard_active: true,
             blocked_write_attempts: 0,
             physical_writes_issued: 0,
@@ -376,6 +455,14 @@ impl UfsHanoipReport {
 
     pub const fn bootloader_left_ufs_initialized(&self) -> bool {
         matches!(self.handoff_state, UfsAblHandoffState::InitializedLinkUp)
+    }
+
+    pub const fn utrl_addr64(&self) -> u64 {
+        ((self.reg_utrlbau as u64) << 32) | (self.reg_utrlba as u64)
+    }
+
+    pub const fn utmrl_addr64(&self) -> u64 {
+        ((self.reg_utmrlbau as u64) << 32) | (self.reg_utmrlba as u64)
     }
 }
 
@@ -450,6 +537,19 @@ pub fn probe_ufs_and_resilience() -> UfsHanoipReport {
         rep.dt_vdd_hba_supply = u.hc_vdd_hba_supply;
         rep.dt_bootargs_ufshc = u.bootargs_bootdevice_ufshc;
         rep.dt_bootargs_dtbo_idx = u.bootargs_dtbo_idx;
+        rep.alloc_window_base = inv.allocator_window_base as u64;
+        rep.alloc_window_size = inv.allocator_window_size as u64;
+        rep.safe_ceiling = inv.unreserved_safe_ceiling as u64;
+        rep.dtb_addr = inv.dtb_addr as u64;
+        rep.dtb_size = inv.dtb_size as u64;
+        rep.dtb_ram_bank_count = inv.dtb.ram_bank_count.min(16) as u8;
+        let mut bi = 0;
+        while bi < rep.dtb_ram_bank_count as usize {
+            rep.dtb_ram_banks[bi] = inv.dtb.ram_banks[bi];
+            bi += 1;
+        }
+        rep.dtb_reserved_count = inv.dtb.reserved_count.min(255) as u8;
+        rep.dtb_memreserve_count = inv.dtb.memreserve_count.min(255) as u8;
     }
 
     if !rep.dt_found || !rep.dt_status_ok {
@@ -514,6 +614,7 @@ pub fn probe_ufs_and_resilience() -> UfsHanoipReport {
                 rep.reg_utrlba = mmio_read(HANOIP_UFS_MEM_BASE + REG_UTRLBA);
                 rep.reg_utrlbau = mmio_read(HANOIP_UFS_MEM_BASE + REG_UTRLBAU);
                 rep.reg_utrldbr = mmio_read(HANOIP_UFS_MEM_BASE + REG_UTRLDBR);
+                rep.reg_utrlcnr = mmio_read(HANOIP_UFS_MEM_BASE + REG_UTRLCNR);
                 rep.reg_utrlrsr = mmio_read(HANOIP_UFS_MEM_BASE + REG_UTRLRSR);
                 rep.reg_utmrlba = mmio_read(HANOIP_UFS_MEM_BASE + REG_UTMRLBA);
                 rep.reg_utmrlbau = mmio_read(HANOIP_UFS_MEM_BASE + REG_UTMRLBAU);
@@ -525,10 +626,35 @@ pub fn probe_ufs_and_resilience() -> UfsHanoipReport {
             }
             rep.caps = decode_ufshci_regs(rep.reg_cap, rep.reg_ver, rep.reg_hcs, rep.reg_hce);
             rep.status = UfsProbeStatus::ReadOnlyVerified;
+            {
+                let inv = crate::mm::HARDWARE_INVENTORY.lock();
+                rep.utrl_resolution = inv.dtb.resolve_dma_address(
+                    rep.utrl_addr64(),
+                    (rep.caps.transfer_slots as u64).saturating_mul(32),
+                    rep.alloc_window_base,
+                    rep.alloc_window_size,
+                    INDOS_KERNEL_RAM_LIMIT,
+                    rep.dt_iommus_present,
+                );
+                rep.utmrl_resolution = inv.dtb.resolve_dma_address(
+                    rep.utmrl_addr64(),
+                    (rep.caps.task_mgmt_slots as u64).saturating_mul(80),
+                    rep.alloc_window_base,
+                    rep.alloc_window_size,
+                    INDOS_KERNEL_RAM_LIMIT,
+                    rep.dt_iommus_present,
+                );
+            }
         }
     }
 
     rep.handoff_state = classify_abl_handoff(rep.status, rep.caps);
+    rep.queue_ownership = classify_queue_ownership(
+        rep.status,
+        rep.caps,
+        rep.reg_utrldbr,
+        rep.reg_utmrldbr,
+    );
 
     // SP-74 hardware probe passes ONLY when DT runtime node is active, GDSC/AHB clocks are live,
     // and UFSHCI registers prove host enable + device presence.
@@ -756,5 +882,42 @@ mod tests {
         assert!(dev.write_block(0, &[0u8; 4096]).is_err());
         assert_eq!(dev.guard.blocked_writes, 1);
         assert_eq!(dev.guard.physical_writes, 0);
+    }
+
+    #[test]
+    fn u0b_queue_ownership_and_utrlcnr_offset_verification() {
+        assert_eq!(REG_UTRLCNR, 0x64);
+        let d = decode_ufshci_regs(0x1587_031F, 0x0000_0210, 0x0000_010F, 0x0000_0001);
+        assert_eq!(d.transfer_slots, 32);
+        assert_eq!(d.task_mgmt_slots, 8);
+        assert_eq!(
+            classify_queue_ownership(UfsProbeStatus::ReadOnlyVerified, d, 0, 0),
+            UfsQueueOwnership::IdleReadyToAdopt
+        );
+        assert_eq!(
+            classify_queue_ownership(UfsProbeStatus::ReadOnlyVerified, d, 1, 0),
+            UfsQueueOwnership::RequestsInFlight
+        );
+        assert_eq!(
+            classify_queue_ownership(UfsProbeStatus::ReadOnlyVerified, d, 0, 1),
+            UfsQueueOwnership::RequestsInFlight
+        );
+        let not_rdy = decode_ufshci_regs(0x1587_031F, 0x0000_0210, 0x0000_0109, 0x0000_0001);
+        assert_eq!(
+            classify_queue_ownership(UfsProbeStatus::ReadOnlyVerified, not_rdy, 0, 0),
+            UfsQueueOwnership::ControllerNotReady
+        );
+        assert_eq!(
+            classify_queue_ownership(UfsProbeStatus::PowerDomainGatedByAbl, d, 0, 0),
+            UfsQueueOwnership::GatedOrUnprobed
+        );
+
+        let mut rep = UfsHanoipReport::empty();
+        rep.reg_utrlba = 0x9999_1000;
+        rep.reg_utrlbau = 0;
+        rep.reg_utmrlba = 0x9999_2000;
+        rep.reg_utmrlbau = 1;
+        assert_eq!(rep.utrl_addr64(), 0x0000_0000_9999_1000);
+        assert_eq!(rep.utmrl_addr64(), 0x0000_0001_9999_2000);
     }
 }

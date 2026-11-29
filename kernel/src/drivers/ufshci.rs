@@ -50,6 +50,7 @@ pub const REG_UTRLBAU: usize = 0x54;
 pub const REG_UTRLDBR: usize = 0x58;
 pub const REG_UTRLCLR: usize = 0x5C;
 pub const REG_UTRLRSR: usize = 0x60;
+pub const REG_UTRLCNR: usize = 0x64;
 
 pub const REG_UTMRLBA: usize = 0x70;
 pub const REG_UTMRLBAU: usize = 0x74;

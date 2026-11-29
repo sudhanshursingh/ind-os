@@ -1,0 +1,50 @@
+{
+  "stage": "SP-74-U0",
+  "target_device": "Motorola Moto G60 (hanoip / XT2135-2 / SM7150-AC)",
+  "device_serial": "ZD2225QGHM",
+  "commit": "c417406",
+  "image": "target/indos-hanoip-boot.img",
+  "image_sha256": "687728eebe45517e9051a7b950f4c737bda0069f2d53dbaf8429f3a5d3c70673",
+  "boot_method": "fastboot boot (volatile RAM boot; 0 NAND writes)",
+  "timestamp_local": "2026-11-29",
+  "observed_developer_diagnostics_panel4": {
+    "dtbo": "MERGED",
+    "gdsc": "0xF8222000",
+    "clks": "0x000001FF",
+    "rst_io": "0x00000000",
+    "hce": "0x00000001",
+    "hcs": "0x0000010F",
+    "ver": "0x00000210",
+    "cap": "0x1587031F",
+    "utrlba": "0x99991000",
+    "utrlrsr": "0x00000001"
+  },
+  "decoded_findings": {
+    "ufshci_version": "2.1",
+    "hce_enabled": true,
+    "hce_crypto_general_en": false,
+    "hcs_dp": true,
+    "hcs_utrlrdy": true,
+    "hcs_utmrlrdy": true,
+    "hcs_ucrdy": true,
+    "hcs_upmcrs": 1,
+    "cap_nutrs_slots": 32,
+    "cap_nutmrs_slots": 8,
+    "cap_64bit_addr": true,
+    "cap_nortt": 3,
+    "cap_autoh8": true,
+    "cap_crypto_supported": true,
+    "gdsc_pwr_on": true,
+    "gdsc_sw_collapse": false,
+    "all_9_gcc_ufs_clocks_active": true,
+    "utrl_run_stop_enabled": true,
+    "requests_outstanding_known": false,
+    "utrlbau_utmrl_uec_observed": false,
+    "utrlba_0x99991000_outside_indos_128mb_ttbr1_map": true
+  },
+  "safety_and_non_claims": [
+    "No UPIU or SCSI command has been submitted on physical UFS yet",
+    "UTRLBA=0x99991000 must not be dereferenced until U0-B checks UTRLBAU, /memory, /reserved-memory, IOMMU, and doorbell state",
+    "Physical NAND writes remain blocked by INV-UFS-JRN-003 / Rule N-06"
+  ]
+}
