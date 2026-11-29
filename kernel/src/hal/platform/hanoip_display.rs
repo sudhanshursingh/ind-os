@@ -2158,7 +2158,22 @@ pub fn collect_system_snapshot(uptime_sec: u32, timer_live: bool) -> crate::ui::
         display_verified: disp_ok,
         dsi_mode,
         ufs_probed_ok: telemetry_ufs_ready(),
-        ufs_ro_guard: true,
+        ufs_data_live: ufs_rep.status == super::ufs_hanoip::UfsProbeStatus::ReadOnlyVerified,
+        ufs_ro_guard: !ufs_rep.persistent_rw_active,
+        ufs_rw_persistent: ufs_rep.persistent_rw_active,
+        ufs_ownership_label: ufs_rep.ownership_verdict.as_short_label(),
+        ufs_persist_lun: ufs_rep.persistent_lun,
+        ufs_persist_start_lba: ufs_rep.persistent_part_start_lba,
+        ufs_persist_blocks: ufs_rep.persistent_part_blocks,
+        ufs_persist_part_name: ufs_rep.persistent_part_name,
+        ufs_persist_part_name_len: ufs_rep.persistent_part_name_len,
+        ufs_persist_writes: ufs_rep.persistent_writes_issued,
+        ufs_persist_syncs: ufs_rep.persistent_syncs_issued,
+        ufs_blocked_writes: ufs_rep.blocked_write_attempts,
+        ufs_persist_boot_count: crate::fs::persist::persisted_boot_count(),
+        ufs_persist_note: ufs_rep.persistent_stage_note,
+        persist_mounted: crate::fs::persist::is_persistent_active(),
+        persist_restored_existing: crate::fs::persist::persistent_restored_existing(),
         touch_ap_ready: tp.ap_ready,
         touch_stage: super::ilitek_tddi::ap_stage_name(tp.ap_stage),
         touch_note: tp.note,
@@ -2505,11 +2520,19 @@ pub fn run_interactive_display_loop() -> ! {
             hw_initialized = true;
             let _ = super::hanoip::verify_sp72_boot_chain(boot_cnt);
             let _ = super::hanoip::verify_sp73_kernel_core();
-            let _ = super::ufs_hanoip::probe_ufs_and_resilience();
             let _ = super::display_panel::probe_display_panel();
             let _ = super::hanoip_probes::probe_hanoip_silicon_ro();
             touch_harness.init_hardware_pins();
             let _ = super::ilitek_tddi::probe_and_init_touch();
+
+            // Mount native IndFS on UFS GPT partition (falling back to RAM-only if hardware denies).
+            let ts_boot = crate::time::snapshot_now();
+            let pboot = crate::fs::mount_and_restore(&mut ui_state, ts_boot.utc_epoch_sec, loop_mono_ms);
+            ui_state.status_banner = if pboot.disk_present && (pboot.mounted_existing || pboot.formatted_fresh) {
+                "IndFS UFS storage mounted"
+            } else {
+                "RAM-only fallback active"
+            };
             ui_state.full_dirty = true;
         }
 
@@ -2544,6 +2567,100 @@ pub fn run_interactive_display_loop() -> ! {
             crate::ui::tick_active_gesture(&mut ui_state, loop_mono_ms, &mut || {
                 reprobe_touch_ic_action();
             });
+
+            if ui_state.pending_wifi_hw_scan {
+                ui_state.pending_wifi_hw_scan = false;
+                let mut raw_wifi = [crate::drivers::wcn3990_wifi::WifiRealScanEntry::empty();
+                    crate::drivers::wcn3990_wifi::WIFI_MAX_SCAN_RESULTS];
+                match super::hanoip_probes::hanoip_wifi_scan(&mut raw_wifi) {
+                    Ok(cnt) => {
+                        let mut mapped = [crate::ui::connectivity::WifiScanResultEntry::empty();
+                            crate::ui::connectivity::MAX_WIFI_SCAN_RESULTS];
+                        let n = cnt.min(mapped.len());
+                        for i in 0..n {
+                            let src = raw_wifi[i];
+                            mapped[i] = crate::ui::connectivity::WifiScanResultEntry {
+                                active: src.valid,
+                                ssid: src.ssid,
+                                ssid_len: src.ssid_len,
+                                bssid: src.bssid,
+                                rssi_dbm: src.rssi_dbm,
+                                channel: src.channel,
+                                security: match src.security {
+                                    crate::drivers::wcn3990_wifi::Iee80211Security::Open => {
+                                        crate::ui::connectivity::WifiSecurityKind::Open
+                                    }
+                                    crate::drivers::wcn3990_wifi::Iee80211Security::WpaPsk
+                                    | crate::drivers::wcn3990_wifi::Iee80211Security::Wpa2Psk => {
+                                        crate::ui::connectivity::WifiSecurityKind::Wpa2Psk
+                                    }
+                                    crate::drivers::wcn3990_wifi::Iee80211Security::Wpa3Sae => {
+                                        crate::ui::connectivity::WifiSecurityKind::Wpa3Sae
+                                    }
+                                },
+                            };
+                        }
+                        ui_state.wifi.set_real_scan_results(&mapped[..n]);
+                        ui_state.status_banner = ui_state.wifi.last_notice.unwrap_or("Scan complete");
+                    }
+                    Err(e) => {
+                        let msg = e.as_str();
+                        ui_state.wifi.fail_scan_with_hw_error(msg);
+                        ui_state.status_banner = msg;
+                    }
+                }
+                ui_state.full_dirty = true;
+            }
+
+            if ui_state.pending_bt_hw_scan {
+                ui_state.pending_bt_hw_scan = false;
+                let mut raw_bt = [crate::drivers::wcn3990_bt::BtDiscoveredDevice::empty();
+                    crate::drivers::wcn3990_bt::BT_MAX_DISCOVERED];
+                match super::hanoip_probes::hanoip_bt_scan(&mut raw_bt) {
+                    Ok(cnt) => {
+                        let mut mapped = [crate::ui::connectivity::BtScanResultEntry::empty();
+                            crate::ui::connectivity::MAX_BT_SCAN_RESULTS];
+                        let n = cnt.min(mapped.len());
+                        for i in 0..n {
+                            let src = raw_bt[i];
+                            mapped[i] = crate::ui::connectivity::BtScanResultEntry {
+                                active: src.valid,
+                                addr: src.bd_addr,
+                                name: src.name,
+                                name_len: src.name_len,
+                                rssi_dbm: src.rssi_dbm,
+                                is_ble: src.is_ble,
+                                class: crate::ui::connectivity::BtDeviceClass::Peripheral,
+                            };
+                        }
+                        ui_state.bluetooth.set_real_scan_results(&mapped[..n]);
+                        ui_state.status_banner =
+                            ui_state.bluetooth.last_notice.unwrap_or("BT scan complete");
+                    }
+                    Err(e) => {
+                        let msg = e.as_str();
+                        ui_state.bluetooth.fail_scan_with_hw_error(msg);
+                        ui_state.status_banner = msg;
+                    }
+                }
+                ui_state.full_dirty = true;
+            }
+
+            if ui_state.persist_dirty_flags != 0 && crate::fs::is_persistent_active() {
+                let _ = crate::fs::flush_if_persistent(&mut ui_state, false);
+                ui_state.full_dirty = true;
+            }
+
+            if let Some(is_reboot) = ui_state.pending_power_action.take() {
+                if crate::fs::is_persistent_active() {
+                    let _ = crate::fs::flush_if_persistent(&mut ui_state, true);
+                }
+                if is_reboot {
+                    super::hanoip::psci_system_reset();
+                } else {
+                    super::hanoip::psci_system_off();
+                }
+            }
         }
 
         let snap = collect_system_snapshot(current_second as u32, timer_live);

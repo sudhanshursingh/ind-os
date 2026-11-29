@@ -98,6 +98,7 @@ pub enum WifiRadioPhase {
     Disabled,
     HardwareUnavailable,
     Enabling,
+    Ready,
     Scanning,
     Authenticating,
     DhcpWait,
@@ -111,6 +112,7 @@ impl WifiRadioPhase {
             Self::Disabled => "Off",
             Self::HardwareUnavailable => "HW Pending",
             Self::Enabling => "Enabling...",
+            Self::Ready => "Ready",
             Self::Scanning => "Scanning...",
             Self::Authenticating => "Authenticating...",
             Self::DhcpWait => "DHCP Wait...",
@@ -227,11 +229,44 @@ fn copy_ascii_clean(src: &str, dst: &mut [u8]) -> u8 {
     len as u8
 }
 
+pub const MAX_WIFI_SCAN_RESULTS: usize = 8;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WifiScanResultEntry {
+    pub active: bool,
+    pub ssid: [u8; WIFI_SSID_CAP],
+    pub ssid_len: u8,
+    pub bssid: [u8; 6],
+    pub rssi_dbm: i8,
+    pub channel: u8,
+    pub security: WifiSecurityKind,
+}
+
+impl WifiScanResultEntry {
+    pub const fn empty() -> Self {
+        Self {
+            active: false,
+            ssid: [0; WIFI_SSID_CAP],
+            ssid_len: 0,
+            bssid: [0; 6],
+            rssi_dbm: 0,
+            channel: 0,
+            security: WifiSecurityKind::Open,
+        }
+    }
+
+    pub fn ssid_str(&self) -> &str {
+        let n = (self.ssid_len as usize).min(self.ssid.len());
+        core::str::from_utf8(&self.ssid[..n]).unwrap_or("")
+    }
+}
+
 pub struct WifiConfigState {
     pub desired_enabled: bool,
     pub phase: WifiRadioPhase,
     pub phase_since_ms: u64,
     pub profiles: [WifiProfile; MAX_WIFI_PROFILES],
+    pub scan_results: [WifiScanResultEntry; MAX_WIFI_SCAN_RESULTS],
     pub next_id: u32,
     pub selected_profile_id: Option<u32>,
     pub scan_attempts: u32,
@@ -256,6 +291,7 @@ impl WifiConfigState {
             phase: WifiRadioPhase::Disabled,
             phase_since_ms: 0,
             profiles: [WifiProfile::empty(); MAX_WIFI_PROFILES],
+            scan_results: [WifiScanResultEntry::empty(); MAX_WIFI_SCAN_RESULTS],
             next_id: 1,
             selected_profile_id: None,
             scan_attempts: 0,
@@ -458,10 +494,10 @@ impl WifiConfigState {
     pub fn trigger_scan(&mut self, hw_driver_ready: bool, now_ms: u64) -> Result<(), WifiError> {
         self.scan_attempts = self.scan_attempts.saturating_add(1);
         self.phase_since_ms = now_ms;
-        self.last_scan_ap_count = 0;
+        self.clear_scan_results();
         if !hw_driver_ready {
             self.phase = WifiRadioPhase::HardwareUnavailable;
-            self.last_error = Some("Scan failed: icnss@18800000 QMI FW pending");
+            self.last_error = Some("Scan failed: WCN3990 QMI/MSA PD offline");
             self.last_notice = None;
             return Err(WifiError::HardwareDriverPending);
         }
@@ -470,6 +506,38 @@ impl WifiConfigState {
         self.last_error = None;
         self.last_notice = Some("Scanning 2.4/5 GHz channels...");
         Ok(())
+    }
+
+    pub fn clear_scan_results(&mut self) {
+        self.scan_results = [WifiScanResultEntry::empty(); MAX_WIFI_SCAN_RESULTS];
+        self.last_scan_ap_count = 0;
+    }
+
+    pub fn set_real_scan_results(&mut self, entries: &[WifiScanResultEntry]) {
+        self.clear_scan_results();
+        let mut count = 0usize;
+        for &e in entries {
+            if !e.active || count >= MAX_WIFI_SCAN_RESULTS {
+                continue;
+            }
+            self.scan_results[count] = e;
+            count += 1;
+        }
+        self.last_scan_ap_count = count;
+        self.phase = WifiRadioPhase::Ready;
+        self.last_error = None;
+        self.last_notice = Some(if count > 0 {
+            "Hardware 802.11 scan complete"
+        } else {
+            "Scan complete: 0 beacons observed"
+        });
+    }
+
+    pub fn fail_scan_with_hw_error(&mut self, reason: &'static str) {
+        self.clear_scan_results();
+        self.phase = WifiRadioPhase::HardwareUnavailable;
+        self.last_error = Some(reason);
+        self.last_notice = None;
     }
 
     pub fn attempt_connect(&mut self, id: u32, hw_driver_ready: bool, now_ms: u64) -> Result<(), WifiError> {
@@ -795,12 +863,45 @@ impl BtPairedDevice {
     }
 }
 
+pub const MAX_BT_SCAN_RESULTS: usize = 8;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BtScanResultEntry {
+    pub active: bool,
+    pub addr: [u8; 6],
+    pub name: [u8; BT_NAME_CAP],
+    pub name_len: u8,
+    pub rssi_dbm: i8,
+    pub is_ble: bool,
+    pub class: BtDeviceClass,
+}
+
+impl BtScanResultEntry {
+    pub const fn empty() -> Self {
+        Self {
+            active: false,
+            addr: [0; 6],
+            name: [0; BT_NAME_CAP],
+            name_len: 0,
+            rssi_dbm: 0,
+            is_ble: true,
+            class: BtDeviceClass::Peripheral,
+        }
+    }
+
+    pub fn name_str(&self) -> &str {
+        let n = (self.name_len as usize).min(self.name.len());
+        core::str::from_utf8(&self.name[..n]).unwrap_or("")
+    }
+}
+
 pub struct BtConfigState {
     pub desired_enabled: bool,
     pub discoverable: bool,
     pub phase: BtRadioPhase,
     pub phase_since_ms: u64,
     pub devices: [BtPairedDevice; MAX_BT_PAIRED],
+    pub scan_results: [BtScanResultEntry; MAX_BT_SCAN_RESULTS],
     pub next_id: u32,
     pub selected_device_id: Option<u32>,
     pub scan_attempts: u32,
@@ -819,6 +920,7 @@ impl BtConfigState {
             phase: BtRadioPhase::Disabled,
             phase_since_ms: 0,
             devices: [BtPairedDevice::empty(); MAX_BT_PAIRED],
+            scan_results: [BtScanResultEntry::empty(); MAX_BT_SCAN_RESULTS],
             next_id: 1,
             selected_device_id: None,
             scan_attempts: 0,
@@ -913,10 +1015,10 @@ impl BtConfigState {
     pub fn trigger_scan(&mut self, hw_driver_ready: bool, now_ms: u64) -> Result<(), BtError> {
         self.scan_attempts = self.scan_attempts.saturating_add(1);
         self.phase_since_ms = now_ms;
-        self.last_scan_count = 0;
+        self.clear_scan_results();
         if !hw_driver_ready {
             self.phase = BtRadioPhase::HardwareUnavailable;
-            self.last_error = Some("LE scan failed: HSUART SE3 & NVM pending");
+            self.last_error = Some("LE scan failed: WCN3990 silent / no NVM patch");
             self.last_notice = None;
             return Err(BtError::HardwareDriverPending);
         }
@@ -925,6 +1027,38 @@ impl BtConfigState {
         self.last_error = None;
         self.last_notice = Some("LE Active Scan enabled (0x200C)...");
         Ok(())
+    }
+
+    pub fn clear_scan_results(&mut self) {
+        self.scan_results = [BtScanResultEntry::empty(); MAX_BT_SCAN_RESULTS];
+        self.last_scan_count = 0;
+    }
+
+    pub fn set_real_scan_results(&mut self, entries: &[BtScanResultEntry]) {
+        self.clear_scan_results();
+        let mut count = 0usize;
+        for &e in entries {
+            if !e.active || count >= MAX_BT_SCAN_RESULTS {
+                continue;
+            }
+            self.scan_results[count] = e;
+            count += 1;
+        }
+        self.last_scan_count = count;
+        self.phase = BtRadioPhase::Ready;
+        self.last_error = None;
+        self.last_notice = Some(if count > 0 {
+            "Hardware LE/Inquiry scan complete"
+        } else {
+            "BT scan complete: 0 devices nearby"
+        });
+    }
+
+    pub fn fail_scan_with_hw_error(&mut self, reason: &'static str) {
+        self.clear_scan_results();
+        self.phase = BtRadioPhase::HardwareUnavailable;
+        self.last_error = Some(reason);
+        self.last_notice = None;
     }
 
     pub fn attempt_connect(&mut self, id: u32, hw_driver_ready: bool, now_ms: u64) -> Result<(), BtError> {
@@ -1179,5 +1313,44 @@ mod tests {
 
         bt.unpair_device(did).unwrap();
         assert!(bt.devices[0].addr.iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn wifi_bt_real_scan_results_and_honest_failure_clearing() {
+        let mut wifi = WifiConfigState::new();
+        assert_eq!(wifi.last_scan_ap_count, 0);
+        assert!(wifi.scan_results.iter().all(|e| !e.active));
+
+        let mut ap = WifiScanResultEntry::empty();
+        ap.active = true;
+        ap.ssid[..8].copy_from_slice(b"RealLab5");
+        ap.ssid_len = 8;
+        ap.channel = 36;
+        ap.rssi_dbm = -52;
+        ap.security = WifiSecurityKind::Wpa3Sae;
+        wifi.set_real_scan_results(&[ap]);
+        assert_eq!(wifi.last_scan_ap_count, 1);
+        assert_eq!(wifi.scan_results[0].ssid_str(), "RealLab5");
+
+        wifi.fail_scan_with_hw_error("EAGAIN: Awaiting Modem MSA PD / icnss_qmi server");
+        assert_eq!(wifi.last_scan_ap_count, 0);
+        assert!(!wifi.scan_results[0].active);
+        assert_eq!(wifi.phase, WifiRadioPhase::HardwareUnavailable);
+
+        let mut bt = BtConfigState::new();
+        let mut dev = BtScanResultEntry::empty();
+        dev.active = true;
+        dev.addr = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66];
+        dev.name[..7].copy_from_slice(b"RealKbd");
+        dev.name_len = 7;
+        dev.rssi_dbm = -60;
+        bt.set_real_scan_results(&[dev]);
+        assert_eq!(bt.last_scan_count, 1);
+        assert_eq!(bt.scan_results[0].name_str(), "RealKbd");
+
+        bt.fail_scan_with_hw_error("ETIMEDOUT: WCN3990 silent on SE3 HSUART (VREG/EN off)");
+        assert_eq!(bt.last_scan_count, 0);
+        assert!(!bt.scan_results[0].active);
+        assert_eq!(bt.phase, BtRadioPhase::HardwareUnavailable);
     }
 }

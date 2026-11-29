@@ -247,6 +247,8 @@ pub struct WifiProbeReport {
     pub mac_addr: [u8; 6],
     pub fw_qmi_ready: bool,
     pub ce_rings_ready: bool,
+    pub msa_region_ok: bool,
+    pub hw_stage_label: &'static str,
 }
 
 impl WifiProbeReport {
@@ -261,6 +263,8 @@ impl WifiProbeReport {
             mac_addr: [0; 6],
             fw_qmi_ready: false,
             ce_rings_ready: false,
+            msa_region_ok: false,
+            hw_stage_label: "Unprobed",
         }
     }
 
@@ -268,7 +272,13 @@ impl WifiProbeReport {
         match self.status {
             ProbeStatus::Unprobed => "UNPROBED (HOST)",
             ProbeStatus::MissingDtbNode => "MISSING qcom,icnss DTB",
-            ProbeStatus::HardwareDisabled => "DTB icnss@18800000 (WCN3990 FW/QMI pending)",
+            ProbeStatus::HardwareDisabled => {
+                if self.msa_region_ok {
+                    "WCN3990 ICNSS/MSA OK (Wait Modem QMI)"
+                } else {
+                    "DTB icnss@18800000 (Wait MSA/QMI)"
+                }
+            }
             ProbeStatus::ProbedReady => "WCN3990 QMI/CE READY",
             _ => "UNAVAILABLE",
         }
@@ -286,6 +296,9 @@ pub struct BtProbeReport {
     pub hsuart_tx_ready: bool,
     pub nvm_patch_loaded: bool,
     pub hci_reset_ok: bool,
+    pub se3_clks_on: bool,
+    pub edl_soc_id: u32,
+    pub hw_stage_label: &'static str,
 }
 
 impl BtProbeReport {
@@ -300,6 +313,9 @@ impl BtProbeReport {
             hsuart_tx_ready: false,
             nvm_patch_loaded: false,
             hci_reset_ok: false,
+            se3_clks_on: false,
+            edl_soc_id: 0,
+            hw_stage_label: "Unprobed",
         }
     }
 
@@ -307,7 +323,13 @@ impl BtProbeReport {
         match self.status {
             ProbeStatus::Unprobed => "UNPROBED (HOST)",
             ProbeStatus::MissingDtbNode => "MISSING bt_wcn3990 / hsuart0 DTB",
-            ProbeStatus::HardwareDisabled => "DTB bt_wcn3990 + UART@88c000 (HCI/NVM pending)",
+            ProbeStatus::HardwareDisabled => {
+                if self.hsuart_tx_ready && self.se3_clks_on {
+                    "SE3 HSUART3 Live (BT Silent/No NVM)"
+                } else {
+                    "DTB bt_wcn3990 + UART@88c000 (Init pending)"
+                }
+            }
             ProbeStatus::ProbedReady => "WCN3990 H4/HCI READY",
             _ => "UNAVAILABLE",
         }
@@ -405,6 +427,9 @@ pub struct ProbeApertureMapResult {
     pub tsens_srot_mapped: bool,
     pub tsens_tm_mapped: bool,
     pub usb_dwc3_mapped: bool,
+    pub se3_uart_mapped: bool,
+    pub se3_tlmm_mapped: bool,
+    pub icnss_mmio_mapped: bool,
 }
 
 impl ProbeApertureMapResult {
@@ -416,6 +441,9 @@ impl ProbeApertureMapResult {
             tsens_srot_mapped: false,
             tsens_tm_mapped: false,
             usb_dwc3_mapped: false,
+            se3_uart_mapped: false,
+            se3_tlmm_mapped: false,
+            icnss_mmio_mapped: false,
         }
     }
 }
@@ -772,7 +800,22 @@ pub fn probe_aperture_map_status() -> ProbeApertureMapResult {
     *PROBE_APERTURES.lock()
 }
 
-/// Map `SP-80`/`SP-82`/`SP-84` 16KB `DEVICE_MMIO` apertures into TTBR1_EL1 on `hanoip`.
+#[cfg(not(test))]
+fn map_or_already_mapped(
+    pt_mgr: &mut crate::mm::PageTableManager16K,
+    phys_base: usize,
+    size: usize,
+) -> bool {
+    match pt_mgr.map_device_mmio_region(phys_base, size) {
+        Ok(_) => true,
+        Err(crate::mm::MmioMapError::MappingConflict) => {
+            pt_mgr.translate(crate::mm::PHYS_DIRECT_MAP + phys_base).is_some()
+        }
+        Err(_) => false,
+    }
+}
+
+/// Map `SP-80`/`SP-82`/`SP-84`/`SP-86`/`SP-87` 16KB `DEVICE_MMIO` apertures into TTBR1_EL1 on `hanoip`.
 /// Must ONLY be called when booting on `PLATFORM == "hanoip"`.
 #[cfg(not(test))]
 pub fn map_hanoip_probe_apertures(
@@ -796,6 +839,28 @@ pub fn map_hanoip_probe_apertures(
     let usb_dwc3_mapped = pt_mgr
         .map_device_mmio_region(HANOIP_SSUSB_DWC3_BASE, HANOIP_SSUSB_DWC3_MAP_SIZE)
         .is_ok();
+    let se3_uart_mapped = map_or_already_mapped(
+        pt_mgr,
+        crate::drivers::geni_uart::QUPV3_SE3_UART_BASE,
+        crate::drivers::geni_uart::QUPV3_SE3_UART_SIZE,
+    );
+    let se3_tlmm_mapped = map_or_already_mapped(
+        pt_mgr,
+        crate::drivers::geni_uart::TLMM_SOUTH_SE3_MAP_BASE,
+        crate::drivers::geni_uart::TLMM_SOUTH_SE3_MAP_SIZE,
+    );
+    let icnss_mmio_mapped = map_or_already_mapped(
+        pt_mgr,
+        crate::drivers::wcn3990_wifi::HANOIP_ICNSS_MEMBASE,
+        crate::drivers::wcn3990_wifi::HANOIP_ICNSS_MAP_SLICE,
+    );
+
+    crate::drivers::geni_uart::SE3_UART_MAPPED
+        .store(se3_uart_mapped, core::sync::atomic::Ordering::Release);
+    crate::drivers::geni_uart::SE3_TLMM_MAPPED
+        .store(se3_tlmm_mapped, core::sync::atomic::Ordering::Release);
+    crate::drivers::wcn3990_wifi::ICNSS_MMIO_MAPPED
+        .store(icnss_mmio_mapped, core::sync::atomic::Ordering::Release);
 
     let res = ProbeApertureMapResult {
         spmi_core_mapped,
@@ -804,6 +869,9 @@ pub fn map_hanoip_probe_apertures(
         tsens_srot_mapped,
         tsens_tm_mapped,
         usb_dwc3_mapped,
+        se3_uart_mapped,
+        se3_tlmm_mapped,
+        icnss_mmio_mapped,
     };
     *PROBE_APERTURES.lock() = res;
     res
@@ -886,6 +954,7 @@ pub fn probe_hanoip_silicon_ro() -> HanoipProbesReport {
     let dt_wifi;
     let dt_bt;
     let dt_audio;
+    let wlan_msa_rsv;
 
     {
         let inv = crate::mm::HARDWARE_INVENTORY.lock();
@@ -893,6 +962,14 @@ pub fn probe_hanoip_silicon_ro() -> HanoipProbesReport {
         dt_wifi = inv.dtb.wifi;
         dt_bt = inv.dtb.bt;
         dt_audio = inv.dtb.audio;
+        wlan_msa_rsv = inv
+            .dtb
+            .first_overlapping_reserved(
+                crate::drivers::wcn3990_wifi::HANOIP_WLAN_MSA_REGION_BASE,
+                crate::drivers::wcn3990_wifi::HANOIP_WLAN_MSA_REGION_BASE
+                    + crate::drivers::wcn3990_wifi::HANOIP_WLAN_MSA_REGION_SIZE,
+            )
+            .copied();
         for i in 0..inv.dtb.mmio_count {
             let m = &inv.dtb.mmio_devices[i];
             if !m.status_ok {
@@ -1023,26 +1100,104 @@ pub fn probe_hanoip_silicon_ro() -> HanoipProbesReport {
         pmic_rtc_wr_flag,
         false, // SPMI PMIC Arbiter EE/APID channel transaction driver not yet implemented
     );
-    let wifi = evaluate_wifi_probe(
+    let (msa_base, msa_size, msa_nomap) = match wlan_msa_rsv {
+        Some(r) => (r.base, r.size, r.no_map),
+        None => (0, 0, false),
+    };
+    let icnss_cfg = crate::drivers::wcn3990_wifi::IcnssPlatformConfig {
+        icnss_dtb_ok: dt_wifi.icnss_found && dt_wifi.icnss_status_ok,
+        membase: dt_wifi.icnss_base,
+        memsize: dt_wifi.icnss_size,
+        smmu_s1_bypass: dt_wifi.icnss_iommus_present,
+        msa_region_base: msa_base,
+        msa_region_size: msa_size,
+        msa_no_map: msa_nomap,
+        mac_found: dt_wifi.mac_found,
+        mac_addr: dt_wifi.mac_addr,
+        ce_irqs: [414, 415, 416, 417, 418, 419, 420, 421, 422, 423, 424, 425],
+    };
+    let mut wifi_ctrl = crate::drivers::wcn3990_wifi::Wcn3990WifiController::new(
+        crate::drivers::wcn3990_wifi::Sm7150IcnssHwBus {
+            mapped: maps.icnss_mmio_mapped,
+            msa_qmi_online: false,
+        },
+        icnss_cfg,
+    );
+    let _ = wifi_ctrl.validate_platform();
+    let msa_region_ok = matches!(
+        wifi_ctrl.stage,
+        crate::drivers::wcn3990_wifi::WifiHwStage::SuppliesAndSmmuReady
+            | crate::drivers::wcn3990_wifi::WifiHwStage::AwaitingMsaQmiPd
+            | crate::drivers::wcn3990_wifi::WifiHwStage::FwQmiReady
+            | crate::drivers::wcn3990_wifi::WifiHwStage::CeAndHtcReady
+            | crate::drivers::wcn3990_wifi::WifiHwStage::WmiInitialized
+    );
+    let wifi_stage_label = wifi_ctrl.stage.short_label();
+    *HANOIP_WIFI_CTRL.lock() = Some(wifi_ctrl);
+    let mut wifi = evaluate_wifi_probe(
         dt_wifi.icnss_found,
         dt_wifi.icnss_status_ok,
         dt_wifi.icnss_base,
         dt_wifi.icnss_iommus_present,
         dt_wifi.mac_found,
         dt_wifi.mac_addr,
-        false, // ADSP/MSA PIL + QMI WLAN server + CE rings not implemented yet
+        false,
         false,
     );
-    let bt = evaluate_bt_probe(
+    wifi.msa_region_ok = msa_region_ok;
+    wifi.hw_stage_label = wifi_stage_label;
+
+    let mut bt_uart_ok = false;
+    let mut bt_se3_clks_on = false;
+    let mut bt_hci_reset_ok = false;
+    let mut bt_edl_soc_id = 0u32;
+    let mut bt_stage_label = "DTB/HSUART Pending";
+    let mut bt_mac_found = dt_bt.mac_found;
+    let mut bt_mac_addr = dt_bt.mac_addr;
+
+    if dt_bt.wcn3990_found
+        && dt_bt.wcn3990_status_ok
+        && dt_bt.hsuart_found
+        && dt_bt.hsuart_status_ok
+        && maps.se3_uart_mapped
+        && maps.se3_tlmm_mapped
+    {
+        let (m_on, s_on, se3_on) = crate::drivers::geni_uart::enable_se3_clocks_and_pins();
+        bt_se3_clks_on = m_on && s_on && se3_on;
+        let mut uart =
+            crate::drivers::geni_uart::GeniSeUart::new(crate::drivers::geni_uart::Sm7150Se3UartBus);
+        if uart.init_uart_8n1(m_on, s_on, se3_on).is_ok() {
+            bt_uart_ok = true;
+            let mut bt_ctrl = crate::drivers::wcn3990_bt::Wcn3990BtController::new(
+                crate::drivers::wcn3990_bt::OwnedGeniSe3BtTransport { uart },
+            );
+            let seeded = if bt_mac_found { Some(bt_mac_addr) } else { None };
+            let _ = bt_ctrl.probe_and_initialize(seeded);
+            bt_hci_reset_ok =
+                matches!(bt_ctrl.stage, crate::drivers::wcn3990_bt::BtHwStage::HciReady);
+            bt_edl_soc_id = bt_ctrl.edl_soc_id;
+            bt_stage_label = bt_ctrl.stage.short_label();
+            if bt_ctrl.has_bd_addr {
+                bt_mac_found = true;
+                bt_mac_addr = bt_ctrl.local_bd_addr;
+            }
+            *HANOIP_BT_CTRL.lock() = Some(bt_ctrl);
+        }
+    }
+
+    let mut bt = evaluate_bt_probe(
         dt_bt.wcn3990_found && dt_bt.wcn3990_status_ok,
         dt_bt.hsuart_found && dt_bt.hsuart_status_ok,
         dt_bt.hsuart_base,
-        dt_bt.mac_found,
-        dt_bt.mac_addr,
-        false, // SE3 HSUART 4-wire flow control, PM6150 BT VREG, WCN3990 NVM patch not wired yet
+        bt_mac_found,
+        bt_mac_addr,
+        bt_uart_ok,
         false,
-        false,
+        bt_hci_reset_ok,
     );
+    bt.se3_clks_on = bt_se3_clks_on;
+    bt.edl_soc_id = bt_edl_soc_id;
+    bt.hw_stage_label = bt_stage_label;
     let audio = evaluate_audio_probe(
         dt_audio.lpass_found && dt_audio.lpass_status_ok,
         dt_audio.lpass_base,
@@ -1067,6 +1222,79 @@ pub fn probe_hanoip_silicon_ro() -> HanoipProbesReport {
     };
     *PROBES_REPORT.lock() = report;
     report
+}
+
+#[cfg(not(test))]
+static HANOIP_WIFI_CTRL: crate::sync::Spinlock<
+    Option<
+        crate::drivers::wcn3990_wifi::Wcn3990WifiController<
+            crate::drivers::wcn3990_wifi::Sm7150IcnssHwBus,
+        >,
+    >,
+> = crate::sync::Spinlock::new(None);
+
+#[cfg(not(test))]
+static HANOIP_BT_CTRL: crate::sync::Spinlock<
+    Option<
+        crate::drivers::wcn3990_bt::Wcn3990BtController<
+            crate::drivers::wcn3990_bt::OwnedGeniSe3BtTransport,
+        >,
+    >,
+> = crate::sync::Spinlock::new(None);
+
+#[cfg(not(test))]
+pub fn hanoip_wifi_scan(
+    out: &mut [crate::drivers::wcn3990_wifi::WifiRealScanEntry;
+        crate::drivers::wcn3990_wifi::WIFI_MAX_SCAN_RESULTS],
+) -> Result<usize, crate::drivers::wcn3990_wifi::WifiHwError> {
+    let mut guard = HANOIP_WIFI_CTRL.lock();
+    let Some(ctrl) = guard.as_mut() else {
+        return Err(crate::drivers::wcn3990_wifi::WifiHwError::DtbNodeMissing);
+    };
+    let count = ctrl.scan_networks()?;
+    let limit = count.min(out.len());
+    for i in 0..limit {
+        out[i] = ctrl.scan_results[i];
+    }
+    Ok(limit)
+}
+
+#[cfg(not(test))]
+pub fn hanoip_wifi_connect(
+    ssid: &str,
+    bssid: [u8; 6],
+) -> Result<(), crate::drivers::wcn3990_wifi::WifiHwError> {
+    let mut guard = HANOIP_WIFI_CTRL.lock();
+    let Some(ctrl) = guard.as_mut() else {
+        return Err(crate::drivers::wcn3990_wifi::WifiHwError::DtbNodeMissing);
+    };
+    ctrl.connect_to_ap(ssid, bssid)
+}
+
+#[cfg(not(test))]
+pub fn hanoip_bt_scan(
+    out: &mut [crate::drivers::wcn3990_bt::BtDiscoveredDevice;
+        crate::drivers::wcn3990_bt::BT_MAX_DISCOVERED],
+) -> Result<usize, crate::drivers::wcn3990_bt::BtHwError> {
+    let mut guard = HANOIP_BT_CTRL.lock();
+    let Some(ctrl) = guard.as_mut() else {
+        return Err(crate::drivers::wcn3990_bt::BtHwError::UartNotReady);
+    };
+    let count = ctrl.scan_ble_and_classic()?;
+    let limit = count.min(out.len());
+    for i in 0..limit {
+        out[i] = ctrl.discovered[i];
+    }
+    Ok(limit)
+}
+
+#[cfg(not(test))]
+pub fn hanoip_bt_connect(addr: [u8; 6]) -> Result<(), crate::drivers::wcn3990_bt::BtHwError> {
+    let mut guard = HANOIP_BT_CTRL.lock();
+    let Some(ctrl) = guard.as_mut() else {
+        return Err(crate::drivers::wcn3990_bt::BtHwError::UartNotReady);
+    };
+    ctrl.connect_device(addr)
 }
 
 /// Pure evaluator for `SP-91` LPASS Audio & `SP-95` PM6150L Vibrator LDO read-only discovery.
@@ -1130,6 +1358,9 @@ pub const fn evaluate_bt_probe(
         hsuart_tx_ready,
         nvm_patch_loaded,
         hci_reset_ok,
+        se3_clks_on: hsuart_tx_ready,
+        edl_soc_id: 0,
+        hw_stage_label: if status.is_ready() { "HCI Ready" } else { "DTB/HSUART Pending" },
     }
 }
 
@@ -1161,6 +1392,8 @@ pub const fn evaluate_wifi_probe(
         mac_addr,
         fw_qmi_ready,
         ce_rings_ready,
+        msa_region_ok: false,
+        hw_stage_label: if status.is_ready() { "WMI/CE Ready" } else { "DTB/QMI Pending" },
     }
 }
 

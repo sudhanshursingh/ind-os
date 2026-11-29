@@ -209,6 +209,8 @@ pub enum UiAction {
     ToggleConsent(ConsentScope),
     VerifySettingsIntegrity,
     ResetSettingsDefaults,
+    RestartDevice,
+    ShutdownDevice,
     SetShadeTab(ShadeViewTab),
     ToggleDnd,
     ToggleNotifGrouping,
@@ -661,7 +663,22 @@ pub struct SystemSnapshot {
     pub display_verified: bool,
     pub dsi_mode: &'static str,
     pub ufs_probed_ok: bool,
+    pub ufs_data_live: bool,
     pub ufs_ro_guard: bool,
+    pub ufs_rw_persistent: bool,
+    pub ufs_ownership_label: &'static str,
+    pub ufs_persist_lun: u8,
+    pub ufs_persist_start_lba: u64,
+    pub ufs_persist_blocks: u64,
+    pub ufs_persist_part_name: [u8; 36],
+    pub ufs_persist_part_name_len: usize,
+    pub ufs_persist_writes: u32,
+    pub ufs_persist_syncs: u32,
+    pub ufs_blocked_writes: u32,
+    pub ufs_persist_boot_count: u64,
+    pub ufs_persist_note: &'static str,
+    pub persist_mounted: bool,
+    pub persist_restored_existing: bool,
     pub touch_ap_ready: bool,
     pub touch_stage: &'static str,
     pub touch_note: &'static str,
@@ -840,7 +857,22 @@ impl SystemSnapshot {
             display_verified: false,
             dsi_mode: "Unavailable",
             ufs_probed_ok: false,
+            ufs_data_live: false,
             ufs_ro_guard: true,
+            ufs_rw_persistent: false,
+            ufs_ownership_label: "UNPROBED (HOST)",
+            ufs_persist_lun: 0,
+            ufs_persist_start_lba: 0,
+            ufs_persist_blocks: 0,
+            ufs_persist_part_name: [0; 36],
+            ufs_persist_part_name_len: 0,
+            ufs_persist_writes: 0,
+            ufs_persist_syncs: 0,
+            ufs_blocked_writes: 0,
+            ufs_persist_boot_count: 0,
+            ufs_persist_note: "UNPROBED",
+            persist_mounted: false,
+            persist_restored_existing: false,
             touch_ap_ready: false,
             touch_stage: "Not Run",
             touch_note: "Pending",
@@ -1136,6 +1168,9 @@ pub struct IndosShellState {
     pub gesture_committed: bool,
     pub shade_expanded: bool,
     pub diag_ufs_page: bool,
+    pub pending_power_action: Option<bool>,
+    pub pending_wifi_hw_scan: bool,
+    pub pending_bt_hw_scan: bool,
 }
 
 impl IndosShellState {
@@ -1215,6 +1250,9 @@ impl IndosShellState {
             gesture_committed: false,
             shade_expanded: false,
             diag_ufs_page: false,
+            pending_power_action: None,
+            pending_wifi_hw_scan: false,
+            pending_bt_hw_scan: false,
         }
     }
 
@@ -2870,6 +2908,29 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                         });
                         next_id += 1;
                     }
+                    let bw = (cw - 20) / 2;
+                    t.push(UiTarget {
+                        id: next_id,
+                        x: mx,
+                        y: 1236,
+                        w: bw,
+                        h: 88,
+                        label: "Restart Device",
+                        role: UiRole::ActionBtn,
+                        action: UiAction::RestartDevice,
+                    });
+                    next_id += 1;
+                    t.push(UiTarget {
+                        id: next_id,
+                        x: mx + bw + 20,
+                        y: 1236,
+                        w: bw,
+                        h: 88,
+                        label: "Power Off",
+                        role: UiRole::SecondaryCard,
+                        action: UiAction::ShutdownDevice,
+                    });
+                    next_id += 1;
                 }
             }
             let _ = next_id;
@@ -3055,9 +3116,9 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
             t.push(UiTarget {
                 id: next_id,
                 x: mx,
-                y: 1860,
+                y: 216,
                 w: btn3_w,
-                h: 104,
+                h: 72,
                 label: "Re-probe Touch",
                 role: UiRole::PrimaryCard,
                 action: UiAction::ReprobeTouchIc,
@@ -3066,9 +3127,9 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
             t.push(UiTarget {
                 id: next_id,
                 x: mx + btn3_w + 16,
-                y: 1860,
+                y: 216,
                 w: btn3_w,
-                h: 104,
+                h: 72,
                 label: "Touch Canvas",
                 role: UiRole::SecondaryCard,
                 action: UiAction::OpenScreen(ShellScreen::TouchTest),
@@ -3077,9 +3138,9 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
             t.push(UiTarget {
                 id: next_id,
                 x: mx + (btn3_w + 16) * 2,
-                y: 1860,
+                y: 216,
                 w: btn3_w,
-                h: 104,
+                h: 72,
                 label: if ui.diag_ufs_page { "Overview" } else { "UFS U0-B Map" },
                 role: UiRole::SecondaryCard,
                 action: UiAction::ToggleDiagUfsPage,
@@ -4759,6 +4820,16 @@ pub fn execute_ui_action(
             }
             ui.full_dirty = true;
         }
+        UiAction::RestartDevice => {
+            ui.pending_power_action = Some(true);
+            ui.status_banner = "Syncing IndFS & restarting...";
+            ui.full_dirty = true;
+        }
+        UiAction::ShutdownDevice => {
+            ui.pending_power_action = Some(false);
+            ui.status_banner = "Syncing IndFS & powering off...";
+            ui.full_dirty = true;
+        }
         UiAction::SetShadeTab(tab) => {
             ui.notifications.active_tab = tab;
             if ui.screen != ShellScreen::QuickSettings {
@@ -5392,8 +5463,20 @@ pub fn execute_ui_action(
             ui.focus_idx = 0;
             ui.captured_target_idx = None;
             ui.status_banner = match cat {
-                SettingsCategory::Network => "Wi-Fi & Network (WCN3990 radio driver pending)",
-                SettingsCategory::Bluetooth => "Bluetooth (WCN3990 H4/HCI driver pending)",
+                SettingsCategory::Network => {
+                    if ui.wifi_hw_ready {
+                        "Wi-Fi & Network (WCN3990 WMI ready)"
+                    } else {
+                        "Wi-Fi & Network (WCN3990 ICNSS driver; QMI pending)"
+                    }
+                }
+                SettingsCategory::Bluetooth => {
+                    if ui.bt_hw_ready {
+                        "Bluetooth (WCN3990 H4/HCI ready)"
+                    } else {
+                        "Bluetooth (WCN3990 SE3 driver; NVM pending)"
+                    }
+                }
                 SettingsCategory::Audio => "Sound & Audio (LPASS/WCD937x codec pending)",
                 _ => cat.title(),
             };
@@ -5406,13 +5489,14 @@ pub fn execute_ui_action(
             ui.full_dirty = true;
         }
         UiAction::WifiScanNow => {
+            ui.pending_wifi_hw_scan = true;
             match ui.wifi.trigger_scan(ui.wifi_hw_ready, ui.last_mono_ms) {
                 Ok(_) => ui.status_banner = "Scanning 2.4/5 GHz networks...",
                 Err(_) => {
                     ui.status_banner = ui
                         .wifi
                         .last_error
-                        .unwrap_or("Scan failed: WCN3990 QMI/CE driver pending");
+                        .unwrap_or("Scan failed: WCN3990 QMI/MSA PD offline");
                 }
             }
             ui.full_dirty = true;
@@ -5487,13 +5571,14 @@ pub fn execute_ui_action(
             ui.full_dirty = true;
         }
         UiAction::BtScanNow => {
+            ui.pending_bt_hw_scan = true;
             match ui.bluetooth.trigger_scan(ui.bt_hw_ready, ui.last_mono_ms) {
                 Ok(_) => ui.status_banner = "LE Active Scan enabled (0x200C)...",
                 Err(_) => {
                     ui.status_banner = ui
                         .bluetooth
                         .last_error
-                        .unwrap_or("Scan failed: WCN3990 HSUART/HCI pending");
+                        .unwrap_or("Scan failed: WCN3990 silent / no NVM patch");
                 }
             }
             ui.full_dirty = true;
@@ -8108,6 +8193,38 @@ fn render_settings<S: PixelSurface + ?Sized>(
                 let boot_s = format_count_label("Boot #", ui.persisted_boot_count as usize, "", &mut bbuf);
                 draw_pill_badge(surf, SCREEN_MARGIN_X + 700, 1142, 44, boot_s, pal.accent_soft, pal.accent, 2);
             }
+            if let Some((idx, t)) = find_target_by_action(targets, UiAction::RestartDevice) {
+                draw_pill_button(
+                    surf,
+                    t.x as usize,
+                    t.y as usize,
+                    t.w as usize,
+                    t.h as usize,
+                    RADIUS_M,
+                    t.label,
+                    ButtonRole::Primary,
+                    cap == Some(idx),
+                    k_focus == Some(idx),
+                    sc,
+                    pal,
+                );
+            }
+            if let Some((idx, t)) = find_target_by_action(targets, UiAction::ShutdownDevice) {
+                draw_pill_button(
+                    surf,
+                    t.x as usize,
+                    t.y as usize,
+                    t.w as usize,
+                    t.h as usize,
+                    RADIUS_M,
+                    t.label,
+                    ButtonRole::Secondary,
+                    cap == Some(idx),
+                    k_focus == Some(idx),
+                    sc,
+                    pal,
+                );
+            }
         }
     }
 
@@ -8115,7 +8232,8 @@ fn render_settings<S: PixelSurface + ?Sized>(
         cat,
         SettingsCategory::Network | SettingsCategory::Bluetooth | SettingsCategory::Audio
     ) {
-        draw_string_centered_aa(surf, 100, 1268, 880, 44, ui.status_banner, pal.text1, pal.base0, 2);
+        let banner_y = if cat == SettingsCategory::System { 1364 } else { 1268 };
+        draw_string_centered_aa(surf, 100, banner_y, 880, 44, ui.status_banner, pal.text1, pal.base0, 2);
     }
 }
 
@@ -8351,21 +8469,43 @@ fn render_settings_bluetooth<S: PixelSurface + ?Sized>(
         }
     }
 
-    // 4. Honest LE Scan Card (`y = 1440..1640`)
-    draw_elevated_card(surf, SCREEN_MARGIN_X, 1440, CONTENT_W, 192, RADIUS_L, pal.surface_alt, false, false, pal);
+    // 4. Honest LE Scan Card (`y = 1440..1720`)
+    let bt_card_h = if ui.bluetooth.last_scan_count > 0 { 268 } else { 192 };
+    draw_elevated_card(surf, SCREEN_MARGIN_X, 1440, CONTENT_W, bt_card_h, RADIUS_L, pal.surface_alt, false, false, pal);
     let mut sb = [0u8; 40];
     let s_lbl = format_count_label("Live BT Scan: ", ui.bluetooth.last_scan_count, " devices discovered", &mut sb);
-    draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1470, s_lbl, pal.text0, pal.surface_alt, sc);
-    let bt_det = if snap.bt_driver_ready {
-        "WCN3990 H4/HCI ready (HCI_LE_Set_Scan_Enable)"
+    draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1466, s_lbl, pal.text0, pal.surface_alt, sc);
+    let bt_det = ui
+        .bluetooth
+        .last_error
+        .or(ui.bluetooth.last_notice)
+        .unwrap_or(if snap.bt_driver_ready {
+            "WCN3990 H4/HCI ready (HCI_LE_Set_Scan_Enable)"
+        } else {
+            snap.bt_status_label
+        });
+    draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1518, bt_det, pal.text1, pal.surface_alt, 2);
+    if ui.bluetooth.last_scan_count > 0 {
+        let mut srow = 0usize;
+        for d in ui.bluetooth.scan_results.iter() {
+            if !d.active || srow >= 3 {
+                continue;
+            }
+            let sy = 1564 + srow * 34;
+            let mut dbuf = [0u8; 17];
+            let m_s = format_mac_colon(&d.addr, &mut dbuf);
+            let nm = if d.name_len > 0 { d.name_str() } else { m_s };
+            let mut nb = [0u8; 44];
+            draw_string_aa(surf, SCREEN_MARGIN_X + 28, sy, truncate_ascii_preview(nm, 20, &mut nb), pal.text0, pal.surface_alt, 2);
+            draw_right_aligned_str(surf, SCREEN_MARGIN_X + CONTENT_W - 28, sy, 420, m_s, pal.text1, pal.surface_alt, 2);
+            srow += 1;
+        }
     } else {
-        "HSUART SE3 / NVM patch pending (zero fake devices)"
-    };
-    draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1526, bt_det, pal.text1, pal.surface_alt, 2);
-    let mut ab = [0u8; 40];
-    draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1574, format_count_label("Scan requests: ", ui.bluetooth.scan_attempts as usize, "", &mut ab), pal.text1, pal.surface_alt, 2);
+        let mut ab = [0u8; 40];
+        draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1568, format_count_label("Scan requests: ", ui.bluetooth.scan_attempts as usize, "", &mut ab), pal.text1, pal.surface_alt, 2);
+    }
 
-    draw_string_centered_aa(surf, 80, 1684, 920, 44, ui.status_banner, pal.text1, pal.base0, 2);
+    draw_string_centered_aa(surf, 80, 1732, 920, 44, ui.status_banner, pal.text1, pal.base0, 2);
 }
 
 fn render_settings_network<S: PixelSurface + ?Sized>(
@@ -8506,22 +8646,42 @@ fn render_settings_network<S: PixelSurface + ?Sized>(
                 }
             }
 
-            // 4. Honest Live Scan Status Card (`y = 1488..1688`)
-            draw_elevated_card(surf, SCREEN_MARGIN_X, 1488, CONTENT_W, 192, RADIUS_L, pal.surface_alt, false, false, pal);
+            // 4. Honest Live Scan Status Card (`y = 1488..1760`)
+            let wf_card_h = if ui.wifi.last_scan_ap_count > 0 { 268 } else { 192 };
+            draw_elevated_card(surf, SCREEN_MARGIN_X, 1488, CONTENT_W, wf_card_h, RADIUS_L, pal.surface_alt, false, false, pal);
             let mut sc_buf = [0u8; 40];
             let sc_cnt = format_count_label("Live AP Scan: ", ui.wifi.last_scan_ap_count, " networks found", &mut sc_buf);
-            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1518, sc_cnt, pal.text0, pal.surface_alt, sc);
-            let detail = if snap.wifi_driver_ready {
-                "WCN3990 radio ready for 802.11 scan"
+            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1514, sc_cnt, pal.text0, pal.surface_alt, sc);
+            let detail = ui
+                .wifi
+                .last_error
+                .or(ui.wifi.last_notice)
+                .unwrap_or(if snap.wifi_driver_ready {
+                    "WCN3990 radio ready for 802.11 scan"
+                } else {
+                    snap.wifi_status_label
+                });
+            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1566, detail, pal.text1, pal.surface_alt, 2);
+            if ui.wifi.last_scan_ap_count > 0 {
+                let mut srow = 0usize;
+                for ap in ui.wifi.scan_results.iter() {
+                    if !ap.active || srow >= 3 {
+                        continue;
+                    }
+                    let sy = 1612 + srow * 34;
+                    let mut nb = [0u8; 44];
+                    let ssid_lbl = if ap.ssid_len > 0 { ap.ssid_str() } else { "<hidden SSID>" };
+                    draw_string_aa(surf, SCREEN_MARGIN_X + 28, sy, truncate_ascii_preview(ssid_lbl, 22, &mut nb), pal.text0, pal.surface_alt, 2);
+                    draw_right_aligned_str(surf, SCREEN_MARGIN_X + CONTENT_W - 28, sy, 320, ap.security.label(), pal.text1, pal.surface_alt, 2);
+                    srow += 1;
+                }
             } else {
-                "WCN3990 QMI/CE FW pending (zero fake APs)"
-            };
-            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1574, detail, pal.text1, pal.surface_alt, 2);
-            let mut at_buf = [0u8; 40];
-            let at_lbl = format_count_label("Scan requests: ", ui.wifi.scan_attempts as usize, "", &mut at_buf);
-            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1622, at_lbl, pal.text1, pal.surface_alt, 2);
+                let mut at_buf = [0u8; 40];
+                let at_lbl = format_count_label("Scan requests: ", ui.wifi.scan_attempts as usize, "", &mut at_buf);
+                draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1616, at_lbl, pal.text1, pal.surface_alt, 2);
+            }
 
-            draw_string_centered_aa(surf, 80, 1732, 920, 44, ui.status_banner, pal.text1, pal.base0, 2);
+            draw_string_centered_aa(surf, 80, 1776, 920, 44, ui.status_banner, pal.text1, pal.base0, 2);
         }
         WifiView::AddProfile => {
             for (idx, &t) in targets.iter().enumerate() {
@@ -8654,9 +8814,13 @@ fn render_diagnostics<S: PixelSurface + ?Sized>(
         surf,
         "Developer Diagnostics",
         Some(if ui.diag_ufs_page {
-            "UFS U0-B DMA & memory map (Read-Only)"
+            if snap.ufs_rw_persistent {
+                "UFS registers, partition bounds & memory map"
+            } else {
+                "UFS U0-B DMA & memory map (Read-Only)"
+            }
         } else {
-            "Isolated engineering telemetry"
+            "Storage, Write Guard, Touch & SoC telemetry"
         }),
         ui,
         pal,
@@ -8684,12 +8848,12 @@ fn render_diagnostics<S: PixelSurface + ?Sized>(
         };
         draw_pill_button(
             surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_M, t.label,
-            role, cap == Some(idx), k_focus == Some(idx), sc, pal,
+            role, cap == Some(idx), k_focus == Some(idx), 2, pal,
         );
     }
 
     if ui.diag_ufs_page {
-        render_diagnostics_ufs_u0b(surf, snap, pal);
+        render_diagnostics_ufs_u0b(surf, ui, snap, pal);
         return;
     }
 
@@ -8711,175 +8875,326 @@ fn render_diagnostics<S: PixelSurface + ?Sized>(
     let mut b_ram = [0u8; 20];
     let mut b_frq = [0u8; 20];
     let mut b_tck = [0u8; 20];
-    let mut b_cirq = [0u8; 20];
-    let mut b_cpol = [0u8; 20];
-    let mut b_sim = [0u8; 20];
+    let mut b_diag = [0u8; 64];
 
-    // Panel 1: Build & Firmware Provenance (`y = 240..540`)
-    draw_elevated_card(surf, SCREEN_MARGIN_X, 240, CONTENT_W, 300, RADIUS_L, pal.base1, false, false, pal);
-    draw_string_aa(surf, 64, 262, "Build & Touch Firmware Provenance", pal.accent, pal.base1, 2);
-    draw_mono_string(surf, 64, 306, "BUILD:", pal.text1, 2);
-    draw_mono_string(surf, 190, 306, snap.build_hash, pal.text0, 2);
-    draw_mono_string(surf, 480, 306, "FW SHA:", pal.text1, 2);
-    draw_mono_string(surf, 630, 306, snap.fw_sha_short, pal.ok, 2);
-    draw_mono_string(surf, 64, 352, "UPLOAD:", pal.text1, 2);
-    draw_mono_string(surf, 208, 352, format_u64_buf(snap.bytes_uploaded as u64, &mut b_up), pal.ok, 2);
-    draw_mono_string(surf, 480, 352, "BLOCKS:", pal.text1, 2);
-    draw_mono_string(surf, 630, 352, format_u64_buf(snap.blocks_uploaded as u64, &mut b_blk), pal.ok, 2);
-    draw_mono_string(surf, 64, 398, "STAGE:", pal.text1, 2);
-    draw_mono_string(surf, 190, 398, snap.touch_stage, if snap.touch_ap_ready { pal.ok } else { pal.alert }, 2);
-    draw_mono_string(surf, 64, 444, "NOTE:", pal.text1, 2);
-    draw_mono_string(surf, 190, 444, snap.touch_note, pal.text0, 2);
-    draw_mono_string(surf, 64, 490, if snap.variant_ice_exit { "VAR: V1 (+ICE_EXIT) | HW DMA1 CRC" } else { "VAR: V2" }, pal.text1, 2);
+    // Panel 1 (`y = 304..872`, h=568): UFS Storage, Persistence, Partition Policy & Write Guard
+    draw_elevated_card(surf, SCREEN_MARGIN_X, 304, CONTENT_W, 568, RADIUS_L, pal.base1, false, false, pal);
+    draw_string_aa(surf, 60, 322, "UFS Storage, Persistence & Write Guard", pal.accent, pal.base1, 2);
+    let (src_badge, src_fg) = if snap.ufs_data_live && snap.ufs_rw_persistent {
+        ("LIVE HW: RW GPT", pal.ok)
+    } else if snap.ufs_data_live && snap.ufs_probed_ok {
+        ("LIVE HW: RO GUARD", pal.warn)
+    } else if snap.ufs_data_live {
+        ("LIVE HW: GATED", pal.warn)
+    } else if snap.ufs_probed_ok {
+        ("CACHED PROBE", pal.warn)
+    } else {
+        ("HW UNAVAILABLE", pal.warn)
+    };
+    let src_w = crate::ui::font::measure_str_px(src_badge, 2) + 28;
+    draw_pill_badge(
+        surf,
+        (SCREEN_MARGIN_X + CONTENT_W - 24).saturating_sub(src_w),
+        316,
+        34,
+        src_badge,
+        pal.surface_alt,
+        src_fg,
+        2,
+    );
 
-    // Panel 2: Touch IC Registers & SPI RX (`y = 564..956`)
-    draw_elevated_card(surf, SCREEN_MARGIN_X, 564, CONTENT_W, 392, RADIUS_L, pal.base1, false, false, pal);
-    draw_string_aa(surf, 64, 586, "Ilitek ILI7807S Registers & SPI Responses", pal.accent, pal.base1, 2);
-    draw_mono_string(surf, 64, 632, "PID:", pal.text1, 2);
-    draw_mono_string(surf, 160, 632, format_hex32_buf(snap.chip_pid as u64, &mut b_pid), pal.ok, 2);
-    draw_mono_string(surf, 480, 632, "FW VER:", pal.text1, 2);
-    draw_mono_string(surf, 630, 632, format_hex32_buf(snap.fw_ver as u64, &mut b_fw), pal.text0, 2);
-    draw_mono_string(surf, 64, 678, "CORE:", pal.text1, 2);
-    draw_mono_string(surf, 160, 678, format_hex32_buf(snap.core_ver as u64, &mut b_core), pal.text0, 2);
-    draw_mono_string(surf, 480, 678, "PROTO:", pal.text1, 2);
-    draw_mono_string(surf, 630, 678, format_hex32_buf(snap.proto_ver as u64, &mut b_prt), pal.text0, 2);
-    draw_mono_string(surf, 64, 728, "RX F3:", pal.text1, 2);
-    draw_mono_string(surf, 196, 728, format_bytes_hex_buf(&snap.rx_f3, &mut b_f3), pal.accent, 2);
-    draw_mono_string(surf, 520, 728, "RX 24:", pal.text1, 2);
-    draw_mono_string(surf, 650, 728, format_bytes_hex_buf(&snap.rx_24[..4], &mut b_r24), pal.text0, 2);
-    draw_mono_string(surf, 64, 774, "RX 22:", pal.text1, 2);
-    draw_mono_string(surf, 196, 774, format_bytes_hex_buf(&snap.rx_22[..4], &mut b_r22), pal.text0, 2);
-    draw_mono_string(surf, 520, 774, "RX 21:", pal.text1, 2);
-    draw_mono_string(surf, 650, 774, format_bytes_hex_buf(&snap.rx_21[..4], &mut b_r21), pal.text0, 2);
-    draw_mono_string(surf, 64, 830, "DSI MODE:", pal.text1, 2);
-    draw_mono_string(surf, 240, 830, snap.dsi_mode, if snap.display_verified { pal.ok } else { pal.warn }, 2);
-    draw_mono_string(surf, 64, 876, "UFS PROBE:", pal.text1, 2);
-    draw_mono_string(surf, 272, 876, if snap.ufs_probed_ok { "RO UFSHCI ACTIVE (0 WR)" } else { snap.ufs_handoff_label }, if snap.ufs_probed_ok { pal.ok } else { pal.warn }, 2);
+    // A. UFS Status
+    let ufs_ver_maj = (snap.ufs_ver >> 8) & 0xFF;
+    let ufs_ver_min = (snap.ufs_ver >> 4) & 0x0F;
+    let ufs_dp = (snap.ufs_hcs & 1) != 0;
+    let ufs_hce_on = (snap.ufs_hce & 1) != 0;
+    {
+        let mut f = FixedDiagBuf::new(&mut b_diag);
+        if !snap.ufs_data_live && !snap.ufs_probed_ok {
+            f.push_str(snap.ufs_handoff_label);
+        } else {
+            f.push_str(if snap.ufs_rw_persistent { "RW ACTIVE | " } else if snap.ufs_probed_ok { "RO PROBE  | " } else { "GATED     | " });
+            f.push_str("UFSHCI ");
+            f.push_u64(ufs_ver_maj as u64);
+            f.push_byte(b'.');
+            f.push_u64(ufs_ver_min as u64);
+            f.push_str(" HCE=");
+            f.push_u64(u64::from(ufs_hce_on));
+            f.push_str(" DP=");
+            f.push_u64(u64::from(ufs_dp));
+        }
+        draw_mono_string(surf, 60, 368, "UFS STATUS:", pal.text1, 2);
+        draw_mono_string(
+            surf,
+            232,
+            368,
+            f.finish(),
+            if snap.ufs_rw_persistent || snap.ufs_probed_ok { pal.ok } else { pal.warn },
+            2,
+        );
+    }
+    draw_mono_string(surf, 60, 408, "OWNER/SRC :", pal.text1, 2);
+    {
+        let mut f = FixedDiagBuf::new(&mut b_diag);
+        f.push_str(snap.ufs_ownership_label);
+        f.push_str(if snap.ufs_data_live { " [LIVE MMIO]" } else { " [NO HW IO]" });
+        draw_mono_string(
+            surf,
+            232,
+            408,
+            f.finish(),
+            if snap.ufs_rw_persistent { pal.ok } else { pal.warn },
+            2,
+        );
+    }
 
-    // Panel 3: Live Acquisition, Interrupts & Memory (`y = 980..1810`)
-    draw_elevated_card(surf, SCREEN_MARGIN_X, 980, CONTENT_W, 820, RADIUS_L, pal.base1, false, false, pal);
-    draw_string_aa(surf, 64, 1002, "Touch Acquisition, Interrupts & SoC Resources", pal.accent, pal.base1, 2);
-    draw_mono_string(surf, 64, 1054, "PKT OK:", pal.text1, 2);
-    draw_mono_string(surf, 200, 1054, format_u64_buf(snap.pkt_ok as u64, &mut b_ok), pal.ok, 2);
-    draw_mono_string(surf, 400, 1054, "ERR:", pal.text1, 2);
-    draw_mono_string(surf, 490, 1054, format_u64_buf(snap.pkt_err as u64, &mut b_err), if snap.pkt_err == 0 { pal.ok } else { pal.alert }, 2);
-    draw_mono_string(surf, 660, 1054, "EDGES:", pal.text1, 2);
-    draw_mono_string(surf, 790, 1054, format_u64_buf(snap.int9_edges as u64, &mut b_edg), pal.ok, 2);
-    draw_mono_string(surf, 64, 1104, "LAST X:", pal.text1, 2);
-    draw_mono_string(surf, 200, 1104, format_u64_buf(snap.last_touch_x as u64, &mut b_lx), pal.text0, 2);
-    draw_mono_string(surf, 400, 1104, "Y:", pal.text1, 2);
-    draw_mono_string(surf, 460, 1104, format_u64_buf(snap.last_touch_y as u64, &mut b_ly), pal.text0, 2);
-    draw_mono_string(surf, 660, 1104, if snap.last_touch_down { "DOWN" } else { "UP" }, pal.ok, 2);
-    draw_mono_string(surf, 64, 1154, "GIC LIVE:", pal.text1, 2);
-    draw_mono_string(surf, 240, 1154, if snap.gic_live { "OK" } else { "WAIT" }, pal.ok, 2);
-    draw_mono_string(surf, 400, 1154, "GPIO9: DUAL-EDGE (0x7F)", pal.text1, 2);
+    // B. Persistence Posture
+    let boot_num = snap.ufs_persist_boot_count.max(ui.persisted_boot_count);
+    let persist_ok = snap.persist_mounted
+        && ui.settings.persistence_posture() == PersistencePosture::IndFsPersistent;
+    draw_mono_string(surf, 60, 452, "PERSIST   :", pal.text1, 2);
+    {
+        let mut f = FixedDiagBuf::new(&mut b_diag);
+        if persist_ok {
+            f.push_str("IndFS Active | Boot #");
+            f.push_u64(boot_num.max(1));
+            f.push_str(if snap.persist_restored_existing {
+                " | Restored"
+            } else {
+                " | Fresh Format"
+            });
+        } else if ui.settings.persistence_posture() == PersistencePosture::IndFsPersistent {
+            f.push_str("Posture=IndFS (Mount Pending)");
+        } else {
+            f.push_str("RAM-Only Fallback (Volatile, 0 Saved)");
+        }
+        draw_mono_string(
+            surf,
+            232,
+            452,
+            f.finish(),
+            if persist_ok { pal.ok } else { pal.warn },
+            2,
+        );
+    }
+    draw_mono_string(surf, 60, 492, "RETENTION :", pal.text1, 2);
+    {
+        let mut f = FixedDiagBuf::new(&mut b_diag);
+        f.push_str(ui.settings.persistence_posture().short_label());
+        f.push_str(" | Saves:");
+        f.push_u64(ui.persist_save_seq as u64);
+        f.push_str(" | ");
+        f.push_str(snap.ufs_persist_note);
+        draw_mono_string(surf, 232, 492, f.finish(), pal.text0, 2);
+    }
 
-    surf.fill_rect(64, 1214, CONTENT_W - 56, 1, pal.border_subtle);
-    draw_mono_string(surf, 64, 1244, "DTB RAM:", pal.text1, 2);
-    draw_mono_string(surf, 220, 1244, format_u64_buf(snap.total_ram_mb, &mut b_ram), pal.text0, 2);
-    draw_mono_string(surf, 360, 1244, "MB", pal.text1, 2);
-    draw_mono_string(surf, 480, 1244, "CNTFRQ:", pal.text1, 2);
-    draw_mono_string(surf, 630, 1244, format_u64_buf(snap.cntfrq_hz, &mut b_frq), pal.text0, 2);
-    draw_mono_string(surf, 64, 1296, "IRQ TICKS:", pal.text1, 2);
-    draw_mono_string(surf, 260, 1296, format_u64_buf(snap.irq_ticks, &mut b_tck), pal.ok, 2);
-    draw_mono_string(surf, 64, 1348, "CAP IRQ:", pal.text1, 2);
-    draw_mono_string(surf, 220, 1348, format_u64_buf(snap.cap_irq_events as u64, &mut b_cirq), pal.ok, 2);
-    draw_mono_string(surf, 420, 1348, "POLL:", pal.text1, 2);
-    draw_mono_string(surf, 530, 1348, format_u64_buf(snap.cap_poll_events as u64, &mut b_cpol), pal.accent, 2);
-    draw_mono_string(surf, 720, 1348, "SIM:", pal.text1, 2);
-    draw_mono_string(surf, 810, 1348, format_u64_buf(snap.sim_events as u64, &mut b_sim), pal.text1, 2);
-    draw_mono_string(surf, 64, 1404, "GPIO KEYS  K58=", pal.text1, 2);
-    draw_mono_string(surf, 340, 1404, if snap.k58 == 0 { "0" } else { "1" }, pal.text0, 2);
-    draw_mono_string(surf, 420, 1404, "VOL-=", pal.text1, 2);
-    draw_mono_string(surf, 520, 1404, if snap.vol_down == 0 { "0" } else { "1" }, pal.text0, 2);
-    draw_mono_string(surf, 600, 1404, "VOL+=", pal.text1, 2);
-    draw_mono_string(surf, 700, 1404, if snap.vol_up == 0 { "0" } else { "1" }, pal.text0, 2);
-    draw_mono_string(surf, 64, 1464, "FLASH GUARD:", pal.text1, 2);
-    draw_mono_string(surf, 300, 1464, if snap.ufs_ro_guard { "RAM BOOT (0 NAND WRITES)" } else { "RW" }, pal.ok, 2);
-    draw_mono_string(surf, 64, 1520, "FROZEN HAL:", pal.text1, 2);
-    draw_mono_string(surf, 280, 1520, "geni_spi, ilitek_tddi, touch_core", pal.text1, 2);
+    // C. Partition Protection Policy
+    surf.fill_rect(60, 536, CONTENT_W - 48, 1, pal.border_subtle);
+    draw_mono_string(surf, 60, 550, "ALLOW PART:", pal.text1, 2);
+    draw_mono_string(surf, 232, 550, "indos_persist, kpan, last_parti* (>=2MiB)", pal.ok, 2);
+    draw_mono_string(surf, 60, 590, "DENY PART :", pal.text1, 2);
+    draw_mono_string(surf, 232, 590, "*_b SlotB, xbl/abl, modemst, persist, meta", pal.alert, 2);
+    draw_mono_string(surf, 60, 630, "POLICY    :", pal.text1, 2);
+    draw_mono_string(
+        surf,
+        232,
+        630,
+        if snap.ufs_rw_persistent {
+            "Partition-Scoped LBA Clamp (Non-SlotB Only)"
+        } else {
+            "Fail-Closed Read-Only Guard (0 NAND Writes)"
+        },
+        if snap.ufs_rw_persistent { pal.ok } else { pal.warn },
+        2,
+    );
+
+    // D. Write Guard / FLASH GUARD
+    surf.fill_rect(60, 674, CONTENT_W - 48, 1, pal.border_subtle);
+    draw_mono_string(surf, 60, 688, "FLASH GRD :", pal.text1, 2);
+    let (fg_lbl, fg_col) = if snap.ufs_rw_persistent && !snap.ufs_ro_guard {
+        ("SCOPED RW ARMED (BOUNDED)", pal.ok)
+    } else if snap.ufs_ro_guard {
+        ("LOCKED RO GUARD (0 WRITES)", pal.warn)
+    } else {
+        ("FAULT / UNVERIFIED GUARD", pal.alert)
+    };
+    draw_mono_string(surf, 232, 688, fg_lbl, fg_col, 2);
+
+    draw_mono_string(surf, 60, 728, "ALLOW SCP :", pal.text1, 2);
+    {
+        let mut f = FixedDiagBuf::new(&mut b_diag);
+        if snap.ufs_rw_persistent {
+            let pname = core::str::from_utf8(&snap.ufs_persist_part_name[..snap.ufs_persist_part_name_len]).unwrap_or("part");
+            f.push_str("LUN");
+            f.push_u64(snap.ufs_persist_lun as u64);
+            f.push_byte(b' ');
+            f.push_str(pname);
+            f.push_str(" [");
+            f.push_u64(snap.ufs_persist_start_lba);
+            f.push_str("..");
+            f.push_u64(snap.ufs_persist_start_lba.saturating_add(snap.ufs_persist_blocks));
+            f.push_str("] (");
+            f.push_u64(snap.ufs_persist_blocks);
+            f.push_str(" blks)");
+        } else {
+            f.push_str("NONE (All Physical Writes Blocked)");
+        }
+        draw_mono_string(surf, 232, 728, f.finish(), if snap.ufs_rw_persistent { pal.ok } else { pal.warn }, 2);
+    }
+
+    draw_mono_string(surf, 60, 768, "DENY SCP  :", pal.text1, 2);
+    draw_mono_string(surf, 232, 768, "All other LUNs & LBAs outside target scope", pal.text0, 2);
+
+    draw_mono_string(surf, 60, 812, "UFS I/O   :", pal.text1, 2);
+    {
+        let mut f = FixedDiagBuf::new(&mut b_diag);
+        f.push_str("WR:");
+        f.push_u64(snap.ufs_persist_writes as u64);
+        f.push_str(" SYNC:");
+        f.push_u64(snap.ufs_persist_syncs as u64);
+        f.push_str(" BLK:");
+        f.push_u64(snap.ufs_blocked_writes as u64);
+        f.push_str(" DSI:");
+        f.push_str(if snap.display_verified { "OK" } else { "PEND" });
+        draw_mono_string(surf, 232, 812, f.finish(), pal.text0, 2);
+    }
+
+    // Panel 2 (`y = 888..1204`, h=316): Touch IC & Build Provenance (`ILI7807S`)
+    draw_elevated_card(surf, SCREEN_MARGIN_X, 888, CONTENT_W, 316, RADIUS_L, pal.base1, false, false, pal);
+    draw_string_aa(surf, 60, 906, "Touch IC & Build Provenance (ILI7807S)", pal.accent, pal.base1, 2);
+    draw_mono_string(surf, 60, 948, "BUILD :", pal.text1, 2);
+    draw_mono_string(surf, 180, 948, snap.build_hash, pal.text0, 2);
+    draw_mono_string(surf, 480, 948, "FW SHA:", pal.text1, 2);
+    draw_mono_string(surf, 610, 948, snap.fw_sha_short, pal.ok, 2);
+    draw_mono_string(surf, 60, 988, "STAGE :", pal.text1, 2);
+    draw_mono_string(surf, 180, 988, snap.touch_stage, if snap.touch_ap_ready { pal.ok } else { pal.alert }, 2);
+    draw_mono_string(surf, 560, 988, "UP:", pal.text1, 2);
+    draw_mono_string(surf, 620, 988, format_u64_buf(snap.bytes_uploaded as u64, &mut b_up), pal.ok, 2);
+    draw_mono_string(surf, 790, 988, "B:", pal.text1, 2);
+    draw_mono_string(surf, 830, 988, format_u64_buf(snap.blocks_uploaded as u64, &mut b_blk), pal.ok, 2);
+    draw_mono_string(surf, 60, 1028, "NOTE  :", pal.text1, 2);
+    draw_mono_string(surf, 180, 1028, snap.touch_note, pal.text0, 2);
+    draw_mono_string(surf, 60, 1068, "PID   :", pal.text1, 2);
+    draw_mono_string(surf, 180, 1068, format_hex32_buf(snap.chip_pid as u64, &mut b_pid), pal.ok, 2);
+    draw_mono_string(surf, 480, 1068, "FW VER:", pal.text1, 2);
+    draw_mono_string(surf, 610, 1068, format_hex32_buf(snap.fw_ver as u64, &mut b_fw), pal.text0, 2);
+    draw_mono_string(surf, 60, 1108, "CORE  :", pal.text1, 2);
+    draw_mono_string(surf, 180, 1108, format_hex32_buf(snap.core_ver as u64, &mut b_core), pal.text0, 2);
+    draw_mono_string(surf, 480, 1108, "PROTO :", pal.text1, 2);
+    draw_mono_string(surf, 610, 1108, format_hex32_buf(snap.proto_ver as u64, &mut b_prt), pal.text0, 2);
+    draw_mono_string(surf, 60, 1148, "RX F3 :", pal.text1, 2);
+    draw_mono_string(surf, 180, 1148, format_bytes_hex_buf(&snap.rx_f3, &mut b_f3), pal.accent, 2);
+    draw_mono_string(surf, 480, 1148, "RX 24 :", pal.text1, 2);
+    draw_mono_string(surf, 610, 1148, format_bytes_hex_buf(&snap.rx_24[..4], &mut b_r24), pal.text0, 2);
+
+    // Panel 3 (`y = 1220..1744`, h=524): SoC Resources, Interrupts & Sensors
+    draw_elevated_card(surf, SCREEN_MARGIN_X, 1220, CONTENT_W, 524, RADIUS_L, pal.base1, false, false, pal);
+    draw_string_aa(surf, 60, 1238, "SoC Resources, Interrupts & Sensors", pal.accent, pal.base1, 2);
+    draw_mono_string(surf, 60, 1280, "PKT OK:", pal.text1, 2);
+    draw_mono_string(surf, 190, 1280, format_u64_buf(snap.pkt_ok as u64, &mut b_ok), pal.ok, 2);
+    draw_mono_string(surf, 390, 1280, "ERR:", pal.text1, 2);
+    draw_mono_string(surf, 470, 1280, format_u64_buf(snap.pkt_err as u64, &mut b_err), if snap.pkt_err == 0 { pal.ok } else { pal.alert }, 2);
+    draw_mono_string(surf, 640, 1280, "EDGES:", pal.text1, 2);
+    draw_mono_string(surf, 760, 1280, format_u64_buf(snap.int9_edges as u64, &mut b_edg), pal.ok, 2);
+    draw_mono_string(surf, 60, 1320, "LAST X:", pal.text1, 2);
+    draw_mono_string(surf, 190, 1320, format_u64_buf(snap.last_touch_x as u64, &mut b_lx), pal.text0, 2);
+    draw_mono_string(surf, 390, 1320, "Y:", pal.text1, 2);
+    draw_mono_string(surf, 440, 1320, format_u64_buf(snap.last_touch_y as u64, &mut b_ly), pal.text0, 2);
+    draw_mono_string(surf, 640, 1320, if snap.last_touch_down { "DOWN" } else { "UP" }, pal.ok, 2);
+    draw_mono_string(surf, 760, 1320, if snap.gic_live { "GIC:OK" } else { "GIC:WT" }, if snap.gic_live { pal.ok } else { pal.warn }, 2);
+
+    draw_mono_string(surf, 60, 1360, "DTB RAM:", pal.text1, 2);
+    draw_mono_string(surf, 200, 1360, format_u64_buf(snap.total_ram_mb, &mut b_ram), pal.text0, 2);
+    draw_mono_string(surf, 330, 1360, "MB", pal.text1, 2);
+    draw_mono_string(surf, 440, 1360, "CNTFRQ:", pal.text1, 2);
+    draw_mono_string(surf, 580, 1360, format_u64_buf(snap.cntfrq_hz, &mut b_frq), pal.text0, 2);
+    draw_mono_string(surf, 60, 1400, "TICKS :", pal.text1, 2);
+    draw_mono_string(surf, 190, 1400, format_u64_buf(snap.irq_ticks, &mut b_tck), pal.ok, 2);
+    draw_mono_string(surf, 440, 1400, "CAP/PL/SM:", pal.text1, 2);
+    {
+        let mut f = FixedDiagBuf::new(&mut b_diag);
+        f.push_u64(snap.cap_irq_events as u64);
+        f.push_byte(b'/');
+        f.push_u64(snap.cap_poll_events as u64);
+        f.push_byte(b'/');
+        f.push_u64(snap.sim_events as u64);
+        draw_mono_string(surf, 620, 1400, f.finish(), pal.text0, 2);
+    }
+
+    draw_mono_string(surf, 60, 1440, "KEYS  :", pal.text1, 2);
+    draw_mono_string(surf, 190, 1440, if snap.k58 == 0 { "K58=0" } else { "K58=1" }, pal.text0, 2);
+    draw_mono_string(surf, 320, 1440, if snap.vol_down == 0 { "V-=0" } else { "V-=1" }, pal.text0, 2);
+    draw_mono_string(surf, 440, 1440, if snap.vol_up == 0 { "V+=0" } else { "V+=1" }, pal.text0, 2);
+    draw_mono_string(surf, 560, 1440, "RX22:", pal.text1, 2);
+    draw_mono_string(surf, 660, 1440, format_bytes_hex_buf(&snap.rx_22[..4], &mut b_r22), pal.text0, 2);
+
+    draw_mono_string(surf, 60, 1480, "HAL   :", pal.text1, 2);
+    draw_mono_string(surf, 190, 1480, if snap.variant_ice_exit { "geni_spi+ilitek (V1 ICE)" } else { "geni_spi+ilitek (V2)" }, pal.text1, 2);
 
     let mut b_spmi = [0u8; 10];
     let mut b_usb = [0u8; 10];
     let mut b_tmp = [0u8; 12];
-    draw_mono_string(surf, 64, 1572, "SPMI PMIC:", pal.text1, 2);
-    draw_mono_string(
-        surf,
-        280,
-        1572,
-        snap.spmi_status_label,
-        if snap.spmi_probed_ok { pal.ok } else { pal.warn },
-        2,
-    );
+    draw_mono_string(surf, 60, 1524, "SPMI  :", pal.text1, 2);
+    draw_mono_string(surf, 190, 1524, snap.spmi_status_label, if snap.spmi_probed_ok { pal.ok } else { pal.warn }, 2);
     if snap.spmi_probed_ok {
-        draw_mono_string(surf, 660, 1572, format_hex32_buf(snap.spmi_arb_ver as u64, &mut b_spmi), pal.ok, 2);
+        draw_mono_string(surf, 680, 1524, format_hex32_buf(snap.spmi_arb_ver as u64, &mut b_spmi), pal.ok, 2);
     }
 
-    draw_mono_string(surf, 64, 1624, "TSENS THR:", pal.text1, 2);
-    draw_mono_string(
-        surf,
-        280,
-        1624,
-        snap.tsens_status_label,
-        if snap.tsens_probed_ok { pal.ok } else { pal.warn },
-        2,
-    );
+    draw_mono_string(surf, 60, 1564, "TSENS :", pal.text1, 2);
+    draw_mono_string(surf, 190, 1564, snap.tsens_status_label, if snap.tsens_probed_ok { pal.ok } else { pal.warn }, 2);
     if let Some(deci) = snap.tsens0_deci_c {
-        draw_mono_string(surf, 660, 1624, format_deci_c_buf(deci, &mut b_tmp), pal.ok, 2);
+        draw_mono_string(surf, 680, 1564, format_deci_c_buf(deci, &mut b_tmp), pal.ok, 2);
     }
 
-    draw_mono_string(surf, 64, 1676, "USB DWC3 :", pal.text1, 2);
-    draw_mono_string(
-        surf,
-        280,
-        1676,
-        snap.usb_dwc3_status_label,
-        if snap.usb_dwc3_probed_ok { pal.ok } else { pal.warn },
-        2,
-    );
+    draw_mono_string(surf, 60, 1604, "USB   :", pal.text1, 2);
+    draw_mono_string(surf, 190, 1604, snap.usb_dwc3_status_label, if snap.usb_dwc3_probed_ok { pal.ok } else { pal.warn }, 2);
     if snap.usb_dwc3_probed_ok {
-        draw_mono_string(surf, 660, 1676, format_hex32_buf(snap.usb_dwc3_id as u64, &mut b_usb), pal.ok, 2);
+        draw_mono_string(surf, 680, 1604, format_hex32_buf(snap.usb_dwc3_id as u64, &mut b_usb), pal.ok, 2);
     }
 
-    draw_mono_string(surf, 64, 1728, "PM6150RTC:", pal.text1, 2);
-    draw_mono_string(
-        surf,
-        280,
-        1728,
-        snap.pm6150_rtc_status,
-        if snap.wall_source.is_valid_wall_clock() { pal.ok } else { pal.warn },
-        2,
-    );
+    draw_mono_string(surf, 60, 1644, "RTC   :", pal.text1, 2);
+    draw_mono_string(surf, 190, 1644, snap.pm6150_rtc_status, if snap.wall_source.is_valid_wall_clock() { pal.ok } else { pal.warn }, 2);
 
-    // Panel 4: SP-74 Stage U0 Read-Only Post-ABL UFS Handoff Discovery (`y = 1984..2244`)
-    draw_elevated_card(surf, SCREEN_MARGIN_X, 1984, CONTENT_W, 260, RADIUS_L, pal.base1, false, false, pal);
-    draw_string_aa(surf, 64, 2002, "UFS U0 Post-ABL Handoff (Read-Only)", pal.accent, pal.base1, 2);
+    draw_mono_string(surf, 60, 1684, "RX 21 :", pal.text1, 2);
+    draw_mono_string(surf, 190, 1684, format_bytes_hex_buf(&snap.rx_21[..4], &mut b_r21), pal.text0, 2);
+
+    // Panel 4 (`y = 1760..2238`, h=478): UFS Register Snapshot & Wireless Radio Probes
+    draw_elevated_card(surf, SCREEN_MARGIN_X, 1760, CONTENT_W, 478, RADIUS_L, pal.base1, false, false, pal);
+    let ufs_p4_title = if snap.ufs_rw_persistent {
+        "UFS Registers (Scoped RW) & Wireless"
+    } else if snap.ufs_data_live {
+        "UFS U0 Registers (Read-Only) & Wireless"
+    } else {
+        "UFS Registers (Unavailable) & Wireless"
+    };
+    draw_string_aa(surf, 60, 1778, ufs_p4_title, pal.accent, pal.base1, 2);
     let dtbo_tag = if snap.ufs_dtbo_merged { "DTBO:MERGED" } else { "DT:BASE/NO-DTBO" };
-    let dtbo_w = crate::ui::font::measure_str_px(dtbo_tag, 2) + 32;
+    let dtbo_w = crate::ui::font::measure_str_px(dtbo_tag, 2) + 28;
     draw_pill_badge(
         surf,
-        (SCREEN_MARGIN_X + CONTENT_W - 28).saturating_sub(dtbo_w),
-        1996,
+        (SCREEN_MARGIN_X + CONTENT_W - 24).saturating_sub(dtbo_w),
+        1772,
         34,
         dtbo_tag,
         pal.surface_alt,
         if snap.ufs_dtbo_merged { pal.ok } else { pal.warn },
         2,
     );
-    draw_mono_string(surf, 64, 2046, "STATE:", pal.text1, 2);
+    draw_mono_string(surf, 60, 1824, "HANDOFF:", pal.text1, 2);
     draw_mono_string(
         surf,
-        186,
-        2046,
+        196,
+        1824,
         snap.ufs_handoff_label,
         if snap.ufs_probed_ok { pal.ok } else { pal.warn },
         2,
     );
 
     let reg_rows = [
-        (2092usize, "GDSC:", snap.ufs_gdsc_reg, "CLKS:", snap.ufs_clk_mask as u32, "RST:", snap.ufs_tlmm_rst),
-        (2138usize, "HCE:", snap.ufs_hce, "HCS:", snap.ufs_hcs, "VER:", snap.ufs_ver),
-        (2184usize, "CAP:", snap.ufs_cap, "UTL:", snap.ufs_utrlba, "RSR:", snap.ufs_utrlrsr),
+        (1868usize, "GDSC:", snap.ufs_gdsc_reg, "CLKS:", snap.ufs_clk_mask as u32, "RST:", snap.ufs_tlmm_rst),
+        (1912usize, "HCE:", snap.ufs_hce, "HCS:", snap.ufs_hcs, "VER:", snap.ufs_ver),
+        (1956usize, "CAP:", snap.ufs_cap, "UTL:", snap.ufs_utrlba, "RSR:", snap.ufs_utrlrsr),
+        (2000usize, "IS :", snap.ufs_is, "DME:", snap.ufs_uecdme, "TM :", snap.ufs_utmrlrsr),
     ];
     let mut b_hx = [0u8; 10];
     for &(ry, l1, v1, l2, v2, l3, v3) in reg_rows.iter() {
@@ -8890,6 +9205,47 @@ fn render_diagnostics<S: PixelSurface + ?Sized>(
         draw_mono_string(surf, 712, ry, l3, pal.text1, 2);
         draw_mono_string(surf, 804, ry, format_hex32_buf(v3 as u64, &mut b_hx), pal.text0, 2);
     }
+
+    surf.fill_rect(60, 2052, CONTENT_W - 48, 1, pal.border_subtle);
+    draw_mono_string(surf, 60, 2070, "WIFI  :", pal.text1, 2);
+    draw_mono_string(
+        surf,
+        196,
+        2070,
+        snap.wifi_status_label,
+        if snap.wifi_driver_ready { pal.ok } else { pal.warn },
+        2,
+    );
+    let mut mac_w = [0u8; 17];
+    let mut mac_b = [0u8; 17];
+    draw_mono_string(surf, 60, 2110, "W-MAC :", pal.text1, 2);
+    draw_mono_string(
+        surf,
+        196,
+        2110,
+        if snap.wifi_mac_valid { crate::ui::format_mac_colon(&snap.wifi_mac, &mut mac_w) } else { "UNSET" },
+        pal.text0,
+        2,
+    );
+    draw_mono_string(surf, 60, 2150, "BT    :", pal.text1, 2);
+    draw_mono_string(
+        surf,
+        196,
+        2150,
+        snap.bt_status_label,
+        if snap.bt_driver_ready { pal.ok } else { pal.warn },
+        2,
+    );
+    draw_mono_string(surf, 60, 2190, "B-MAC :", pal.text1, 2);
+    draw_mono_string(
+        surf,
+        196,
+        2190,
+        if snap.bt_mac_valid { crate::ui::format_mac_colon(&snap.bt_mac, &mut mac_b) } else { "UNSET" },
+        pal.text0,
+        2,
+    );
+    let _ = sc;
 }
 
 struct FixedDiagBuf<'a> {
@@ -9032,6 +9388,7 @@ fn format_bank_row<'a>(idx: Option<usize>, base: u64, size: u64, buf: &'a mut [u
 
 fn render_diagnostics_ufs_u0b<S: PixelSurface + ?Sized>(
     surf: &mut S,
+    ui: &IndosShellState,
     snap: &SystemSnapshot,
     pal: &ThemePalette,
 ) {
@@ -9040,15 +9397,27 @@ fn render_diagnostics_ufs_u0b<S: PixelSurface + ?Sized>(
     let mut b_line = [0u8; 42];
     let mut b_bank = [0u8; 48];
 
-    // Card A (`y = 236..772`): All 26 U0-B UFSHCI, UIC-error, GCC & TLMM registers (read-only)
-    draw_elevated_card(surf, SCREEN_MARGIN_X, 236, CONTENT_W, 536, RADIUS_L, pal.base1, false, false, pal);
-    draw_string_aa(surf, 56, 254, "UFS U0-B Registers (0 Writes)", pal.accent, pal.base1, 2);
+    // Card A (`y = 304..818`, h=514): Live UFSHCI Registers & Ownership Verdict
+    draw_elevated_card(surf, SCREEN_MARGIN_X, 304, CONTENT_W, 514, RADIUS_L, pal.base1, false, false, pal);
+    draw_string_aa(
+        surf,
+        56,
+        320,
+        if snap.ufs_rw_persistent {
+            "UFS Registers (Scoped RW Armed)"
+        } else {
+            "UFS U0-B Registers (0 Writes)"
+        },
+        pal.accent,
+        pal.base1,
+        2,
+    );
     let q_ok = (snap.ufs_hce & 1) != 0 && snap.ufs_utrldbr == 0 && snap.ufs_utmrldbr == 0 && snap.ufs_probed_ok;
     let q_w = crate::ui::font::measure_str_px(snap.ufs_queue_label, 2) + 32;
     draw_pill_badge(
         surf,
         (SCREEN_MARGIN_X + CONTENT_W - 24).saturating_sub(q_w),
-        248,
+        314,
         34,
         snap.ufs_queue_label,
         pal.surface_alt,
@@ -9072,7 +9441,7 @@ fn render_diagnostics_ufs_u0b<S: PixelSurface + ?Sized>(
         ("HCPID   :", snap.ufs_hcpid, "HCMID   :", snap.ufs_hcmid),
     ];
     for (row_idx, &(l1, v1, l2, v2)) in reg_pairs.iter().enumerate() {
-        let ry = 298 + row_idx * 36;
+        let ry = 362 + row_idx * 34;
         if row_idx == 2 && !snap.ufs_utrlcnr_supported {
             draw_mono_string(surf, 56, ry, "0x64 RSV:", pal.text1, 2);
             draw_mono_string(surf, 236, ry, "UNSUP (VER<3.0)", pal.text1, 2);
@@ -9084,15 +9453,15 @@ fn render_diagnostics_ufs_u0b<S: PixelSurface + ?Sized>(
         draw_mono_string(surf, 728, ry, format_hex32_buf(v2 as u64, &mut b_hx), pal.text0, 2);
     }
 
-    // Card B (`y = 784..1344`): 64-bit UTRL/UTMRL DMA classification, reserved bounds & TTBR1 window
-    draw_elevated_card(surf, SCREEN_MARGIN_X, 784, CONTENT_W, 560, RADIUS_L, pal.base1, false, false, pal);
-    draw_string_aa(surf, 56, 802, "UTRL / UTMRL 64-bit DMA & Bounds", pal.accent, pal.base1, 2);
+    // Card B (`y = 832..1372`, h=540): 64-bit UTRL/UTMRL DMA classification, reserved bounds & TTBR1 window
+    draw_elevated_card(surf, SCREEN_MARGIN_X, 832, CONTENT_W, 540, RADIUS_L, pal.base1, false, false, pal);
+    draw_string_aa(surf, 56, 848, "UTRL / UTMRL 64-bit DMA & Bounds", pal.accent, pal.base1, 2);
     let iommu_tag = if snap.ufs_dt_iommus { "IOMMU:PRESENT" } else { "IOMMU:NONE (1:1 PA)" };
     let iommu_w = crate::ui::font::measure_str_px(iommu_tag, 2) + 32;
     draw_pill_badge(
         surf,
         (SCREEN_MARGIN_X + CONTENT_W - 24).saturating_sub(iommu_w),
-        796,
+        842,
         34,
         iommu_tag,
         pal.surface_alt,
@@ -9102,28 +9471,28 @@ fn render_diagnostics_ufs_u0b<S: PixelSurface + ?Sized>(
 
     let utrl_64 = ((snap.ufs_utrlbau as u64) << 32) | (snap.ufs_utrlba as u64);
     let utmrl_64 = ((snap.ufs_utmrlbau as u64) << 32) | (snap.ufs_utmrlba as u64);
-    draw_mono_string(surf, 56, 846, "UTRL64 :", pal.text1, 2);
-    draw_mono_string(surf, 212, 846, format_hex64_buf(utrl_64, &mut b64), pal.text0, 2);
-    draw_mono_string(surf, 592, 846, snap.ufs_utrl_class_label, pal.warn, 2);
+    draw_mono_string(surf, 56, 890, "UTRL64 :", pal.text1, 2);
+    draw_mono_string(surf, 212, 890, format_hex64_buf(utrl_64, &mut b64), pal.text0, 2);
+    draw_mono_string(surf, 592, 890, snap.ufs_utrl_class_label, pal.warn, 2);
 
-    draw_mono_string(surf, 56, 882, "U_FLAGS:", pal.text1, 2);
-    draw_mono_string(surf, 212, 882, format_dma_flags_line(snap.ufs_utrl_flags_mask, &mut b_line), pal.text0, 2);
+    draw_mono_string(surf, 56, 926, "U_FLAGS:", pal.text1, 2);
+    draw_mono_string(surf, 212, 926, format_dma_flags_line(snap.ufs_utrl_flags_mask, &mut b_line), pal.text0, 2);
 
-    draw_mono_string(surf, 56, 918, "U_BANK :", pal.text1, 2);
+    draw_mono_string(surf, 56, 962, "U_BANK :", pal.text1, 2);
     draw_mono_string(
         surf,
         212,
-        918,
+        962,
         format_bank_row(None, snap.ufs_utrl_ram_base, snap.ufs_utrl_ram_size, &mut b_bank),
         pal.text0,
         2,
     );
 
-    draw_mono_string(surf, 56, 954, "U_RSV  :", pal.text1, 2);
+    draw_mono_string(surf, 56, 998, "U_RSV  :", pal.text1, 2);
     draw_mono_string(
         surf,
         212,
-        954,
+        998,
         format_rsv_line(
             snap.ufs_utrl_rsv_base,
             snap.ufs_utrl_rsv_size,
@@ -9141,11 +9510,11 @@ fn render_diagnostics_ufs_u0b<S: PixelSurface + ?Sized>(
         2,
     );
 
-    draw_mono_string(surf, 56, 990, "U_PREV :", pal.text1, 2);
+    draw_mono_string(surf, 56, 1034, "U_PREV :", pal.text1, 2);
     draw_mono_string(
         surf,
         212,
-        990,
+        1034,
         format_rsv_line(
             snap.ufs_utrl_prev_base,
             snap.ufs_utrl_prev_size,
@@ -9159,11 +9528,11 @@ fn render_diagnostics_ufs_u0b<S: PixelSurface + ?Sized>(
         2,
     );
 
-    draw_mono_string(surf, 56, 1026, "U_NEXT :", pal.text1, 2);
+    draw_mono_string(surf, 56, 1070, "U_NEXT :", pal.text1, 2);
     draw_mono_string(
         surf,
         212,
-        1026,
+        1070,
         format_rsv_line(
             snap.ufs_utrl_next_base,
             snap.ufs_utrl_next_size,
@@ -9177,28 +9546,28 @@ fn render_diagnostics_ufs_u0b<S: PixelSurface + ?Sized>(
         2,
     );
 
-    draw_mono_string(surf, 56, 1066, "UTMRL64:", pal.text1, 2);
-    draw_mono_string(surf, 212, 1066, format_hex64_buf(utmrl_64, &mut b64), pal.text0, 2);
-    draw_mono_string(surf, 592, 1066, snap.ufs_utmrl_class_label, pal.warn, 2);
+    draw_mono_string(surf, 56, 1108, "UTMRL64:", pal.text1, 2);
+    draw_mono_string(surf, 212, 1108, format_hex64_buf(utmrl_64, &mut b64), pal.text0, 2);
+    draw_mono_string(surf, 592, 1108, snap.ufs_utmrl_class_label, pal.warn, 2);
 
-    draw_mono_string(surf, 56, 1102, "T_FLAGS:", pal.text1, 2);
-    draw_mono_string(surf, 212, 1102, format_dma_flags_line(snap.ufs_utmrl_flags_mask, &mut b_line), pal.text0, 2);
+    draw_mono_string(surf, 56, 1144, "T_FLAGS:", pal.text1, 2);
+    draw_mono_string(surf, 212, 1144, format_dma_flags_line(snap.ufs_utmrl_flags_mask, &mut b_line), pal.text0, 2);
 
-    draw_mono_string(surf, 56, 1138, "T_BANK :", pal.text1, 2);
+    draw_mono_string(surf, 56, 1180, "T_BANK :", pal.text1, 2);
     draw_mono_string(
         surf,
         212,
-        1138,
+        1180,
         format_bank_row(None, snap.ufs_utmrl_ram_base, snap.ufs_utmrl_ram_size, &mut b_bank),
         pal.text0,
         2,
     );
 
-    draw_mono_string(surf, 56, 1174, "T_RSV  :", pal.text1, 2);
+    draw_mono_string(surf, 56, 1216, "T_RSV  :", pal.text1, 2);
     draw_mono_string(
         surf,
         212,
-        1174,
+        1216,
         format_rsv_line(
             snap.ufs_utmrl_rsv_base,
             snap.ufs_utmrl_rsv_size,
@@ -9220,8 +9589,8 @@ fn render_diagnostics_ufs_u0b<S: PixelSurface + ?Sized>(
         2,
     );
 
-    draw_mono_string(surf, 56, 1214, "KMAP   :", pal.text1, 2);
-    draw_mono_string(surf, 212, 1214, "0x80000000..0x88000000 (128M TTBR1)", pal.text0, 2);
+    draw_mono_string(surf, 56, 1254, "KMAP   :", pal.text1, 2);
+    draw_mono_string(surf, 212, 1254, "0x80000000..0x88000000 (128M TTBR1)", pal.text0, 2);
 
     {
         let mut f = FixedDiagBuf::new(&mut b_line);
@@ -9230,8 +9599,8 @@ fn render_diagnostics_ufs_u0b<S: PixelSurface + ?Sized>(
         f.push_hex_compact(snap.ufs_alloc_base.saturating_add(snap.ufs_alloc_size));
         f.push_str(" C:");
         f.push_hex_compact(snap.ufs_safe_ceiling);
-        draw_mono_string(surf, 56, 1250, "ALLOC  :", pal.text1, 2);
-        draw_mono_string(surf, 212, 1250, f.finish(), pal.text0, 2);
+        draw_mono_string(surf, 56, 1290, "ALLOC  :", pal.text1, 2);
+        draw_mono_string(surf, 212, 1290, f.finish(), pal.text0, 2);
     }
 
     {
@@ -9240,13 +9609,13 @@ fn render_diagnostics_ufs_u0b<S: PixelSurface + ?Sized>(
         f.push_str("+");
         f.push_hex_compact(snap.ufs_dtb_size);
         f.push_str(if snap.ufs_dtbo_merged { " DTBO:YES" } else { " DTBO:NO" });
-        draw_mono_string(surf, 56, 1286, "DTB    :", pal.text1, 2);
-        draw_mono_string(surf, 212, 1286, f.finish(), pal.text0, 2);
+        draw_mono_string(surf, 56, 1326, "DTB    :", pal.text1, 2);
+        draw_mono_string(surf, 212, 1326, f.finish(), pal.text0, 2);
     }
 
-    // Card C (`y = 1356..1844`): Runtime `/memory` banks `[0..10)`
-    draw_elevated_card(surf, SCREEN_MARGIN_X, 1356, CONTENT_W, 488, RADIUS_L, pal.base1, false, false, pal);
-    draw_string_aa(surf, 56, 1374, "Runtime /memory Banks (0..9)", pal.accent, pal.base1, 2);
+    // Card C (`y = 1386..1850`, h=464): Runtime `/memory` banks `[0..10)`
+    draw_elevated_card(surf, SCREEN_MARGIN_X, 1386, CONTENT_W, 464, RADIUS_L, pal.base1, false, false, pal);
+    draw_string_aa(surf, 56, 1402, "Runtime /memory Banks (0..9)", pal.accent, pal.base1, 2);
     {
         let mut f = FixedDiagBuf::new(&mut b_line);
         f.push_str("BK:");
@@ -9260,7 +9629,7 @@ fn render_diagnostics_ufs_u0b<S: PixelSurface + ?Sized>(
         draw_pill_badge(
             surf,
             (SCREEN_MARGIN_X + CONTENT_W - 24).saturating_sub(cnt_w),
-            1368,
+            1396,
             34,
             cnt_str,
             pal.surface_alt,
@@ -9274,29 +9643,41 @@ fn render_diagnostics_ufs_u0b<S: PixelSurface + ?Sized>(
         draw_mono_string(
             surf,
             56,
-            1420 + row * 38,
+            1444 + row * 38,
             format_bank_row(Some(row), b, s, &mut b_bank),
             pal.text0,
             2,
         );
     }
     if bank_total == 0 {
-        draw_mono_string(surf, 56, 1420, "NO RUNTIME DTB /memory BANKS CAPTURED", pal.warn, 2);
+        draw_mono_string(surf, 56, 1444, "NO RUNTIME DTB /memory BANKS CAPTURED", pal.warn, 2);
     }
 
-    // Card D (`y = 1984..2244`): Remaining `/memory` banks `[10..15)` & U1 handoff gate note
-    draw_elevated_card(surf, SCREEN_MARGIN_X, 1984, CONTENT_W, 260, RADIUS_L, pal.base1, false, false, pal);
-    draw_string_aa(surf, 56, 2002, "Runtime /memory Banks (10..14) & U1 Gate", pal.accent, pal.base1, 2);
-    let ro_tag = if snap.ufs_ro_guard { "0 WRITES (RO)" } else { "ERR" };
+    // Card D (`y = 1864..2238`, h=374): Remaining `/memory` banks, Partition Scope & Retention Summary
+    draw_elevated_card(surf, SCREEN_MARGIN_X, 1864, CONTENT_W, 374, RADIUS_L, pal.base1, false, false, pal);
+    draw_string_aa(surf, 56, 1882, "Partition Protection, Policy & Banks 10..14", pal.accent, pal.base1, 2);
+    let ro_tag = if snap.ufs_rw_persistent {
+        "RW SCOPED GPT"
+    } else if snap.ufs_ro_guard {
+        "0 WRITES (RO)"
+    } else {
+        "GUARD FAULT"
+    };
     let ro_w = crate::ui::font::measure_str_px(ro_tag, 2) + 32;
     draw_pill_badge(
         surf,
         (SCREEN_MARGIN_X + CONTENT_W - 24).saturating_sub(ro_w),
-        1996,
+        1876,
         34,
         ro_tag,
         pal.surface_alt,
-        if snap.ufs_ro_guard { pal.ok } else { pal.alert },
+        if snap.ufs_rw_persistent {
+            pal.ok
+        } else if snap.ufs_ro_guard {
+            pal.warn
+        } else {
+            pal.alert
+        },
         2,
     );
     let rem_rows = bank_total.saturating_sub(10).min(4);
@@ -9306,24 +9687,40 @@ fn render_diagnostics_ufs_u0b<S: PixelSurface + ?Sized>(
         draw_mono_string(
             surf,
             56,
-            2046 + r * 38,
+            1926 + r * 36,
             format_bank_row(Some(bi), b, s, &mut b_bank),
             pal.text0,
             2,
         );
     }
-    if bank_total > 14 {
-        draw_mono_string(surf, 56, 2046 + 4 * 38, "+ EXTRA /memory BANKS BEYOND 14", pal.text1, 2);
-    } else {
-        draw_mono_string(
-            surf,
-            56,
-            2046 + rem_rows * 38,
-            "U1: VER2.1(IS+DBR) + PA/RSV + DBR=0 + Spec",
-            pal.text1,
-            2,
-        );
-    }
+    let policy_y = 1926 + rem_rows * 36;
+    draw_mono_string(
+        surf,
+        56,
+        policy_y,
+        if snap.ufs_rw_persistent {
+            "ALLOW: indos_persist/kpan/last_parti*"
+        } else {
+            "ALLOW SCP: NONE (RO FLASH GUARD LOCKED)"
+        },
+        if snap.ufs_rw_persistent { pal.ok } else { pal.warn },
+        2,
+    );
+    draw_mono_string(
+        surf,
+        56,
+        policy_y + 38,
+        "DENY : *_b SlotB, xbl/abl, modemst, persist, meta",
+        pal.alert,
+        2,
+    );
+    let mut b_p = [0u8; 48];
+    let mut pf = FixedDiagBuf::new(&mut b_p);
+    pf.push_str("POSTURE: ");
+    pf.push_str(ui.settings.persistence_posture().short_label());
+    pf.push_str(" | OWNER: ");
+    pf.push_str(snap.ufs_ownership_label);
+    draw_mono_string(surf, 56, policy_y + 76, pf.finish(), pal.text0, 2);
 }
 
 fn render_display_test<S: PixelSurface + ?Sized>(

@@ -3728,6 +3728,7 @@ mod ux05_accessibility_and_cross_system_quality {
         let t_u0b = crate::ui::shell::layout_targets(&ui);
         let u0b_btn = t_u0b.slice().iter().find(|t| t.action == UiAction::ToggleDiagUfsPage).unwrap();
         assert_eq!(u0b_btn.label, "UFS U0-B Map");
+        assert!(u0b_btn.y >= 200 && u0b_btn.y + u0b_btn.h <= 300, "Diagnostics action bar must sit visibly near top");
         let mut reprobe = || {};
         crate::ui::shell::execute_ui_action(&mut ui, UiAction::ToggleDiagUfsPage, true, &mut reprobe);
         assert!(ui.diag_ufs_page);
@@ -3739,6 +3740,34 @@ mod ux05_accessibility_and_cross_system_quality {
         render_snap(&mut fb, &ui, &snap_dtbo);
         crate::ui::shell::execute_ui_action(&mut ui, UiAction::ToggleDiagUfsPage, true, &mut reprobe);
         assert!(!ui.diag_ufs_page);
+
+        // Render Developer Diagnostics with live RW GPT-scoped IndFS persistence state
+        let mut snap_rw = snap_dtbo.clone();
+        snap_rw.ufs_probed_ok = true;
+        snap_rw.ufs_data_live = true;
+        snap_rw.ufs_ro_guard = false;
+        snap_rw.ufs_rw_persistent = true;
+        snap_rw.ufs_ownership_label = "INDOS OWNED QUEUE";
+        snap_rw.ufs_persist_lun = 0;
+        snap_rw.ufs_persist_start_lba = 15200;
+        snap_rw.ufs_persist_blocks = 2048;
+        snap_rw.ufs_persist_part_name[..4].copy_from_slice(b"kpan");
+        snap_rw.ufs_persist_part_name_len = 4;
+        snap_rw.ufs_persist_writes = 24;
+        snap_rw.ufs_persist_syncs = 2;
+        snap_rw.ufs_persist_boot_count = 2;
+        snap_rw.ufs_persist_note = "GPT SCOPED RW ACTIVE";
+        snap_rw.persist_mounted = true;
+        snap_rw.persist_restored_existing = true;
+        ui.settings.set_persistence_posture(crate::ui::settings_store::PersistencePosture::IndFsPersistent);
+        ui.persisted_boot_count = 2;
+        render_snap(&mut fb, &ui, &snap_rw);
+        assert!(fb.iter().any(|&p| p != fb[0]), "Developer Diagnostics Overview must draw visible cards");
+
+        crate::ui::shell::execute_ui_action(&mut ui, UiAction::ToggleDiagUfsPage, true, &mut reprobe);
+        render_snap(&mut fb, &ui, &snap_rw);
+        assert!(fb.iter().any(|&p| p != fb[0]), "Developer Diagnostics UFS page must draw visible cards");
+        crate::ui::shell::execute_ui_action(&mut ui, UiAction::ToggleDiagUfsPage, true, &mut reprobe);
     }
 
     #[test]
@@ -3918,8 +3947,22 @@ mod ux05_accessibility_and_cross_system_quality {
         crate::ui::shell::execute_ui_action(&mut ui, UiAction::WifiToggleRadio, true, &mut noop);
         assert_eq!(ui.wifi.phase, WifiRadioPhase::HardwareUnavailable);
         crate::ui::shell::execute_ui_action(&mut ui, UiAction::WifiScanNow, true, &mut noop);
+        assert!(ui.pending_wifi_hw_scan);
         assert_eq!(ui.wifi.last_scan_ap_count, 0);
         assert_ne!(ui.wifi.phase, WifiRadioPhase::Connected);
+
+        let mut ap = crate::ui::connectivity::WifiScanResultEntry::empty();
+        ap.active = true;
+        ap.ssid[..8].copy_from_slice(b"IndOS-5G");
+        ap.ssid_len = 8;
+        ap.channel = 36;
+        ap.rssi_dbm = -54;
+        ap.security = crate::ui::connectivity::WifiSecurityKind::Wpa3Sae;
+        ui.wifi.set_real_scan_results(&[ap]);
+        assert_eq!(ui.wifi.last_scan_ap_count, 1);
+        render_snap(&mut fb, &ui, &snap);
+        ui.wifi.fail_scan_with_hw_error("EAGAIN: Awaiting Modem MSA PD / icnss_qmi server");
+        assert_eq!(ui.wifi.last_scan_ap_count, 0);
 
         // 3. AddProfile validation + keyboard input + non-overlap + persistence roundtrip
         crate::ui::shell::execute_ui_action(&mut ui, UiAction::WifiOpenAddProfile, true, &mut noop);
@@ -4002,6 +4045,17 @@ mod ux05_accessibility_and_cross_system_quality {
         crate::ui::shell::execute_ui_action(&mut ui, UiAction::BtToggleRadio, true, &mut noop);
         assert_eq!(ui.bluetooth.phase, BtRadioPhase::HardwareUnavailable);
         crate::ui::shell::execute_ui_action(&mut ui, UiAction::BtScanNow, true, &mut noop);
+        assert!(ui.pending_bt_hw_scan);
+        assert_eq!(ui.bluetooth.last_scan_count, 0);
+        let mut dev = crate::ui::connectivity::BtScanResultEntry::empty();
+        dev.active = true;
+        dev.addr = [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF];
+        dev.name[..8].copy_from_slice(b"Real-BT5");
+        dev.name_len = 8;
+        ui.bluetooth.set_real_scan_results(&[dev]);
+        assert_eq!(ui.bluetooth.last_scan_count, 1);
+        render_snap(&mut fb, &ui, &snap);
+        ui.bluetooth.fail_scan_with_hw_error("ETIMEDOUT: WCN3990 silent on SE3 HSUART (VREG/EN off)");
         assert_eq!(ui.bluetooth.last_scan_count, 0);
         crate::ui::shell::execute_ui_action(&mut ui, UiAction::BtVerifyHciCodec, true, &mut noop);
         assert!(ui.bluetooth.hci_codec_verified);
