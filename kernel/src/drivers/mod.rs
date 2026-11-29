@@ -4,6 +4,7 @@ pub mod gicv2;
 pub mod gicv3;
 pub mod pl011;
 pub mod timer;
+pub mod ufshci;
 pub mod virtio_blk;
 
 pub use gicv2::{GicV2, GIC, SPURIOUS_IRQ};

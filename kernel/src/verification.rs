@@ -239,10 +239,8 @@ pub fn run_early_bootstrap(dtb_addr: usize) -> (usize, arch::aarch64::CpuFeature
 
         // SP-73: Active Wrap0 SE3 UART (0x0088_C000, 16KB)
         let _ = kernel_pt_mgr.map_device_mmio_region(0x0088_C000, 0x4000);
-        // SP-74: GCC UFS GDSC/CBCR page (0x0017_7000..0x0017_7FFF inside 0x0017_4000..0x0017_8000)
-        let _ = kernel_pt_mgr.map_device_mmio_region(0x0017_4000, 0x4000);
-        // SP-74: Qualcomm UFSHCI (0x01D8_4000) + UFS PHY (0x01D8_7000) + UFS ICE (0x01D9_0000..0x01D9_8000)
-        let _ = kernel_pt_mgr.map_device_mmio_region(0x01D8_4000, 0x1_4000);
+        // SP-74: Qualcomm UFSHCI (0x01D8_4000..0x01D9_8000) & SM7150 GCC UFS apertures
+        let _ = crate::hal::platform::ufs_hanoip::map_ufs_mmio_apertures(&mut kernel_pt_mgr);
         // SP-76: Qualcomm MDSS MDP (0x0AE0_0000, 16KB RO id) + MDSS DSI0/PHY0/PLL0 (0x0AE9_4000, 16KB)
         let _ = kernel_pt_mgr.map_device_mmio_region(0x0AE0_0000, 0x4000);
         let _ = kernel_pt_mgr.map_device_mmio_region(0x0AE9_4000, 0x4000);

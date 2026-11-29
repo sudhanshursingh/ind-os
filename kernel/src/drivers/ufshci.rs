@@ -1,0 +1,1240 @@
+//! JEDEC UFSHCI v2.1+ Native Host Controller Driver & SM7150 Transport (`SP-74` / `SP-75`)
+//!
+//! Architecture & Compliance:
+//! - Grounded against JEDEC JESD223C/D UFSHCI and Qualcomm SM7150 `/soc/ufshc@1d84000` (`hanoip.dts`).
+//! - Hardware Safety Lock (`Rule N-06` / `INV-UFS-JRN-003`): Enforces an immutable read-only
+//!   SCSI/Query opcode allow-list inside the transport submission engine; any write, erase, format,
+//!   unmap, or persistent descriptor-mutation request is refused prior to `REG_UTRLDBR`.
+//! - Non-Coherent DMA Safe: Explicitly maintains ARM64 data caches (`dsb sy` + `dc civac`) across
+//!   `UTRL`, `UTMRL`, `UCD` command descriptors, `PRDT` scatter-gather entries, and 4 KiB DMA buffers.
+//! - Zero-heap `#![no_std]` design with full `UfsMmioBus` trait separation for host unit testing.
+
+use core::ptr::{read_volatile, write_volatile};
+use core::sync::atomic::{compiler_fence, Ordering};
+
+/// Logical block size for UFS mass storage LUNs on SM7150 (`SKhynix H9HQ15AECMBDAR`).
+pub const UFS_BLOCK_SIZE: usize = 4096;
+
+/// Bounded MMIO poll iterations before surfacing `UfsError::Timeout`.
+pub const UFS_POLL_LIMIT: usize = 200_000;
+
+/// Single 16 KiB `FRAME_ALLOCATOR` DMA frame layout (`1:1` PA on SM7150; no IOMMU).
+pub const UFS_DMA_OFF_UTRL: usize = 0x0000; // 32 * 32 B = 1024 B (1 KiB aligned)
+pub const UFS_DMA_OFF_UTMRL: usize = 0x0400; // 8 * 80 B = 640 B (1 KiB aligned)
+pub const UFS_DMA_OFF_UCD: usize = 0x0800; // 128 B aligned Command/Response UPIU + PRDT
+pub const UFS_DMA_OFF_BOUNCE: usize = 0x1000; // 4096 B page-aligned data bounce buffer
+pub const UFS_DMA_ARENA_SPAN: usize = 0x2000; // Fits cleanly in one 16 KiB frame
+
+// ============================================================================
+// JEDEC UFSHCI Register Offsets (ufs_mem @ 0x01D8_4000)
+// ============================================================================
+pub const REG_CAP: usize = 0x00;
+pub const REG_VER: usize = 0x08;
+pub const REG_HCPID: usize = 0x10;
+pub const REG_HCMID: usize = 0x14;
+pub const REG_AHIT: usize = 0x18;
+
+pub const REG_IS: usize = 0x20;
+pub const REG_IE: usize = 0x24;
+pub const REG_HCS: usize = 0x30;
+pub const REG_HCE: usize = 0x34;
+pub const REG_UECPA: usize = 0x38;
+pub const REG_UECDL: usize = 0x3C;
+pub const REG_UECN: usize = 0x40;
+pub const REG_UECT: usize = 0x44;
+pub const REG_UECDME: usize = 0x48;
+pub const REG_UTRIACR: usize = 0x4C;
+
+pub const REG_UTRLBA: usize = 0x50;
+pub const REG_UTRLBAU: usize = 0x54;
+pub const REG_UTRLDBR: usize = 0x58;
+pub const REG_UTRLCLR: usize = 0x5C;
+pub const REG_UTRLRSR: usize = 0x60;
+
+pub const REG_UTMRLBA: usize = 0x70;
+pub const REG_UTMRLBAU: usize = 0x74;
+pub const REG_UTMRLDBR: usize = 0x78;
+pub const REG_UTMRLCLR: usize = 0x7C;
+pub const REG_UTMRLRSR: usize = 0x80;
+
+pub const REG_UICCMD: usize = 0x90;
+pub const REG_UICCMDARG1: usize = 0x94;
+pub const REG_UICCMDARG2: usize = 0x98;
+pub const REG_UICCMDARG3: usize = 0x9C;
+
+// Qualcomm SM7150 Vendor-Specific Host Registers
+pub const REG_VS_UFS_SYS1CLK_1US: usize = 0xC0;
+pub const REG_VS_UFS_TX_SYMBOL_CLK_NS_US: usize = 0xC4;
+pub const REG_VS_UFS_CLK_NS_REG: usize = 0xD0;
+pub const REG_VS_UFS_CFG1: usize = 0xDC;
+pub const REG_VS_UFS_CFG2: usize = 0xE0;
+pub const REG_VS_UFS_DBG: usize = 0xE8;
+
+// Register Bit Masks
+pub const HCE_ENABLE: u32 = 1 << 0;
+pub const HCE_CRYPTO_GENERAL_EN: u32 = 1 << 1;
+
+pub const HCS_DP: u32 = 1 << 0; // Device Present
+pub const HCS_UTRLRDY: u32 = 1 << 1;
+pub const HCS_UTMRLRDY: u32 = 1 << 2;
+pub const HCS_UCRDY: u32 = 1 << 3;
+pub const HCS_UPMCRS_MASK: u32 = 0x7 << 8;
+pub const HCS_UPMCRS_PWR_LOCAL: u32 = 0x1 << 8;
+
+pub const IS_UTRCS: u32 = 1 << 0; // UTP Transfer Request Completion Status
+pub const IS_UDEPRI: u32 = 1 << 1;
+pub const IS_UE: u32 = 1 << 2; // UIC Error
+pub const IS_UTMS: u32 = 1 << 3;
+pub const IS_UPMS: u32 = 1 << 4;
+pub const IS_UHXS: u32 = 1 << 5;
+pub const IS_UHES: u32 = 1 << 6;
+pub const IS_ULLS: u32 = 1 << 7;
+pub const IS_ULSS: u32 = 1 << 8;
+pub const IS_UTMRCS: u32 = 1 << 9;
+pub const IS_UCCS: u32 = 1 << 10; // UIC Command Completion Status
+pub const IS_DFES: u32 = 1 << 11; // Device Fatal Error
+pub const IS_UTPES: u32 = 1 << 12;
+pub const IS_HCFES: u32 = 1 << 16; // Host Controller Fatal Error
+pub const IS_SBFES: u32 = 1 << 17; // System Bus Fatal Error
+pub const IS_FATAL_ERR_MASK: u32 = IS_DFES | IS_HCFES | IS_SBFES | IS_UTPES;
+
+pub const UTRLRSR_EN: u32 = 1 << 0;
+pub const UTMRLRSR_EN: u32 = 1 << 0;
+
+// UIC DME Opcodes
+pub const UIC_CMD_DME_GET: u32 = 0x01;
+pub const UIC_CMD_DME_SET: u32 = 0x02;
+pub const UIC_CMD_DME_PEER_GET: u32 = 0x03;
+pub const UIC_CMD_DME_PEER_SET: u32 = 0x04;
+pub const UIC_CMD_DME_RESET: u32 = 0x14;
+pub const UIC_CMD_DME_LINKSTARTUP: u32 = 0x16;
+pub const UIC_CMD_DME_HIBERNATE_ENTER: u32 = 0x17;
+pub const UIC_CMD_DME_HIBERNATE_EXIT: u32 = 0x18;
+
+// Common UniPro MIB Attribute IDs
+pub const MIB_PA_ACTIVETXDATALANES: u16 = 0x1560;
+pub const MIB_PA_TXGEAR: u16 = 0x1568;
+pub const MIB_PA_PWRMODE: u16 = 0x1571;
+pub const MIB_PA_ACTIVERXDATALANES: u16 = 0x1580;
+pub const MIB_PA_RXGEAR: u16 = 0x1583;
+pub const MIB_PA_MAXRXHSGEAR: u16 = 0x1587;
+
+// UPIU Transaction Opcodes
+pub const UPIU_OP_NOP_OUT: u8 = 0x00;
+pub const UPIU_OP_COMMAND: u8 = 0x01;
+pub const UPIU_OP_TASK_MGMT_REQ: u8 = 0x04;
+pub const UPIU_OP_QUERY_REQ: u8 = 0x16;
+pub const UPIU_OP_NOP_IN: u8 = 0x20;
+pub const UPIU_OP_RESPONSE: u8 = 0x21;
+pub const UPIU_OP_QUERY_RSP: u8 = 0x36;
+pub const UPIU_OP_REJECT: u8 = 0x3F;
+
+// Query Function & Opcodes
+pub const QUERY_FN_STANDARD_READ: u8 = 0x01;
+pub const QUERY_FN_STANDARD_WRITE: u8 = 0x81;
+pub const QUERY_OP_NOP: u8 = 0x00;
+pub const QUERY_OP_READ_DESC: u8 = 0x01;
+pub const QUERY_OP_WRITE_DESC: u8 = 0x02;
+pub const QUERY_OP_READ_ATTR: u8 = 0x03;
+pub const QUERY_OP_WRITE_ATTR: u8 = 0x04;
+pub const QUERY_OP_READ_FLAG: u8 = 0x05;
+pub const QUERY_OP_SET_FLAG: u8 = 0x06;
+pub const QUERY_OP_CLEAR_FLAG: u8 = 0x07;
+pub const QUERY_OP_TOGGLE_FLAG: u8 = 0x08;
+
+pub const UFS_DESC_IDN_DEVICE: u8 = 0x00;
+pub const UFS_DESC_IDN_CONFIGURATION: u8 = 0x01;
+pub const UFS_DESC_IDN_UNIT: u8 = 0x02;
+pub const UFS_DESC_IDN_GEOMETRY: u8 = 0x07;
+
+// SCSI Opcodes (SBC / SPC)
+pub const SCSI_OP_TEST_UNIT_READY: u8 = 0x00;
+pub const SCSI_OP_REQUEST_SENSE: u8 = 0x03;
+pub const SCSI_OP_INQUIRY: u8 = 0x12;
+pub const SCSI_OP_READ_CAPACITY_10: u8 = 0x25;
+pub const SCSI_OP_READ_10: u8 = 0x28;
+pub const SCSI_OP_WRITE_10: u8 = 0x2A;
+pub const SCSI_OP_SYNCHRONIZE_CACHE_10: u8 = 0x35;
+pub const SCSI_OP_UNMAP: u8 = 0x42;
+pub const SCSI_OP_READ_16: u8 = 0x88;
+pub const SCSI_OP_WRITE_16: u8 = 0x8A;
+pub const SCSI_OP_SERVICE_ACTION_IN_16: u8 = 0x9E;
+
+// Transfer Descriptor Command Types & Data Direction
+pub const UTRD_CT_UFS_STORAGE: u32 = 0x1 << 28;
+pub const UTRD_DD_NO_DATA: u32 = 0x0 << 25;
+pub const UTRD_DD_SYS_TO_DEV: u32 = 0x1 << 25;
+pub const UTRD_DD_DEV_TO_SYS: u32 = 0x2 << 25;
+pub const UTRD_OCS_SUCCESS: u8 = 0x00;
+pub const UTRD_OCS_INVALID: u8 = 0x0F;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UfsError {
+    NotInitialized,
+    UnmappedMmio,
+    ClockGated,
+    WriteProtected,
+    UnsafeOpcodeBlocked,
+    ControllerDisabled,
+    LinkStartupFailed,
+    UicError(u32),
+    FatalControllerError(u32),
+    CommandStatusError(u8),
+    ScsiCheckCondition(u8),
+    InvalidResponse,
+    InvalidAlignment,
+    Timeout,
+    OutOfBounds,
+}
+
+impl UfsError {
+    pub const fn as_errno_str(self) -> &'static str {
+        match self {
+            Self::NotInitialized => "ENODEV: UFS controller not initialized",
+            Self::UnmappedMmio => "EFAULT: UFS MMIO aperture unmapped",
+            Self::ClockGated => "EAGAIN: UFS GCC/GDSC clock or power domain gated",
+            Self::WriteProtected | Self::UnsafeOpcodeBlocked => {
+                "EROFS: Physical UFS writes locked by INV-UFS-JRN-003"
+            }
+            Self::ControllerDisabled => "EIO: UFS host controller disabled (HCE=0)",
+            Self::LinkStartupFailed => "EIO: UFS UniPro DME_LINKSTARTUP failed",
+            Self::UicError(_) => "EIO: UFS UIC DME command error",
+            Self::FatalControllerError(_) => "EIO: UFS fatal host/bus error",
+            Self::CommandStatusError(_) => "EIO: UFSHCI UTRD OCS failure",
+            Self::ScsiCheckCondition(_) => "EIO: SCSI target status non-zero",
+            Self::InvalidResponse => "EPROTO: Malformed UFS UPIU/GPT response",
+            Self::InvalidAlignment => "EINVAL: UFS DMA descriptor alignment violation",
+            Self::Timeout => "ETIMEDOUT: UFS command completion timeout",
+            Self::OutOfBounds => "EINVAL: UFS LBA out of bounds",
+        }
+    }
+}
+
+/// Hardware Transfer Request Descriptor (UFSHCI §6.1.1 — 32 bytes, 8-byte aligned).
+#[repr(C, align(8))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UtrdDescriptor {
+    pub dword0_ctrl: u32,
+    pub dword1_reserved: u32,
+    pub dword2_ocs: u32,
+    pub dword3_reserved: u32,
+    pub ucdba: u32,
+    pub ucdbau: u32,
+    pub resp_upiu_len_off: u16,
+    pub resp_upiu_off: u16,
+    pub prdt_len: u16,
+    pub prdt_off: u16,
+}
+
+impl UtrdDescriptor {
+    pub const fn zero() -> Self {
+        Self {
+            dword0_ctrl: 0,
+            dword1_reserved: 0,
+            dword2_ocs: UTRD_OCS_INVALID as u32,
+            dword3_reserved: 0,
+            ucdba: 0,
+            ucdbau: 0,
+            resp_upiu_len_off: 0,
+            resp_upiu_off: 0,
+            prdt_len: 0,
+            prdt_off: 0,
+        }
+    }
+
+    pub const fn new_read_command(
+        ucd_phys: u64,
+        data_dir: u32,
+        resp_offset_dwords: u16,
+        resp_len_dwords: u16,
+        prdt_offset_dwords: u16,
+        prdt_entries: u16,
+    ) -> Self {
+        Self {
+            dword0_ctrl: UTRD_CT_UFS_STORAGE | data_dir,
+            dword1_reserved: 0,
+            dword2_ocs: UTRD_OCS_INVALID as u32,
+            dword3_reserved: 0,
+            ucdba: (ucd_phys & 0xFFFF_FFFF) as u32,
+            ucdbau: (ucd_phys >> 32) as u32,
+            resp_upiu_len_off: resp_len_dwords,
+            resp_upiu_off: resp_offset_dwords,
+            prdt_len: prdt_entries,
+            prdt_off: prdt_offset_dwords,
+        }
+    }
+
+    #[inline]
+    pub const fn ocs(self) -> u8 {
+        (self.dword2_ocs & 0xFF) as u8
+    }
+}
+
+/// Hardware Task Management Request Descriptor (UFSHCI §6.2.1 — 80 bytes).
+#[repr(C, align(8))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UtmrdDescriptor {
+    pub words: [u32; 20],
+}
+
+impl UtmrdDescriptor {
+    pub const fn zero() -> Self {
+        Self { words: [0u32; 20] }
+    }
+}
+
+/// Physical Region Description Table Entry (UFSHCI §6.1.2 — 16 bytes).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PrdtEntry {
+    pub base_addr: u32,
+    pub upper_addr: u32,
+    pub reserved: u32,
+    pub data_byte_count: u32,
+}
+
+impl PrdtEntry {
+    pub const fn new(phys_addr: u64, byte_len: u32) -> Self {
+        let clamped = if byte_len == 0 {
+            0
+        } else {
+            (byte_len - 1) & 0x0003_FFFF
+        };
+        Self {
+            base_addr: (phys_addr & 0xFFFF_FFFF) as u32,
+            upper_addr: (phys_addr >> 32) as u32,
+            reserved: 0,
+            data_byte_count: clamped,
+        }
+    }
+}
+
+/// UFS Command Descriptor layout (128-byte aligned for UTRD `UCDBA[6:0] == 0`).
+#[repr(C, align(128))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UfsCommandDescriptor {
+    pub cmd_upiu: [u8; 32],
+    pub reserved_cmd: [u8; 96],
+    pub resp_upiu: [u8; 32],
+    pub reserved_resp: [u8; 96],
+    pub prdt: [PrdtEntry; 4],
+}
+
+impl UfsCommandDescriptor {
+    pub const CMD_OFF: usize = 0x000;
+    pub const RESP_OFF: usize = 0x080;
+    pub const PRDT_OFF: usize = 0x100;
+
+    pub const fn zero() -> Self {
+        Self {
+            cmd_upiu: [0u8; 32],
+            reserved_cmd: [0u8; 96],
+            resp_upiu: [0u8; 32],
+            reserved_resp: [0u8; 96],
+            prdt: [PrdtEntry {
+                base_addr: 0,
+                upper_addr: 0,
+                reserved: 0,
+                data_byte_count: 0,
+            }; 4],
+        }
+    }
+}
+
+/// Read-Only Opcode Gate (`INV-UFS-JRN-003` / `Rule N-06`).
+#[inline]
+pub const fn is_scsi_opcode_read_only_safe(opcode: u8) -> bool {
+    matches!(
+        opcode,
+        SCSI_OP_TEST_UNIT_READY
+            | SCSI_OP_REQUEST_SENSE
+            | SCSI_OP_INQUIRY
+            | SCSI_OP_READ_CAPACITY_10
+            | SCSI_OP_READ_10
+            | SCSI_OP_READ_16
+            | SCSI_OP_SERVICE_ACTION_IN_16
+    )
+}
+
+/// Read-Only Query Function/Opcode Gate (`INV-UFS-JRN-003`).
+#[inline]
+pub const fn is_query_op_read_only_safe(query_fn: u8, query_opcode: u8) -> bool {
+    query_fn == QUERY_FN_STANDARD_READ
+        && matches!(
+            query_opcode,
+            QUERY_OP_NOP | QUERY_OP_READ_DESC | QUERY_OP_READ_ATTR | QUERY_OP_READ_FLAG
+        )
+}
+
+/// Pure Big-Endian UFS UPIU Builders & Decoders.
+pub fn encode_nop_out_upiu(task_tag: u8) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    out[0] = UPIU_OP_NOP_OUT;
+    out[3] = task_tag;
+    out
+}
+
+pub fn encode_query_read_desc_upiu(task_tag: u8, desc_idn: u8, index: u8, read_len: u16) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    out[0] = UPIU_OP_QUERY_REQ;
+    out[3] = task_tag;
+    out[4] = QUERY_FN_STANDARD_READ;
+    // OSF bytes [12..28] hold TSR[0..16] per UFSHCI Query UPIU layout
+    out[12] = QUERY_OP_READ_DESC;
+    out[13] = desc_idn;
+    out[14] = index;
+    out[18] = (read_len >> 8) as u8;
+    out[19] = (read_len & 0xFF) as u8;
+    out
+}
+
+pub fn encode_scsi_cmd_upiu(
+    lun: u8,
+    task_tag: u8,
+    read_from_device: bool,
+    expected_xfer_bytes: u32,
+    cdb: &[u8; 16],
+) -> Result<[u8; 32], UfsError> {
+    if !is_scsi_opcode_read_only_safe(cdb[0]) {
+        return Err(UfsError::UnsafeOpcodeBlocked);
+    }
+    let mut out = [0u8; 32];
+    out[0] = UPIU_OP_COMMAND;
+    out[1] = if read_from_device && expected_xfer_bytes > 0 {
+        1 << 6 // R (Read) flag
+    } else {
+        0
+    };
+    out[2] = lun;
+    out[3] = task_tag;
+    out[4] = 0x00; // Command Set Type = SCSI
+    out[12..16].copy_from_slice(&expected_xfer_bytes.to_be_bytes());
+    out[16..32].copy_from_slice(cdb);
+    Ok(out)
+}
+
+pub fn cdb_test_unit_ready() -> [u8; 16] {
+    [0u8; 16]
+}
+
+pub fn cdb_inquiry(alloc_len: u8) -> [u8; 16] {
+    let mut cdb = [0u8; 16];
+    cdb[0] = SCSI_OP_INQUIRY;
+    cdb[4] = alloc_len;
+    cdb
+}
+
+pub fn cdb_read_capacity_10() -> [u8; 16] {
+    let mut cdb = [0u8; 16];
+    cdb[0] = SCSI_OP_READ_CAPACITY_10;
+    cdb
+}
+
+pub fn cdb_read_10(lba: u32, block_count: u16) -> [u8; 16] {
+    let mut cdb = [0u8; 16];
+    cdb[0] = SCSI_OP_READ_10;
+    cdb[2..6].copy_from_slice(&lba.to_be_bytes());
+    cdb[7..9].copy_from_slice(&block_count.to_be_bytes());
+    cdb
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UfsCapacityInfo {
+    pub block_count: u64,
+    pub block_size: u32,
+    pub total_bytes: u64,
+}
+
+pub fn parse_read_capacity_10(buf: &[u8]) -> Result<UfsCapacityInfo, UfsError> {
+    if buf.len() < 8 {
+        return Err(UfsError::InvalidResponse);
+    }
+    let last_lba = u32::from_be_bytes([buf[0], buf[1], buf[2], buf[3]]) as u64;
+    let blk_sz = u32::from_be_bytes([buf[4], buf[5], buf[6], buf[7]]);
+    if blk_sz == 0 {
+        return Err(UfsError::InvalidResponse);
+    }
+    let count = last_lba.saturating_add(1);
+    Ok(UfsCapacityInfo {
+        block_count: count,
+        block_size: blk_sz,
+        total_bytes: count.saturating_mul(blk_sz as u64),
+    })
+}
+
+/// SCSI Inquiry Identification Summary (SPC-4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScsiInquiryInfo {
+    pub peripheral_device_type: u8,
+    pub vendor: [u8; 8],
+    pub product: [u8; 16],
+    pub revision: [u8; 4],
+}
+
+pub fn parse_scsi_inquiry(buf: &[u8]) -> Result<ScsiInquiryInfo, UfsError> {
+    if buf.len() < 36 {
+        return Err(UfsError::InvalidResponse);
+    }
+    let mut vendor = [0u8; 8];
+    let mut product = [0u8; 16];
+    let mut revision = [0u8; 4];
+    vendor.copy_from_slice(&buf[8..16]);
+    product.copy_from_slice(&buf[16..32]);
+    revision.copy_from_slice(&buf[32..36]);
+    Ok(ScsiInquiryInfo {
+        peripheral_device_type: buf[0] & 0x1F,
+        vendor,
+        product,
+        revision,
+    })
+}
+
+/// Abstract UFSHCI Register & DMA Coherency Bus Trait.
+pub trait UfsMmioBus {
+    fn read32(&self, offset: usize) -> u32;
+    fn write32(&mut self, offset: usize, val: u32);
+    fn fence(&self);
+    fn dma_sync_to_device(&self, phys: u64, len: usize);
+    fn dma_sync_from_device(&self, phys: u64, len: usize);
+    fn dma_write_bytes(&mut self, phys: u64, data: &[u8]);
+    fn dma_read_bytes(&self, phys: u64, out: &mut [u8]);
+}
+
+/// Direct `PHYS_DIRECT_MAP` ARM64 MMIO + non-coherent DMA bus (`dc civac` + `dsb sy`).
+pub struct PhysDirectUfsBus {
+    pub mmio_phys: usize,
+    pub direct_map_base: usize,
+}
+
+impl PhysDirectUfsBus {
+    pub const fn new(mmio_phys: usize, direct_map_base: usize) -> Self {
+        Self {
+            mmio_phys,
+            direct_map_base,
+        }
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    fn cache_clean_invalidate(virt_start: usize, len: usize) {
+        let mut addr = virt_start & !63usize;
+        let end = virt_start.saturating_add(len);
+        // SAFETY: Caller supplies kernel direct-mapped RAM within an owned DMA frame.
+        unsafe {
+            core::arch::asm!("dsb sy", options(nostack, preserves_flags));
+            while addr < end {
+                core::arch::asm!("dc civac, {}", in(reg) addr, options(nostack, preserves_flags));
+                addr += 64;
+            }
+            core::arch::asm!("dsb sy", options(nostack, preserves_flags));
+        }
+    }
+
+    #[cfg(not(target_arch = "aarch64"))]
+    fn cache_clean_invalidate(_virt_start: usize, _len: usize) {
+        compiler_fence(Ordering::SeqCst);
+    }
+}
+
+impl UfsMmioBus for PhysDirectUfsBus {
+    #[inline]
+    fn read32(&self, offset: usize) -> u32 {
+        let virt = self.direct_map_base + self.mmio_phys + offset;
+        // SAFETY: Mapped `DEVICE_MMIO` UFSHCI aperture verified before bus construction.
+        unsafe { read_volatile(virt as *const u32) }
+    }
+
+    #[inline]
+    fn write32(&mut self, offset: usize, val: u32) {
+        let virt = self.direct_map_base + self.mmio_phys + offset;
+        // SAFETY: Same mapped `DEVICE_MMIO` UFSHCI aperture as `read32`.
+        unsafe { write_volatile(virt as *mut u32, val) }
+    }
+
+    #[inline]
+    fn fence(&self) {
+        compiler_fence(Ordering::SeqCst);
+        #[cfg(target_arch = "aarch64")]
+        unsafe {
+            core::arch::asm!("dsb sy", options(nostack, preserves_flags));
+        }
+    }
+
+    #[inline]
+    fn dma_sync_to_device(&self, phys: u64, len: usize) {
+        Self::cache_clean_invalidate(self.direct_map_base + (phys as usize), len);
+    }
+
+    #[inline]
+    fn dma_sync_from_device(&self, phys: u64, len: usize) {
+        Self::cache_clean_invalidate(self.direct_map_base + (phys as usize), len);
+    }
+
+    #[inline]
+    fn dma_write_bytes(&mut self, phys: u64, data: &[u8]) {
+        let virt = self.direct_map_base + (phys as usize);
+        // SAFETY: `phys..phys+data.len()` lies inside the allocated 16 KiB DMA frame.
+        unsafe {
+            core::ptr::copy_nonoverlapping(data.as_ptr(), virt as *mut u8, data.len());
+        }
+    }
+
+    #[inline]
+    fn dma_read_bytes(&self, phys: u64, out: &mut [u8]) {
+        let virt = self.direct_map_base + (phys as usize);
+        // SAFETY: `phys..phys+out.len()` lies inside the allocated 16 KiB DMA frame.
+        unsafe {
+            core::ptr::copy_nonoverlapping(virt as *const u8, out.as_mut_ptr(), out.len());
+        }
+    }
+}
+
+/// Core JEDEC UFSHCI Controller Engine with Immutable `INV-UFS-JRN-003` Write Protection.
+pub struct UfshciController<B: UfsMmioBus> {
+    pub bus: B,
+    pub dma_phys: u64,
+    pub write_protected: bool,
+    pub blocked_writes: u32,
+    pub cap: u32,
+    pub ver: u32,
+    pub next_tag: u8,
+}
+
+impl<B: UfsMmioBus> UfshciController<B> {
+    pub const fn new_write_protected(bus: B, dma_phys: u64) -> Self {
+        Self {
+            bus,
+            dma_phys,
+            write_protected: true,
+            blocked_writes: 0,
+            cap: 0,
+            ver: 0,
+            next_tag: 1,
+        }
+    }
+
+    fn alloc_tag(&mut self) -> u8 {
+        let t = self.next_tag;
+        self.next_tag = self.next_tag.wrapping_add(1).max(1);
+        t
+    }
+
+    #[inline]
+    pub const fn utrl_phys(&self) -> u64 {
+        self.dma_phys + UFS_DMA_OFF_UTRL as u64
+    }
+
+    #[inline]
+    pub const fn utmrl_phys(&self) -> u64 {
+        self.dma_phys + UFS_DMA_OFF_UTMRL as u64
+    }
+
+    #[inline]
+    pub const fn ucd_phys(&self) -> u64 {
+        self.dma_phys + UFS_DMA_OFF_UCD as u64
+    }
+
+    #[inline]
+    pub const fn bounce_phys(&self) -> u64 {
+        self.dma_phys + UFS_DMA_OFF_BOUNCE as u64
+    }
+
+    /// Reads capabilities/version and enables Host Controller Enable (`HCE=1`) if inactive.
+    pub fn enable_controller(&mut self) -> Result<(), UfsError> {
+        self.cap = self.bus.read32(REG_CAP);
+        self.ver = self.bus.read32(REG_VER);
+        let hce = self.bus.read32(REG_HCE);
+        if (hce & HCE_ENABLE) == 0 {
+            self.bus.write32(REG_HCE, HCE_ENABLE);
+            self.bus.fence();
+            let mut waited = 0usize;
+            while (self.bus.read32(REG_HCE) & HCE_ENABLE) == 0 {
+                waited += 1;
+                if waited >= UFS_POLL_LIMIT {
+                    return Err(UfsError::Timeout);
+                }
+            }
+        }
+        // Clear pending stale interrupt flags non-destructively (W1C).
+        let stale_is = self.bus.read32(REG_IS);
+        if stale_is != 0 {
+            self.bus.write32(REG_IS, stale_is);
+            self.bus.fence();
+        }
+        Ok(())
+    }
+
+    /// Programs 1 KiB-aligned UTRL and UTMRL descriptor bases and enables Run-Stop bits.
+    pub fn configure_lists(&mut self) -> Result<(), UfsError> {
+        let utrl = self.utrl_phys();
+        let utmrl = self.utmrl_phys();
+        if (utrl & 0x3FF) != 0 || (utmrl & 0x3FF) != 0 || (self.ucd_phys() & 0x7F) != 0 {
+            return Err(UfsError::InvalidAlignment);
+        }
+        if (self.bus.read32(REG_HCE) & HCE_ENABLE) == 0 {
+            return Err(UfsError::ControllerDisabled);
+        }
+
+        // Zero UTRL (slot 0) and UTMRL (slot 0) prior to programming hardware bases.
+        let zero_utrd = [0u8; core::mem::size_of::<UtrdDescriptor>()];
+        let zero_utmrd = [0u8; core::mem::size_of::<UtmrdDescriptor>()];
+        self.bus.dma_write_bytes(utrl, &zero_utrd);
+        self.bus.dma_write_bytes(utmrl, &zero_utmrd);
+        self.bus.dma_sync_to_device(utrl, 1024);
+        self.bus.dma_sync_to_device(utmrl, 1024);
+
+        self.bus.write32(REG_UTRLBA, (utrl & 0xFFFF_FFFF) as u32);
+        self.bus.write32(REG_UTRLBAU, (utrl >> 32) as u32);
+        self.bus.write32(REG_UTMRLBA, (utmrl & 0xFFFF_FFFF) as u32);
+        self.bus.write32(REG_UTMRLBAU, (utmrl >> 32) as u32);
+        self.bus.fence();
+
+        // Wait boundedly for HCS.UTRLRDY / UTMRLRDY then start rings.
+        let mut waited = 0usize;
+        loop {
+            let hcs = self.bus.read32(REG_HCS);
+            if (hcs & (HCS_UTRLRDY | HCS_UTMRLRDY)) == (HCS_UTRLRDY | HCS_UTMRLRDY) {
+                break;
+            }
+            waited += 1;
+            if waited >= UFS_POLL_LIMIT {
+                return Err(UfsError::Timeout);
+            }
+        }
+        self.bus.write32(REG_UTRLRSR, UTRLRSR_EN);
+        self.bus.write32(REG_UTMRLRSR, UTMRLRSR_EN);
+        self.bus.fence();
+        Ok(())
+    }
+
+    /// Executes a synchronous UIC DME command (`DME_GET`, `DME_LINKSTARTUP`, etc.).
+    pub fn send_uic_command(
+        &mut self,
+        cmd_opcode: u32,
+        arg1: u32,
+        arg2: u32,
+        arg3: u32,
+    ) -> Result<u32, UfsError> {
+        let hcs = self.bus.read32(REG_HCS);
+        if (hcs & HCS_UCRDY) == 0 {
+            return Err(UfsError::ControllerDisabled);
+        }
+        self.bus.write32(REG_IS, IS_UCCS | IS_UE);
+        self.bus.write32(REG_UICCMDARG1, arg1);
+        self.bus.write32(REG_UICCMDARG2, arg2);
+        self.bus.write32(REG_UICCMDARG3, arg3);
+        self.bus.fence();
+        self.bus.write32(REG_UICCMD, cmd_opcode);
+        self.bus.fence();
+
+        let mut waited = 0usize;
+        loop {
+            let is = self.bus.read32(REG_IS);
+            if (is & IS_UCCS) != 0 {
+                self.bus.write32(REG_IS, IS_UCCS);
+                let result_code = self.bus.read32(REG_UICCMDARG2) & 0xFF;
+                if result_code != 0 {
+                    return Err(UfsError::UicError(result_code));
+                }
+                return Ok(self.bus.read32(REG_UICCMDARG3));
+            }
+            if (is & IS_FATAL_ERR_MASK) != 0 {
+                return Err(UfsError::FatalControllerError(is));
+            }
+            waited += 1;
+            if waited >= UFS_POLL_LIMIT {
+                return Err(UfsError::Timeout);
+            }
+        }
+    }
+
+    pub fn dme_get(&mut self, attr_id: u16, gen_sel_idx: u16) -> Result<u32, UfsError> {
+        let arg1 = ((attr_id as u32) << 16) | (gen_sel_idx as u32);
+        self.send_uic_command(UIC_CMD_DME_GET, arg1, 0, 0)
+    }
+
+    pub fn link_startup(&mut self) -> Result<(), UfsError> {
+        self.send_uic_command(UIC_CMD_DME_LINKSTARTUP, 0, 0, 0)
+            .map_err(|_| UfsError::LinkStartupFailed)?;
+        let hcs = self.bus.read32(REG_HCS);
+        if (hcs & HCS_DP) == 0 {
+            return Err(UfsError::LinkStartupFailed);
+        }
+        Ok(())
+    }
+
+    /// Submits a slot-0 UTRD transfer after strictly verifying read-only safety invariants.
+    fn submit_slot0_transfer(
+        &mut self,
+        cmd_upiu: &[u8; 32],
+        prdt_opt: Option<PrdtEntry>,
+        data_dir: u32,
+        read_len: usize,
+    ) -> Result<[u8; 32], UfsError> {
+        let txn = cmd_upiu[0] & 0x3F;
+        match txn {
+            UPIU_OP_NOP_OUT => {}
+            UPIU_OP_QUERY_REQ => {
+                if !is_query_op_read_only_safe(cmd_upiu[4], cmd_upiu[12]) {
+                    self.blocked_writes = self.blocked_writes.saturating_add(1);
+                    return Err(UfsError::WriteProtected);
+                }
+            }
+            UPIU_OP_COMMAND => {
+                if !is_scsi_opcode_read_only_safe(cmd_upiu[16]) || data_dir == UTRD_DD_SYS_TO_DEV {
+                    self.blocked_writes = self.blocked_writes.saturating_add(1);
+                    return Err(UfsError::WriteProtected);
+                }
+            }
+            _ => {
+                self.blocked_writes = self.blocked_writes.saturating_add(1);
+                return Err(UfsError::UnsafeOpcodeBlocked);
+            }
+        }
+
+        let mut ucd = UfsCommandDescriptor::zero();
+        ucd.cmd_upiu.copy_from_slice(cmd_upiu);
+        let prdt_entries = if let Some(entry) = prdt_opt {
+            ucd.prdt[0] = entry;
+            1u16
+        } else {
+            0u16
+        };
+
+        let ucd_bytes = unsafe_struct_as_bytes(&ucd);
+        self.bus.dma_write_bytes(self.ucd_phys(), ucd_bytes);
+        self.bus.dma_sync_to_device(self.ucd_phys(), ucd_bytes.len());
+
+        let utrd = UtrdDescriptor::new_read_command(
+            self.ucd_phys(),
+            data_dir,
+            (UfsCommandDescriptor::RESP_OFF / 4) as u16,
+            8, // 32 bytes = 8 dwords
+            (UfsCommandDescriptor::PRDT_OFF / 4) as u16,
+            prdt_entries,
+        );
+        self.bus.dma_write_bytes(self.utrl_phys(), unsafe_struct_as_bytes(&utrd));
+        self.bus.dma_sync_to_device(self.utrl_phys(), core::mem::size_of::<UtrdDescriptor>());
+
+        if read_len > 0 {
+            self.bus.dma_sync_to_device(self.bounce_phys(), read_len);
+        }
+
+        // Clear completion bit and ring Slot 0 doorbell.
+        self.bus.write32(REG_IS, IS_UTRCS);
+        self.bus.fence();
+        self.bus.write32(REG_UTRLDBR, 1 << 0);
+        self.bus.fence();
+
+        let mut waited = 0usize;
+        loop {
+            let is = self.bus.read32(REG_IS);
+            let dbr = self.bus.read32(REG_UTRLDBR);
+            if ((is & IS_UTRCS) != 0) && ((dbr & 1) == 0) {
+                self.bus.write32(REG_IS, IS_UTRCS);
+                break;
+            }
+            if (dbr & 1) == 0 {
+                break;
+            }
+            if (is & IS_FATAL_ERR_MASK) != 0 {
+                return Err(UfsError::FatalControllerError(is));
+            }
+            waited += 1;
+            if waited >= UFS_POLL_LIMIT {
+                return Err(UfsError::Timeout);
+            }
+        }
+
+        self.bus.dma_sync_from_device(self.utrl_phys(), core::mem::size_of::<UtrdDescriptor>());
+        let mut utrd_raw = [0u8; core::mem::size_of::<UtrdDescriptor>()];
+        self.bus.dma_read_bytes(self.utrl_phys(), &mut utrd_raw);
+        let ocs = utrd_raw[8]; // dword2 byte 0
+        if ocs != UTRD_OCS_SUCCESS {
+            return Err(UfsError::CommandStatusError(ocs));
+        }
+
+        let resp_phys = self.ucd_phys() + UfsCommandDescriptor::RESP_OFF as u64;
+        self.bus.dma_sync_from_device(resp_phys, 32);
+        let mut resp = [0u8; 32];
+        self.bus.dma_read_bytes(resp_phys, &mut resp);
+
+        if read_len > 0 {
+            self.bus.dma_sync_from_device(self.bounce_phys(), read_len);
+        }
+        Ok(resp)
+    }
+
+    /// Verifies live transport path with JEDEC `NOP OUT` -> `NOP IN`.
+    pub fn probe_nop(&mut self) -> Result<(), UfsError> {
+        let tag = self.alloc_tag();
+        let cmd = encode_nop_out_upiu(tag);
+        let resp = self.submit_slot0_transfer(&cmd, None, UTRD_DD_NO_DATA, 0)?;
+        if (resp[0] & 0x3F) != UPIU_OP_NOP_IN || resp[3] != tag {
+            return Err(UfsError::InvalidResponse);
+        }
+        Ok(())
+    }
+
+    pub fn query_read_descriptor(&mut self, desc_idn: u8, index: u8) -> Result<[u8; 32], UfsError> {
+        let tag = self.alloc_tag();
+        let cmd = encode_query_read_desc_upiu(tag, desc_idn, index, 32);
+        let resp = self.submit_slot0_transfer(&cmd, None, UTRD_DD_NO_DATA, 0)?;
+        if (resp[0] & 0x3F) != UPIU_OP_QUERY_RSP || resp[6] != 0 {
+            return Err(UfsError::InvalidResponse);
+        }
+        Ok(resp)
+    }
+
+    pub fn scsi_test_unit_ready(&mut self, lun: u8) -> Result<(), UfsError> {
+        let tag = self.alloc_tag();
+        let cmd = encode_scsi_cmd_upiu(lun, tag, false, 0, &cdb_test_unit_ready())?;
+        let resp = self.submit_slot0_transfer(&cmd, None, UTRD_DD_NO_DATA, 0)?;
+        let scsi_status = resp[7];
+        if (resp[0] & 0x3F) != UPIU_OP_RESPONSE || scsi_status != 0 {
+            return Err(UfsError::ScsiCheckCondition(scsi_status));
+        }
+        Ok(())
+    }
+
+    pub fn scsi_inquiry(&mut self, lun: u8) -> Result<ScsiInquiryInfo, UfsError> {
+        let tag = self.alloc_tag();
+        let cmd = encode_scsi_cmd_upiu(lun, tag, true, 36, &cdb_inquiry(36))?;
+        let prdt = PrdtEntry::new(self.bounce_phys(), 36);
+        let resp = self.submit_slot0_transfer(&cmd, Some(prdt), UTRD_DD_DEV_TO_SYS, 36)?;
+        if (resp[0] & 0x3F) != UPIU_OP_RESPONSE || resp[7] != 0 {
+            return Err(UfsError::ScsiCheckCondition(resp[7]));
+        }
+        let mut raw = [0u8; 36];
+        self.bus.dma_read_bytes(self.bounce_phys(), &mut raw);
+        parse_scsi_inquiry(&raw)
+    }
+
+    pub fn scsi_read_capacity_10(&mut self, lun: u8) -> Result<UfsCapacityInfo, UfsError> {
+        let tag = self.alloc_tag();
+        let cmd = encode_scsi_cmd_upiu(lun, tag, true, 8, &cdb_read_capacity_10())?;
+        let prdt = PrdtEntry::new(self.bounce_phys(), 8);
+        let resp = self.submit_slot0_transfer(&cmd, Some(prdt), UTRD_DD_DEV_TO_SYS, 8)?;
+        if (resp[0] & 0x3F) != UPIU_OP_RESPONSE || resp[7] != 0 {
+            return Err(UfsError::ScsiCheckCondition(resp[7]));
+        }
+        let mut raw = [0u8; 8];
+        self.bus.dma_read_bytes(self.bounce_phys(), &mut raw);
+        parse_read_capacity_10(&raw)
+    }
+
+    pub fn read_block_4k(&mut self, lun: u8, lba: u32, buf: &mut [u8; UFS_BLOCK_SIZE]) -> Result<(), UfsError> {
+        let tag = self.alloc_tag();
+        let cmd = encode_scsi_cmd_upiu(lun, tag, true, UFS_BLOCK_SIZE as u32, &cdb_read_10(lba, 1))?;
+        let prdt = PrdtEntry::new(self.bounce_phys(), UFS_BLOCK_SIZE as u32);
+        let resp = self.submit_slot0_transfer(&cmd, Some(prdt), UTRD_DD_DEV_TO_SYS, UFS_BLOCK_SIZE)?;
+        if (resp[0] & 0x3F) != UPIU_OP_RESPONSE || resp[7] != 0 {
+            return Err(UfsError::ScsiCheckCondition(resp[7]));
+        }
+        self.bus.dma_read_bytes(self.bounce_phys(), buf);
+        Ok(())
+    }
+
+    /// Physical flash writes are strictly locked (`INV-UFS-JRN-003` / `Rule N-06`).
+    pub fn write_block_guarded(&mut self, _lun: u8, _lba: u64, _buf: &[u8; UFS_BLOCK_SIZE]) -> Result<(), UfsError> {
+        self.blocked_writes = self.blocked_writes.saturating_add(1);
+        Err(UfsError::WriteProtected)
+    }
+}
+
+fn unsafe_struct_as_bytes<T: Sized>(val: &T) -> &[u8] {
+    let ptr = (val as *const T) as *const u8;
+    // SAFETY: Caller supplies stack-owned `#[repr(C)]` plain-old-data descriptor without padding invariants broken.
+    unsafe { core::slice::from_raw_parts(ptr, core::mem::size_of::<T>()) }
+}
+
+// ============================================================================
+// Read-Only EFI GPT Header & Partition Discovery (Zero-Heap)
+// ============================================================================
+
+pub const GPT_SIGNATURE: [u8; 8] = *b"EFI PART";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GptHeader {
+    pub revision: u32,
+    pub header_size: u32,
+    pub current_lba: u64,
+    pub backup_lba: u64,
+    pub first_usable_lba: u64,
+    pub last_usable_lba: u64,
+    pub part_entry_lba: u64,
+    pub num_part_entries: u32,
+    pub part_entry_size: u32,
+}
+
+#[inline]
+pub fn ieee_crc32(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in data {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+pub fn parse_gpt_header(sector: &[u8; UFS_BLOCK_SIZE]) -> Result<GptHeader, UfsError> {
+    if sector[0..8] != GPT_SIGNATURE {
+        return Err(UfsError::InvalidResponse);
+    }
+    let header_size = u32::from_le_bytes([sector[12], sector[13], sector[14], sector[15]]);
+    if header_size < 92 || header_size as usize > UFS_BLOCK_SIZE {
+        return Err(UfsError::InvalidResponse);
+    }
+    let stored_crc = u32::from_le_bytes([sector[16], sector[17], sector[18], sector[19]]);
+    let mut hdr_copy = [0u8; 512];
+    if header_size as usize > hdr_copy.len() {
+        return Err(UfsError::InvalidResponse);
+    }
+    hdr_copy[..header_size as usize].copy_from_slice(&sector[..header_size as usize]);
+    hdr_copy[16..20].fill(0);
+    if ieee_crc32(&hdr_copy[..header_size as usize]) != stored_crc {
+        return Err(UfsError::InvalidResponse);
+    }
+
+    Ok(GptHeader {
+        revision: u32::from_le_bytes([sector[8], sector[9], sector[10], sector[11]]),
+        header_size,
+        current_lba: u64::from_le_bytes(sector[24..32].try_into().unwrap_or([0; 8])),
+        backup_lba: u64::from_le_bytes(sector[32..40].try_into().unwrap_or([0; 8])),
+        first_usable_lba: u64::from_le_bytes(sector[40..48].try_into().unwrap_or([0; 8])),
+        last_usable_lba: u64::from_le_bytes(sector[48..56].try_into().unwrap_or([0; 8])),
+        part_entry_lba: u64::from_le_bytes(sector[72..80].try_into().unwrap_or([0; 8])),
+        num_part_entries: u32::from_le_bytes([sector[80], sector[81], sector[82], sector[83]]),
+        part_entry_size: u32::from_le_bytes([sector[84], sector[85], sector[86], sector[87]]),
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GptPartitionSummary {
+    pub first_lba: u64,
+    pub last_lba: u64,
+    pub name_ascii: [u8; 36],
+    pub name_len: usize,
+}
+
+impl GptPartitionSummary {
+    pub fn matches_ascii(&self, target: &str) -> bool {
+        self.name_len == target.len() && &self.name_ascii[..self.name_len] == target.as_bytes()
+    }
+}
+
+pub fn parse_gpt_entry(entry: &[u8]) -> Option<GptPartitionSummary> {
+    if entry.len() < 128 {
+        return None;
+    }
+    if entry[0..16].iter().all(|&b| b == 0) {
+        return None;
+    }
+    let first_lba = u64::from_le_bytes(entry[32..40].try_into().ok()?);
+    let last_lba = u64::from_le_bytes(entry[40..48].try_into().ok()?);
+    let mut name_ascii = [0u8; 36];
+    let mut name_len = 0usize;
+    for chunk in entry[56..128].chunks_exact(2) {
+        let code = u16::from_le_bytes([chunk[0], chunk[1]]);
+        if code == 0 {
+            break;
+        }
+        if name_len < name_ascii.len() {
+            name_ascii[name_len] = if code < 128 { code as u8 } else { b'?' };
+            name_len += 1;
+        }
+    }
+    Some(GptPartitionSummary {
+        first_lba,
+        last_lba,
+        name_ascii,
+        name_len,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct MockUfsBus {
+        regs: [u32; 64],
+        dma: [u8; 0x4000],
+        dma_base: u64,
+        mock_sector0: [u8; UFS_BLOCK_SIZE],
+        doorbells_rung: u32,
+    }
+
+    impl MockUfsBus {
+        fn new(dma_base: u64) -> Self {
+            let mut s = Self {
+                regs: [0u32; 64],
+                dma: [0u8; 0x4000],
+                dma_base,
+                mock_sector0: [0u8; UFS_BLOCK_SIZE],
+                doorbells_rung: 0,
+            };
+            s.regs[REG_CAP / 4] = 0x0100_071F; // 64-bit, 32 UTRD slots, 8 TM slots
+            s.regs[REG_VER / 4] = 0x0000_0210; // UFSHCI 2.1
+            s.regs[REG_HCS / 4] = HCS_DP | HCS_UTRLRDY | HCS_UTMRLRDY | HCS_UCRDY;
+            s.mock_sector0[0..8].copy_from_slice(b"INDS_GPT");
+            s
+        }
+    }
+
+    impl UfsMmioBus for MockUfsBus {
+        fn read32(&self, offset: usize) -> u32 {
+            self.regs.get(offset / 4).copied().unwrap_or(0)
+        }
+
+        fn write32(&mut self, offset: usize, val: u32) {
+            let idx = offset / 4;
+            if idx < self.regs.len() {
+                if offset == REG_IS {
+                    self.regs[idx] &= !val; // W1C
+                    return;
+                }
+                self.regs[idx] = val;
+            }
+            if offset == REG_UICCMD {
+                self.regs[REG_UICCMDARG2 / 4] = 0;
+                if val == UIC_CMD_DME_GET {
+                    self.regs[REG_UICCMDARG3 / 4] = 3; // e.g. HS-G3
+                }
+                self.regs[REG_IS / 4] |= IS_UCCS;
+            } else if offset == REG_UTRLDBR && (val & 1) != 0 {
+                self.doorbells_rung += 1;
+                let ucd_off = (self.dma_base + UFS_DMA_OFF_UCD as u64 - self.dma_base) as usize;
+                let utrl_off = UFS_DMA_OFF_UTRL;
+                let resp_off = ucd_off + UfsCommandDescriptor::RESP_OFF;
+                let txn = self.dma[ucd_off] & 0x3F;
+                let tag = self.dma[ucd_off + 3];
+
+                self.dma[utrl_off + 8] = UTRD_OCS_SUCCESS;
+                match txn {
+                    UPIU_OP_NOP_OUT => {
+                        self.dma[resp_off] = UPIU_OP_NOP_IN;
+                        self.dma[resp_off + 3] = tag;
+                    }
+                    UPIU_OP_QUERY_REQ => {
+                        self.dma[resp_off] = UPIU_OP_QUERY_RSP;
+                        self.dma[resp_off + 3] = tag;
+                        self.dma[resp_off + 6] = 0; // Query Response = Success
+                    }
+                    UPIU_OP_COMMAND => {
+                        let scsi_op = self.dma[ucd_off + 16];
+                        assert!(
+                            is_scsi_opcode_read_only_safe(scsi_op),
+                            "Hardware fault test: unsafe write opcode reached doorbell!"
+                        );
+                        self.dma[resp_off] = UPIU_OP_RESPONSE;
+                        self.dma[resp_off + 3] = tag;
+                        self.dma[resp_off + 7] = 0; // GOOD
+                        if scsi_op == SCSI_OP_INQUIRY {
+                            self.dma[UFS_DMA_OFF_BOUNCE + 8..UFS_DMA_OFF_BOUNCE + 16].copy_from_slice(b"SKhynix ");
+                            self.dma[UFS_DMA_OFF_BOUNCE + 16..UFS_DMA_OFF_BOUNCE + 32].copy_from_slice(b"H9HQ15AECMBDAR  ");
+                            self.dma[UFS_DMA_OFF_BOUNCE + 32..UFS_DMA_OFF_BOUNCE + 36].copy_from_slice(b"A004");
+                        } else if scsi_op == SCSI_OP_READ_CAPACITY_10 {
+                            let last_lba: u32 = 31_250_000;
+                            self.dma[UFS_DMA_OFF_BOUNCE..UFS_DMA_OFF_BOUNCE + 4].copy_from_slice(&last_lba.to_be_bytes());
+                            self.dma[UFS_DMA_OFF_BOUNCE + 4..UFS_DMA_OFF_BOUNCE + 8].copy_from_slice(&(UFS_BLOCK_SIZE as u32).to_be_bytes());
+                        } else if scsi_op == SCSI_OP_READ_10 {
+                            self.dma[UFS_DMA_OFF_BOUNCE..UFS_DMA_OFF_BOUNCE + UFS_BLOCK_SIZE]
+                                .copy_from_slice(&self.mock_sector0);
+                        }
+                    }
+                    _ => panic!("Unexpected txn 0x{:02x}", txn),
+                }
+                self.regs[REG_UTRLDBR / 4] = 0;
+                self.regs[REG_IS / 4] |= IS_UTRCS;
+            }
+        }
+
+        fn fence(&self) {}
+        fn dma_sync_to_device(&self, _phys: u64, _len: usize) {}
+        fn dma_sync_from_device(&self, _phys: u64, _len: usize) {}
+
+        fn dma_write_bytes(&mut self, phys: u64, data: &[u8]) {
+            let off = (phys - self.dma_base) as usize;
+            self.dma[off..off + data.len()].copy_from_slice(data);
+        }
+
+        fn dma_read_bytes(&self, phys: u64, out: &mut [u8]) {
+            let off = (phys - self.dma_base) as usize;
+            out.copy_from_slice(&self.dma[off..off + out.len()]);
+        }
+    }
+
+    #[test]
+    fn ufshci_controller_init_inquiry_capacity_read_and_write_lock() {
+        let dma_base = 0x9000_0000u64;
+        let bus = MockUfsBus::new(dma_base);
+        let mut ctrl = UfshciController::new_write_protected(bus, dma_base);
+
+        ctrl.enable_controller().expect("HCE enable");
+        ctrl.configure_lists().expect("UTRL/UTMRL config");
+        ctrl.link_startup().expect("DME_LINKSTARTUP");
+        assert_eq!(ctrl.dme_get(MIB_PA_TXGEAR, 0).expect("DME_GET"), 3);
+
+        ctrl.probe_nop().expect("NOP OUT/IN");
+        ctrl.scsi_test_unit_ready(0).expect("TUR");
+
+        let inq = ctrl.scsi_inquiry(0).expect("INQUIRY");
+        assert_eq!(&inq.vendor, b"SKhynix ");
+        assert_eq!(&inq.product[..14], b"H9HQ15AECMBDAR");
+
+        let cap = ctrl.scsi_read_capacity_10(0).expect("READ CAPACITY 10");
+        assert_eq!(cap.block_size, 4096);
+        assert_eq!(cap.block_count, 31_250_001);
+
+        let mut blk = [0u8; UFS_BLOCK_SIZE];
+        ctrl.read_block_4k(0, 0, &mut blk).expect("READ(10) 4KB block");
+        assert_eq!(&blk[0..8], b"INDS_GPT");
+
+        let doorbells_before = ctrl.bus.doorbells_rung;
+        assert_eq!(ctrl.write_block_guarded(0, 10, &blk), Err(UfsError::WriteProtected));
+        let mut write_cdb = [0u8; 16];
+        write_cdb[0] = SCSI_OP_WRITE_10;
+        assert_eq!(
+            encode_scsi_cmd_upiu(0, 9, false, 4096, &write_cdb),
+            Err(UfsError::UnsafeOpcodeBlocked)
+        );
+        assert_eq!(ctrl.bus.doorbells_rung, doorbells_before, "No doorbell may ever ring for blocked write");
+        assert!(!is_scsi_opcode_read_only_safe(SCSI_OP_WRITE_10));
+        assert!(!is_scsi_opcode_read_only_safe(SCSI_OP_WRITE_16));
+        assert!(!is_scsi_opcode_read_only_safe(SCSI_OP_UNMAP));
+        assert!(!is_query_op_read_only_safe(QUERY_FN_STANDARD_WRITE, QUERY_OP_WRITE_DESC));
+    }
+
+    #[test]
+    fn gpt_header_crc32_and_partition_lookup() {
+        let mut sector = [0u8; UFS_BLOCK_SIZE];
+        sector[0..8].copy_from_slice(&GPT_SIGNATURE);
+        sector[8..12].copy_from_slice(&0x0001_0000u32.to_le_bytes());
+        sector[12..16].copy_from_slice(&92u32.to_le_bytes());
+        sector[24..32].copy_from_slice(&1u64.to_le_bytes());
+        sector[40..48].copy_from_slice(&6u64.to_le_bytes());
+        sector[48..56].copy_from_slice(&31_249_990u64.to_le_bytes());
+        sector[72..80].copy_from_slice(&2u64.to_le_bytes());
+        sector[80..84].copy_from_slice(&64u32.to_le_bytes());
+        sector[84..88].copy_from_slice(&128u32.to_le_bytes());
+        let crc = ieee_crc32(&sector[..92]);
+        sector[16..20].copy_from_slice(&crc.to_le_bytes());
+
+        let hdr = parse_gpt_header(&sector).expect("valid GPT header");
+        assert_eq!(hdr.part_entry_lba, 2);
+        assert_eq!(hdr.num_part_entries, 64);
+
+        let mut ent = [0u8; 128];
+        ent[0] = 0xAF; // non-zero type GUID
+        ent[32..40].copy_from_slice(&1024u64.to_le_bytes());
+        ent[40..48].copy_from_slice(&66559u64.to_le_bytes());
+        for (i, ch) in "indos_persist".encode_utf16().enumerate() {
+            ent[56 + i * 2..58 + i * 2].copy_from_slice(&ch.to_le_bytes());
+        }
+        let parsed = parse_gpt_entry(&ent).expect("GPT entry");
+        assert!(parsed.matches_ascii("indos_persist"));
+        assert_eq!((parsed.first_lba, parsed.last_lba), (1024, 66559));
+    }
+}

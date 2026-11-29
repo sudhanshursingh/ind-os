@@ -9,9 +9,27 @@
 //!   verification in `.bss` (`CRASH_BLOCK_DEVICE`).
 
 #[cfg(not(test))]
-use crate::fs::block::BLOCK_SIZE;
+use crate::fs::block::{BlockDevice, BLOCK_SIZE};
 #[cfg(test)]
 const BLOCK_SIZE: usize = 4096;
+
+#[cfg(not(test))]
+use core::sync::atomic::{AtomicBool, Ordering};
+#[cfg(not(test))]
+use crate::drivers::ufshci::{
+    PhysDirectUfsBus, UfsCapacityInfo, UfsError, UfshciController, REG_CAP, REG_HCE, REG_HCMID,
+    REG_HCPID, REG_HCS, REG_IE, REG_IS, REG_UTMRLBA, REG_UTRLBA, REG_VER,
+};
+
+#[cfg(test)]
+#[path = "../../drivers/ufshci.rs"]
+mod test_ufshci;
+#[cfg(test)]
+#[allow(unused_imports)]
+use test_ufshci::{
+    PhysDirectUfsBus, UfsCapacityInfo, UfsError, UfshciController, REG_CAP, REG_HCE, REG_HCMID,
+    REG_HCPID, REG_HCS, REG_IE, REG_IS, REG_UTMRLBA, REG_UTRLBA, REG_VER,
+};
 
 pub const HANOIP_UFS_MEM_BASE: usize = 0x01D8_4000;
 pub const HANOIP_UFS_PHY_BASE: usize = 0x01D8_7000;
@@ -19,24 +37,44 @@ pub const HANOIP_UFS_ICE_BASE: usize = 0x01D9_0000;
 pub const HANOIP_UFS_DT_IRQ: u32 = 0x109; // SPI 265 (`interrupts = <0x0 0x109 0x0>`)
 
 const SM7150_GCC_BASE: usize = 0x0010_0000;
+const GCC_UFS_PHY_BCR: usize = SM7150_GCC_BASE + 0x77000;
 const GCC_UFS_PHY_GDSC: usize = SM7150_GCC_BASE + 0x77004;
 const GCC_UFS_PHY_AHB_CBCR: usize = SM7150_GCC_BASE + 0x77014;
+const GCC_UFS_PHY_TX_SYMBOL_0_CBCR: usize = SM7150_GCC_BASE + 0x77018;
+const GCC_UFS_PHY_RX_SYMBOL_0_CBCR: usize = SM7150_GCC_BASE + 0x7701C;
 const GCC_UFS_PHY_AXI_CBCR: usize = SM7150_GCC_BASE + 0x77038;
 const GCC_UFS_PHY_UNIPRO_CORE_CBCR: usize = SM7150_GCC_BASE + 0x7708C;
 const GCC_UFS_PHY_ICE_CORE_CBCR: usize = SM7150_GCC_BASE + 0x77090;
 const GCC_UFS_PHY_AUX_CBCR: usize = SM7150_GCC_BASE + 0x77094;
+const GCC_AGGRE_UFS_PHY_AXI_CBCR: usize = SM7150_GCC_BASE + 0x82024;
+const GCC_UFS_MEM_CLKREF_CBCR: usize = SM7150_GCC_BASE + 0x8C000;
 
-// JEDEC UFSHCI Host Controller Register Offsets
-const UFSHCI_REG_CAP: usize = 0x00;
-const UFSHCI_REG_VER: usize = 0x08;
-const UFSHCI_REG_HCPID: usize = 0x10;
-const UFSHCI_REG_HCMID: usize = 0x14;
-const UFSHCI_REG_IS: usize = 0x20;
-const UFSHCI_REG_IE: usize = 0x24;
-const UFSHCI_REG_HCS: usize = 0x30;
-const UFSHCI_REG_HCE: usize = 0x34;
-const UFSHCI_REG_UTRLBA: usize = 0x50;
-const UFSHCI_REG_UTMRLBA: usize = 0x70;
+const TLMM_UFS_RESET_CTL: usize = 0x0349_F000;
+const TLMM_UFS_RESET_IO: usize = 0x0349_F004;
+
+const GCC_CBCR_CLK_ENABLE_BIT: u32 = 1 << 0;
+const GCC_CBCR_CLK_OFF_BIT: u32 = 1 << 31;
+
+#[cfg(not(test))]
+static HANOIP_UFS_MMIO_MAPPED: AtomicBool = AtomicBool::new(false);
+#[cfg(not(test))]
+static HANOIP_UFS_EXTRA_GCC_MAPPED: AtomicBool = AtomicBool::new(false);
+
+#[inline]
+pub const fn cbcr_is_active(cbcr: u32) -> bool {
+    (cbcr & GCC_CBCR_CLK_ENABLE_BIT) != 0 && (cbcr & GCC_CBCR_CLK_OFF_BIT) == 0
+}
+
+#[cfg(not(test))]
+pub fn map_ufs_mmio_apertures(pt_mgr: &mut crate::mm::PageTableManager16K) -> bool {
+    let ufs_gcc_base = pt_mgr.map_device_mmio_region(0x0017_4000, 0x4000).is_ok();
+    let ufs_mem = pt_mgr.map_device_mmio_region(HANOIP_UFS_MEM_BASE, 0x1_4000).is_ok();
+    let aggre_gcc = pt_mgr.map_device_mmio_region(0x0018_0000, 0x4000).is_ok();
+    let clkref_gcc = pt_mgr.map_device_mmio_region(0x0018_C000, 0x4000).is_ok();
+    HANOIP_UFS_MMIO_MAPPED.store(ufs_gcc_base && ufs_mem, Ordering::Release);
+    HANOIP_UFS_EXTRA_GCC_MAPPED.store(aggre_gcc && clkref_gcc, Ordering::Release);
+    ufs_gcc_base && ufs_mem && aggre_gcc && clkref_gcc
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UfsProbeStatus {
@@ -100,6 +138,7 @@ pub struct UfsHanoipReport {
     pub dt_base: u64,
     pub dt_irq: u32,
     pub gdsc_reg: u32,
+    pub bcr_reg: u32,
     pub gdsc_pwr_on: bool,
     pub ahb_cbcr: u32,
     pub ahb_clk_on: bool,
@@ -107,6 +146,11 @@ pub struct UfsHanoipReport {
     pub unipro_cbcr: u32,
     pub ice_cbcr: u32,
     pub aux_cbcr: u32,
+    pub tx_sym_cbcr: u32,
+    pub rx_sym_cbcr: u32,
+    pub aggre_axi_cbcr: u32,
+    pub clkref_cbcr: u32,
+    pub tlmm_reset_high: bool,
     pub reg_cap: u32,
     pub reg_ver: u32,
     pub reg_hcpid: u32,
@@ -140,6 +184,7 @@ impl UfsHanoipReport {
             dt_base: 0,
             dt_irq: 0,
             gdsc_reg: 0,
+            bcr_reg: 0,
             gdsc_pwr_on: false,
             ahb_cbcr: 0,
             ahb_clk_on: false,
@@ -147,6 +192,11 @@ impl UfsHanoipReport {
             unipro_cbcr: 0,
             ice_cbcr: 0,
             aux_cbcr: 0,
+            tx_sym_cbcr: 0,
+            rx_sym_cbcr: 0,
+            aggre_axi_cbcr: 0,
+            clkref_cbcr: 0,
+            tlmm_reset_high: false,
             reg_cap: 0,
             reg_ver: 0,
             reg_hcpid: 0,
@@ -241,35 +291,45 @@ pub fn probe_ufs_and_resilience() -> UfsHanoipReport {
     if !rep.dt_found || !rep.dt_status_ok {
         rep.status = UfsProbeStatus::DtNodeMissingOrDisabled;
     } else {
-        // 2. Inspect GCC UFS PHY GDSC & CBCR clocks BEFORE touching 0x01D8_4000
+        // 2. Inspect GCC UFS PHY BCR/GDSC/CBCR clocks & TLMM reset BEFORE touching 0x01D8_4000
         unsafe {
+            rep.bcr_reg = mmio_read(GCC_UFS_PHY_BCR);
             rep.gdsc_reg = mmio_read(GCC_UFS_PHY_GDSC);
             rep.ahb_cbcr = mmio_read(GCC_UFS_PHY_AHB_CBCR);
+            rep.tx_sym_cbcr = mmio_read(GCC_UFS_PHY_TX_SYMBOL_0_CBCR);
+            rep.rx_sym_cbcr = mmio_read(GCC_UFS_PHY_RX_SYMBOL_0_CBCR);
             rep.axi_cbcr = mmio_read(GCC_UFS_PHY_AXI_CBCR);
             rep.unipro_cbcr = mmio_read(GCC_UFS_PHY_UNIPRO_CORE_CBCR);
             rep.ice_cbcr = mmio_read(GCC_UFS_PHY_ICE_CORE_CBCR);
             rep.aux_cbcr = mmio_read(GCC_UFS_PHY_AUX_CBCR);
+            if HANOIP_UFS_EXTRA_GCC_MAPPED.load(Ordering::Acquire) {
+                rep.aggre_axi_cbcr = mmio_read(GCC_AGGRE_UFS_PHY_AXI_CBCR);
+                rep.clkref_cbcr = mmio_read(GCC_UFS_MEM_CLKREF_CBCR);
+            }
+            let rst_io = mmio_read(TLMM_UFS_RESET_IO);
+            let _ = mmio_read(TLMM_UFS_RESET_CTL);
+            rep.tlmm_reset_high = (rst_io & (1 << 1)) != 0 || (rst_io & (1 << 0)) != 0;
         }
-        rep.gdsc_pwr_on = (rep.gdsc_reg & 0x8000_0000) != 0;
-        rep.ahb_clk_on = (rep.ahb_cbcr & 0x8000_0000) == 0;
+        rep.gdsc_pwr_on = (rep.gdsc_reg & GCC_CBCR_CLK_OFF_BIT) != 0;
+        rep.ahb_clk_on = cbcr_is_active(rep.ahb_cbcr);
 
         if !rep.gdsc_pwr_on {
             rep.status = UfsProbeStatus::PowerDomainGatedByAbl;
         } else if !rep.ahb_clk_on {
             rep.status = UfsProbeStatus::AhbClockGatedByAbl;
         } else {
-            // Safe strictly read-only JEDEC UFSHCI inspection
+            // Safe strictly read-only JEDEC UFSHCI inspection via UFSHCI driver offsets
             unsafe {
-                rep.reg_cap = mmio_read(HANOIP_UFS_MEM_BASE + UFSHCI_REG_CAP);
-                rep.reg_ver = mmio_read(HANOIP_UFS_MEM_BASE + UFSHCI_REG_VER);
-                rep.reg_hcpid = mmio_read(HANOIP_UFS_MEM_BASE + UFSHCI_REG_HCPID);
-                rep.reg_hcmid = mmio_read(HANOIP_UFS_MEM_BASE + UFSHCI_REG_HCMID);
-                rep.reg_is = mmio_read(HANOIP_UFS_MEM_BASE + UFSHCI_REG_IS);
-                rep.reg_ie = mmio_read(HANOIP_UFS_MEM_BASE + UFSHCI_REG_IE);
-                rep.reg_hcs = mmio_read(HANOIP_UFS_MEM_BASE + UFSHCI_REG_HCS);
-                rep.reg_hce = mmio_read(HANOIP_UFS_MEM_BASE + UFSHCI_REG_HCE);
-                rep.reg_utrlba = mmio_read(HANOIP_UFS_MEM_BASE + UFSHCI_REG_UTRLBA);
-                rep.reg_utmrlba = mmio_read(HANOIP_UFS_MEM_BASE + UFSHCI_REG_UTMRLBA);
+                rep.reg_cap = mmio_read(HANOIP_UFS_MEM_BASE + REG_CAP);
+                rep.reg_ver = mmio_read(HANOIP_UFS_MEM_BASE + REG_VER);
+                rep.reg_hcpid = mmio_read(HANOIP_UFS_MEM_BASE + REG_HCPID);
+                rep.reg_hcmid = mmio_read(HANOIP_UFS_MEM_BASE + REG_HCMID);
+                rep.reg_is = mmio_read(HANOIP_UFS_MEM_BASE + REG_IS);
+                rep.reg_ie = mmio_read(HANOIP_UFS_MEM_BASE + REG_IE);
+                rep.reg_hcs = mmio_read(HANOIP_UFS_MEM_BASE + REG_HCS);
+                rep.reg_hce = mmio_read(HANOIP_UFS_MEM_BASE + REG_HCE);
+                rep.reg_utrlba = mmio_read(HANOIP_UFS_MEM_BASE + REG_UTRLBA);
+                rep.reg_utmrlba = mmio_read(HANOIP_UFS_MEM_BASE + REG_UTMRLBA);
             }
             rep.caps = decode_ufshci_regs(rep.reg_cap, rep.reg_ver, rep.reg_hcs, rep.reg_hce);
             rep.status = UfsProbeStatus::ReadOnlyVerified;
@@ -346,6 +406,103 @@ pub fn probe_ufs_and_resilience() -> UfsHanoipReport {
     rep
 }
 
+/// Strictly Read-Only Moto G60 (`hanoip`) Native UFS Block Device (`SP-74` / `SP-75`).
+///
+/// Implements `crate::fs::block::BlockDevice` over verified SM7150 UFSHCI LUN 0 reads while
+/// unconditionally blocking all physical flash writes under `INV-UFS-JRN-003` (`Rule N-06`).
+pub struct UfsHanoipBlockDevice {
+    pub guard: UfsReadOnlyWriteGuard,
+    pub lun: u8,
+    pub capacity: Option<UfsCapacityInfo>,
+    #[cfg(not(test))]
+    pub ctrl: crate::sync::Spinlock<Option<UfshciController<PhysDirectUfsBus>>>,
+}
+
+impl UfsHanoipBlockDevice {
+    pub const fn new_read_only() -> Self {
+        Self {
+            guard: UfsReadOnlyWriteGuard::new_read_only(),
+            lun: 0,
+            capacity: None,
+            #[cfg(not(test))]
+            ctrl: crate::sync::Spinlock::new(None),
+        }
+    }
+
+    /// Initializes read-only UFSHCI DMA queues + capacity probe ONLY if DTB, MMIO, GCC GDSC,
+    /// and AHB/AXI/UniPro clocks are verified active by `probe_ufs_and_resilience()`.
+    #[cfg(not(test))]
+    pub fn init_read_only_hanoip(&mut self) -> Result<UfsCapacityInfo, UfsError> {
+        if let Some(cap) = self.capacity {
+            return Ok(cap);
+        }
+        if !HANOIP_UFS_MMIO_MAPPED.load(Ordering::Acquire) {
+            return Err(UfsError::UnmappedMmio);
+        }
+        let rep = probe_ufs_and_resilience();
+        if rep.status != UfsProbeStatus::ReadOnlyVerified || !cbcr_is_active(rep.axi_cbcr) {
+            return Err(UfsError::ClockGated);
+        }
+        let dma_frame = crate::mm::FRAME_ALLOCATOR
+            .lock()
+            .alloc_frame()
+            .map_err(|_| UfsError::NotInitialized)?;
+        let dma_phys = dma_frame.addr() as u64;
+        let bus = PhysDirectUfsBus::new(HANOIP_UFS_MEM_BASE, crate::mm::PHYS_DIRECT_MAP);
+        let mut ctrl = UfshciController::new_write_protected(bus, dma_phys);
+        ctrl.enable_controller()?;
+        ctrl.configure_lists()?;
+        let cap = ctrl.scsi_read_capacity_10(self.lun)?;
+        self.capacity = Some(cap);
+        *self.ctrl.lock() = Some(ctrl);
+        Ok(cap)
+    }
+
+    pub fn read_block(&self, block_idx: u64, buf: &mut [u8; BLOCK_SIZE]) -> Result<(), &'static str> {
+        #[cfg(test)]
+        {
+            let _ = (block_idx, buf);
+            return Err("ENODEV: Hanoip UFS controller not initialized");
+        }
+        #[cfg(not(test))]
+        {
+            let cap = self.capacity.ok_or("ENODEV: Hanoip UFS controller not initialized")?;
+            if block_idx >= cap.block_count || block_idx > (u32::MAX as u64) {
+                return Err("EINVAL: UFS LBA out of bounds");
+            }
+            let mut guard_ctrl = self.ctrl.lock();
+            let ctrl = guard_ctrl
+                .as_mut()
+                .ok_or("ENODEV: Hanoip UFS controller unavailable")?;
+            ctrl.read_block_4k(self.lun, block_idx as u32, buf)
+                .map_err(|e| e.as_errno_str())
+        }
+    }
+
+    pub fn write_block(&mut self, block_idx: u64, buf: &[u8; BLOCK_SIZE]) -> Result<(), &'static str> {
+        self.guard.try_write_lba(block_idx, buf)
+    }
+
+    pub fn block_count(&self) -> u64 {
+        self.capacity.map_or(0, |c| c.block_count)
+    }
+}
+
+#[cfg(not(test))]
+impl BlockDevice for UfsHanoipBlockDevice {
+    fn read_block(&self, block_idx: u64, buf: &mut [u8; BLOCK_SIZE]) -> Result<(), &'static str> {
+        UfsHanoipBlockDevice::read_block(self, block_idx, buf)
+    }
+
+    fn write_block(&mut self, block_idx: u64, buf: &[u8; BLOCK_SIZE]) -> Result<(), &'static str> {
+        UfsHanoipBlockDevice::write_block(self, block_idx, buf)
+    }
+
+    fn block_count(&self) -> u64 {
+        UfsHanoipBlockDevice::block_count(self)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -363,9 +520,14 @@ mod tests {
         assert_eq!((d.ufs_major, d.ufs_minor), (2, 1));
         assert!(d.device_present && d.utrl_ready && d.utmrl_ready && d.uic_cmd_ready && d.hce_enabled);
 
-        let mut g = UfsReadOnlyWriteGuard::new_read_only();
-        assert!(g.try_write_lba(0, &[0u8; 4096]).is_err());
-        assert_eq!(g.blocked_writes, 1);
-        assert_eq!(g.physical_writes, 0);
+        assert!(cbcr_is_active(0x0000_0001));
+        assert!(!cbcr_is_active(0x8000_0001));
+        assert!(!cbcr_is_active(0x0000_0000));
+
+        let mut dev = UfsHanoipBlockDevice::new_read_only();
+        assert_eq!(dev.block_count(), 0);
+        assert!(dev.write_block(0, &[0u8; 4096]).is_err());
+        assert_eq!(dev.guard.blocked_writes, 1);
+        assert_eq!(dev.guard.physical_writes, 0);
     }
 }
