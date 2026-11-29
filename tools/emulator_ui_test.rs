@@ -2616,4 +2616,153 @@ mod ux05_accessibility_and_cross_system_quality {
         assert!(ui.settings.clock_24h());
         assert!(ui.settings.verify_integrity());
     }
+
+    #[test]
+    fn sp143_calculator_launcher_standard_scientific_history_and_errors() {
+        use crate::ui::calculator::{CalcKey, CalcTab};
+        use crate::ui::AppSlot;
+
+        reset_telemetry_for_test();
+        let mut ui = IndosShellState::new();
+        let mut harness = KernelTouchControllerHarness::new();
+        let mut fb = alloc_fb();
+
+        // 1. Open Calculator from App Launcher
+        ui.navigate_to(ShellScreen::AppLauncher);
+        let calc_icon = layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::OpenApp(AppSlot::Calculator))
+            .copied()
+            .expect("Calculator launcher icon");
+        tap_target(&mut harness, &mut ui, calc_icon);
+        assert_eq!(ui.screen, ShellScreen::CalculatorApp);
+
+        // 2. Verify zero target overlap & punch-hole safety across Standard, Scientific & History tabs
+        for tab in [CalcTab::Standard, CalcTab::Scientific, CalcTab::History] {
+            ui.calculator.tab = tab;
+            let tlist = layout_targets(&ui);
+            let targets = tlist.slice();
+            for (i, &t) in targets.iter().enumerate() {
+                assert!(t.h as usize >= crate::ui::tokens::TOUCH_TARGET_MIN_H, "small target {} on {:?}", t.label, tab);
+                for (j, &o) in targets.iter().enumerate() {
+                    if i != j {
+                        let ov = t.x < o.x + o.w && t.x + t.w > o.x && t.y < o.y + o.h && t.y + t.h > o.y;
+                        assert!(!ov, "overlap {:?} vs {:?} in {:?}", t.label, o.label, tab);
+                    }
+                }
+            }
+            render_full(&mut fb, &ui, 10);
+            let bar_bg = ui.settings.effective_palette().status_bar_bg;
+            for py in 12usize..52usize {
+                for px in PUNCH_HOLE_X0..PUNCH_HOLE_X1 {
+                    assert_eq!(fb[py * HANOIP_PANEL_WIDTH + px], bar_bg);
+                }
+            }
+        }
+
+        // 3. Evaluate `(12 + 3) * 4 = 60` via actual UI target hits
+        ui.calculator.tab = CalcTab::Standard;
+        let seq = [
+            CalcKey::SmartParen,
+            CalcKey::Digit(1),
+            CalcKey::Digit(2),
+            CalcKey::Add,
+            CalcKey::Digit(3),
+            CalcKey::SmartParen,
+            CalcKey::Mul,
+            CalcKey::Digit(4),
+            CalcKey::Equals,
+        ];
+        for key in seq {
+            let t = layout_targets(&ui)
+                .slice()
+                .iter()
+                .find(|t| t.action == UiAction::CalcPress(key))
+                .copied()
+                .expect("Calc Standard key");
+            tap_target(&mut harness, &mut ui, t);
+        }
+        assert_eq!(ui.calculator.expr_str(), "(12+3)*4");
+        assert_eq!(ui.calculator.preview_str(), "60");
+        assert_eq!(ui.calculator.error, None);
+        assert_eq!(ui.calculator.history_count, 1);
+
+        // 4. Divide by zero displays honest error cleanly without panic
+        for key in [CalcKey::ClearAll, CalcKey::Digit(5), CalcKey::Div, CalcKey::Digit(0), CalcKey::Equals] {
+            let t = layout_targets(&ui)
+                .slice()
+                .iter()
+                .find(|t| t.action == UiAction::CalcPress(key))
+                .copied()
+                .unwrap();
+            tap_target(&mut harness, &mut ui, t);
+        }
+        assert_eq!(ui.status_banner, "Cannot divide by 0");
+        assert!(ui.calculator.error.is_some());
+
+        // 5. Switch to Scientific tab & evaluate `sin(30) + sqrt(144)` = `12.5` (DEG)
+        let sci_tab = layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::SetCalcTab(CalcTab::Scientific))
+            .copied()
+            .unwrap();
+        tap_target(&mut harness, &mut ui, sci_tab);
+        for key in [
+            CalcKey::ClearAll,
+            CalcKey::Sin,
+            CalcKey::Digit(3),
+            CalcKey::Digit(0),
+            CalcKey::RightParen,
+            CalcKey::Add,
+            CalcKey::Sqrt,
+            CalcKey::Digit(1),
+            CalcKey::Digit(4),
+            CalcKey::Digit(4),
+            CalcKey::RightParen,
+            CalcKey::Equals,
+        ] {
+            let t = layout_targets(&ui)
+                .slice()
+                .iter()
+                .find(|t| t.action == UiAction::CalcPress(key))
+                .copied()
+                .expect("Calc Scientific key");
+            tap_target(&mut harness, &mut ui, t);
+        }
+        assert_eq!(ui.calculator.preview_str(), "12.5");
+        assert_eq!(ui.calculator.history_count, 2);
+
+        // 6. Switch to History tab, recall `index 1` (`(12+3)*4 = 60`), then Clear History
+        let hist_tab = layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::SetCalcTab(CalcTab::History))
+            .copied()
+            .unwrap();
+        tap_target(&mut harness, &mut ui, hist_tab);
+        render_full(&mut fb, &ui, 12);
+
+        let recall_1 = layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::CalcPress(CalcKey::RecallHistory(1)))
+            .copied()
+            .expect("History entry 1");
+        tap_target(&mut harness, &mut ui, recall_1);
+        assert_eq!(ui.calculator.tab, CalcTab::Standard);
+        assert_eq!(ui.calculator.expr_str(), "(12+3)*4");
+        assert_eq!(ui.calculator.preview_str(), "60");
+
+        tap_target(&mut harness, &mut ui, hist_tab);
+        let clr_hist = layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::CalcClearHistory)
+            .copied()
+            .unwrap();
+        tap_target(&mut harness, &mut ui, clr_hist);
+        assert_eq!(ui.calculator.history_count, 0);
+    }
 }

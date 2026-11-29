@@ -792,6 +792,7 @@ pub enum AppIconKind {
     WhyExplorer,
     Recents,
     Clock,
+    Calculator,
 }
 
 /// Renders rich rounded-squircle App Icons with coordinated inner geometric glyphs.
@@ -818,6 +819,7 @@ pub fn draw_app_icon<S: PixelSurface + ?Sized>(
         AppIconKind::WhyExplorer => (0xFF22_6B9E, 0xFFFF_FFFF, 0xFF9E_EAFF),
         AppIconKind::Recents => (0xFF4B_3FA3, 0xFFFF_FFFF, pal.saffron),
         AppIconKind::Clock => (0xFF1E_2C4A, 0xFFFF_FFFF, pal.saffron),
+        AppIconKind::Calculator => (0xFF1A_5E54, 0xFFFF_FFFF, pal.saffron),
     };
 
     fill_rounded_rect(surf, x, y, size, size, rad, bg);
@@ -941,6 +943,20 @@ pub fn draw_app_icon<S: PixelSurface + ?Sized>(
             let hand_t = (inner / 10).max(5);
             fill_rounded_rect(surf, cx - hand_t / 2, iy + ring_t + 6, hand_t, (cy - (iy + ring_t + 6)) + hand_t / 2, 2, fg);
             fill_rounded_rect(surf, cx - hand_t / 2, cy - hand_t / 2, inner / 3, hand_t, 2, hi);
+        }
+        AppIconKind::Calculator => {
+            // Display strip at top + balanced 2x2 key grid
+            let top_h = (inner / 4).max(12);
+            fill_rounded_rect(surf, ix + 2, iy + 2, inner - 4, top_h, 6, hi);
+            let k_y0 = iy + top_h + (inner / 7).max(8);
+            let avail_h = inner.saturating_sub(top_h + (inner / 7).max(8));
+            let gap = (inner / 9).max(6);
+            let kw = (inner.saturating_sub(gap) / 2).max(10);
+            let kh = (avail_h.saturating_sub(gap) / 2).max(10);
+            fill_rounded_rect(surf, ix + 2, k_y0, kw - 2, kh, 6, fg);
+            fill_rounded_rect(surf, ix + kw + gap, k_y0, kw - 2, kh, 6, fg);
+            fill_rounded_rect(surf, ix + 2, k_y0 + kh + gap, kw - 2, kh, 6, fg);
+            fill_rounded_rect(surf, ix + kw + gap, k_y0 + kh + gap, kw - 2, kh, 6, hi);
         }
     }
 }
@@ -1168,6 +1184,8 @@ mod tests {
             AppIconKind::Notes,
             AppIconKind::WhyExplorer,
             AppIconKind::Recents,
+            AppIconKind::Clock,
+            AppIconKind::Calculator,
         ];
         for a in app_icons {
             let mut canvas = TestCanvas {

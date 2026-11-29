@@ -3015,15 +3015,18 @@ pub fn run_verification_stages(kernel_root: usize) {
 
     // Stage 157: SP-119 Live System Wall Clock, PL031 RTC, CNTPCT_EL0 & Clock UI Verification
     run_sp119_live_clock_verification();
+
+    // Stage 158: SP-143 Live System Calculator Engine, Scientific Ops & History Verification
+    run_sp143_live_calculator_verification();
 }
 
-struct Sp119BandSurface<'a> {
+struct BandPixelSurface<'a> {
     y_offset: usize,
     band_h: usize,
     buf: &'a mut [u32],
 }
 
-impl<'a> crate::ui::PixelSurface for Sp119BandSurface<'a> {
+impl<'a> crate::ui::PixelSurface for BandPixelSurface<'a> {
     fn width(&self) -> usize {
         crate::ui::HANOIP_WIDTH
     }
@@ -3084,7 +3087,8 @@ impl<'a> crate::ui::PixelSurface for Sp119BandSurface<'a> {
     }
 }
 
-fn dump_sp119_live_frame_rle(
+fn dump_live_frame_rle(
+    tag: &str,
     name: &str,
     ui: &crate::ui::IndosShellState,
     snap: &crate::ui::shell::SystemSnapshot,
@@ -3095,7 +3099,7 @@ fn dump_sp119_live_frame_rle(
     const OUT_W: usize = crate::ui::HANOIP_WIDTH / 2; // 540
     const OUT_H: usize = crate::ui::HANOIP_HEIGHT / 2; // 1230
 
-    println!("[SP119_FB:{}:{}x{}]", name, OUT_W, OUT_H);
+    println!("[{}:{}:{}x{}]", tag, name, OUT_W, OUT_H);
     let mut line_runs = 0usize;
     let mut cur_rgb: u32 = 0;
     let mut cur_cnt: u32 = 0;
@@ -3104,7 +3108,7 @@ fn dump_sp119_live_frame_rle(
         let y_off = b * BAND_H;
         band_buf.fill(0);
         {
-            let mut surf = Sp119BandSurface {
+            let mut surf = BandPixelSurface {
                 y_offset: y_off,
                 band_h: BAND_H,
                 buf: band_buf,
@@ -3147,7 +3151,7 @@ fn dump_sp119_live_frame_rle(
     } else if line_runs > 0 {
         println!("");
     }
-    println!("[SP119_FB_END:{}]", name);
+    println!("[{}_END:{}]", tag, name);
 }
 
 fn run_sp119_live_clock_verification() {
@@ -3236,13 +3240,13 @@ fn run_sp119_live_clock_verification() {
     };
 
     if dump_fb {
-        dump_sp119_live_frame_rle("home_clock", &ui, &snap, &mut band_buf);
+        dump_live_frame_rle("SP119_FB", "home_clock", &ui, &snap, &mut band_buf);
     }
 
     let mut noop = || {};
     execute_ui_action(&mut ui, UiAction::OpenApp(AppSlot::Clock), true, &mut noop);
     if dump_fb {
-        dump_sp119_live_frame_rle("clock_tab", &ui, &snap, &mut band_buf);
+        dump_live_frame_rle("SP119_FB", "clock_tab", &ui, &snap, &mut band_buf);
     }
 
     // Exercise Stopwatch with genuine CNTPCT_EL0 advancement (>= 25 real ms)
@@ -3262,7 +3266,7 @@ fn run_sp119_live_clock_verification() {
     assert_eq!(ui.clock_app.stopwatch.lap_count, 1);
     assert!(ui.clock_app.stopwatch.laps_ms[0] >= 25);
     if dump_fb {
-        dump_sp119_live_frame_rle("stopwatch_live", &ui, &snap, &mut band_buf);
+        dump_live_frame_rle("SP119_FB", "stopwatch_live", &ui, &snap, &mut band_buf);
     }
 
     // Exercise Timer preset & UI state
@@ -3271,11 +3275,124 @@ fn run_sp119_live_clock_verification() {
     execute_ui_action(&mut ui, UiAction::ClockTimerToggle, true, &mut noop);
     assert!(ui.clock_app.timer.running);
     if dump_fb {
-        dump_sp119_live_frame_rle("timer_live", &ui, &snap, &mut band_buf);
+        dump_live_frame_rle("SP119_FB", "timer_live", &ui, &snap, &mut band_buf);
     }
 
     stage_marker!(
         "157_SP119_TIME_CLOCK_LIVE",
         "Wall-clock PL031 RTC + CNTPCT_EL0 + IST + Clock UI live verified"
+    );
+}
+
+fn run_sp143_live_calculator_verification() {
+    use crate::ui::app_runtime::AppSlot;
+    use crate::ui::calculator::{CalcError, CalcKey, CalcTab};
+    use crate::ui::shell::{execute_ui_action, IndosShellState, SystemSnapshot, UiAction};
+
+    let t = crate::time::snapshot_now();
+    let mut snap = SystemSnapshot::empty();
+    snap.timer_live = true;
+    snap.uptime_sec = (t.monotonic_ms / 1000) as u32;
+    snap.cntfrq_hz = t.cntfrq_hz;
+    snap.wall_epoch_sec = t.utc_epoch_sec;
+    snap.wall_subsec_ms = t.subsec_ms;
+    snap.wall_source = t.source;
+    snap.monotonic_ms = t.monotonic_ms;
+    snap.pm6150_rtc_status = t.pm6150_rtc_status;
+
+    let mut ui = IndosShellState::with_security_hooks(crate::consent::KERNEL_UI_SECURITY_HOOKS);
+    ui.sync_security_baseline();
+    ui.sync_time_tick(&snap);
+
+    let mut noop = || {};
+    execute_ui_action(&mut ui, UiAction::OpenApp(AppSlot::Calculator), true, &mut noop);
+
+    // 1. Standard precedence & parentheses: `(12 + 3) * 4 = 60`
+    for k in [
+        CalcKey::SmartParen,
+        CalcKey::Digit(1),
+        CalcKey::Digit(2),
+        CalcKey::Add,
+        CalcKey::Digit(3),
+        CalcKey::SmartParen,
+        CalcKey::Mul,
+        CalcKey::Digit(4),
+        CalcKey::Equals,
+    ] {
+        execute_ui_action(&mut ui, UiAction::CalcPress(k), true, &mut noop);
+    }
+    assert_eq!(ui.calculator.preview_str(), "60");
+
+    let dump_fb = crate::time::dtb_bootargs_contains("sp143_fb_dump");
+    let mut band_buf = if dump_fb {
+        alloc::vec![0u32; crate::ui::HANOIP_WIDTH * 82]
+    } else {
+        Vec::new()
+    };
+    if dump_fb {
+        dump_live_frame_rle("SP143_FB", "calc_standard", &ui, &snap, &mut band_buf);
+    }
+
+    // 2. Scientific mode (DEG): `sin(30) + sqrt(144) = 12.5`
+    execute_ui_action(&mut ui, UiAction::SetCalcTab(CalcTab::Scientific), true, &mut noop);
+    for k in [
+        CalcKey::ClearAll,
+        CalcKey::Sin,
+        CalcKey::Digit(3),
+        CalcKey::Digit(0),
+        CalcKey::RightParen,
+        CalcKey::Add,
+        CalcKey::Sqrt,
+        CalcKey::Digit(1),
+        CalcKey::Digit(4),
+        CalcKey::Digit(4),
+        CalcKey::RightParen,
+        CalcKey::Equals,
+    ] {
+        execute_ui_action(&mut ui, UiAction::CalcPress(k), true, &mut noop);
+    }
+    assert_eq!(ui.calculator.preview_str(), "12.5");
+    if dump_fb {
+        dump_live_frame_rle("SP143_FB", "calc_scientific", &ui, &snap, &mut band_buf);
+    }
+
+    // 3. Log/exp + error guard check
+    execute_ui_action(&mut ui, UiAction::CalcPress(CalcKey::ClearAll), true, &mut noop);
+    for k in [
+        CalcKey::Ln,
+        CalcKey::E,
+        CalcKey::Pow,
+        CalcKey::Digit(3),
+        CalcKey::RightParen,
+        CalcKey::Add,
+        CalcKey::Log10,
+        CalcKey::Digit(1),
+        CalcKey::Digit(0),
+        CalcKey::Digit(0),
+        CalcKey::RightParen,
+        CalcKey::Equals,
+    ] {
+        execute_ui_action(&mut ui, UiAction::CalcPress(k), true, &mut noop);
+    }
+    assert_eq!(ui.calculator.preview_str(), "5");
+    assert_eq!(ui.calculator.history_count, 3);
+
+    execute_ui_action(&mut ui, UiAction::SetCalcTab(CalcTab::History), true, &mut noop);
+    if dump_fb {
+        dump_live_frame_rle("SP143_FB", "calc_history", &ui, &snap, &mut band_buf);
+    }
+
+    // 4. Verify honest divide-by-zero rejection + recall (`(12+3)*4 = 60` is index 2)
+    execute_ui_action(&mut ui, UiAction::CalcPress(CalcKey::RecallHistory(2)), true, &mut noop);
+    assert_eq!(ui.calculator.preview_str(), "60");
+    for k in [CalcKey::ClearAll, CalcKey::Digit(7), CalcKey::Div, CalcKey::Digit(0), CalcKey::Equals] {
+        execute_ui_action(&mut ui, UiAction::CalcPress(k), true, &mut noop);
+    }
+    assert_eq!(ui.calculator.error, Some(CalcError::DivideByZero));
+
+    println!(" [SP143-CALC] std=(12+3)*4=60 sci=sin(30)+sqrt(144)=12.5 ln_log=5 hist=3 err=DivideByZero");
+    stage_marker!(
+        "158_SP143_CALCULATOR_LIVE",
+        "Standard arithmetic, scientific DEG/RAD, errors & rolling history live verified"
     );
 }

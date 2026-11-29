@@ -11,6 +11,7 @@ use crate::ui::app_runtime::{
     AppLifecycleState, AppRuntimeEngine, AppSlot, WhyEvent, APP_ALL_CAPS, CAP_APP_NOTES_WRITE,
     MAX_APPS, MAX_WHY_EVENTS,
 };
+use crate::ui::calculator::{CalcKey, CalcTab, CalculatorState};
 use crate::ui::clock::{
     format_date_and_tz, format_stopwatch_ms, format_time_hhmm, format_time_hhmmss,
     format_weekday_date, ClockAppState, ClockTab, DateTime, TimezoneId, WallClockSource,
@@ -21,7 +22,7 @@ use crate::ui::components::{
     draw_string_aa, draw_string_centered_aa, fill_rounded_rect, format_bytes_hex_buf,
     format_deci_c_buf, format_hex32_buf, format_u64_buf, ButtonRole, PixelSurface,
 };
-use crate::ui::font::{draw_app_icon, draw_hero_clock, draw_icon, AppIconKind, IconKind};
+use crate::ui::font::{draw_app_icon, draw_hero_clock, draw_icon, measure_str_px, AppIconKind, IconKind};
 use crate::ui::notifications::{
     AisSafetyMode, ConsentReceiptEntry, NotifPriority, NotificationEntry, NotificationManager,
     ShadeViewTab, CAP_NOTIFY_POST, CAP_QUICK_SETTINGS_WRITE, MAX_NOTIFS, MAX_RECEIPTS,
@@ -37,7 +38,7 @@ use crate::ui::tokens::{
     SCREEN_MARGIN_X, STATUS_BAR_H,
 };
 
-pub const MAX_UI_TARGETS: usize = 28;
+pub const MAX_UI_TARGETS: usize = 40;
 pub const NAV_STACK_DEPTH: usize = 16;
 pub const TOUCH_TRACE_CAP: usize = 48;
 pub const UX_SWIPE_THRESHOLD_PX: u32 = 96;
@@ -58,6 +59,7 @@ pub enum ShellScreen {
     DisplayTest,
     TouchTest,
     ClockApp,
+    CalculatorApp,
 }
 
 impl ShellScreen {
@@ -76,6 +78,7 @@ impl ShellScreen {
             Self::DisplayTest => "Display",
             Self::TouchTest => "Touch",
             Self::ClockApp => "Clock",
+            Self::CalculatorApp => "Calc",
         }
     }
 
@@ -94,6 +97,7 @@ impl ShellScreen {
             (LocaleId::Hindi, Self::DisplayTest) => "डिस्प्ले लैब",
             (LocaleId::Hindi, Self::TouchTest) => "स्पर्श कैनवास",
             (LocaleId::Hindi, Self::ClockApp) => "घड़ी",
+            (LocaleId::Hindi, Self::CalculatorApp) => "कैलकुलेटर",
             (LocaleId::Tamil, Self::Home) => "முகப்பு",
             (LocaleId::Tamil, Self::AppLauncher) => "செயலிகள்",
             (LocaleId::Tamil, Self::QuickSettings) => "விரைவு",
@@ -107,6 +111,7 @@ impl ShellScreen {
             (LocaleId::Tamil, Self::DisplayTest) => "திரை சோதனை",
             (LocaleId::Tamil, Self::TouchTest) => "தொடு களம்",
             (LocaleId::Tamil, Self::ClockApp) => "கடிகாரம்",
+            (LocaleId::Tamil, Self::CalculatorApp) => "கணிப்பான்",
             (_, Self::Home) => "Ind OS",
             (_, Self::AppLauncher) => "Applications",
             (_, Self::QuickSettings) => "Quick Settings",
@@ -120,11 +125,12 @@ impl ShellScreen {
             (_, Self::DisplayTest) => "Display Lab",
             (_, Self::TouchTest) => "Touch Canvas",
             (_, Self::ClockApp) => "Clock",
+            (_, Self::CalculatorApp) => "Calculator",
         }
     }
 }
 
-pub const ALL_SHELL_SCREENS: [ShellScreen; 13] = [
+pub const ALL_SHELL_SCREENS: [ShellScreen; 14] = [
     ShellScreen::Home,
     ShellScreen::AppLauncher,
     ShellScreen::QuickSettings,
@@ -138,6 +144,7 @@ pub const ALL_SHELL_SCREENS: [ShellScreen; 13] = [
     ShellScreen::DisplayTest,
     ShellScreen::TouchTest,
     ShellScreen::ClockApp,
+    ShellScreen::CalculatorApp,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,6 +204,9 @@ pub enum UiAction {
     ClockTimerToggle,
     ClockTimerReset,
     ClockTimerDismiss,
+    SetCalcTab(CalcTab),
+    CalcPress(CalcKey),
+    CalcClearHistory,
     ShowUnavailable(&'static str),
 }
 
@@ -480,6 +490,7 @@ pub const fn screen_to_app_slot(screen: ShellScreen) -> Option<AppSlot> {
         ShellScreen::AboutDevice => Some(AppSlot::AboutDevice),
         ShellScreen::HardwareDiagnostics => Some(AppSlot::Diagnostics),
         ShellScreen::ClockApp => Some(AppSlot::Clock),
+        ShellScreen::CalculatorApp => Some(AppSlot::Calculator),
         ShellScreen::Home | ShellScreen::AppLauncher | ShellScreen::QuickSettings | ShellScreen::Recents => None,
     }
 }
@@ -495,6 +506,7 @@ pub const fn app_slot_to_screen(slot: AppSlot) -> ShellScreen {
         AppSlot::AboutDevice => ShellScreen::AboutDevice,
         AppSlot::Diagnostics => ShellScreen::HardwareDiagnostics,
         AppSlot::Clock => ShellScreen::ClockApp,
+        AppSlot::Calculator => ShellScreen::CalculatorApp,
     }
 }
 
@@ -537,6 +549,7 @@ pub struct IndosShellState {
     pub last_mono_ms: u64,
     pub last_hw_epoch_sec: i64,
     pub last_hw_valid: bool,
+    pub calculator: CalculatorState,
 }
 
 impl IndosShellState {
@@ -589,6 +602,7 @@ impl IndosShellState {
             last_mono_ms: 0,
             last_hw_epoch_sec: 0,
             last_hw_valid: false,
+            calculator: CalculatorState::new(),
         }
     }
 
@@ -1128,7 +1142,7 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                 });
                 next_id += 1;
             }
-            // Row 4 (`targets[13]`): Clock App (`y = 1480`)
+            // Row 4 (`targets[13..=14]`): Clock & Calculator (`y = 1480`)
             t.push(UiTarget {
                 id: next_id,
                 x: gx[0],
@@ -1140,7 +1154,18 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                 action: UiAction::OpenApp(AppSlot::Clock),
             });
             next_id += 1;
-            // Row 5 (`targets[14]`): Recents & Task Switcher (`y = 1780`)
+            t.push(UiTarget {
+                id: next_id,
+                x: gx[1],
+                y: 1480,
+                w: 312,
+                h: 248,
+                label: "Calculator",
+                role: UiRole::SecondaryCard,
+                action: UiAction::OpenApp(AppSlot::Calculator),
+            });
+            next_id += 1;
+            // Row 5 (`targets[15]`): Recents & Task Switcher (`y = 1780`)
             t.push(UiTarget {
                 id: next_id,
                 x: 48,
@@ -1869,6 +1894,124 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
             }
             let _ = next_id;
         }
+        ShellScreen::CalculatorApp => {
+            // Mode Tabs (`targets[4..=6]`, `y = 228, h = 76`)
+            let tabs = [
+                (48u32, "Standard", CalcTab::Standard),
+                (384u32, "Scientific", CalcTab::Scientific),
+                (720u32, "History", CalcTab::History),
+            ];
+            for &(tx, lbl, tab) in tabs.iter() {
+                t.push(UiTarget {
+                    id: next_id,
+                    x: tx,
+                    y: 228,
+                    w: 312,
+                    h: 76,
+                    label: lbl,
+                    role: UiRole::PrimaryCard,
+                    action: UiAction::SetCalcTab(tab),
+                });
+                next_id += 1;
+            }
+            match ui.calculator.tab {
+                CalcTab::Standard => {
+                    let cols = [48u32, 300, 552, 804];
+                    let rows = [628u32, 798, 968, 1138, 1308];
+                    let keys: [[(&'static str, CalcKey); 4]; 5] = [
+                        [("AC", CalcKey::ClearAll), ("( )", CalcKey::SmartParen), ("%", CalcKey::Percent), ("/", CalcKey::Div)],
+                        [("7", CalcKey::Digit(7)), ("8", CalcKey::Digit(8)), ("9", CalcKey::Digit(9)), ("*", CalcKey::Mul)],
+                        [("4", CalcKey::Digit(4)), ("5", CalcKey::Digit(5)), ("6", CalcKey::Digit(6)), ("-", CalcKey::Sub)],
+                        [("1", CalcKey::Digit(1)), ("2", CalcKey::Digit(2)), ("3", CalcKey::Digit(3)), ("+", CalcKey::Add)],
+                        [("<-", CalcKey::Backspace), ("0", CalcKey::Digit(0)), (".", CalcKey::Dot), ("=", CalcKey::Equals)],
+                    ];
+                    for (r, &ry) in rows.iter().enumerate() {
+                        for (c, &rx) in cols.iter().enumerate() {
+                            let (lbl, key) = keys[r][c];
+                            t.push(UiTarget {
+                                id: next_id,
+                                x: rx,
+                                y: ry,
+                                w: 228,
+                                h: 150,
+                                label: lbl,
+                                role: UiRole::ActionBtn,
+                                action: UiAction::CalcPress(key),
+                            });
+                            next_id += 1;
+                        }
+                    }
+                }
+                CalcTab::Scientific => {
+                    // Angle Mode toggle (`targets[7]`, sits in top-right of readout header `y=344`)
+                    t.push(UiTarget {
+                        id: next_id,
+                        x: 796,
+                        y: 344,
+                        w: 216,
+                        h: 72,
+                        label: if ui.calculator.deg_mode { "DEG" } else { "RAD" },
+                        role: UiRole::ActionBtn,
+                        action: UiAction::CalcPress(CalcKey::ToggleAngleMode),
+                    });
+                    next_id += 1;
+                    let cols = [48u32, 248, 448, 648, 848];
+                    let rows = [598u32, 738, 878, 1018, 1158, 1298];
+                    let keys: [[(&'static str, CalcKey); 5]; 6] = [
+                        [("sin", CalcKey::Sin), ("cos", CalcKey::Cos), ("tan", CalcKey::Tan), ("ln", CalcKey::Ln), ("log", CalcKey::Log10)],
+                        [("AC", CalcKey::ClearAll), ("(", CalcKey::LeftParen), (")", CalcKey::RightParen), ("<-", CalcKey::Backspace), ("/", CalcKey::Div)],
+                        [("7", CalcKey::Digit(7)), ("8", CalcKey::Digit(8)), ("9", CalcKey::Digit(9)), ("sqrt", CalcKey::Sqrt), ("*", CalcKey::Mul)],
+                        [("4", CalcKey::Digit(4)), ("5", CalcKey::Digit(5)), ("6", CalcKey::Digit(6)), ("^", CalcKey::Pow), ("-", CalcKey::Sub)],
+                        [("1", CalcKey::Digit(1)), ("2", CalcKey::Digit(2)), ("3", CalcKey::Digit(3)), ("%", CalcKey::Percent), ("+", CalcKey::Add)],
+                        [("pi", CalcKey::Pi), ("0", CalcKey::Digit(0)), (".", CalcKey::Dot), ("e", CalcKey::E), ("=", CalcKey::Equals)],
+                    ];
+                    for (r, &ry) in rows.iter().enumerate() {
+                        for (c, &rx) in cols.iter().enumerate() {
+                            let (lbl, key) = keys[r][c];
+                            t.push(UiTarget {
+                                id: next_id,
+                                x: rx,
+                                y: ry,
+                                w: 184,
+                                h: 122,
+                                label: lbl,
+                                role: UiRole::ActionBtn,
+                                action: UiAction::CalcPress(key),
+                            });
+                            next_id += 1;
+                        }
+                    }
+                }
+                CalcTab::History => {
+                    t.push(UiTarget {
+                        id: next_id,
+                        x: 712,
+                        y: 328,
+                        w: 320,
+                        h: 84,
+                        label: "Clear History",
+                        role: UiRole::ActionBtn,
+                        action: UiAction::CalcClearHistory,
+                    });
+                    next_id += 1;
+                    let show = (ui.calculator.history_count as usize).min(8);
+                    for i in 0..show {
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: mx,
+                            y: 436 + (i as u32) * 124,
+                            w: cw,
+                            h: 104,
+                            label: "Recall Calculation",
+                            role: UiRole::SecondaryCard,
+                            action: UiAction::CalcPress(CalcKey::RecallHistory(i)),
+                        });
+                        next_id += 1;
+                    }
+                }
+            }
+            let _ = next_id;
+        }
     }
     t
 }
@@ -2052,6 +2195,37 @@ pub fn execute_ui_action(
         UiAction::ClockTimerDismiss => {
             ui.clock_app.timer.dismiss();
             ui.status_banner = "Timer alert dismissed";
+            ui.full_dirty = true;
+        }
+        UiAction::SetCalcTab(tab) => {
+            ui.calculator.tab = tab;
+            ui.status_banner = match tab {
+                CalcTab::Standard => "Standard Calculator",
+                CalcTab::Scientific => "Scientific Mode",
+                CalcTab::History => "Calculation History",
+            };
+            ui.full_dirty = true;
+        }
+        UiAction::CalcPress(key) => {
+            ui.calculator.press(key);
+            ui.status_banner = if let Some(err) = ui.calculator.error {
+                err.label()
+            } else if matches!(key, CalcKey::ToggleAngleMode) {
+                if ui.calculator.deg_mode { "Angle mode: DEG" } else { "Angle mode: RAD" }
+            } else if matches!(key, CalcKey::Equals) {
+                "Calculated"
+            } else if matches!(key, CalcKey::ClearAll) {
+                "Cleared"
+            } else if matches!(key, CalcKey::RecallHistory(_)) {
+                "Recalled from history"
+            } else {
+                "Calculator"
+            };
+            ui.full_dirty = true;
+        }
+        UiAction::CalcClearHistory => {
+            ui.calculator.clear_history();
+            ui.status_banner = "History cleared";
             ui.full_dirty = true;
         }
         UiAction::ToggleReticle => {
@@ -3055,7 +3229,7 @@ fn render_app_launcher<S: PixelSurface + ?Sized>(
     targets: &[UiTarget],
     pal: &ThemePalette,
 ) {
-    render_screen_title(surf, ui.screen.title(ui.locale()), Some("10 Ind OS apps & tools ready"), ui, pal);
+    render_screen_title(surf, ui.screen.title(ui.locale()), Some("11 Ind OS apps & tools ready"), ui, pal);
 
     draw_string_aa(surf, 48, 286, "System & Personalization", pal.text1, pal.base0, 2);
     surf.fill_rect(48, 330, CONTENT_W - 24, 1, pal.border_subtle);
@@ -3153,6 +3327,21 @@ fn render_app_launcher<S: PixelSurface + ?Sized>(
         draw_app_icon(surf, ix, iy, 132, AppIconKind::Clock, pal);
         draw_string_centered_aa(
             surf, clk_t.x as usize, iy + 148, clk_t.w as usize, 48, clk_t.label, pal.text0,
+            if pressed { pal.accent_soft } else { pal.base0 }, 2,
+        );
+    }
+
+    if let Some((idx, calc_t)) = find_target_by_action(targets, UiAction::OpenApp(AppSlot::Calculator)) {
+        let pressed = cap == Some(idx);
+        let focused = k_focus == Some(idx);
+        if pressed || focused {
+            fill_rounded_rect(surf, calc_t.x as usize, calc_t.y as usize, calc_t.w as usize, calc_t.h as usize, RADIUS_L, pal.accent_soft);
+        }
+        let ix = calc_t.x as usize + (calc_t.w as usize - 132) / 2;
+        let iy = calc_t.y as usize + 22;
+        draw_app_icon(surf, ix, iy, 132, AppIconKind::Calculator, pal);
+        draw_string_centered_aa(
+            surf, calc_t.x as usize, iy + 148, calc_t.w as usize, 48, calc_t.label, pal.text0,
             if pressed { pal.accent_soft } else { pal.base0 }, 2,
         );
     }
@@ -4628,6 +4817,326 @@ fn render_clock_app<S: PixelSurface + ?Sized>(
     draw_string_centered_aa(surf, 100, 1620, 880, 44, ui.status_banner, pal.text1, pal.base0, 2);
 }
 
+fn draw_right_aligned_str<S: PixelSurface + ?Sized>(
+    surf: &mut S,
+    right_x: usize,
+    y: usize,
+    max_w: usize,
+    s: &str,
+    fg: u32,
+    bg: u32,
+    pref_scale: usize,
+) {
+    let mut sc = pref_scale;
+    while sc > 1 && measure_str_px(s, sc) > max_w {
+        sc -= 1;
+    }
+    let w = measure_str_px(s, sc);
+    let draw_x = right_x.saturating_sub(w);
+    draw_string_aa(surf, draw_x, y, s, fg, bg, sc);
+}
+
+fn calc_key_role(key: CalcKey) -> ButtonRole {
+    match key {
+        CalcKey::Equals => ButtonRole::Primary,
+        CalcKey::ClearAll => ButtonRole::Destructive,
+        CalcKey::Digit(_) | CalcKey::Dot => ButtonRole::Secondary,
+        _ => ButtonRole::Chip,
+    }
+}
+
+fn render_calculator_app<S: PixelSurface + ?Sized>(
+    surf: &mut S,
+    ui: &IndosShellState,
+    targets: &[UiTarget],
+    pal: &ThemePalette,
+) {
+    render_screen_title(
+        surf,
+        ui.screen.title(ui.locale()),
+        Some("Arithmetic, scientific & rolling history"),
+        ui,
+        pal,
+    );
+
+    let sc = ui.text_scale().body_scale();
+    let cap = ui.captured_target_idx;
+    let k_focus = if ui.pointer_k58 { Some(ui.focus_idx) } else { None };
+
+    // Top mode tabs (`targets[4..=6]`)
+    for idx in 4usize..=6 {
+        let t = targets[idx];
+        let active = matches!(
+            (idx, ui.calculator.tab),
+            (4, CalcTab::Standard) | (5, CalcTab::Scientific) | (6, CalcTab::History)
+        );
+        draw_pill_button(
+            surf,
+            t.x as usize,
+            t.y as usize,
+            t.w as usize,
+            t.h as usize,
+            38,
+            t.label,
+            if active { ButtonRole::Primary } else { ButtonRole::Secondary },
+            cap == Some(idx),
+            k_focus == Some(idx),
+            sc,
+            pal,
+        );
+    }
+
+    match ui.calculator.tab {
+        CalcTab::Standard => {
+            draw_elevated_card(surf, 48, 328, CONTENT_W, 268, RADIUS_L, pal.base1, false, false, pal);
+            draw_pill_badge(
+                surf,
+                76,
+                348,
+                40,
+                if ui.calculator.deg_mode { "Standard - DEG" } else { "Standard - RAD" },
+                pal.saffron_soft,
+                pal.saffron,
+                2,
+            );
+            let mut hb = [0u8; 40];
+            let h_lbl = format_count_label("History: ", ui.calculator.history_count as usize, "/20", &mut hb);
+            draw_pill_badge(surf, 760, 348, 40, h_lbl, pal.surface_alt, pal.text1, 2);
+
+            draw_right_aligned_str(
+                surf,
+                996,
+                412,
+                910,
+                ui.calculator.expr_str(),
+                if ui.calculator.just_evaluated { pal.text1 } else { pal.text0 },
+                pal.base1,
+                4,
+            );
+            if let Some(err) = ui.calculator.error {
+                draw_right_aligned_str(surf, 996, 502, 910, err.label(), pal.alert, pal.base1, 3);
+            } else {
+                draw_right_aligned_str(
+                    surf,
+                    996,
+                    496,
+                    910,
+                    ui.calculator.preview_str(),
+                    if ui.calculator.just_evaluated { pal.accent } else { pal.text1 },
+                    pal.base1,
+                    5,
+                );
+            }
+
+            for idx in 7usize..targets.len() {
+                let t = targets[idx];
+                let role = match t.action {
+                    UiAction::CalcPress(k) => calc_key_role(k),
+                    _ => ButtonRole::Secondary,
+                };
+                draw_pill_button(
+                    surf,
+                    t.x as usize,
+                    t.y as usize,
+                    t.w as usize,
+                    t.h as usize,
+                    32,
+                    t.label,
+                    role,
+                    cap == Some(idx),
+                    k_focus == Some(idx),
+                    4,
+                    pal,
+                );
+            }
+
+            draw_elevated_card(surf, 48, 1488, CONTENT_W, 112, RADIUS_L, pal.surface_alt, false, false, pal);
+            draw_string_aa(
+                surf,
+                76,
+                1514,
+                "Precedence: ^ > * / > + - | Implicit mul supported e.g. 2(3+4)",
+                pal.text1,
+                pal.surface_alt,
+                2,
+            );
+            draw_string_aa(
+                surf,
+                76,
+                1552,
+                "Switch to Scientific for trig, logs, roots & constants",
+                pal.accent,
+                pal.surface_alt,
+                2,
+            );
+        }
+        CalcTab::Scientific => {
+            draw_elevated_card(surf, 48, 328, CONTENT_W, 244, RADIUS_L, pal.base1, false, false, pal);
+            draw_pill_badge(surf, 76, 356, 40, "Scientific Mode", pal.saffron_soft, pal.saffron, 2);
+
+            if targets.len() > 7 {
+                let deg_btn = targets[7];
+                draw_pill_button(
+                    surf,
+                    deg_btn.x as usize,
+                    deg_btn.y as usize,
+                    deg_btn.w as usize,
+                    deg_btn.h as usize,
+                    36,
+                    deg_btn.label,
+                    ButtonRole::Chip,
+                    cap == Some(7),
+                    k_focus == Some(7),
+                    sc,
+                    pal,
+                );
+            }
+
+            draw_right_aligned_str(
+                surf,
+                996,
+                428,
+                910,
+                ui.calculator.expr_str(),
+                if ui.calculator.just_evaluated { pal.text1 } else { pal.text0 },
+                pal.base1,
+                3,
+            );
+            if let Some(err) = ui.calculator.error {
+                draw_right_aligned_str(surf, 996, 496, 910, err.label(), pal.alert, pal.base1, 3);
+            } else {
+                draw_right_aligned_str(
+                    surf,
+                    996,
+                    492,
+                    910,
+                    ui.calculator.preview_str(),
+                    if ui.calculator.just_evaluated { pal.accent } else { pal.text1 },
+                    pal.base1,
+                    4,
+                );
+            }
+
+            for idx in 8usize..targets.len() {
+                let t = targets[idx];
+                let role = match t.action {
+                    UiAction::CalcPress(k) => calc_key_role(k),
+                    _ => ButtonRole::Secondary,
+                };
+                let label_sc = if t.label.len() >= 3 { 2 } else { 3 };
+                draw_pill_button(
+                    surf,
+                    t.x as usize,
+                    t.y as usize,
+                    t.w as usize,
+                    t.h as usize,
+                    28,
+                    t.label,
+                    role,
+                    cap == Some(idx),
+                    k_focus == Some(idx),
+                    label_sc,
+                    pal,
+                );
+            }
+
+            draw_elevated_card(surf, 48, 1446, CONTENT_W, 128, RADIUS_L, pal.surface_alt, false, false, pal);
+            draw_string_aa(
+                surf,
+                76,
+                1474,
+                if ui.calculator.deg_mode {
+                    "Angle unit: Degrees (sin(30) = 0.5, tan(45) = 1)"
+                } else {
+                    "Angle unit: Radians (sin(pi/2) = 1)"
+                },
+                pal.text0,
+                pal.surface_alt,
+                2,
+            );
+            draw_string_aa(
+                surf,
+                76,
+                1520,
+                "All calculations run locally with IEEE-754 f64 (0 heap)",
+                pal.text1,
+                pal.surface_alt,
+                2,
+            );
+        }
+        CalcTab::History => {
+            draw_string_aa(surf, 48, 350, "Rolling Session History (tap to recall)", pal.text0, pal.base0, sc);
+            if targets.len() > 7 {
+                let clr = targets[7];
+                draw_pill_button(
+                    surf,
+                    clr.x as usize,
+                    clr.y as usize,
+                    clr.w as usize,
+                    clr.h as usize,
+                    36,
+                    clr.label,
+                    ButtonRole::Destructive,
+                    cap == Some(7),
+                    k_focus == Some(7),
+                    2,
+                    pal,
+                );
+            }
+            if ui.calculator.history_count == 0 {
+                draw_elevated_card(surf, 48, 444, CONTENT_W, 200, RADIUS_L, pal.base1, false, false, pal);
+                draw_string_aa(surf, 76, 486, "No saved calculations yet", pal.text0, pal.base1, sc);
+                draw_string_aa(
+                    surf,
+                    76,
+                    544,
+                    "Evaluate any expression with = to save up to 20 items",
+                    pal.text1,
+                    pal.base1,
+                    2,
+                );
+            } else {
+                for idx in 8usize..targets.len() {
+                    let t = targets[idx];
+                    let entry_idx = idx - 8;
+                    if entry_idx >= ui.calculator.history_count as usize {
+                        break;
+                    }
+                    let item = ui.calculator.history[entry_idx];
+                    let pressed = cap == Some(idx);
+                    let focused = k_focus == Some(idx);
+                    draw_elevated_card(
+                        surf,
+                        t.x as usize,
+                        t.y as usize,
+                        t.w as usize,
+                        t.h as usize,
+                        RADIUS_L,
+                        pal.base1,
+                        pressed,
+                        focused,
+                        pal,
+                    );
+                    let bg = if pressed { pal.accent_soft } else { pal.base1 };
+                    draw_string_aa(surf, t.x as usize + 28, t.y as usize + 32, item.expr_str(), pal.text0, bg, 3);
+                    draw_right_aligned_str(
+                        surf,
+                        t.x as usize + t.w as usize - 28,
+                        t.y as usize + 30,
+                        420,
+                        item.result_str(),
+                        pal.accent,
+                        bg,
+                        3,
+                    );
+                }
+            }
+        }
+    }
+
+    draw_string_centered_aa(surf, 100, 1624, 880, 44, ui.status_banner, pal.text1, pal.base0, 2);
+}
+
 /// Renders active Ind OS Shell screen via pure `PixelSurface` (`zero unsafe`).
 pub fn render_shell_frame<S: PixelSurface + ?Sized>(
     surf: &mut S,
@@ -4655,6 +5164,7 @@ pub fn render_shell_frame<S: PixelSurface + ?Sized>(
         ShellScreen::DisplayTest => render_display_test(surf, ui, t_slice, &pal),
         ShellScreen::TouchTest => render_touch_test(surf, ui, t_slice, &pal),
         ShellScreen::ClockApp => render_clock_app(surf, ui, snap, t_slice, &pal),
+        ShellScreen::CalculatorApp => render_calculator_app(surf, ui, t_slice, &pal),
     }
 
     let captured_nav = match ui.captured_target_idx {

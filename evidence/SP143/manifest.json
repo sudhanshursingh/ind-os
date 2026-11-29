@@ -1,0 +1,32 @@
+{
+  "sprint": "SP-143",
+  "title": "Calculator Experience",
+  "qemu_log": "evidence/SP143/qemu_sp143_live.log",
+  "qemu_meta": "evidence/SP143/qemu_sp143_live.meta.json",
+  "sp143_calc_line": "[SP143-CALC] std=(12+3)*4=60 sci=sin(30)+sqrt(144)=12.5 ln_log=5 hist=3 err=DivideByZero",
+  "frames": {
+    "calc_standard": {
+      "file": "evidence/SP143/qemu_calc_standard.png",
+      "width": 540,
+      "height": 1230,
+      "png_bytes": 18906,
+      "rgb_crc32": "0x33a3e629"
+    },
+    "calc_scientific": {
+      "file": "evidence/SP143/qemu_calc_scientific.png",
+      "width": 540,
+      "height": 1230,
+      "png_bytes": 20298,
+      "rgb_crc32": "0xc7c02c73"
+    },
+    "calc_history": {
+      "file": "evidence/SP143/qemu_calc_history.png",
+      "width": 540,
+      "height": 1230,
+      "png_bytes": 12311,
+      "rgb_crc32": "0xa4997abf"
+    }
+  },
+  "checks_passed": 11,
+  "checks_total": 11
+}
