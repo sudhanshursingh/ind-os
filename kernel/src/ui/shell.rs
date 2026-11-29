@@ -658,6 +658,7 @@ pub struct SystemSnapshot {
     pub ufs_tlmm_rst_ctl: u32,
     pub ufs_utrlbau: u32,
     pub ufs_utrldbr: u32,
+    pub ufs_utrlcnr_supported: bool,
     pub ufs_utrlcnr: u32,
     pub ufs_utmrlba: u32,
     pub ufs_utmrlbau: u32,
@@ -818,6 +819,7 @@ impl SystemSnapshot {
             ufs_tlmm_rst_ctl: 0,
             ufs_utrlbau: 0,
             ufs_utrldbr: 0,
+            ufs_utrlcnr_supported: false,
             ufs_utrlcnr: 0,
             ufs_utmrlba: 0,
             ufs_utmrlbau: 0,
@@ -7206,8 +7208,13 @@ fn render_diagnostics_ufs_u0b<S: PixelSurface + ?Sized>(
     ];
     for (row_idx, &(l1, v1, l2, v2)) in reg_pairs.iter().enumerate() {
         let ry = 298 + row_idx * 36;
-        draw_mono_string(surf, 56, ry, l1, pal.text1, 2);
-        draw_mono_string(surf, 236, ry, format_hex32_buf(v1 as u64, &mut b_hx), pal.text0, 2);
+        if row_idx == 2 && !snap.ufs_utrlcnr_supported {
+            draw_mono_string(surf, 56, ry, "0x64 RSV:", pal.text1, 2);
+            draw_mono_string(surf, 236, ry, "UNSUP (VER<3.0)", pal.text1, 2);
+        } else {
+            draw_mono_string(surf, 56, ry, l1, pal.text1, 2);
+            draw_mono_string(surf, 236, ry, format_hex32_buf(v1 as u64, &mut b_hx), pal.text0, 2);
+        }
         draw_mono_string(surf, 548, ry, l2, pal.text1, 2);
         draw_mono_string(surf, 728, ry, format_hex32_buf(v2 as u64, &mut b_hx), pal.text0, 2);
     }
@@ -7337,7 +7344,11 @@ fn render_diagnostics_ufs_u0b<S: PixelSurface + ?Sized>(
             },
             &snap.ufs_utmrl_rsv_label,
             snap.ufs_utmrl_rsv_label_len,
-            "NONE",
+            if (snap.ufs_utmrl_flags_mask & DMA_FLAG_IN_RAM) != 0 {
+                "NONE (UNRESERVED IN RAM)"
+            } else {
+                "NONE"
+            },
             &mut b_line,
         ),
         if (snap.ufs_utmrl_flags_mask & DMA_FLAG_IN_RSV) != 0 { pal.warn } else { pal.text0 },
@@ -7443,7 +7454,7 @@ fn render_diagnostics_ufs_u0b<S: PixelSurface + ?Sized>(
             surf,
             56,
             2046 + rem_rows * 38,
-            "U1 GATE: Need DBR=0 & UTRL/UTMRL PA resolved",
+            "U1: VER2.1(IS+DBR) + PA/RSV + DBR=0 + Spec",
             pal.text1,
             2,
         );

@@ -1,0 +1,52 @@
+{
+  "stage": "SP-74-U0-B",
+  "target_device": "Motorola Moto G60 (hanoip / XT2135-2 / SM7150-AC)",
+  "device_serial": "ZD2225QGHM",
+  "provenance": {
+    "prior_observed_u0": {
+      "commit": "c417406",
+      "evidence_file": "evidence/hardware/u0_handoff_2026_11_29.json",
+      "status": "OBSERVED_ON_PHYSICAL_HANDSET"
+    },
+    "initial_u0b_implementation": {
+      "commit": "f6f3f4b",
+      "image": "target/indos-hanoip-boot.img",
+      "image_sha256": "1e42a213c5a297633b1f64a4fd65a2d60016b5395afe446915f14ffa3535fd01",
+      "status": "PENDING_PHYSICAL_OBSERVATION_SUPERSEDED_BY_UFSHCI_2_1_FIX",
+      "note": "Initial U0-B UI/probe read offset 0x64 unconditionally; superseded by UFSHCI 2.1 version-gated build before physical capture."
+    }
+  },
+  "pending_physical_observation": {
+    "status": "PENDING_PHYSICAL_RAM_BOOT",
+    "controller_ver_from_c417406": "0x00000210 (UFSHCI 2.1)",
+    "offset_0x64_utrlcnr_status": "RESERVED_UNSUPPORTED_ON_UFSHCI_2_1 (0x00000300+ required; 0 MMIO reads/writes)",
+    "completion_mechanism": "IS.UTRCS (bit 0) + UTRLDBR (slot bit == 0) + UTRD.OCS",
+    "utrlba": null,
+    "utrlbau": null,
+    "utrldbr": null,
+    "utrlrsr": null,
+    "utmrlba": null,
+    "utmrlbau": null,
+    "utmrldbr": null,
+    "utmrlrsr": null,
+    "is": null,
+    "ie": null,
+    "uecpa": null,
+    "uecdl": null,
+    "uecn": null,
+    "uect": null,
+    "uecdme": null,
+    "dt_iommus_present": null,
+    "utrl_resolution": null,
+    "utmrl_resolution": null,
+    "runtime_memory_banks": null,
+    "runtime_reserved_regions": null
+  },
+  "u1_entry_conditions_required_before_reconfig": [
+    "UFSHCI 2.1 register compatibility verified (no writes/reads to Reserved offset 0x64; IS.UTRCS + UTRLDBR + UTRD.OCS used)",
+    "Both UTRL and UTMRL 64-bit addresses independently resolved across IOMMU/address-space, /memory banks, and /reserved-memory + /memreserve/",
+    "UTRLDBR, UTMRLDBR, and IS/error registers observed on physical handset",
+    "Existing ABL queue ownership verified from physical U0-B telemetry",
+    "Safe specification-compliant UFSHCI 2.1 handoff sequence documented (UFS media writes remain blocked by INV-UFS-JRN-003 / Rule N-06)"
+  ]
+}

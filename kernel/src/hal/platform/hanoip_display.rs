@@ -2224,6 +2224,7 @@ pub fn collect_system_snapshot(uptime_sec: u32, timer_live: bool) -> crate::ui::
         ufs_tlmm_rst_ctl: ufs_rep.tlmm_reset_ctl,
         ufs_utrlbau: ufs_rep.reg_utrlbau,
         ufs_utrldbr: ufs_rep.reg_utrldbr,
+        ufs_utrlcnr_supported: ufs_rep.utrlcnr_supported,
         ufs_utrlcnr: ufs_rep.reg_utrlcnr,
         ufs_utmrlba: ufs_rep.reg_utmrlba,
         ufs_utmrlbau: ufs_rep.reg_utmrlbau,

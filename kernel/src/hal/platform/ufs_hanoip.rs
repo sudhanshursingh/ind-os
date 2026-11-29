@@ -17,10 +17,11 @@ const BLOCK_SIZE: usize = 4096;
 use core::sync::atomic::{AtomicBool, Ordering};
 #[cfg(not(test))]
 use crate::drivers::ufshci::{
-    PhysDirectUfsBus, UfsCapacityInfo, UfsError, UfshciController, REG_CAP, REG_HCE, REG_HCMID,
-    REG_HCPID, REG_HCS, REG_IE, REG_IS, REG_UECDL, REG_UECDME, REG_UECN, REG_UECPA, REG_UECT,
-    REG_UTMRLBA, REG_UTMRLBAU, REG_UTMRLDBR, REG_UTMRLRSR, REG_UTRLBA, REG_UTRLBAU, REG_UTRLCNR,
-    REG_UTRLDBR, REG_UTRLRSR, REG_VER, REG_VS_UFS_CFG1, REG_VS_UFS_DBG, REG_VS_UFS_SYS1CLK_1US,
+    ufshci_supports_utrlcnr, PhysDirectUfsBus, UfsCapacityInfo, UfsError, UfshciController,
+    REG_CAP, REG_HCE, REG_HCMID, REG_HCPID, REG_HCS, REG_IE, REG_IS, REG_UECDL, REG_UECDME,
+    REG_UECN, REG_UECPA, REG_UECT, REG_UTMRLBA, REG_UTMRLBAU, REG_UTMRLDBR, REG_UTMRLRSR,
+    REG_UTRLBA, REG_UTRLBAU, REG_UTRLCNR, REG_UTRLDBR, REG_UTRLRSR, REG_VER, REG_VS_UFS_CFG1,
+    REG_VS_UFS_DBG, REG_VS_UFS_SYS1CLK_1US,
 };
 #[cfg(not(test))]
 use crate::mm::dtb::{DmaAddressResolution, DtbRamBank};
@@ -31,10 +32,11 @@ mod test_ufshci;
 #[cfg(test)]
 #[allow(unused_imports)]
 use test_ufshci::{
-    PhysDirectUfsBus, UfsCapacityInfo, UfsError, UfshciController, REG_CAP, REG_HCE, REG_HCMID,
-    REG_HCPID, REG_HCS, REG_IE, REG_IS, REG_UECDL, REG_UECDME, REG_UECN, REG_UECPA, REG_UECT,
-    REG_UTMRLBA, REG_UTMRLBAU, REG_UTMRLDBR, REG_UTMRLRSR, REG_UTRLBA, REG_UTRLBAU, REG_UTRLCNR,
-    REG_UTRLDBR, REG_UTRLRSR, REG_VER, REG_VS_UFS_CFG1, REG_VS_UFS_DBG, REG_VS_UFS_SYS1CLK_1US,
+    ufshci_supports_utrlcnr, PhysDirectUfsBus, UfsCapacityInfo, UfsError, UfshciController,
+    REG_CAP, REG_HCE, REG_HCMID, REG_HCPID, REG_HCS, REG_IE, REG_IS, REG_UECDL, REG_UECDME,
+    REG_UECN, REG_UECPA, REG_UECT, REG_UTMRLBA, REG_UTMRLBAU, REG_UTMRLDBR, REG_UTMRLRSR,
+    REG_UTRLBA, REG_UTRLBAU, REG_UTRLCNR, REG_UTRLDBR, REG_UTRLRSR, REG_VER, REG_VS_UFS_CFG1,
+    REG_VS_UFS_DBG, REG_VS_UFS_SYS1CLK_1US,
 };
 #[cfg(test)]
 #[path = "../../mm/dtb.rs"]
@@ -329,6 +331,7 @@ pub struct UfsHanoipReport {
     pub reg_utrlba: u32,
     pub reg_utrlbau: u32,
     pub reg_utrldbr: u32,
+    pub utrlcnr_supported: bool,
     pub reg_utrlcnr: u32,
     pub reg_utrlrsr: u32,
     pub reg_utmrlba: u32,
@@ -419,6 +422,7 @@ impl UfsHanoipReport {
             reg_utrlba: 0,
             reg_utrlbau: 0,
             reg_utrldbr: 0,
+            utrlcnr_supported: false,
             reg_utrlcnr: 0,
             reg_utrlrsr: 0,
             reg_utmrlba: 0,
@@ -463,6 +467,16 @@ impl UfsHanoipReport {
 
     pub const fn utmrl_addr64(&self) -> u64 {
         ((self.reg_utmrlbau as u64) << 32) | (self.reg_utmrlba as u64)
+    }
+
+    pub const fn completion_mode_label(&self) -> &'static str {
+        if !matches!(self.status, UfsProbeStatus::ReadOnlyVerified) {
+            "UNPROBED"
+        } else if self.utrlcnr_supported {
+            "UFSHCI>=3.0: IS+DBR+CNR"
+        } else {
+            "UFSHCI 2.1: IS.UTRCS+DBR"
+        }
     }
 }
 
@@ -600,6 +614,7 @@ pub fn probe_ufs_and_resilience() -> UfsHanoipReport {
             unsafe {
                 rep.reg_cap = mmio_read(HANOIP_UFS_MEM_BASE + REG_CAP);
                 rep.reg_ver = mmio_read(HANOIP_UFS_MEM_BASE + REG_VER);
+                rep.utrlcnr_supported = ufshci_supports_utrlcnr(rep.reg_ver);
                 rep.reg_hcpid = mmio_read(HANOIP_UFS_MEM_BASE + REG_HCPID);
                 rep.reg_hcmid = mmio_read(HANOIP_UFS_MEM_BASE + REG_HCMID);
                 rep.reg_is = mmio_read(HANOIP_UFS_MEM_BASE + REG_IS);
@@ -614,7 +629,9 @@ pub fn probe_ufs_and_resilience() -> UfsHanoipReport {
                 rep.reg_utrlba = mmio_read(HANOIP_UFS_MEM_BASE + REG_UTRLBA);
                 rep.reg_utrlbau = mmio_read(HANOIP_UFS_MEM_BASE + REG_UTRLBAU);
                 rep.reg_utrldbr = mmio_read(HANOIP_UFS_MEM_BASE + REG_UTRLDBR);
-                rep.reg_utrlcnr = mmio_read(HANOIP_UFS_MEM_BASE + REG_UTRLCNR);
+                if rep.utrlcnr_supported {
+                    rep.reg_utrlcnr = mmio_read(HANOIP_UFS_MEM_BASE + REG_UTRLCNR);
+                }
                 rep.reg_utrlrsr = mmio_read(HANOIP_UFS_MEM_BASE + REG_UTRLRSR);
                 rep.reg_utmrlba = mmio_read(HANOIP_UFS_MEM_BASE + REG_UTMRLBA);
                 rep.reg_utmrlbau = mmio_read(HANOIP_UFS_MEM_BASE + REG_UTMRLBAU);
@@ -887,6 +904,8 @@ mod tests {
     #[test]
     fn u0b_queue_ownership_and_utrlcnr_offset_verification() {
         assert_eq!(REG_UTRLCNR, 0x64);
+        assert!(!ufshci_supports_utrlcnr(0x0000_0210));
+        assert!(ufshci_supports_utrlcnr(0x0000_0300));
         let d = decode_ufshci_regs(0x1587_031F, 0x0000_0210, 0x0000_010F, 0x0000_0001);
         assert_eq!(d.transfer_slots, 32);
         assert_eq!(d.task_mgmt_slots, 8);
@@ -913,6 +932,11 @@ mod tests {
         );
 
         let mut rep = UfsHanoipReport::empty();
+        rep.status = UfsProbeStatus::ReadOnlyVerified;
+        rep.reg_ver = 0x0000_0210;
+        rep.utrlcnr_supported = ufshci_supports_utrlcnr(rep.reg_ver);
+        assert!(!rep.utrlcnr_supported);
+        assert_eq!(rep.completion_mode_label(), "UFSHCI 2.1: IS.UTRCS+DBR");
         rep.reg_utrlba = 0x9999_1000;
         rep.reg_utrlbau = 0;
         rep.reg_utmrlba = 0x9999_2000;

@@ -50,7 +50,17 @@ pub const REG_UTRLBAU: usize = 0x54;
 pub const REG_UTRLDBR: usize = 0x58;
 pub const REG_UTRLCLR: usize = 0x5C;
 pub const REG_UTRLRSR: usize = 0x60;
+/// UTP Transfer Request List Completion Notification Register (UFSHCI >= 3.0 / JESD223D).
+/// Offset `0x64` is Reserved in UFSHCI 2.1 (`VER = 0x0000_0210`) and must be version-gated.
 pub const REG_UTRLCNR: usize = 0x64;
+pub const UFSHCI_VER_3_0: u32 = 0x0000_0300;
+
+/// Returns true only when UFSHCI major version is `>= 3` (`UTRLCNR` @ `0x64` exists).
+/// On UFSHCI 2.1 (`0x0000_0210`), slot completion uses `IS.UTRCS` + `UTRLDBR` + `UTRD.OCS`.
+#[inline]
+pub const fn ufshci_supports_utrlcnr(ver: u32) -> bool {
+    ((ver >> 8) & 0xFF) >= 3
+}
 
 pub const REG_UTMRLBA: usize = 0x70;
 pub const REG_UTMRLBAU: usize = 0x74;
@@ -664,6 +674,30 @@ impl<B: UfsMmioBus> UfshciController<B> {
         Ok(())
     }
 
+    #[inline]
+    pub const fn supports_utrlcnr(&self) -> bool {
+        ufshci_supports_utrlcnr(self.ver)
+    }
+
+    /// Reads `UTRLCNR` (`0x64`) only on UFSHCI >= 3.0 controllers; returns `None` on 2.1.
+    pub fn read_utrlcnr_if_supported(&self) -> Option<u32> {
+        if self.supports_utrlcnr() {
+            Some(self.bus.read32(REG_UTRLCNR))
+        } else {
+            None
+        }
+    }
+
+    /// Acknowledges completed transfer slots cleanly per controller specification version.
+    /// Never writes Reserved offset `0x64` on UFSHCI 2.1 (`VER < 0x0000_0300`).
+    pub fn clear_utrl_completion(&mut self, slot_mask: u32) {
+        self.bus.write32(REG_IS, IS_UTRCS);
+        if self.supports_utrlcnr() && slot_mask != 0 {
+            self.bus.write32(REG_UTRLCNR, slot_mask);
+        }
+        self.bus.fence();
+    }
+
     /// Programs 1 KiB-aligned UTRL and UTMRL descriptor bases and enables Run-Stop bits.
     pub fn configure_lists(&mut self) -> Result<(), UfsError> {
         let utrl = self.utrl_phys();
@@ -820,7 +854,9 @@ impl<B: UfsMmioBus> UfshciController<B> {
             self.bus.dma_sync_to_device(self.bounce_phys(), read_len);
         }
 
-        // Clear completion bit and ring Slot 0 doorbell.
+        // Clear completion status and ring Slot 0 doorbell.
+        // UFSHCI 2.1 completion uses IS.UTRCS (`REG_IS` bit 0) + `UTRLDBR` bit `0 == 0` + `UTRD.OCS`
+        // (never reading or writing UFSHCI >= 3.0 `REG_UTRLCNR` at Reserved offset `0x64`).
         self.bus.write32(REG_IS, IS_UTRCS);
         self.bus.fence();
         self.bus.write32(REG_UTRLDBR, 1 << 0);
@@ -1086,10 +1122,24 @@ mod tests {
 
     impl UfsMmioBus for MockUfsBus {
         fn read32(&self, offset: usize) -> u32 {
+            let ver = self.regs[REG_VER / 4];
+            if ver != 0 && !ufshci_supports_utrlcnr(ver) {
+                assert_ne!(
+                    offset, REG_UTRLCNR,
+                    "Forbidden read of Reserved offset 0x64 (UTRLCNR) on UFSHCI < 3.0"
+                );
+            }
             self.regs.get(offset / 4).copied().unwrap_or(0)
         }
 
         fn write32(&mut self, offset: usize, val: u32) {
+            let ver = self.regs[REG_VER / 4];
+            if ver != 0 && !ufshci_supports_utrlcnr(ver) {
+                assert_ne!(
+                    offset, REG_UTRLCNR,
+                    "Forbidden write to Reserved offset 0x64 (UTRLCNR) on UFSHCI < 3.0"
+                );
+            }
             let idx = offset / 4;
             if idx < self.regs.len() {
                 if offset == REG_IS {
@@ -1237,5 +1287,28 @@ mod tests {
         let parsed = parse_gpt_entry(&ent).expect("GPT entry");
         assert!(parsed.matches_ascii("indos_persist"));
         assert_eq!((parsed.first_lba, parsed.last_lba), (1024, 66559));
+    }
+
+    #[test]
+    fn ufshci_2_1_version_gates_utrlcnr_and_uses_is_dbr() {
+        assert!(!ufshci_supports_utrlcnr(0x0000_0210));
+        assert!(!ufshci_supports_utrlcnr(0x0000_0220));
+        assert!(ufshci_supports_utrlcnr(UFSHCI_VER_3_0));
+
+        let mut bus21 = MockUfsBus::new(0x9000_0000);
+        bus21.regs[REG_VER / 4] = 0x0000_0210;
+        let mut ctrl21 = UfshciController::new_write_protected(bus21, 0x9000_0000);
+        ctrl21.enable_controller().expect("enable 2.1");
+        assert!(!ctrl21.supports_utrlcnr());
+        assert_eq!(ctrl21.read_utrlcnr_if_supported(), None);
+        ctrl21.clear_utrl_completion(1);
+
+        let mut bus30 = MockUfsBus::new(0x9000_0000);
+        bus30.regs[REG_VER / 4] = UFSHCI_VER_3_0;
+        bus30.regs[REG_UTRLCNR / 4] = 0x0000_0005;
+        let mut ctrl30 = UfshciController::new_write_protected(bus30, 0x9000_0000);
+        ctrl30.enable_controller().expect("enable 3.0");
+        assert!(ctrl30.supports_utrlcnr());
+        assert_eq!(ctrl30.read_utrlcnr_if_supported(), Some(0x0000_0005));
     }
 }

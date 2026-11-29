@@ -348,8 +348,8 @@ impl DmaAddressClass {
             Self::MemreservePool => "MEMRESERVE_POOL",
             Self::ReservedNoMap => "RSV_NOMAP",
             Self::ReservedMappedPool => "RSV_MAPPED",
-            Self::ValidDramMappedByKernel => "DRAM_KMAP",
-            Self::ValidDramUnmappedByKernel => "DRAM_UNMAPPED",
+            Self::ValidDramMappedByKernel => "DRAM_OK (KMAP)",
+            Self::ValidDramUnmappedByKernel => "DRAM_OK (NO KMAP)",
         }
     }
 }

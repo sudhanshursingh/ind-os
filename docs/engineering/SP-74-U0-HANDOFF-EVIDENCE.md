@@ -1,18 +1,14 @@
-# IndOS SP-74: U0 Live Handoff Evidence & Stage U0-B Readiness Plan
+# IndOS SP-74: U0 Physical Handoff Evidence & Stage U0-B Readiness
 
 **Track:** Storage Foundation (`SP-74` / `SP-75` — `REQ-STR-101..104`, `INV-UFS-JRN-003`)  
 **Target Silicon / Device:** Qualcomm `SM7150-AC` / Motorola Moto G60 (`hanoip` / `XT2135-2`, serial `ZD2225QGHM`)  
-**Safety Posture:** Strictly read-only hardware inspection (`0` MMIO writes during U0/U0-B; physical UFS LUN writes blocked by `INV-UFS-JRN-003` / `Rule N-06`; frozen touchscreen HAL untouched).
+**Safety Posture:** Strictly read-only inspection (`0` MMIO writes; U1 stop/reprogram/restart **not started**; physical UFS media writes prohibited by `INV-UFS-JRN-003` / `Rule N-06`; frozen touchscreen HAL untouched).
 
 ---
 
-## 1. Recorded Physical Handset Evidence (Stage U0 — `c417406`)
+## 1. Recorded Physical Handset Evidence — Stage U0 (`c417406`)
 
-Executed via volatile RAM boot (`fastboot -s ZD2225QGHM boot target/indos-hanoip-boot.img`) and observed directly in **Developer Diagnostics** Panel 4 (`evidence/hardware/u0_handoff_2026_11_29.json`):
-
-- **Commit:** `c417406`
-- **Image:** `target/indos-hanoip-boot.img`
-- **Image SHA-256:** `687728eebe45517e9051a7b950f4c737bda0069f2d53dbaf8429f3a5d3c70673`
+Executed via volatile RAM boot (`fastboot -s ZD2225QGHM boot target/indos-hanoip-boot.img`) on commit `c417406` (SHA-256 `687728eebe45517e9051a7b950f4c737bda0069f2d53dbaf8429f3a5d3c70673`) and recorded exclusively in [u0_handoff_2026_11_29.json](file:///Users/dhan/IndOS/evidence/hardware/u0_handoff_2026_11_29.json):
 
 ```text
 DTBO    = MERGED
@@ -27,71 +23,41 @@ UTRLBA  = 0x99991000
 UTRLRSR = 0x00000001
 ```
 
-### Decoded Hardware Meaning
+### Decoded Stage U0 Facts & Non-Claims
 
-| Signal | Observed Value | Decoded Fact |
+- **Controller & Link State:** `DTBO` is merged (`ufshc@1d84000`, `ufsphy_mem@1d87000`, `ufsice@1d90000`), `GDSC` `PWR_ON` is `1` (`SW_COLLAPSE = 0`), all 9 monitored GCC UFS branch clocks (`0x01FF`) are active, `HCE = 1` (`CGE = 0`), `HCS` indicates `DP = 1`, `UTRLRDY = 1`, `UTMRLRDY = 1`, `UCRDY = 1`, `UPMCRS = 1`, `CAP = 0x1587031F` reports `32` transfer slots, `8` task-management slots, 64-bit DMA support, `NORTT = 3`, `AUTOH8 = 1`, and `CS = 1`. `VER = 0x00000210` identifies a **UFSHCI 2.1** controller.
+- **`UTRLRSR = 1` vs In-Flight Requests:** `UTRLRSR = 1` shows the transfer-list engine is armed, **not** whether commands are active or stalled. No extended registers (`UTRLBAU`, `UTRLDBR`, `UTMRL*`, `IS`, `IE`, `UEC*`) or SCSI/UPIU commands have been observed on the phone yet.
+- **DMA Address Conclusion Correction (`0x99991000`):** Lower address `0x99991000` lies outside IndOS's current `128 MiB` `TTBR1` direct map (`0x8000_0000..0x8800_0000`, [page_table.rs](file:///Users/dhan/IndOS/kernel/src/mm/page_table.rs)), which prevents safe EL1 dereferencing via `PHYS_DIRECT_MAP` today — **it does not by itself prove `0x99991000` is invalid physical DRAM**. Complete 64-bit address (`UTRLBA`+`UTRLBAU`), IOMMU/address-space mode, `/memory` bank membership, and `/reserved-memory`/`/memreserve/` status must all be resolved on hardware before dereferencing. `UTMRL` requires the exact same independent validation.
+
+---
+
+## 2. Provenance Separation & UFSHCI 2.1 U0-B Correction (Pending Physical Boot)
+
+Extended physical register values are **not** recorded here because neither `f6f3f4b` nor the UFSHCI 2.1 compatibility fix has been physically booted yet ([u0b_handoff_pending.json](file:///Users/dhan/IndOS/evidence/hardware/u0b_handoff_pending.json)):
+
+| Build / Commit | Scope | Physical Observation Status |
 | :--- | :--- | :--- |
-| `DTBO` | `MERGED` | ABL merged the board DTBO (`ufshc@1d84000`, `ufsphy_mem@1d87000`, `ufsice@1d90000` active in runtime FDT). |
-| `GDSC` | `0xF8222000` | `GCC_UFS_PHY_GDSC` `PWR_ON` (bit 31) = `1`; `SW_COLLAPSE` (bit 0) = `0`. Power domain is ON. |
-| `CLKS` | `0x000001FF` | All 9 monitored GCC UFS branch clocks are un-gated and active (`AHB`, `AXI`, `UNIPRO_CORE`, `ICE_CORE`, `AUX`, `TX_SYMBOL_0`, `RX_SYMBOL_0`, `AGGRE_UFS_PHY_AXI`, `UFS_MEM_CLKREF`). |
-| `RST` | `0x00000000` | Read from `TLMM_UFS_RESET_IO` (`0x0349_F004`). Stage U0-B additionally exposes `TLMM_UFS_RESET_CTL` (`0x0349_F000`) read-only; note `HCS.DP=1` confirms the attached UFS device is out of reset and link-up. |
-| `HCE` | `0x00000001` | Host Controller Enable (`HCE`, bit 0) = `1`; inline crypto general enable (`CGE`, bit 1) = `0`. |
-| `HCS` | `0x0000010F` | Low nibble `0xF`: `DP=1` (Device Present), `UTRLRDY=1`, `UTMRLRDY=1`, `UCRDY=1`; `UPMCRS=1` (Power Mode Change Request Status = `PWR_OK`). |
-| `VER` | `0x00000210` | UFSHCI specification version **2.1**. |
-| `CAP` | `0x1587031F` | `NUTRS=31` (**32** transfer slots), `NUTMRS=7` (**8** task-management slots), `64AS=1` (64-bit DMA capable), `NORTT=3`, `AUTOH8=1`, `CS=1` (crypto supported). |
-| `UTRLBA` | `0x99991000` | Lower 32 bits of the ABL-configured UTP Transfer Request List Base Address (`[63:32]` pending U0-B `UTRLBAU`). |
-| `UTRLRSR` | `0x00000001` | Transfer-request list Run-Stop register enabled (`1`). This means the list engine is armed, **not** that a command is necessarily active in flight (`UTRLDBR`/`UTRLCNR` needed). |
+| `c417406` | Stage U0 base RO telemetry | **Observed on `ZD2225QGHM`** (`10` Panel 4 values above) |
+| `f6f3f4b` | Initial U0-B UI + `MAX_RESERVED_REGIONS=64` + DMA/queue classifier | Pending observation; superseded because `0x64` (`UTRLCNR`) was read without UFSHCI `>= 3.0` version gating |
+| Current `U0-B` UFSHCI 2.1 fix | Version-gates `0x64` (`ufshci_supports_utrlcnr`), clarifies `DRAM_OK (NO KMAP)`, keeps `0` MMIO writes | **Pending physical RAM boot on `ZD2225QGHM`** |
 
-### Explicit Non-Claims at Stage U0
+### UFSHCI 2.1 (`VER = 0x00000210`) Compatibility Rules Enforced
 
-- No UPIU, NOP OUT, Query Descriptor, or SCSI (`TEST UNIT READY`, `INQUIRY`, `READ CAPACITY`, `READ(10)`) command has been submitted yet.
-- Physical UFS flash reads and writes remain unproven / blocked until Stage U0-B and Stage U1.
-- `UTRLBA = 0x99991000` must **not** be dereferenced from EL1: IndOS's current `TTBR1` `PHYS_DIRECT_MAP` (`kernel/src/mm/page_table.rs`) maps only `0x8000_0000..0x8800_0000` (128 MiB DRAM) plus Splash framebuffer / MMIO apertures, and `FRAME_ALLOCATOR` stops below `hyp_region@85700000`.
+1. **Offset `0x64` (`UTRLCNR`) is UFSHCI >= 3.0 only:** On `VER = 0x00000210`, offset `0x64` is Reserved. [ufs_hanoip.rs](file:///Users/dhan/IndOS/kernel/src/hal/platform/ufs_hanoip.rs) reads `REG_VER` first and skips touching MMIO offset `0x64` whenever `ufshci_supports_utrlcnr(ver)` (`major >= 3`) is false. [ufshci.rs](file:///Users/dhan/IndOS/kernel/src/drivers/ufshci.rs) exposes `read_utrlcnr_if_supported()` and `clear_utrl_completion()` gated cleanly by controller version and forbids reading or writing `0x64` on UFSHCI `< 3.0` in driver tests.
+2. **UI Honest Labeling (`0x64 RSV`):** In [shell.rs](file:///Users/dhan/IndOS/kernel/src/ui/shell.rs) `Developer Diagnostics -> UFS U0-B Map`, when `VER < 3.0` (`ufs_utrlcnr_supported == false`), offset `0x64` renders explicitly as `0x64 RSV: UNSUP (VER<3.0)` rather than reporting a fake `0x00000000` register reading.
+3. **UFSHCI 2.1 Completion Detection Mechanism:** Slot completion in [ufshci.rs](file:///Users/dhan/IndOS/kernel/src/drivers/ufshci.rs) (`submit_slot0_transfer`) uses the UFSHCI 2.1 standard mechanism — `REG_IS` (`IS.UTRCS` bit `0`), `REG_UTRLDBR` doorbell bit transition to `0`, and `UTRD.OCS` — without accessing offset `0x64`.
+4. **Controller Preservation During U0-B:** U0-B performs strictly read-only inspection (`0` writes) of `UTRLBA`, `UTRLBAU`, `UTRLDBR`, `UTRLRSR`, `UTMRLBA`, `UTMRLBAU`, `UTMRLDBR`, `UTMRLRSR`, `IS`, `IE`, `HCE`, `HCS`, `VER`, `CAP`, `UEC*`, `GDSC`, `CLKS`, `TLMM_UFS_RESET_*`, runtime `/memory` banks, runtime `/reserved-memory`/`/memreserve/`, and DTB `iommus` state. No queue is stopped, no register cleared, no reset issued, and no clock altered.
 
 ---
 
-## 2. Stage U0-B: Read-Only DMA Address & Queue Ownership Architecture
+## 3. Mandatory Stage U1 Entry Conditions (Gated — Not Implemented Yet)
 
-Stage U0-B keeps **zero hardware register writes** (`0` `write_volatile` calls to UFSHCI, PHY, ICE, GCC, or TLMM) and extends read-only telemetry ([ufs_hanoip.rs](file:///Users/dhan/IndOS/kernel/src/hal/platform/ufs_hanoip.rs), [dtb.rs](file:///Users/dhan/IndOS/kernel/src/mm/dtb.rs), [shell.rs](file:///Users/dhan/IndOS/kernel/src/ui/shell.rs)):
+Stage U1 stop/reprogram/restart queue reconfiguration MUST NOT be implemented until all five conditions below are satisfied from physical U0-B handset evidence:
 
-1. **Complete U0-B Register Capture (`Developer Diagnostics -> UFS U0-B Map`):**
-   - Transfer-list registers: `UTRLBA`, `UTRLBAU`, `UTRLRSR`, `UTRLDBR`, `UTRLCNR` (`0x64`)
-   - Task-management-list registers: `UTMRLBA`, `UTMRLBAU`, `UTMRLRSR`, `UTMRLDBR`
-   - Controller & UIC error state: `IS`, `IE`, `HCE`, `HCS`, `VER`, `CAP`, `HCPID`, `HCMID`, `UECPA`, `UECDL`, `UECN`, `UECT`, `UECDME`
-   - Clock / power / pinmux context: `GDSC`, `CLKS` (9-bit mask), `TLMM_UFS_RESET_CTL` (`0x0349_F000`), `TLMM_UFS_RESET_IO` (`0x0349_F004`)
-2. **Non-Dereferencing 64-bit DMA Resolution (`DtbInventory::resolve_dma_address`):**
-   - Raised `MAX_RESERVED_REGIONS` from `32` to `64` in [dtb.rs](file:///Users/dhan/IndOS/kernel/src/mm/dtb.rs) so ABL-injected `/memreserve/` and `/reserved-memory` regions do not truncate.
-   - Reconstructs full 64-bit `utrl_addr64 = (UTRLBAU << 32) | UTRLBA` (`1024 B` span = `32 * 32 B`) and `utmrl_addr64 = (UTMRLBAU << 32) | UTMRLBA` (`640 B` span = `8 * 80 B`).
-   - Classifies each against runtime `/memory` banks, runtime `/reserved-memory` (`no-map` vs mapped), runtime `/memreserve/`, active DT `iommus` property (`dt_iommus_present`), IndOS 128 MiB `TTBR1` direct map (`0x8000_0000..0x8800_0000`), and `FRAME_ALLOCATOR` (`allocator_window_base..+size` and `unreserved_safe_ceiling`).
-   - Surfaces enclosing RAM bank, enclosing reserved region (if any), and nearest bracketing `U_PREV` / `U_NEXT` reserved regions plus all runtime `/memory` banks directly on-screen.
-3. **ABL Memory Map Context (Grounded on Base DTS / Runtime SP-70B):**
-   - In base `hanoip.dts` and stock `dmesg_clean.txt`, firmware `no-map` `removed-dma-pool` reservations run up to `gpu_region@97715000` (`end = 0x97717000`), and `cont_splash_region@9c000000` begins at `0x9C00_0000`, leaving `[0x9771_7000 .. 0x9C00_0000)` (~72.9 MiB) where ABL typically places BootServices/UEFI pools (`0x9999_1000`) unless covered by runtime `/memreserve/` entries.
-   - Base `ufshc@1d84000` carries **no** `iommus` property (expecting 1:1 physical DMA addresses). U0-B verifies runtime `DT_IOMMU` and `UTRLBAU`/`UTMRLBA`/`/memory`/`/reserved-memory`/`/memreserve/` directly on the live handset.
-4. **Queue Ownership Classification (`classify_queue_ownership`):**
-   - Classifies queues read-only (`IdleReadyToAdopt` when `HCE=1`, `UTRLRDY=1`, `UTMRLRDY=1`, `UCRDY=1`, `UTRLDBR == 0`, and `UTMRLDBR == 0`; `RequestsInFlight` if either doorbell is non-zero).
+1. **UFSHCI 2.1 register compatibility is established** (confirmed `VER = 0x00000210` with `0x64` unused/unwritten and `IS.UTRCS` + `UTRLDBR` + `UTRD.OCS` validated).
+2. **Both DMA list addresses (`UTRL` and `UTMRL`) are fully resolved independently** (`UTRLBA`+`UTRLBAU`, `UTMRLBA`+`UTMRLBAU`, `dt_iommus_present` address-space interpretation, `/memory` bank membership, and `/reserved-memory`/`/memreserve/` status).
+3. **Queue doorbells and outstanding requests are observed on physical hardware** (`UTRLDBR`, `UTMRLDBR`, `IS`, `IE`, and `UEC*` non-zero/zero states recorded from the booted handset).
+4. **Existing ABL queue ownership is understood** (whether queues are idle or hold active firmware requests, and whether kernel DMA re-homing inside `FRAME_ALLOCATOR` `< unreserved_safe_ceiling` is clean).
+5. **A safe, specification-compliant UFSHCI 2.1 handoff sequence is documented** and verified before writing any U1 queue reconfiguration (`UTRLRSR`/`UTMRLRSR`/`UTRLBA*`/`UTMRLBA*`) or submitting the first read-only SCSI (`INQUIRY` / `READ CAPACITY` / LBA read) command.
 
----
-
-## 3. ABL -> IndOS Handoff Strategy & Stage U1 Implementation Plan
-
-**Preconditions required from the physical Stage U0-B boot before coding/running U1:**
-1. Confirm `UTRLDBR == 0` and `UTMRLDBR == 0` (`IDLE ABL QUEUE (DBR=0)`).
-2. Confirm `dt_iommus_present == false` (`IOMMU:NONE (1:1 PA)`).
-3. Observe exact runtime `UTRLBAU`, `UTMRLBA`/`UTMRLBAU`/`UTMRLRSR`, `IS`, `IE`, `UEC*`, and whether `0x9999_1000` falls inside runtime `/memreserve/`, `/reserved-memory`, or unreserved ABL RAM. (In all non-IOMMU cases, IndOS will **not** reuse `0x9999_1000`; IndOS will re-home `UTRL` and `UTMRL` cleanly to kernel-owned DMA frames below `unreserved_safe_ceiling` `< 0x8570_0000`.)
-
-### Planned Stage U1 Queue-Adoption Sequence (Non-Resetting when `HCE=1 && DP=1`)
-
-1. **Allocate Kernel-Owned DMA Arena (`< 0x8570_0000`):** Reserve one 16 KiB aligned DMA arena inside `FRAME_ALLOCATOR` (already mapped RW inside `TTBR1` `0x8000_0000..0x8800_0000`), zero-initialize `UTRL` (`1024 B`), `UTMRL` (`640 B`), `UCD` (`>= 128 B` aligned Command/Response UPIU + PRDT), and bounce buffer, and execute `dc civac` + `dsb sy`.
-2. **Verify Idle Queues & Quiesce Run-Stop Bits Safely:** Confirm `HCE=1`, `DP=1`, `UTRLRDY=1`, `UTMRLRDY=1`, `UCRDY=1`, and `UTRLDBR == 0` / `UTMRLDBR == 0`. Clear `UTRLRSR = 0` and `UTMRLRSR = 0` with bounded polling until stopped per UFSHCI specification (do **not** reset `HCE=0` -> `1`, PHY, or clocks when ABL already brought the link up). Clear stale RW1C `IS` status and stale `UTRLCNR` completion bits if set; keep `IE = 0` for U1 bounded-polling transport.
-3. **Re-home List Base Registers:** Write 64-bit `UTRLBA`/`UTRLBAU` and `UTMRLBA`/`UTMRLBAU` to the new kernel DMA physical addresses inside `< 0x8570_0000` (`dc civac` already completed), then arm `UTRLRSR = 1` and `UTMRLRSR = 1`.
-4. **Execute Read-Only Bring-Up Sequence (Zero Writes):**
-   - `NOP OUT` / `NOP IN` (verifies UPIU round-trip + PRDT/UCD coherence + `UTRLDBR`/`UTRLCNR` completion)
-   - `QUERY READ DESCRIPTOR` (`Device`, `Geometry`, `Unit` descriptors — resolves logical block size & active LUN count rather than hardcoding 4096 B)
-   - `TEST UNIT READY`, `INQUIRY`, `READ CAPACITY (10)` (and `(16)` if needed), and bounded read of LBA 0/1 to parse live GPT partition tables
-   - Keep physical SCSI `WRITE`/`ERASE`/`UNMAP` strictly blocked (`INV-UFS-JRN-003` / `Rule N-06`).
-
-### Exact Files Scoped for Stage U1 (Not Modified in U0-B)
-
-- [kernel/src/drivers/ufshci.rs](file:///Users/dhan/IndOS/kernel/src/drivers/ufshci.rs) — add non-resetting ABL-adoption helper (`quiesce_and_rehome_lists`), 64-bit `UTRLBAU`/`UTMRLBAU` programming, stale `IS`/`UTRLCNR` clearing, dynamic logical block size handling, and `READ CAPACITY (16)` fallback.
-- [kernel/src/hal/platform/ufs_hanoip.rs](file:///Users/dhan/IndOS/kernel/src/hal/platform/ufs_hanoip.rs) — allocate safe kernel DMA arena `< unreserved_safe_ceiling` from `FRAME_ALLOCATOR`, gate U1 execution on `IdleReadyToAdopt` + `!dt_iommus_present`, execute read-only `NOP`/`INQUIRY`/`READ CAPACITY`/GPT LBA0-1 probe over `PhysDirectUfsBus`.
-- [kernel/src/hal/platform/hanoip_display.rs](file:///Users/dhan/IndOS/kernel/src/hal/platform/hanoip_display.rs) & [kernel/src/ui/shell.rs](file:///Users/dhan/IndOS/kernel/src/ui/shell.rs) — surface U1 physical LUN inquiry metadata, block geometry, and GPT header/partition summary in Developer Diagnostics.
+All physical UFS media writes remain strictly prohibited under `INV-UFS-JRN-003` / `Rule N-06`.

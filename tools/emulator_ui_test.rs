@@ -3680,11 +3680,12 @@ mod ux05_accessibility_and_cross_system_quality {
         snap_dtbo.ufs_utrlbau = 0x0000_0000;
         snap_dtbo.ufs_utrlrsr = 0x0000_0001;
         snap_dtbo.ufs_utrldbr = 0x0000_0000;
+        snap_dtbo.ufs_utrlcnr_supported = false;
         snap_dtbo.ufs_utrlcnr = 0x0000_0000;
         snap_dtbo.ufs_utmrlba = 0x9999_2000;
         snap_dtbo.ufs_utmrlrsr = 0x0000_0001;
         snap_dtbo.ufs_queue_label = "IDLE ABL QUEUE (DBR=0)";
-        snap_dtbo.ufs_utrl_class_label = "DRAM_UNMAPPED";
+        snap_dtbo.ufs_utrl_class_label = "DRAM_OK (NO KMAP)";
         snap_dtbo.ufs_utrl_flags_mask = crate::ui::shell::pack_dma_flags(
             true, true, false, false, false, true, false, false,
         );
@@ -3698,7 +3699,7 @@ mod ux05_accessibility_and_cross_system_quality {
         snap_dtbo.ufs_utrl_next_size = 0x0200_0000;
         snap_dtbo.ufs_utrl_next_label = *b"cont_splash@9c000000\0\0\0\0";
         snap_dtbo.ufs_utrl_next_label_len = 20;
-        snap_dtbo.ufs_utmrl_class_label = "DRAM_UNMAPPED";
+        snap_dtbo.ufs_utmrl_class_label = "DRAM_OK (NO KMAP)";
         snap_dtbo.ufs_utmrl_flags_mask = snap_dtbo.ufs_utrl_flags_mask;
         snap_dtbo.ufs_utmrl_ram_base = 0x9771_7000;
         snap_dtbo.ufs_utmrl_ram_size = 0x048E_9000;
