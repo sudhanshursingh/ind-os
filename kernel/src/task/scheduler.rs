@@ -60,6 +60,8 @@ impl SchedHint {
 pub struct Scheduler {
     /// Separate run queues for each priority class (highest priority = Realtime = 4)
     run_queues: [Vec<Process>; MAX_PRIORITY_LEVELS],
+    /// Processes blocked waiting on synchronous IPC or child exit
+    blocked_queue: Vec<Process>,
     current: Option<Process>,
     ticks_remaining: usize,
     total_context_switches: u64,
@@ -78,6 +80,7 @@ impl Scheduler {
                 Vec::new(),
                 Vec::new(),
             ],
+            blocked_queue: Vec::new(),
             current: None,
             ticks_remaining: DEFAULT_TIME_QUANTUM_TICKS,
             total_context_switches: 0,
@@ -148,6 +151,52 @@ impl Scheduler {
     /// Checks if any ready processes are queued
     pub fn has_ready_processes(&self) -> bool {
         self.run_queues.iter().any(|q| !q.is_empty()) || self.current.is_some()
+    }
+
+    /// Checks whether any processes remain parked in the blocked queue.
+    pub fn has_blocked_processes(&self) -> bool {
+        !self.blocked_queue.is_empty()
+    }
+
+    /// Parks the active process into `blocked_queue` and dispatches the next ready process.
+    pub fn block_current_and_schedule(&mut self, current_ctx: &mut UserContext) -> bool {
+        if let Some(mut prev) = self.current.take() {
+            prev.context = *current_ctx;
+            prev.state = ProcessState::Blocked;
+            self.blocked_queue.push(prev);
+        }
+
+        if let Some(mut next) = self.pick_next_process() {
+            next.state = ProcessState::Running;
+            next.address_space.activate();
+            *current_ctx = next.context;
+            log_info!(
+                "sched",
+                "Context switch (block): activating PID {} ('{}', priority: {:?})",
+                next.pid,
+                next.name,
+                next.priority
+            );
+            self.current = Some(next);
+            self.ticks_remaining = DEFAULT_TIME_QUANTUM_TICKS;
+            self.total_context_switches += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Wakes a blocked process by PID, mutates its PCB/context cleanly, and re-enqueues it.
+    pub fn wake_process<F: FnOnce(&mut Process)>(&mut self, pid: ProcessId, patch: F) -> bool {
+        if let Some(idx) = self.blocked_queue.iter().position(|p| p.pid == pid) {
+            let mut proc = self.blocked_queue.remove(idx);
+            patch(&mut proc);
+            proc.state = ProcessState::Ready;
+            let prio = proc.priority.as_usize();
+            self.run_queues[prio].push(proc);
+            return true;
+        }
+        false
     }
 
     /// Selects the next ready process from the highest populated priority queue

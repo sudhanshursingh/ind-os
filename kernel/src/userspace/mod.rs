@@ -1,57 +1,9 @@
-//! Userspace Subsystems & Init Management for IndK
+//! Userspace Execution Runtime Module for IndK (`DEBT-05`)
 //!
-//! Constitutional References:
-//! - REQ-USE-201: Init system: service manifests, dependency graph, crash-restart with backoff, boot logs
-//! - Rule N-01: Zero external crates
-//! - Rule N-04: Zero unsafe code in new modules
+//! Launches genuine standalone ARM64 EL0 `INDBIN` payloads (`SP-42` lifecycle workers,
+//! `indus-testsuite` Stage 152, and multi-daemon IPC Stage 155 `initd` + `devmgr` + `logd` + `uxd`).
+//! Obsolete Phase 5 EL1 mirror modules were retired under `DEBT-05`.
 
-pub mod init;
 pub mod runtime;
-pub mod core_libs;
-pub mod devmgr;
-pub mod shell;
-pub mod logd;
-pub mod store;
-pub mod devx;
-pub mod qa;
-pub mod quality;
 
-pub use init::{
-    BootStageRecord, InitError, KernelInitSubsystem, RestartPolicy, Runlevel,
-    ServiceManifest, ServiceProcess, ServiceState, KERNEL_BASELINE_SERVICES,
-    MAX_INIT_BOOT_LOGS, MAX_INIT_SERVICES,
-};
 pub use runtime::launch_autonomous_runtime;
-pub use core_libs::{
-    AllocError, KernelCapToken, KernelIpcClient, KernelUserHeap,
-    CAP_RIGHTS_DELEGATE as CORE_CAP_DELEGATE, CAP_RIGHTS_READ as CORE_CAP_READ,
-    CAP_RIGHTS_WRITE as CORE_CAP_WRITE, IpcError as CoreIpcError,
-};
-pub use devmgr::{
-    KernelBusType, KernelDevError, KernelDeviceCapToken, KernelDeviceId,
-    KernelDeviceManager, KernelDeviceType, KernelDmaCapToken, KernelHardwareDescriptor,
-    KernelHotplugBus, KernelHotplugEvent, KernelIrqCapToken, KernelMmioCapToken,
-};
-pub use shell::{
-    KernelCommandInvocation, KernelShellExecError, KernelShellParseError,
-    KernelShellParser, KernelShellSession, KERNEL_SHELL_OUTPUT_BUF_SIZE,
-};
-pub use logd::{
-    KernelDiagnosticCause, KernelDiagnosticRecord, KernelLogBus, KernelLogLevel,
-    KernelLogMessage, KernelRedactionFilter, KernelWhyEngine, KERNEL_LOG_CAPACITY,
-};
-pub use store::{
-    KernelConsentRecord, KernelConsentState, KernelSettingEntry,
-    KernelSettingsAndConsentStore, KernelStoreError,
-    CAP_STORE_ADMIN as KERNEL_CAP_STORE_ADMIN, CAP_STORE_READ as KERNEL_CAP_STORE_READ,
-};
-pub use devx::{
-    KernelEditError, KernelRemoteShellBridge, KernelTextBuffer,
-};
-pub use qa::{
-    KernelJourneyReport, KernelJourneyStatus, KernelSoakHarness, KernelSoakReport,
-    KernelUserJourneyRunner,
-};
-pub use quality::{
-    KernelManifestAudit, KernelQualityAuditor, KernelResourceAudit,
-};

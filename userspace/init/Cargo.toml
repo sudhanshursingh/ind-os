@@ -16,3 +16,4 @@ path = "src/main.rs"
 
 [dependencies]
 # Zero external crates: from scratch (Rule N-01)
+libindus = { path = "../libindus" }

@@ -190,6 +190,21 @@ pub(crate) fn spawn_process(
     priority: Priority,
     parent_pid: Option<ProcessId>,
 ) -> Result<ProcessId, ProcessError> {
+    spawn_process_configured(name, indbin_image, priority, parent_pid, |_| {})
+}
+
+/// Spawns an EL0 INDBIN process and applies least-privilege initial capabilities & boot args
+/// prior to enqueueing it on `SCHEDULER`.
+pub(crate) fn spawn_process_configured<F>(
+    name: &'static str,
+    indbin_image: &[u8],
+    priority: Priority,
+    parent_pid: Option<ProcessId>,
+    configure: F,
+) -> Result<ProcessId, ProcessError>
+where
+    F: FnOnce(&mut Process),
+{
     let pid = PROCESS_MANAGER.lock().allocate_pid();
     let asid = pid as u16;
 
@@ -239,6 +254,8 @@ pub(crate) fn spawn_process(
     if let Ok(ns) = NAMESPACE_REGISTRY.lock().get_mut(pid) {
         let _ = ns.table.insert(console_cap);
     }
+
+    configure(&mut proc);
 
     // 7. Enqueue into scheduler
     SCHEDULER.lock().add_process(proc, priority);

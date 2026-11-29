@@ -11,6 +11,7 @@
 
 pub mod alloc;
 pub mod collections;
+pub mod el0_abi;
 pub mod ipc;
 
 pub use alloc::{AllocError, UserHeapAllocator, USER_HEAP_SIZE};

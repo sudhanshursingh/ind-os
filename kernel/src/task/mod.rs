@@ -9,7 +9,7 @@ pub use process::{KernelContext, Process, ProcessId, ProcessState, UserContext};
 pub use scheduler::{
     Priority, SchedHint, Scheduler, SCHEDULER, DEFAULT_TIME_QUANTUM_TICKS, MAX_PRIORITY_LEVELS,
 };
-pub(crate) use manager::spawn_process;
+pub(crate) use manager::{spawn_process, spawn_process_configured};
 pub use manager::{
     ProcessError, ProcessManager, TerminatedProcess, PROCESS_MANAGER,
 };

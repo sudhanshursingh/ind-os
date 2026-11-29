@@ -75,7 +75,7 @@ pub fn push_ux_input_event(
     true
 }
 
-fn check_mapped_user_range(out_ptr: usize, size: usize) -> i64 {
+fn check_mapped_user_range_with_perm(out_ptr: usize, size: usize, require_write: bool) -> i64 {
     if let Err(err) = validate_user_buffer(out_ptr, size) {
         return err;
     }
@@ -87,15 +87,72 @@ fn check_mapped_user_range(out_ptr: usize, size: usize) -> i64 {
     let end_page = (out_ptr + size - 1) & !(crate::mm::page_table::PAGE_SIZE_4K - 1);
     let mut page = start_page;
     while page <= end_page {
-        if proc.address_space.translate(page).is_none() {
-            return EFAULT;
+        match proc.address_space.translate(page) {
+            Some((_, flags)) => {
+                if !flags.is_user() {
+                    return EFAULT;
+                }
+                if require_write && (!flags.is_writable() || flags.is_cow()) {
+                    return EFAULT;
+                }
+            }
+            None => return EFAULT,
         }
         page = page.saturating_add(crate::mm::page_table::PAGE_SIZE_4K);
     }
     0
 }
 
-fn verify_device_read_cap(cap_handle: u32) -> i64 {
+fn check_mapped_user_range(out_ptr: usize, size: usize) -> i64 {
+    check_mapped_user_range_with_perm(out_ptr, size, true)
+}
+
+fn write_user_bytes_in_aspace(
+    space: &crate::mm::address_space::AddressSpace,
+    user_va: usize,
+    data: &[u8],
+) -> Result<(), i64> {
+    if data.is_empty() {
+        return Ok(());
+    }
+    validate_user_buffer(user_va, data.len())?;
+    let page_sz = crate::mm::page_table::PAGE_SIZE_4K;
+    let start_page = user_va & !(page_sz - 1);
+    let end_page = (user_va + data.len() - 1) & !(page_sz - 1);
+    let mut page = start_page;
+    while page <= end_page {
+        match space.translate(page) {
+            Some((_, flags)) if flags.is_user() && flags.is_writable() && !flags.is_cow() => {}
+            _ => return Err(EFAULT),
+        }
+        page = page.saturating_add(page_sz);
+    }
+    let mut off = 0usize;
+    while off < data.len() {
+        let cur_va = user_va + off;
+        let (phys, _) = space.translate(cur_va).ok_or(EFAULT)?;
+        let chunk = core::cmp::min(data.len() - off, page_sz - (cur_va & (page_sz - 1)));
+        let dst = crate::mm::page_table::phys_to_kernel_ptr::<u8>(phys);
+        // SAFETY: validate_user_buffer and per-page user RW checks succeeded for [user_va..user_va+data.len()).
+        unsafe {
+            core::ptr::copy_nonoverlapping(data.as_ptr().add(off), dst, chunk);
+        }
+        off += chunk;
+    }
+    Ok(())
+}
+
+fn pack_ipc_msg_bytes(msg: &IpcMessage) -> [u8; 40] {
+    let mut buf = [0u8; 40];
+    buf[0..8].copy_from_slice(&msg.label.to_le_bytes());
+    buf[8..16].copy_from_slice(&msg.data[0].to_le_bytes());
+    buf[16..24].copy_from_slice(&msg.data[1].to_le_bytes());
+    buf[24..32].copy_from_slice(&msg.data[2].to_le_bytes());
+    buf[32..40].copy_from_slice(&msg.data[3].to_le_bytes());
+    buf
+}
+
+fn verify_device_read_cap(cap_handle: u32, expected_dev_id: u32) -> i64 {
     let sched = SCHEDULER.lock();
     let Some(proc) = sched.current_process() else {
         return EPERM;
@@ -106,7 +163,7 @@ fn verify_device_read_cap(cap_handle: u32) -> i64 {
                 return EPERM;
             }
             match cap.cap_type {
-                CapType::Device(_) => 0,
+                CapType::Device(dev_id) if dev_id == expected_dev_id => 0,
                 _ => EPERM,
             }
         }
@@ -155,11 +212,6 @@ pub fn validate_user_buffer(ptr: usize, len: usize) -> Result<(), i64> {
 ///   x0: return value
 pub fn handle_syscall(context: &mut UserContext) {
     let syscall_num = context.x[8];
-    let arg0 = context.x[0];
-    let arg1 = context.x[1];
-    let arg2 = context.x[2];
-    let arg3 = context.x[3];
-    let arg4 = context.x[4];
 
     // Check per-process syscall permission bitmap (Bible §8.8 / SP-13 pre-capability scaffolding)
     let (has_perm, has_sched_proc, pid) = {
@@ -182,11 +234,32 @@ pub fn handle_syscall(context: &mut UserContext) {
         return;
     }
 
+    if syscall_num == SYS_GETPID {
+        context.x[0] = if has_sched_proc {
+            pid as u64
+        } else {
+            CURRENT_PROCESS.lock().as_ref().map(|p| p.pid).unwrap_or(0) as u64
+        };
+        return;
+    }
+
+    handle_syscall_slow(context, syscall_num, has_sched_proc, pid);
+}
+
+#[inline(never)]
+fn handle_syscall_slow(context: &mut UserContext, syscall_num: u64, has_sched_proc: bool, pid: u32) {
+    let arg0 = context.x[0];
+    let arg1 = context.x[1];
+    let arg2 = context.x[2];
+    let arg3 = context.x[3];
+    let arg4 = context.x[4];
+
     let ret: i64 = match syscall_num {
         SYS_YIELD => {
-            // Voluntary yield to next scheduled process
+            // Voluntary yield to next scheduled process; write 0 before saving outgoing context
+            context.x[0] = 0;
             SCHEDULER.lock().yield_current(context);
-            0
+            return;
         }
 
         SYS_WRITE => {
@@ -197,34 +270,43 @@ pub fn handle_syscall(context: &mut UserContext) {
             // Only stdout (1) and stderr (2) supported in early microkernel
             if fd != 1 && fd != 2 {
                 EBADF
-            } else if let Err(err) = validate_user_buffer(buf_ptr, count) {
-                err
+            } else if count > 4096 {
+                EINVAL
             } else {
-                // Object Capability Enforcement: Sandboxed processes must possess Device(0) capability with WRITE rights
-                let has_write_cap = {
-                    let sched = SCHEDULER.lock();
-                    if let Some(proc) = sched.current_process() {
-                        if proc.is_sandboxed {
-                            proc.cap_table.has_capability(|c| matches!(c.cap_type, CapType::Device(0)) && c.rights.contains(CapRights::WRITE))
-                        } else {
-                            true // Trusted system runtime
-                        }
-                    } else {
-                        true
-                    }
+                let map_rc = if count == 0 {
+                    0
+                } else {
+                    check_mapped_user_range_with_perm(buf_ptr, count, false)
                 };
+                if map_rc != 0 {
+                    map_rc
+                } else {
+                    // Object Capability Enforcement: Sandboxed processes must possess Device(0) capability with WRITE rights
+                    let has_write_cap = {
+                        let sched = SCHEDULER.lock();
+                        if let Some(proc) = sched.current_process() {
+                            if proc.is_sandboxed {
+                                proc.cap_table.has_capability(|c| matches!(c.cap_type, CapType::Device(0)) && c.rights.contains(CapRights::WRITE))
+                            } else {
+                                true // Trusted system runtime
+                            }
+                        } else {
+                            true
+                        }
+                    };
 
-                if !has_write_cap {
-                    return context.x[0] = EPERM as u64;
-                }
+                    if !has_write_cap {
+                        return context.x[0] = EPERM as u64;
+                    }
 
-                // Print user bytes to serial console
-                // SAFETY: validate_user_buffer verified that [buf_ptr..buf_ptr + count] is within valid user virtual address bounds.
-                let slice = unsafe { core::slice::from_raw_parts(buf_ptr as *const u8, count) };
-                for &b in slice {
-                    print!("{}", b as char);
+                    // Print user bytes to serial console
+                    // SAFETY: check_mapped_user_range_with_perm verified [buf_ptr..buf_ptr + count] is mapped to user.
+                    let slice = unsafe { core::slice::from_raw_parts(buf_ptr as *const u8, count) };
+                    for &b in slice {
+                        print!("{}", b as char);
+                    }
+                    count as i64
                 }
-                count as i64
             }
         }
 
@@ -236,7 +318,7 @@ pub fn handle_syscall(context: &mut UserContext) {
                 // Check if running in SP-11 single process mode
                 terminate_current_process(status);
             }
-            0
+            return;
         }
 
         SYS_GETPID => {
@@ -290,18 +372,18 @@ pub fn handle_syscall(context: &mut UserContext) {
         }
 
         SYS_IPC_SEND => {
-            // arg0: ep_handle, arg1: label, arg2: data0, arg3: data1, arg4: cap_transfer_handle
+            // arg0: ep_handle, arg1: label, arg2: data0, arg3: data1, arg4: cap_transfer_handle (0 = none)
             let ep_handle = arg0 as u32;
             let label = arg1;
             let data = [arg2, arg3, 0, 0];
-            let transfer_handle = if arg4 != 0 && arg4 != 0xFFFF_FFFF {
+            let transfer_handle = if arg4 != 0 && arg4 != 0xFFFF_FFFF && arg4 != u64::MAX {
                 Some(arg4 as u32)
             } else {
                 None
             };
 
             let mut sched = SCHEDULER.lock();
-            if let Some(proc) = sched.current_process_mut() {
+            if let Some(proc) = sched.current_process() {
                 let sender_pid = proc.pid;
                 let ep_id = match proc.cap_table.get(ep_handle) {
                     Ok(cap) => {
@@ -316,14 +398,18 @@ pub fn handle_syscall(context: &mut UserContext) {
                     Err(err) => return context.x[0] = err as u64,
                 };
 
-                // Check transfer capability if requested
+                // Validate transferred capability has GRANT authority and record lineage
                 let transferred_cap = if let Some(th) = transfer_handle {
                     match proc.cap_table.get(th) {
                         Ok(c) => {
                             if !c.rights.contains(CapRights::GRANT) {
                                 return context.x[0] = EPERM as u64;
                             }
-                            Some(*c)
+                            let mut cloned = *c;
+                            cloned.parent_pid = Some(sender_pid);
+                            cloned.parent_handle = Some(th);
+                            cloned.parent_slot = None;
+                            Some(cloned)
                         }
                         Err(err) => return context.x[0] = err as u64,
                     }
@@ -332,13 +418,38 @@ pub fn handle_syscall(context: &mut UserContext) {
                 };
 
                 let msg = IpcMessage::new(label, data, transfer_handle);
-                match ENDPOINT_REGISTRY.lock().send(sender_pid, ep_id, msg, transferred_cap) {
-                    Ok(IpcSendResult::RendezvousDelivered { .. }) => 0,
-                    Ok(IpcSendResult::SenderQueued) => {
-                        // Sender blocks on synchronous rendezvous
-                        proc.state = crate::task::ProcessState::Blocked;
-                        SCHEDULER.lock().yield_current(context);
+                let send_res = ENDPOINT_REGISTRY.lock().send(sender_pid, ep_id, msg, transferred_cap);
+                match send_res {
+                    Ok(IpcSendResult::RendezvousDelivered { receiver_pid }) => {
+                        let packed = pack_ipc_msg_bytes(&msg);
+                        sched.wake_process(receiver_pid, |recv_proc| {
+                            let recv_out_buf = recv_proc.context.x[1] as usize;
+                            let recv_cap_h = if let Some(cap) = transferred_cap {
+                                recv_proc.cap_table.insert(cap).map(|h| h as u64).unwrap_or(0)
+                            } else {
+                                0
+                            };
+                            recv_proc.context.x[1] = recv_cap_h;
+                            let w_res = if recv_out_buf != 0 {
+                                write_user_bytes_in_aspace(&recv_proc.address_space, recv_out_buf, &packed)
+                            } else {
+                                Ok(())
+                            };
+                            recv_proc.context.x[0] = match w_res {
+                                Ok(()) => 0,
+                                Err(err) => err as u64,
+                            };
+                        });
                         0
+                    }
+                    Ok(IpcSendResult::SenderQueued) => {
+                        context.x[0] = 0;
+                        let switched = sched.block_current_and_schedule(context);
+                        drop(sched);
+                        if !switched {
+                            terminate_current_process(-11);
+                        }
+                        return;
                     }
                     Err(err) => err,
                 }
@@ -348,9 +459,16 @@ pub fn handle_syscall(context: &mut UserContext) {
         }
 
         SYS_IPC_RECV => {
-            // arg0: ep_handle, arg1: out_buf_ptr
+            // arg0: ep_handle, arg1: out_buf_ptr (writes [label, d0..d3], returns received cap handle in x1)
             let ep_handle = arg0 as u32;
             let out_buf = arg1 as usize;
+
+            if out_buf != 0 {
+                let map_rc = check_mapped_user_range(out_buf, 40);
+                if map_rc != 0 {
+                    return context.x[0] = map_rc as u64;
+                }
+            }
 
             let mut sched = SCHEDULER.lock();
             if let Some(proc) = sched.current_process_mut() {
@@ -368,31 +486,37 @@ pub fn handle_syscall(context: &mut UserContext) {
                     Err(err) => return context.x[0] = err as u64,
                 };
 
-                if out_buf != 0 {
-                    if let Err(err) = validate_user_buffer(out_buf, 40) {
-                        return context.x[0] = err as u64;
-                    }
-                }
-
-                match ENDPOINT_REGISTRY.lock().recv(receiver_pid, ep_id) {
-                    Ok(IpcRecvResult::RendezvousReceived { msg, transferred_cap, .. }) => {
-                        if let Some(cap) = transferred_cap {
-                            let _ = proc.cap_table.insert(cap);
+                let recv_res = ENDPOINT_REGISTRY.lock().recv(receiver_pid, ep_id);
+                match recv_res {
+                    Ok(IpcRecvResult::RendezvousReceived { sender_pid, msg, transferred_cap }) => {
+                        let recv_cap_h = if let Some(cap) = transferred_cap {
+                            proc.cap_table.insert(cap).map(|h| h as u64).unwrap_or(0)
+                        } else {
+                            0
+                        };
+                        let w_res = if out_buf != 0 {
+                            let packed = pack_ipc_msg_bytes(&msg);
+                            write_user_bytes_in_aspace(&proc.address_space, out_buf, &packed)
+                        } else {
+                            Ok(())
+                        };
+                        context.x[1] = recv_cap_h;
+                        sched.wake_process(sender_pid, |sender_proc| {
+                            sender_proc.context.x[0] = 0;
+                        });
+                        match w_res {
+                            Ok(()) => 0,
+                            Err(err) => err,
                         }
-                        if out_buf != 0 {
-                            let slice = unsafe { core::slice::from_raw_parts_mut(out_buf as *mut u64, 5) };
-                            slice[0] = msg.label;
-                            slice[1] = msg.data[0];
-                            slice[2] = msg.data[1];
-                            slice[3] = msg.data[2];
-                            slice[4] = msg.data[3];
-                        }
-                        0
                     }
                     Ok(IpcRecvResult::ReceiverQueued) => {
-                        proc.state = crate::task::ProcessState::Blocked;
-                        SCHEDULER.lock().yield_current(context);
-                        0
+                        context.x[1] = out_buf as u64;
+                        let switched = sched.block_current_and_schedule(context);
+                        drop(sched);
+                        if !switched {
+                            terminate_current_process(-11);
+                        }
+                        return;
                     }
                     Err(err) => err,
                 }
@@ -412,18 +536,22 @@ pub fn handle_syscall(context: &mut UserContext) {
             let target_child_pid = arg0 as u32;
             let status_ptr = arg1 as usize;
 
+            if status_ptr != 0 {
+                let map_rc = check_mapped_user_range(status_ptr, core::mem::size_of::<i32>());
+                if map_rc != 0 {
+                    return context.x[0] = map_rc as u64;
+                }
+            }
+
             let caller_pid = SCHEDULER.lock().current_process().map(|p| p.pid).unwrap_or(0);
 
             if let Some((child_pid, exit_status)) =
                 crate::task::PROCESS_MANAGER.lock().reap_child(caller_pid, target_child_pid)
             {
                 if status_ptr != 0 {
-                    if let Ok(()) = validate_user_buffer(status_ptr, core::mem::size_of::<i32>()) {
-                        // SAFETY: validate_user_buffer confirmed status_ptr is inside valid user virtual address bounds.
-                        unsafe {
-                            let ptr = status_ptr as *mut i32;
-                            *ptr = exit_status;
-                        }
+                    // SAFETY: check_mapped_user_range validated user RW page mappings above.
+                    unsafe {
+                        core::ptr::write_unaligned(status_ptr as *mut i32, exit_status);
                     }
                 }
                 child_pid as i64
@@ -439,8 +567,8 @@ pub fn handle_syscall(context: &mut UserContext) {
         }
 
         SYS_FB_INFO => {
-            // arg0: device cap handle, arg1: *mut SyscallFbInfo
-            let cap_rc = verify_device_read_cap(arg0 as u32);
+            // arg0: Device(1) display cap handle, arg1: *mut SyscallFbInfo
+            let cap_rc = verify_device_read_cap(arg0 as u32, 1);
             if cap_rc != 0 {
                 return context.x[0] = cap_rc as u64;
             }
@@ -480,8 +608,8 @@ pub fn handle_syscall(context: &mut UserContext) {
         }
 
         SYS_TOUCH_POLL => {
-            // arg0: input device cap handle, arg1: *mut SyscallTouchEvent
-            let cap_rc = verify_device_read_cap(arg0 as u32);
+            // arg0: Device(2) input cap handle, arg1: *mut SyscallTouchEvent
+            let cap_rc = verify_device_read_cap(arg0 as u32, 2);
             if cap_rc != 0 {
                 return context.x[0] = cap_rc as u64;
             }
@@ -560,6 +688,13 @@ pub fn handle_syscall(context: &mut UserContext) {
                 )
             };
             let pages = size / page_sz;
+            let mut chk_i = 0usize;
+            while chk_i < pages {
+                if proc.address_space.translate(virt_addr + chk_i * page_sz).is_some() {
+                    return context.x[0] = EINVAL as u64;
+                }
+                chk_i += 1;
+            }
             let asid = proc.address_space.asid();
             for i in 0..pages {
                 let u_v = virt_addr + i * page_sz;
@@ -640,6 +775,10 @@ pub fn run_debt01_ux_syscall_verification() {
         .cap_table
         .insert(Capability::new(CapType::Device(1), CapRights::READ, 0))
         .expect("Mint FB device cap");
+    let touch_cap = test_proc
+        .cap_table
+        .insert(Capability::new(CapType::Device(2), CapRights::READ, 0))
+        .expect("Mint Touch device cap");
     let no_read_cap = test_proc
         .cap_table
         .insert(Capability::new(CapType::Device(2), CapRights::NONE, 0))
@@ -689,17 +828,23 @@ pub fn run_debt01_ux_syscall_verification() {
     let fb_info = unsafe { core::ptr::read_unaligned(scratch_va as *const SyscallFbInfo) };
     assert!(fb_info.width > 0 && fb_info.height > 0 && fb_info.bpp == 32);
 
-    // 3. SYS_TOUCH_POLL empty -> queued event -> empty
+    // 3. SYS_TOUCH_POLL least-privilege denial on Device(1), then empty -> queued event -> empty on Device(2)
     let ev_va = scratch_va + 64;
     ctx.x[8] = SYS_TOUCH_POLL;
     ctx.x[0] = fb_cap as u64;
+    ctx.x[1] = ev_va as u64;
+    handle_syscall(&mut ctx);
+    assert_eq!(ctx.x[0] as i64, EPERM);
+
+    ctx.x[8] = SYS_TOUCH_POLL;
+    ctx.x[0] = touch_cap as u64;
     ctx.x[1] = ev_va as u64;
     handle_syscall(&mut ctx);
     assert_eq!(ctx.x[0] as i64, 0);
 
     assert!(push_ux_input_event(InputEventType::MouseMove, 420, 1280, 1));
     ctx.x[8] = SYS_TOUCH_POLL;
-    ctx.x[0] = fb_cap as u64;
+    ctx.x[0] = touch_cap as u64;
     ctx.x[1] = ev_va as u64;
     handle_syscall(&mut ctx);
     assert_eq!(ctx.x[0] as i64, 1);

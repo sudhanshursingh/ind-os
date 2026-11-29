@@ -68,8 +68,8 @@ def verify_gate_g5():
             sys.exit(1)
         print(f"  ✓ {pkg} unit tests passed ({path})")
 
-    print("\n[CHECK 3/6] Enforcing Rule N-01 (no external deps) & Rule N-04 (0 unsafe in userspace .rs)...")
-    for _, path in PHASE5_CRATES:
+    print("\n[CHECK 3/6] Enforcing Rule N-01 (no external deps), Rule N-04 (0 unsafe), & DEBT-05 mirror retirement...")
+    for _, path in PHASE5_CRATES + [("indus-ux", "userspace/ux")]:
         for root, _, files in os.walk(os.path.join(path, "src")):
             for fn in files:
                 if fn.endswith(".rs"):
@@ -80,7 +80,22 @@ def verify_gate_g5():
                             if "unsafe" in clean:
                                 print(f"❌ FAIL: Rule N-04 violation in {fp}:{idx}")
                                 sys.exit(1)
-    print("  ✓ 0 unsafe occurrences across all 8 Phase 5 userspace crates")
+    retired_mirrors = [
+        "kernel/src/userspace/init.rs",
+        "kernel/src/userspace/core_libs.rs",
+        "kernel/src/userspace/devmgr.rs",
+        "kernel/src/userspace/shell.rs",
+        "kernel/src/userspace/logd.rs",
+        "kernel/src/userspace/store.rs",
+        "kernel/src/userspace/devx.rs",
+        "kernel/src/userspace/qa.rs",
+        "kernel/src/userspace/quality.rs",
+    ]
+    still_present = [p for p in retired_mirrors if os.path.exists(p)]
+    if still_present:
+        print(f"❌ FAIL: Obsolete EL1 mirrors still present: {still_present}")
+        sys.exit(1)
+    print("  ✓ 0 unsafe across Phase 5 + uxd crates; all 9 obsolete kernel/src/userspace/ mirrors retired")
 
     print("\n[CHECK 4/6] Building standalone EL0 INDBIN + IndK and verifying QEMU boot + EL0 execution...")
     chk = subprocess.run(["./tools/run_qemu.sh", "--check"], capture_output=True, text=True)
@@ -112,7 +127,21 @@ def verify_gate_g5():
     if r_cmp.returncode != 0:
         print(f"❌ FAIL: Gate G5 golden comparison failed:\n{r_cmp.stdout}\n{r_cmp.stderr}")
         sys.exit(1)
-    print("  ✓ Standalone EL0 `indus-testsuite` + Stage 151/152 verified live in QEMU")
+    with open(boot_log, "r", encoding="utf-8", errors="replace") as bf:
+        boot_txt = bf.read()
+    for tag in (
+        "[EL0:TESTSUITE]",
+        "[EL0:SP96_NEON]",
+        "[EL0:UXD]",
+        "[EL0:LOGD]",
+        "[EL0:DEVMGR]",
+        "[EL0:INITD]",
+        "[STAGE:155_EL0_MULTI_DAEMON_IPC_PASS]",
+    ):
+        if tag not in boot_txt:
+            print(f"❌ FAIL: Missing live EL0 execution marker in QEMU serial log: {tag}")
+            sys.exit(1)
+    print("  ✓ Standalone EL0 `indus-testsuite` + 4-daemon IPC (`initd`+`devmgr`+`logd`+`uxd`) verified live in QEMU")
 
     print("\n[CHECK 5/6] Verifying Developer OS v0.1 packaging & timing (G5-03 <= 1800s)...")
     t0 = time.time()
@@ -124,14 +153,22 @@ def verify_gate_g5():
     print(f"  ✓ Release bundle packaged in {elapsed:.2f}s (target/developer-os-v0.1.tar.gz)")
 
     print("\n[CHECK 6/6] Writing live evidence/G5/manifest_live.json...")
-    tracked = REQUIRED_G5_DOCS + [boot_log, boot_meta, "target/el0/testsuite.indbin"]
+    tracked = REQUIRED_G5_DOCS + [
+        boot_log,
+        boot_meta,
+        "target/el0/testsuite.indbin",
+        "target/el0/initd.indbin",
+        "target/el0/devmgr.indbin",
+        "target/el0/logd.indbin",
+        "target/el0/uxd.indbin",
+    ]
     manifest = {
         "gate": "GATE-G5",
-        "phase": "Phase 5 — Userspace & the Developer OS (Live EL0 Revalidation)",
+        "phase": "Phase 5 — Userspace & the Developer OS (Live Multi-Daemon EL0 Revalidation)",
         "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "status": "LIVE_QEMU_EL0_VERIFIED",
-        "milestone": "DEVELOPER OS v0.1",
-        "purged_efe308b_note": "Historical manifest.json preserved; deleted SP-32..40-validation.md and ci/verify_sp*.py remain unrestored (DEBT-10).",
+        "status": "LIVE_QEMU_MULTI_DAEMON_EL0_VERIFIED",
+        "milestone": "DEVELOPER OS v0.1 + DEF-001/DEBT-05 REMEDIATED IN QEMU",
+        "purged_efe308b_note": "Historical manifest.json preserved; deleted SP-32..40-validation.md and ci/verify_sp*.py remain unrestored (DEBT-10). Obsolete kernel/src/userspace/ EL1 mirrors retired (DEBT-05).",
         "packaging_seconds": round(elapsed, 3),
         "files": {p: {"bytes": os.path.getsize(p), "sha256": hash_file(p)} for p in tracked},
     }

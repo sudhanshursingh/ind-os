@@ -1,35 +1,51 @@
 {
   "gate": "GATE-G5",
-  "phase": "Phase 5 \u2014 Userspace & the Developer OS (Live EL0 Revalidation)",
-  "timestamp_utc": "2026-11-29T03:21:25Z",
-  "status": "LIVE_QEMU_EL0_VERIFIED",
-  "milestone": "DEVELOPER OS v0.1",
-  "purged_efe308b_note": "Historical manifest.json preserved; deleted SP-32..40-validation.md and ci/verify_sp*.py remain unrestored (DEBT-10).",
-  "packaging_seconds": 0.668,
+  "phase": "Phase 5 \u2014 Userspace & the Developer OS (Live Multi-Daemon EL0 Revalidation)",
+  "timestamp_utc": "2026-11-29T04:02:28Z",
+  "status": "LIVE_QEMU_MULTI_DAEMON_EL0_VERIFIED",
+  "milestone": "DEVELOPER OS v0.1 + DEF-001/DEBT-05 REMEDIATED IN QEMU",
+  "purged_efe308b_note": "Historical manifest.json preserved; deleted SP-32..40-validation.md and ci/verify_sp*.py remain unrestored (DEBT-10). Obsolete kernel/src/userspace/ EL1 mirrors retired (DEBT-05).",
+  "packaging_seconds": 0.779,
   "files": {
     "docs/evidence/gate-g5-audit-report.md": {
       "bytes": 5349,
       "sha256": "79dccaf14b7d3b64dce2a30e69c3be7bc0031b7e599a0aa4b553e4c1babd1701"
     },
     "docs/evidence/G5-live-revalidation.md": {
-      "bytes": 2802,
-      "sha256": "4194911f19e33ce26e52b9d6d5c08b58f32c5c9e5adfc7d8d227018453b8d63e"
+      "bytes": 4043,
+      "sha256": "b554147d883e4b110b29f2af9f2c1d9b709133ed7615c88dc74138ade542f8c8"
     },
     "docs/evidence/golden-boot-g5-live.log": {
-      "bytes": 1480,
-      "sha256": "ca888a02d8156b1a14326a41f4a894f4247885245e48125b9a624a7f4366d1b9"
+      "bytes": 878,
+      "sha256": "19edc623a1528dcddcaf4306367c1859c53ad8c7ce92801190d146b4f41b6a9f"
     },
     "evidence/G5/qemu_g5_live.log": {
-      "bytes": 73111,
-      "sha256": "5e2eda387204fe9d1586fd7edd3b29f18d786463a4bd736c38be45423fb09210"
+      "bytes": 62691,
+      "sha256": "74745d3e4a2b08af955c862c2853da38fdeb873542a2d273529d692222ace798"
     },
     "evidence/G5/qemu_g5_live.meta.json": {
       "bytes": 642,
-      "sha256": "315a49130964a2eb2a6d138b35a40a6c438de04d21b14c68a128c91e5f7d96e7"
+      "sha256": "33c5e9eca87339aff484e56db7af659c00e132617deb88dc1708e70dfa302331"
     },
     "target/el0/testsuite.indbin": {
       "bytes": 26535,
       "sha256": "3061b6d0b28e400b6febc5cb27bef3a2cef58f58f0ae8e3245a973349a2a87b3"
+    },
+    "target/el0/initd.indbin": {
+      "bytes": 9264,
+      "sha256": "7401dedf1703709b06c1c95741cf435d3e9fdd797ab3ab2cb522e2910a724bea"
+    },
+    "target/el0/devmgr.indbin": {
+      "bytes": 6681,
+      "sha256": "75755e38e74d12e8ce14097b86c4ca9666c2a2558eeebff786475612a32674b7"
+    },
+    "target/el0/logd.indbin": {
+      "bytes": 11076,
+      "sha256": "0a4a4042e9b556c8d8ba26f677604d7b4942f768bc432a5422e10b9d6b97cf27"
+    },
+    "target/el0/uxd.indbin": {
+      "bytes": 6430,
+      "sha256": "2ec9754cafe4f384205f997e853211e7104c22bfdd5ab6141543d7d74fc2c2a8"
     }
   }
 }

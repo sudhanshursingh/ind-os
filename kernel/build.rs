@@ -35,11 +35,32 @@ fn main() {
     println!("cargo:rustc-env=INDK_PLATFORM={}", platform);
 
     println!("cargo::rustc-check-cfg=cfg(has_el0_testsuite)");
+    println!("cargo::rustc-check-cfg=cfg(has_el0_daemons)");
     let manifest_dir = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let el0_ts = manifest_dir.join("../target/el0/testsuite.indbin");
     println!("cargo:rerun-if-changed=../target/el0/testsuite.indbin");
     if let Ok(canon) = el0_ts.canonicalize() {
         println!("cargo:rustc-cfg=has_el0_testsuite");
         println!("cargo:rustc-env=INDOS_EL0_TESTSUITE_BIN={}", canon.display());
+    }
+
+    let daemon_bins = [
+        ("INDOS_EL0_INITD_BIN", "../target/el0/initd.indbin"),
+        ("INDOS_EL0_DEVMGR_BIN", "../target/el0/devmgr.indbin"),
+        ("INDOS_EL0_LOGD_BIN", "../target/el0/logd.indbin"),
+        ("INDOS_EL0_UXD_BIN", "../target/el0/uxd.indbin"),
+    ];
+    for (_, rel) in &daemon_bins {
+        println!("cargo:rerun-if-changed={}", rel);
+    }
+    let resolved: Vec<(&str, std::path::PathBuf)> = daemon_bins
+        .iter()
+        .filter_map(|(env_k, rel)| manifest_dir.join(rel).canonicalize().ok().map(|p| (*env_k, p)))
+        .collect();
+    if resolved.len() == daemon_bins.len() {
+        println!("cargo:rustc-cfg=has_el0_daemons");
+        for (env_k, path) in &resolved {
+            println!("cargo:rustc-env={}={}", env_k, path.display());
+        }
     }
 }
