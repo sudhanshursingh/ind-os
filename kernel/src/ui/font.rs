@@ -1082,6 +1082,10 @@ pub enum IconKind {
     Shield,
     Search,
     CloseX,
+    Wifi,
+    Bluetooth,
+    BrightnessSun,
+    VolumeSound,
 }
 
 /// Renders crisp geometric system icons aligned cleanly inside `(x, y, size, size)`.
@@ -1219,6 +1223,52 @@ pub fn draw_icon<S: PixelSurface + ?Sized>(
             draw_line_segment(surf, x + pad, y + pad, x + s - pad, y + s - pad, u, color);
             draw_line_segment(surf, x + s - pad, y + pad, x + pad, y + s - pad, u, color);
         }
+        IconKind::Wifi => {
+            let lt = (s / 10).max(2);
+            let dot = (s / 7).max(4);
+            fill_rounded_rect(surf, cx - dot / 2, y + s - s / 4, dot, dot, dot / 2, color);
+            // Outer chevron wave
+            draw_line_segment(surf, x + s / 7, cy - s / 8, cx, y + s / 5, lt, color);
+            draw_line_segment(surf, cx, y + s / 5, x + s - s / 7, cy - s / 8, lt, color);
+            // Inner chevron wave
+            draw_line_segment(surf, x + (s * 2) / 7, cy + s / 10, cx, y + (s * 2) / 5, lt, color);
+            draw_line_segment(surf, cx, y + (s * 2) / 5, x + s - (s * 2) / 7, cy + s / 10, lt, color);
+        }
+        IconKind::Bluetooth => {
+            let lt = (s / 10).max(2);
+            let top = y + s / 6;
+            let bot = y + s - s / 6;
+            let mid = cy;
+            let right_x = x + (s * 3) / 4;
+            let left_x = x + s / 4;
+            draw_line_segment(surf, cx, top, cx, bot, lt, color);
+            draw_line_segment(surf, cx, top, right_x, (top + mid) / 2, lt, color);
+            draw_line_segment(surf, right_x, (top + mid) / 2, left_x, cy + s / 8, lt, color);
+            draw_line_segment(surf, cx, bot, right_x, (mid + bot) / 2, lt, color);
+            draw_line_segment(surf, right_x, (mid + bot) / 2, left_x, cy.saturating_sub(s / 8), lt, color);
+        }
+        IconKind::BrightnessSun => {
+            let r = (s / 5).max(4);
+            let lt = (s / 11).max(2);
+            fill_rounded_rect(surf, cx - r, cy - r, r * 2, r * 2, r, color);
+            let d0 = r + (s / 12).max(2);
+            let d1 = (s / 2).saturating_sub(lt).max(d0 + 2);
+            draw_line_segment(surf, cx, cy.saturating_sub(d1), cx, cy.saturating_sub(d0), lt, color);
+            draw_line_segment(surf, cx, cy + d0, cx, cy + d1, lt, color);
+            draw_line_segment(surf, cx.saturating_sub(d1), cy, cx.saturating_sub(d0), cy, lt, color);
+            draw_line_segment(surf, cx + d0, cy, cx + d1, cy, lt, color);
+        }
+        IconKind::VolumeSound => {
+            let lt = (s / 10).max(2);
+            let cone_x = x + s / 5;
+            surf.fill_rect(cone_x, cy.saturating_sub(s / 8), (s / 6).max(3), (s / 4).max(6), color);
+            draw_line_segment(surf, cone_x + s / 8, cy, cx + s / 10, y + s / 4, lt, color);
+            draw_line_segment(surf, cone_x + s / 8, cy, cx + s / 10, y + s - s / 4, lt, color);
+            draw_line_segment(surf, cx + s / 10, y + s / 4, cx + s / 10, y + s - s / 4, lt, color);
+            // Wave arcs
+            draw_line_segment(surf, cx + s / 4, cy.saturating_sub(s / 5), cx + s / 4, cy + s / 5, lt, color);
+            draw_line_segment(surf, x + s - s / 6, cy.saturating_sub(s / 3), x + s - s / 6, cy + s / 3, lt, color);
+        }
     }
 }
 
@@ -1288,6 +1338,10 @@ mod tests {
             IconKind::Shield,
             IconKind::Search,
             IconKind::CloseX,
+            IconKind::Wifi,
+            IconKind::Bluetooth,
+            IconKind::BrightnessSun,
+            IconKind::VolumeSound,
         ];
         for icon in icons {
             let mut canvas = TestCanvas {

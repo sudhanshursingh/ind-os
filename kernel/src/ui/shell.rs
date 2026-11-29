@@ -259,6 +259,8 @@ pub enum UiAction {
     LauncherSearchBackspace,
     LauncherSearchClear,
     SetShadeExpanded(bool),
+    ToggleSilentMode,
+    StepVolume(i8),
     ShowUnavailable(&'static str),
 }
 
@@ -1873,10 +1875,20 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
             match ui.notifications.active_tab {
                 ShadeViewTab::QuickControls => {
                     let tiles = [
-                        ("Theme", UiRole::ActionBtn, UiAction::CycleTheme),
-                        ("Large Text", UiRole::ActionBtn, UiAction::CycleTextScale),
-                        ("Touch Ring", UiRole::ActionBtn, UiAction::ToggleReticle),
+                        (
+                            "Wi-Fi",
+                            UiRole::UnavailableBtn,
+                            UiAction::ShowUnavailable("Wi-Fi unavailable: WCN3990 radio driver pending (SP-86)"),
+                        ),
+                        (
+                            "Bluetooth",
+                            UiRole::UnavailableBtn,
+                            UiAction::ShowUnavailable("Bluetooth unavailable: WCN3990 HCI driver pending (SP-87)"),
+                        ),
+                        ("Silent Mode", UiRole::ActionBtn, UiAction::ToggleSilentMode),
                         ("Do Not Disturb", UiRole::ActionBtn, UiAction::ToggleDnd),
+                        ("Theme", UiRole::ActionBtn, UiAction::CycleTheme),
+                        ("Text Size", UiRole::ActionBtn, UiAction::CycleTextScale),
                     ];
                     for (idx, &(lbl, role, act)) in tiles.iter().enumerate() {
                         let row = idx / 2;
@@ -1884,22 +1896,22 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                         t.push(UiTarget {
                             id: next_id,
                             x: if col == 0 { mx } else { col2_x },
-                            y: 324 + (row as u32) * 176,
+                            y: 324 + (row as u32) * 154,
                             w: col_w,
-                            h: 156,
+                            h: 136,
                             label: lbl,
                             role,
                             action: act,
                         });
                         next_id += 1;
                     }
-                    // Synchronized AIS Policy + 1-Tap Kill Switch Banner (`y = 676, h = 164`)
+                    // Synchronized AIS Policy + 1-Tap Kill Switch Banner (`y = 786, h = 152`)
                     t.push(UiTarget {
                         id: next_id,
                         x: mx,
-                        y: 676,
+                        y: 786,
                         w: 668,
-                        h: 164,
+                        h: 152,
                         label: "AIS Policy",
                         role: UiRole::SecondaryCard,
                         action: UiAction::CycleAisMode,
@@ -1908,9 +1920,9 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                     t.push(UiTarget {
                         id: next_id,
                         x: mx + 684,
-                        y: 676,
+                        y: 786,
                         w: 324,
-                        h: 164,
+                        h: 152,
                         label: "AIS Kill Switch",
                         role: UiRole::ActionBtn,
                         action: UiAction::ToggleAisKillSwitch,
@@ -1918,13 +1930,13 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                     next_id += 1;
 
                     if ui.shade_expanded {
-                        // Expanded Control Center: full Display Brightness + Connectivity cards
+                        // Expanded Control Center: Brightness card + Volume Stepper + Honest Vibrate + Footer
                         t.push(UiTarget {
                             id: next_id,
                             x: mx,
-                            y: 860,
+                            y: 956,
                             w: cw,
-                            h: 192,
+                            h: 176,
                             label: "Display Brightness",
                             role: UiRole::UnavailableBtn,
                             action: UiAction::ShowUnavailable("Brightness control requires panel backlight driver"),
@@ -1933,29 +1945,51 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                         t.push(UiTarget {
                             id: next_id,
                             x: mx,
-                            y: 1072,
-                            w: cw,
-                            h: 172,
-                            label: "Radios & Sound",
+                            y: 1152,
+                            w: 132,
+                            h: 156,
+                            label: "Vol -",
+                            role: UiRole::ActionBtn,
+                            action: UiAction::StepVolume(-10),
+                        });
+                        next_id += 1;
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: mx + 536,
+                            y: 1152,
+                            w: 132,
+                            h: 156,
+                            label: "Vol +",
+                            role: UiRole::ActionBtn,
+                            action: UiAction::StepVolume(10),
+                        });
+                        next_id += 1;
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: mx + 684,
+                            y: 1152,
+                            w: 324,
+                            h: 156,
+                            label: "Vibrate",
                             role: UiRole::UnavailableBtn,
-                            action: UiAction::ShowUnavailable("Wi-Fi, Bluetooth & Audio unavailable (no driver)"),
+                            action: UiAction::ShowUnavailable("Vibrate unavailable: QTI Haptics driver pending (SP-95)"),
                         });
                         next_id += 1;
                         t.push(UiTarget {
                             id: next_id,
                             x: mx,
-                            y: 1272,
+                            y: 1328,
                             w: col_w,
                             h: 104,
-                            label: "Check Touch",
+                            label: "Notifications",
                             role: UiRole::SecondaryCard,
-                            action: UiAction::ReprobeTouchIc,
+                            action: UiAction::SetShadeTab(ShadeViewTab::Notifications),
                         });
                         next_id += 1;
                         t.push(UiTarget {
                             id: next_id,
                             x: col2_x,
-                            y: 1272,
+                            y: 1328,
                             w: col_w,
                             h: 104,
                             label: "All Settings",
@@ -1964,13 +1998,13 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                         });
                         let _ = next_id;
                     } else {
-                        // Compact shade: condensed Brightness strip + Expand Control Center / All Settings
+                        // Compact shade: Brightness strip + More Controls + All Settings
                         t.push(UiTarget {
                             id: next_id,
                             x: mx,
-                            y: 860,
+                            y: 956,
                             w: cw,
-                            h: 116,
+                            h: 112,
                             label: "Display Brightness",
                             role: UiRole::UnavailableBtn,
                             action: UiAction::ShowUnavailable("Brightness control requires panel backlight driver"),
@@ -1979,7 +2013,7 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                         t.push(UiTarget {
                             id: next_id,
                             x: mx,
-                            y: 996,
+                            y: 1088,
                             w: col_w,
                             h: 104,
                             label: "Full Controls",
@@ -1990,7 +2024,7 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                         t.push(UiTarget {
                             id: next_id,
                             x: col2_x,
-                            y: 996,
+                            y: 1088,
                             w: col_w,
                             h: 104,
                             label: "All Settings",
@@ -3968,6 +4002,28 @@ pub fn execute_ui_action(
             ui.captured_target_idx = None;
             ui.full_dirty = true;
         }
+        UiAction::ToggleSilentMode => {
+            if let Ok(silent) = ui.settings.toggle_silent_mode(STORE_ALL_CAPS) {
+                ui.persist_dirty_flags |= PERSIST_DIRTY_SETTINGS;
+                ui.status_banner = if silent {
+                    "Silent mode active (policy saved; WCD9385 codec pending)"
+                } else {
+                    "Ring policy active (WCD9385 codec pending)"
+                };
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::StepVolume(delta) => {
+            if let Ok(pct) = ui.settings.adjust_volume_percent(STORE_ALL_CAPS, delta as i16) {
+                ui.persist_dirty_flags |= PERSIST_DIRTY_SETTINGS;
+                ui.status_banner = if pct == 0 {
+                    "Volume 0% (Silent policy; audio driver pending)"
+                } else {
+                    "Volume policy updated (WCD9385 codec pending)"
+                };
+            }
+            ui.full_dirty = true;
+        }
         UiAction::ShowUnavailable(msg) => {
             ui.status_banner = msg;
             ui.full_dirty = true;
@@ -5774,28 +5830,102 @@ fn render_quick_settings<S: PixelSurface + ?Sized>(
         ShadeViewTab::QuickControls => {}
     }
 
-    // 2x2 Quick Control Tiles (`Theme | Large Text | Touch Ring | Do Not Disturb`)
+    // Consumer 3x2 Control Grid (`Wi-Fi | Bluetooth`, `Silent | DND`, `Theme | Text Size`)
+    let wifi_act = UiAction::ShowUnavailable("Wi-Fi unavailable: WCN3990 radio driver pending (SP-86)");
+    let bt_act = UiAction::ShowUnavailable("Bluetooth unavailable: WCN3990 HCI driver pending (SP-87)");
+    let silent = ui.settings.silent_mode();
     let tiles = [
-        (UiAction::CycleTheme, "Theme", ui.theme().short_label(), IconKind::ThemeSunMoon, ui.theme() != ThemeId::LightCrisp),
-        (UiAction::CycleTextScale, "Large Text", ui.text_scale().short_label(), IconKind::QuickSliders, ui.text_scale() != TextScale::Standard),
-        (UiAction::ToggleReticle, "Touch Ring", ui.reticle_mode().label(), IconKind::TouchPath, ui.reticle_mode() == ShellReticleMode::Always),
-        (UiAction::ToggleDnd, "Do Not Disturb", if ui.notifications.dnd_enabled { "DND Active" } else { "All Alerts" }, IconKind::Bell, ui.notifications.dnd_enabled),
+        (wifi_act, "Wi-Fi", "No WCN3990 driver", IconKind::Wifi, false, true),
+        (bt_act, "Bluetooth", "No WCN3990 driver", IconKind::Bluetooth, false, true),
+        (
+            UiAction::ToggleSilentMode,
+            "Silent Mode",
+            if silent { "Silent On" } else { "Ring Policy" },
+            IconKind::VolumeSound,
+            silent,
+            false,
+        ),
+        (
+            UiAction::ToggleDnd,
+            "Do Not Disturb",
+            if ui.notifications.dnd_enabled { "DND Active" } else { "All Alerts" },
+            IconKind::Bell,
+            ui.notifications.dnd_enabled,
+            false,
+        ),
+        (
+            UiAction::CycleTheme,
+            "Theme",
+            ui.theme().short_label(),
+            IconKind::ThemeSunMoon,
+            ui.theme() != ThemeId::LightCrisp,
+            false,
+        ),
+        (
+            UiAction::CycleTextScale,
+            "Text Size",
+            ui.text_scale().short_label(),
+            IconKind::DisplayBars,
+            ui.text_scale() != TextScale::Standard,
+            false,
+        ),
     ];
-    for &(act, lbl, val, ic, is_active) in tiles.iter() {
+    for &(act, lbl, val, ic, is_active, is_unavailable) in tiles.iter() {
         let Some((idx, t)) = find_target_by_action(targets, act) else {
             continue;
         };
         let pressed = cap == Some(idx);
         let focused = k_focus == Some(idx);
-        let bg = if pressed { pal.accent_soft } else if is_active { pal.accent } else { pal.base1 };
-        let fg = if pressed { pal.accent } else if is_active { pal.on_accent } else { pal.text0 };
-        let sub_fg = if pressed { pal.text1 } else if is_active { pal.accent_soft } else { pal.text1 };
-        draw_elevated_card(surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_L, bg, pressed, focused, pal);
-        let badge_bg = if is_active && !pressed { pal.border_focus } else { pal.surface_alt };
-        fill_rounded_rect(surf, t.x as usize + 24, t.y as usize + 42, 68, 68, 22, badge_bg);
-        draw_icon(surf, t.x as usize + 38, t.y as usize + 56, 40, ic, fg);
-        draw_string_aa(surf, t.x as usize + 114, t.y as usize + 40, lbl, fg, bg, sc);
-        draw_string_aa(surf, t.x as usize + 114, t.y as usize + 90, val, sub_fg, bg, 2);
+        let bg = if pressed {
+            pal.accent_soft
+        } else if is_unavailable {
+            pal.surface_alt
+        } else if is_active {
+            pal.accent
+        } else {
+            pal.base1
+        };
+        let fg = if pressed {
+            pal.accent
+        } else if is_unavailable {
+            pal.disabled_fg
+        } else if is_active {
+            pal.on_accent
+        } else {
+            pal.text0
+        };
+        let sub_fg = if pressed {
+            pal.text1
+        } else if is_unavailable {
+            pal.disabled_fg
+        } else if is_active {
+            pal.accent_soft
+        } else {
+            pal.text1
+        };
+        draw_elevated_card(
+            surf,
+            t.x as usize,
+            t.y as usize,
+            t.w as usize,
+            t.h as usize,
+            RADIUS_L,
+            bg,
+            pressed,
+            focused,
+            pal,
+        );
+        let badge_bg = if is_unavailable {
+            pal.disabled_bg
+        } else if is_active && !pressed {
+            pal.border_focus
+        } else {
+            pal.surface_alt
+        };
+        fill_rounded_rect(surf, t.x as usize + 22, t.y as usize + 34, 68, 68, 22, badge_bg);
+        draw_icon(surf, t.x as usize + 36, t.y as usize + 48, 40, ic, fg);
+        draw_string_aa(surf, t.x as usize + 108, t.y as usize + 32, lbl, fg, bg, sc);
+        draw_string_aa(surf, t.x as usize + 108, t.y as usize + 82, val, sub_fg, bg, 2);
     }
 
     // AIS Policy Banner (`CycleAisMode`) + 1-Tap Kill Switch (`ToggleAisKillSwitch`)
@@ -5809,10 +5939,10 @@ fn render_quick_settings<S: PixelSurface + ?Sized>(
             surf, p_card.x as usize, p_card.y as usize, p_card.w as usize, p_card.h as usize,
             RADIUS_L, card_bg, pressed, k_focus == Some(idx), pal,
         );
-        fill_rounded_rect(surf, p_card.x as usize + 24, p_card.y as usize + 48, 68, 68, 22, pal.surface_alt);
-        draw_icon(surf, p_card.x as usize + 38, p_card.y as usize + 62, 40, IconKind::Shield, pal.accent);
-        draw_string_aa(surf, p_card.x as usize + 112, p_card.y as usize + 40, "AIS Safety Policy", fg, card_bg, sc);
-        draw_string_aa(surf, p_card.x as usize + 112, p_card.y as usize + 94, ais.label(), sub, card_bg, 2);
+        fill_rounded_rect(surf, p_card.x as usize + 24, p_card.y as usize + 42, 68, 68, 22, pal.surface_alt);
+        draw_icon(surf, p_card.x as usize + 38, p_card.y as usize + 56, 40, IconKind::Shield, pal.accent);
+        draw_string_aa(surf, p_card.x as usize + 112, p_card.y as usize + 34, "AIS Safety Policy", fg, card_bg, sc);
+        draw_string_aa(surf, p_card.x as usize + 112, p_card.y as usize + 88, ais.label(), sub, card_bg, 2);
     }
     if let Some((idx, k_btn)) = find_target_by_action(targets, UiAction::ToggleAisKillSwitch) {
         let lbl = if ais == AisSafetyMode::Killed { "Restore AIS" } else { "Kill Switch" };
@@ -5824,33 +5954,65 @@ fn render_quick_settings<S: PixelSurface + ?Sized>(
     }
 
     if ui.shade_expanded {
-        // Full Display Brightness card
+        // Expanded Control Center: Brightness card + Volume Stepper + Honest Vibrate + Footer
         if let Some((idx, br)) = find_target_by_action(targets, UiAction::ShowUnavailable("Brightness control requires panel backlight driver")) {
             draw_elevated_card(
                 surf, br.x as usize, br.y as usize, br.w as usize, br.h as usize, RADIUS_L, pal.base1,
                 cap == Some(idx), k_focus == Some(idx), pal,
             );
-            draw_string_aa(surf, br.x as usize + 28, br.y as usize + 28, "Display Brightness", pal.text0, pal.base1, sc);
-            draw_pill_badge(surf, br.x as usize + 740, br.y as usize + 24, 42, "Driver Pending", pal.surface_alt, pal.text1, 2);
-            fill_rounded_rect(surf, br.x as usize + 28, br.y as usize + 90, 952, 42, 21, pal.disabled_bg);
-            fill_rounded_rect(surf, br.x as usize + 36, br.y as usize + 98, 26, 26, 13, pal.disabled_fg);
-            draw_string_aa(surf, br.x as usize + 28, br.y as usize + 146, "Panel backlight PWM driver not active in RAM boot", pal.text1, pal.base1, 2);
+            draw_icon(surf, br.x as usize + 28, br.y as usize + 22, 34, IconKind::BrightnessSun, pal.disabled_fg);
+            draw_string_aa(surf, br.x as usize + 74, br.y as usize + 24, "Display Brightness", pal.text0, pal.base1, sc);
+            draw_pill_badge(surf, br.x as usize + 724, br.y as usize + 20, 40, "Driver Pending", pal.surface_alt, pal.text1, 2);
+            fill_rounded_rect(surf, br.x as usize + 28, br.y as usize + 82, 952, 36, 18, pal.disabled_bg);
+            let fill_w = ((952usize * ui.settings.brightness_percent() as usize) / 100).max(36);
+            fill_rounded_rect(surf, br.x as usize + 28, br.y as usize + 82, fill_w, 36, 18, pal.border_subtle);
+            draw_string_aa(surf, br.x as usize + 28, br.y as usize + 134, "Panel backlight driver pending (Sprint 8 hardware link)", pal.text1, pal.base1, 2);
         }
 
-        // Honest connectivity / sound unavailability card
-        if let Some((_, conn)) = find_target_by_action(targets, UiAction::ShowUnavailable("Wi-Fi, Bluetooth & Audio unavailable (no driver)")) {
-            fill_rounded_rect(surf, conn.x as usize, conn.y as usize, conn.w as usize, conn.h as usize, RADIUS_L, pal.surface_alt);
-            draw_string_aa(surf, conn.x as usize + 28, conn.y as usize + 28, "Connectivity & Audio", pal.text0, pal.surface_alt, sc);
-            draw_pill_badge(surf, conn.x as usize + 28, conn.y as usize + 84, 52, "Wi-Fi: Unavailable", pal.disabled_bg, pal.disabled_fg, 2);
-            draw_pill_badge(surf, conn.x as usize + 356, conn.y as usize + 84, 52, "Bluetooth: Unavailable", pal.disabled_bg, pal.disabled_fg, 2);
-            draw_pill_badge(surf, conn.x as usize + 730, conn.y as usize + 84, 52, "Audio: N/A", pal.disabled_bg, pal.disabled_fg, 2);
-        }
-
-        // Bottom clean actions
-        if let Some((idx, chk)) = find_target_by_action(targets, UiAction::ReprobeTouchIc) {
+        // Volume Control Card (`Vol -`, `Media Volume`, `Vol +`)
+        let vol_card_y = 1152usize;
+        draw_elevated_card(surf, SCREEN_MARGIN_X, vol_card_y, 668, 156, RADIUS_L, pal.base1, false, false, pal);
+        if let Some((idx, vm)) = find_target_by_action(targets, UiAction::StepVolume(-10)) {
             draw_pill_button(
-                surf, chk.x as usize, chk.y as usize, chk.w as usize, chk.h as usize, RADIUS_M,
-                chk.label, ButtonRole::Secondary, cap == Some(idx), k_focus == Some(idx), sc, pal,
+                surf, vm.x as usize + 12, vm.y as usize + 24, vm.w as usize - 24, vm.h as usize - 48, RADIUS_M,
+                "-", ButtonRole::Secondary, cap == Some(idx), k_focus == Some(idx), sc, pal,
+            );
+        }
+        let mut vbuf = [0u8; 40];
+        let v_pct = if ui.settings.silent_mode() { 0 } else { ui.settings.volume_percent() as usize };
+        let v_lbl = format_count_label("Volume: ", v_pct, "%", &mut vbuf);
+        draw_icon(surf, SCREEN_MARGIN_X + 150, vol_card_y + 24, 34, IconKind::VolumeSound, if ui.settings.silent_mode() { pal.disabled_fg } else { pal.accent });
+        draw_string_aa(surf, SCREEN_MARGIN_X + 196, vol_card_y + 26, v_lbl, pal.text0, pal.base1, sc);
+        fill_rounded_rect(surf, SCREEN_MARGIN_X + 150, vol_card_y + 78, 368, 22, 11, pal.surface_alt);
+        if v_pct > 0 {
+            let vw = (368usize * v_pct / 100).max(22);
+            fill_rounded_rect(surf, SCREEN_MARGIN_X + 150, vol_card_y + 78, vw, 22, 11, pal.accent);
+        }
+        draw_string_aa(surf, SCREEN_MARGIN_X + 150, vol_card_y + 114, "WCD9385 codec pending", pal.text1, pal.base1, 2);
+        if let Some((idx, vp)) = find_target_by_action(targets, UiAction::StepVolume(10)) {
+            draw_pill_button(
+                surf, vp.x as usize + 12, vp.y as usize + 24, vp.w as usize - 24, vp.h as usize - 48, RADIUS_M,
+                "+", ButtonRole::Secondary, cap == Some(idx), k_focus == Some(idx), sc, pal,
+            );
+        }
+
+        // Honest Vibrate / Haptics Tile (`UnavailableNoDriver`)
+        if let Some((idx, vib)) = find_target_by_action(targets, UiAction::ShowUnavailable("Vibrate unavailable: QTI Haptics driver pending (SP-95)")) {
+            let pressed = cap == Some(idx);
+            let bg = if pressed { pal.accent_soft } else { pal.surface_alt };
+            draw_elevated_card(
+                surf, vib.x as usize, vib.y as usize, vib.w as usize, vib.h as usize, RADIUS_L,
+                bg, pressed, k_focus == Some(idx), pal,
+            );
+            draw_string_aa(surf, vib.x as usize + 26, vib.y as usize + 34, "Vibrate", pal.disabled_fg, bg, sc);
+            draw_string_aa(surf, vib.x as usize + 26, vib.y as usize + 84, "No Haptics Driver", pal.disabled_fg, bg, 2);
+        }
+
+        // Clean Footer (`Notifications` + `All Settings`)
+        if let Some((idx, n_btn)) = targets.iter().enumerate().find(|(_, t)| t.label == "Notifications" && t.y >= 1300) {
+            draw_pill_button(
+                surf, n_btn.x as usize, n_btn.y as usize, n_btn.w as usize, n_btn.h as usize, RADIUS_M,
+                "Notifications", ButtonRole::Secondary, cap == Some(idx), k_focus == Some(idx), sc, pal,
             );
         }
         if let Some((idx, set)) = find_target_by_action(targets, UiAction::OpenScreen(ShellScreen::Settings)) {
@@ -5860,8 +6022,8 @@ fn render_quick_settings<S: PixelSurface + ?Sized>(
             );
         }
 
-        fill_rounded_rect(surf, 480, 1408, 120, 10, 5, pal.border_focus);
-        draw_string_centered_aa(surf, 120, 1432, 840, 36, "Swipe up to collapse Control Center", pal.text1, pal.base0, 2);
+        fill_rounded_rect(surf, 480, 1460, 120, 10, 5, pal.border_focus);
+        draw_string_centered_aa(surf, 120, 1484, 840, 36, "Swipe up to collapse Control Center", pal.text1, pal.base0, 2);
     } else {
         // Compact shade brightness strip + full-control expander
         if let Some((idx, br)) = find_target_by_action(targets, UiAction::ShowUnavailable("Brightness control requires panel backlight driver")) {
@@ -5869,10 +6031,11 @@ fn render_quick_settings<S: PixelSurface + ?Sized>(
                 surf, br.x as usize, br.y as usize, br.w as usize, br.h as usize, RADIUS_L, pal.base1,
                 cap == Some(idx), k_focus == Some(idx), pal,
             );
-            draw_string_aa(surf, br.x as usize + 28, br.y as usize + 22, "Display Brightness", pal.text0, pal.base1, sc);
-            draw_pill_badge(surf, br.x as usize + 740, br.y as usize + 18, 36, "Driver Pending", pal.surface_alt, pal.text1, 2);
-            fill_rounded_rect(surf, br.x as usize + 28, br.y as usize + 72, 952, 24, 12, pal.disabled_bg);
-            fill_rounded_rect(surf, br.x as usize + 34, br.y as usize + 76, 16, 16, 8, pal.disabled_fg);
+            draw_icon(surf, br.x as usize + 28, br.y as usize + 18, 30, IconKind::BrightnessSun, pal.disabled_fg);
+            draw_string_aa(surf, br.x as usize + 68, br.y as usize + 18, "Display Brightness", pal.text0, pal.base1, sc);
+            draw_pill_badge(surf, br.x as usize + 740, br.y as usize + 14, 36, "Driver Pending", pal.surface_alt, pal.text1, 2);
+            fill_rounded_rect(surf, br.x as usize + 28, br.y as usize + 68, 952, 24, 12, pal.disabled_bg);
+            fill_rounded_rect(surf, br.x as usize + 34, br.y as usize + 72, 16, 16, 8, pal.disabled_fg);
         }
         if let Some((idx, full_btn)) = targets.iter().enumerate().find(|(_, t)| t.label == "Full Controls") {
             draw_pill_button(
@@ -5887,8 +6050,8 @@ fn render_quick_settings<S: PixelSurface + ?Sized>(
             );
         }
 
-        fill_rounded_rect(surf, 480, 1134, 120, 10, 5, pal.border_focus);
-        draw_string_centered_aa(surf, 100, 1158, 880, 36, "Swipe down for full controls  |  Swipe up to dismiss", pal.text1, pal.base0, 2);
+        fill_rounded_rect(surf, 480, 1218, 120, 10, 5, pal.border_focus);
+        draw_string_centered_aa(surf, 100, 1242, 880, 36, "Swipe down for full controls  |  Swipe up to dismiss", pal.text1, pal.base0, 2);
     }
 }
 

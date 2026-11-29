@@ -238,6 +238,9 @@ pub struct SystemSettingsStore {
     switch_scan_enabled: bool,
     timezone: TimezoneId,
     clock_24h: bool,
+    silent_mode: bool,
+    volume_percent: u8,
+    brightness_percent: u8,
     consents: [ConsentRecord; 4],
     revision: u32,
     integrity_checksum: u64,
@@ -286,6 +289,9 @@ impl SystemSettingsStore {
             switch_scan_enabled: false,
             timezone: TimezoneId::Ist,
             clock_24h: true,
+            silent_mode: false,
+            volume_percent: 70,
+            brightness_percent: 80,
             consents: Self::default_consents(),
             revision: 1,
             integrity_checksum: 0,
@@ -295,7 +301,7 @@ impl SystemSettingsStore {
         s
     }
 
-    pub const fn compute_checksum(&self) -> u64 {
+    pub const fn compute_checksum_with_media(&self, include_media: bool) -> u64 {
         let mut h = FNV_OFFSET_BASIS;
         h = fnv_mix_u64(h, 0x494E_444F_535F_5354); // "INDOS_ST"
         h = fnv_mix_u64(h, theme_code(self.theme));
@@ -308,6 +314,11 @@ impl SystemSettingsStore {
         h = fnv_mix_u64(h, self.switch_scan_enabled as u64);
         h = fnv_mix_u64(h, self.timezone.id_num());
         h = fnv_mix_u64(h, self.clock_24h as u64);
+        if include_media {
+            h = fnv_mix_u64(h, self.silent_mode as u64);
+            h = fnv_mix_u64(h, self.volume_percent as u64);
+            h = fnv_mix_u64(h, self.brightness_percent as u64);
+        }
         h = fnv_mix_u64(h, self.revision as u64);
         let mut i = 0;
         while i < 4 {
@@ -321,8 +332,24 @@ impl SystemSettingsStore {
         h
     }
 
+    pub const fn compute_checksum(&self) -> u64 {
+        self.compute_checksum_with_media(true)
+    }
+
     pub const fn verify_integrity(&self) -> bool {
         self.compute_checksum() == self.integrity_checksum
+    }
+
+    pub const fn silent_mode(&self) -> bool {
+        self.silent_mode
+    }
+
+    pub const fn volume_percent(&self) -> u8 {
+        self.volume_percent
+    }
+
+    pub const fn brightness_percent(&self) -> u8 {
+        self.brightness_percent
     }
 
     pub const fn checksum(&self) -> u64 {
@@ -507,6 +534,38 @@ impl SystemSettingsStore {
         Ok(())
     }
 
+    pub fn toggle_silent_mode(&mut self, caps: u64) -> Result<bool, StoreError> {
+        self.begin_write(caps, CAP_STORE_WRITE)?;
+        self.silent_mode = !self.silent_mode;
+        let cur = self.silent_mode;
+        self.commit();
+        Ok(cur)
+    }
+
+    pub fn set_volume_percent(&mut self, caps: u64, pct: u8) -> Result<u8, StoreError> {
+        self.begin_write(caps, CAP_STORE_WRITE)?;
+        let clamped = pct.min(100);
+        self.volume_percent = clamped;
+        if clamped == 0 {
+            self.silent_mode = true;
+        }
+        self.commit();
+        Ok(clamped)
+    }
+
+    pub fn adjust_volume_percent(&mut self, caps: u64, delta: i16) -> Result<u8, StoreError> {
+        let next = (self.volume_percent as i16 + delta).clamp(0, 100) as u8;
+        self.set_volume_percent(caps, next)
+    }
+
+    pub fn set_brightness_percent(&mut self, caps: u64, pct: u8) -> Result<u8, StoreError> {
+        self.begin_write(caps, CAP_STORE_WRITE)?;
+        let clamped = pct.clamp(10, 100);
+        self.brightness_percent = clamped;
+        self.commit();
+        Ok(clamped)
+    }
+
     pub fn toggle_consent(
         &mut self,
         caps: u64,
@@ -581,7 +640,7 @@ impl SystemSettingsStore {
         out[pos + 7] = self.clock_24h as u8;
         out[pos + 8..pos + 10].copy_from_slice(&self.magnifier_percent.to_le_bytes());
         out[pos + 10] = self.timezone.id_num() as u8;
-        out[pos + 11] = 0;
+        out[pos + 11] = self.silent_mode as u8;
         pos += 12;
         for c in self.consents.iter() {
             out[pos] = c.scope as u8;
@@ -591,7 +650,9 @@ impl SystemSettingsStore {
             pos += 10;
         }
         out[pos..pos + 8].copy_from_slice(&self.integrity_checksum.to_le_bytes());
-        pos += 8;
+        out[pos + 8] = self.volume_percent;
+        out[pos + 9] = self.brightness_percent;
+        pos += 10;
         seal_ui_block(
             SETTINGS_MAGIC,
             SETTINGS_FORMAT_VERSION,
@@ -607,10 +668,11 @@ impl SystemSettingsStore {
     ) -> Result<u32, StoreError> {
         let p = verify_ui_block(SETTINGS_MAGIC, SETTINGS_FORMAT_VERSION, block)
             .ok_or(StoreError::IntegrityCorrupted)?;
-        // 4 (rev) + 12 (flags/enums/magnifier/tz) + 4*10 (consents) + 8 (fnv1a) = 64 bytes
+        // 4 (rev) + 12 (flags/enums/magnifier/tz/silent) + 4*10 (consents) + 8 (fnv1a) [+ 2 (vol, bright)]
         if p.len() < 64 {
             return Err(StoreError::IntegrityCorrupted);
         }
+        let has_media_ext = p.len() >= 66;
         let rev = u32::from_le_bytes([p[0], p[1], p[2], p[3]]);
         let theme = theme_from_code(p[4]).ok_or(StoreError::IntegrityCorrupted)?;
         let scale = scale_from_code(p[5]).ok_or(StoreError::IntegrityCorrupted)?;
@@ -622,6 +684,7 @@ impl SystemSettingsStore {
         let clock_24h = p[11] != 0;
         let magnifier_percent = u16::from_le_bytes([p[12], p[13]]).clamp(100, 400);
         let timezone = TimezoneId::from_id_num(p[14] as u64);
+        let silent_mode = has_media_ext && p[15] != 0;
 
         let mut consents = Self::default_consents();
         let mut off = 16usize;
@@ -638,7 +701,9 @@ impl SystemSettingsStore {
             p[off], p[off + 1], p[off + 2], p[off + 3], p[off + 4], p[off + 5], p[off + 6],
             p[off + 7],
         ]);
-        let candidate = Self {
+        let volume_percent = if has_media_ext { p[off + 8].min(100) } else { 70 };
+        let brightness_percent = if has_media_ext { p[off + 9].clamp(10, 100) } else { 80 };
+        let mut candidate = Self {
             theme,
             text_scale: scale,
             locale,
@@ -649,14 +714,18 @@ impl SystemSettingsStore {
             switch_scan_enabled,
             timezone,
             clock_24h,
+            silent_mode,
+            volume_percent,
+            brightness_percent,
             consents,
             revision: rev,
             integrity_checksum: stored_fnv,
             persistence_posture: self.persistence_posture,
         };
-        if !candidate.verify_integrity() {
+        if candidate.compute_checksum_with_media(has_media_ext) != stored_fnv {
             return Err(StoreError::IntegrityCorrupted);
         }
+        candidate.integrity_checksum = candidate.compute_checksum();
         *self = candidate;
         Ok(rev)
     }
@@ -736,6 +805,8 @@ mod tests {
         src.set_locale(STORE_ALL_CAPS, LocaleId::Hindi).unwrap();
         src.set_timezone(STORE_ALL_CAPS, crate::ui::clock::TimezoneId::Utc).unwrap();
         src.set_clock_24h(STORE_ALL_CAPS, false).unwrap();
+        src.toggle_silent_mode(STORE_ALL_CAPS).unwrap();
+        src.set_volume_percent(STORE_ALL_CAPS, 40).unwrap();
         src.toggle_consent(STORE_ALL_CAPS, ConsentScope::AisAdvisory, 44).unwrap();
 
         let mut blk = [0u8; SETTINGS_BLOCK_BYTES];
@@ -748,6 +819,8 @@ mod tests {
         assert_eq!(dst.locale(), LocaleId::Hindi);
         assert_eq!(dst.timezone(), crate::ui::clock::TimezoneId::Utc);
         assert!(!dst.clock_24h());
+        assert!(dst.silent_mode());
+        assert_eq!(dst.volume_percent(), 40);
         assert!(!dst.is_consent_granted(ConsentScope::AisAdvisory));
         assert!(dst.verify_integrity());
 

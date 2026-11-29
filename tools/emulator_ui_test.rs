@@ -3463,4 +3463,84 @@ mod ux05_accessibility_and_cross_system_quality {
         assert_eq!(ui.screen, ShellScreen::TouchTest, "Canvas stroke must never trigger edge Back");
         assert!(ui.trace_count >= 2);
     }
+
+    #[test]
+    fn sprint6_control_center_consumer_tiles_volume_silent_and_no_dev_tools() {
+        use crate::ui::shell::layout_targets;
+        use crate::ui::{SettingsCategory, STORE_ALL_CAPS};
+
+        reset_telemetry_for_test();
+        let mut harness = KernelTouchControllerHarness::new();
+        let mut ui = IndosShellState::new();
+        let mut fb = alloc_fb();
+        let snap = collect_system_snapshot(20, true);
+
+        // Open compact QuickSettings and check zero dev tools (Touch Ring / Check Touch)
+        ui.navigate_to(ShellScreen::QuickSettings);
+        assert!(!ui.shade_expanded);
+        let compact_t = layout_targets(&ui);
+        assert!(
+            !compact_t.slice().iter().any(|t| matches!(t.action, UiAction::ToggleReticle | UiAction::ReprobeTouchIc)),
+            "Compact Quick Settings must NOT expose Touch Ring or Check Touch dev tools"
+        );
+        assert!(compact_t.slice().iter().any(|t| t.label == "Wi-Fi"));
+        assert!(compact_t.slice().iter().any(|t| t.label == "Bluetooth"));
+        assert!(compact_t.slice().iter().any(|t| t.action == UiAction::ToggleSilentMode));
+        assert!(compact_t.slice().iter().any(|t| t.action == UiAction::ToggleDnd));
+        render_snap(&mut fb, &ui, &snap);
+
+        // Expand Control Center -> verify Volume -, Vol +, Silent, honest Vibrate/Wi-Fi/BT, still zero dev tools
+        let exp_btn = compact_t
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::SetShadeExpanded(true))
+            .copied()
+            .expect("Expand Control Center");
+        tap_target(&mut harness, &mut ui, exp_btn);
+        assert!(ui.shade_expanded);
+
+        let exp_t = layout_targets(&ui);
+        assert!(
+            !exp_t.slice().iter().any(|t| matches!(t.action, UiAction::ToggleReticle | UiAction::ReprobeTouchIc)),
+            "Expanded Control Center must NOT expose Touch Ring or Check Touch dev tools"
+        );
+        let vol_up = exp_t.slice().iter().find(|t| t.action == UiAction::StepVolume(10)).copied().expect("Vol +");
+        let vol_dn = exp_t.slice().iter().find(|t| t.action == UiAction::StepVolume(-10)).copied().expect("Vol -");
+        let initial_vol = ui.settings.volume_percent();
+        tap_target(&mut harness, &mut ui, vol_up);
+        assert_eq!(ui.settings.volume_percent(), (initial_vol + 10).min(100));
+        tap_target(&mut harness, &mut ui, vol_dn);
+        assert_eq!(ui.settings.volume_percent(), initial_vol);
+
+        let silent_btn = exp_t.slice().iter().find(|t| t.action == UiAction::ToggleSilentMode).copied().expect("Silent Mode");
+        assert!(!ui.settings.silent_mode());
+        tap_target(&mut harness, &mut ui, silent_btn);
+        assert!(ui.settings.silent_mode());
+        assert!(ui.status_banner.contains("WCD9385"));
+
+        // Honest unavailable checks for Wi-Fi, Bluetooth, Brightness, Vibrate
+        for lbl in ["Wi-Fi", "Bluetooth", "Display Brightness", "Vibrate"] {
+            let tgt = exp_t.slice().iter().find(|t| t.label == lbl).copied().expect(lbl);
+            tap_target(&mut harness, &mut ui, tgt);
+            assert!(ui.status_banner.contains("driver") || ui.status_banner.contains("pending"));
+        }
+        render_snap(&mut fb, &ui, &snap);
+
+        // Serialization round-trip preserves Silent Mode & Volume policy
+        let mut blk = [0u8; 4096];
+        ui.settings.serialize_block(&mut blk);
+        let mut restored = crate::ui::SystemSettingsStore::new();
+        restored.deserialize_block(&blk).expect("settings round-trip");
+        assert!(restored.silent_mode());
+        assert_eq!(restored.volume_percent(), initial_vol);
+
+        // Verify Touch Indicator remains cleanly available in Settings -> Navigation & Touch
+        let set_btn = exp_t.slice().iter().find(|t| t.action == UiAction::OpenScreen(ShellScreen::Settings)).copied().expect("All Settings");
+        tap_target(&mut harness, &mut ui, set_btn);
+        assert_eq!(ui.screen, ShellScreen::Settings);
+        ui.settings_category = SettingsCategory::Navigation;
+        let nav_t = layout_targets(&ui);
+        assert!(nav_t.slice().iter().any(|t| t.action == UiAction::ToggleReticle));
+        let _ = STORE_ALL_CAPS;
+    }
 }
