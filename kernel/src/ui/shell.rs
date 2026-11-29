@@ -23,6 +23,9 @@ use crate::ui::clock::{
 use crate::ui::contacts::{
     ContactField, ContactGroup, ContactsState, ContactsView, MAX_CONTACTS,
 };
+use crate::ui::connectivity::{
+    format_mac_colon, WifiConfigState, WifiEditorField, WifiView,
+};
 use crate::ui::components::{
     draw_elevated_card, draw_line_segment, draw_mono_string, draw_navigation_bar,
     draw_pill_badge, draw_pill_button, draw_pointer_reticle, draw_rounded_ring, draw_status_bar,
@@ -300,6 +303,17 @@ pub enum UiAction {
     StepBrightness(i8),
     ApplyBrightnessBar,
     ToggleDiagUfsPage,
+    OpenSettingsCategory(SettingsCategory),
+    WifiToggleRadio,
+    WifiScanNow,
+    WifiOpenAddProfile,
+    WifiCancelAddProfile,
+    WifiSetField(WifiEditorField),
+    WifiCycleSecurity,
+    WifiToggleAutoConnect,
+    WifiSaveProfile,
+    WifiAttemptConnect(u32),
+    WifiDeleteProfile(u32),
     ShowUnavailable(&'static str),
 }
 
@@ -753,6 +767,12 @@ pub struct SystemSnapshot {
     pub ufs_reserved_count: u8,
     pub ufs_memreserve_count: u8,
     pub ufs_ram_banks: [(u64, u64); 16],
+    pub wifi_dtb_present: bool,
+    pub wifi_driver_ready: bool,
+    pub wifi_icnss_base: u64,
+    pub wifi_mac_valid: bool,
+    pub wifi_mac: [u8; 6],
+    pub wifi_status_label: &'static str,
 }
 
 pub const DMA_FLAG_ALIGNED_1K: u8 = 1 << 0;
@@ -914,6 +934,12 @@ impl SystemSnapshot {
             ufs_reserved_count: 0,
             ufs_memreserve_count: 0,
             ufs_ram_banks: [(0, 0); 16],
+            wifi_dtb_present: false,
+            wifi_driver_ready: false,
+            wifi_icnss_base: 0,
+            wifi_mac_valid: false,
+            wifi_mac: [0; 6],
+            wifi_status_label: "UNPROBED (HOST)",
         }
     }
 }
@@ -1002,11 +1028,13 @@ pub const PERSIST_DIRTY_CALENDAR: u8 = 1 << 1;
 pub const PERSIST_DIRTY_NOTES: u8 = 1 << 2;
 pub const PERSIST_DIRTY_CLOCK: u8 = 1 << 3;
 pub const PERSIST_DIRTY_CONTACTS: u8 = 1 << 4;
+pub const PERSIST_DIRTY_NETCFG: u8 = 1 << 5;
 pub const PERSIST_DIRTY_ALL: u8 = PERSIST_DIRTY_SETTINGS
     | PERSIST_DIRTY_CALENDAR
     | PERSIST_DIRTY_NOTES
     | PERSIST_DIRTY_CLOCK
-    | PERSIST_DIRTY_CONTACTS;
+    | PERSIST_DIRTY_CONTACTS
+    | PERSIST_DIRTY_NETCFG;
 
 pub struct IndosShellState {
     pub screen: ShellScreen,
@@ -1050,6 +1078,8 @@ pub struct IndosShellState {
     pub calculator: CalculatorState,
     pub calendar: CalendarState,
     pub contacts: ContactsState,
+    pub wifi: WifiConfigState,
+    pub wifi_hw_ready: bool,
     pub kbd_symbols: bool,
     pub today_utc_sec: i64,
     pub today_valid: bool,
@@ -1123,6 +1153,8 @@ impl IndosShellState {
             calculator: CalculatorState::new(),
             calendar: CalendarState::new(),
             contacts: ContactsState::new(),
+            wifi: WifiConfigState::new(),
+            wifi_hw_ready: false,
             kbd_symbols: false,
             today_utc_sec: 0,
             today_valid: false,
@@ -1183,6 +1215,8 @@ impl IndosShellState {
         self.last_mono_ms = snap.monotonic_ms;
         self.last_hw_epoch_sec = snap.wall_epoch_sec;
         self.last_hw_valid = snap.wall_source.is_valid_wall_clock();
+        self.wifi_hw_ready = snap.wifi_driver_ready;
+        self.wifi.tick(snap.wifi_driver_ready, snap.monotonic_ms);
         let (wall_epoch, _, wall_src) = self.resolve_wall_time(snap);
         let wall_valid = wall_src.is_valid_wall_clock();
         self.today_utc_sec = wall_epoch;
@@ -1457,6 +1491,15 @@ impl IndosShellState {
             return;
         }
         if self.screen == ShellScreen::Settings && self.settings_category != SettingsCategory::Root {
+            if self.settings_category == SettingsCategory::Network && self.wifi.view == WifiView::AddProfile {
+                self.wifi.view = WifiView::Overview;
+                self.wifi.last_error = None;
+                self.focus_idx = 0;
+                self.captured_target_idx = None;
+                self.status_banner = "Wi-Fi & Network";
+                self.full_dirty = true;
+                return;
+            }
             self.settings_category = SettingsCategory::Root;
             self.focus_idx = 0;
             self.captured_target_idx = None;
@@ -2171,8 +2214,8 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                     let tiles = [
                         (
                             "Wi-Fi",
-                            UiRole::UnavailableBtn,
-                            UiAction::ShowUnavailable("Wi-Fi unavailable: WCN3990 radio driver pending (SP-86)"),
+                            UiRole::SecondaryCard,
+                            UiAction::OpenSettingsCategory(SettingsCategory::Network),
                         ),
                         (
                             "Bluetooth",
@@ -2358,13 +2401,14 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
             match ui.settings_category {
                 SettingsCategory::Root => {
                     let root_rows = [
-                        (256u32, 108u32, "Appearance & Display", UiAction::SetSettingsCategory(SettingsCategory::Appearance)),
-                        (368u32, 108u32, "Navigation & Touch", UiAction::SetSettingsCategory(SettingsCategory::Navigation)),
-                        (480u32, 108u32, "Privacy & Consents", UiAction::SetSettingsCategory(SettingsCategory::Privacy)),
-                        (592u32, 108u32, "Accessibility", UiAction::SetSettingsCategory(SettingsCategory::Accessibility)),
-                        (704u32, 108u32, "System & Storage", UiAction::SetSettingsCategory(SettingsCategory::System)),
-                        (876u32, 112u32, "About Ind OS", UiAction::OpenScreen(ShellScreen::AboutDevice)),
-                        (988u32, 112u32, "Developer Details & Diagnostics", UiAction::OpenScreen(ShellScreen::HardwareDiagnostics)),
+                        (256u32, 100u32, "Wi-Fi & Network", UiAction::SetSettingsCategory(SettingsCategory::Network)),
+                        (356u32, 100u32, "Appearance & Display", UiAction::SetSettingsCategory(SettingsCategory::Appearance)),
+                        (456u32, 100u32, "Navigation & Touch", UiAction::SetSettingsCategory(SettingsCategory::Navigation)),
+                        (556u32, 100u32, "Privacy & Consents", UiAction::SetSettingsCategory(SettingsCategory::Privacy)),
+                        (656u32, 100u32, "Accessibility", UiAction::SetSettingsCategory(SettingsCategory::Accessibility)),
+                        (756u32, 100u32, "System & Storage", UiAction::SetSettingsCategory(SettingsCategory::System)),
+                        (922u32, 112u32, "About Ind OS", UiAction::OpenScreen(ShellScreen::AboutDevice)),
+                        (1034u32, 112u32, "Developer Details & Diagnostics", UiAction::OpenScreen(ShellScreen::HardwareDiagnostics)),
                     ];
                     for &(ry, rh, lbl, act) in root_rows.iter() {
                         t.push(UiTarget {
@@ -2378,6 +2422,149 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                             action: act,
                         });
                         next_id += 1;
+                    }
+                }
+                SettingsCategory::Network => {
+                    match ui.wifi.view {
+                        WifiView::Overview => {
+                            t.push(UiTarget {
+                                id: next_id,
+                                x: mx,
+                                y: 564,
+                                w: col_w,
+                                h: 88,
+                                label: "Wi-Fi Radio",
+                                role: UiRole::PrimaryCard,
+                                action: UiAction::WifiToggleRadio,
+                            });
+                            next_id += 1;
+                            t.push(UiTarget {
+                                id: next_id,
+                                x: col2_x,
+                                y: 564,
+                                w: col_w,
+                                h: 88,
+                                label: "Scan Networks",
+                                role: UiRole::SecondaryCard,
+                                action: UiAction::WifiScanNow,
+                            });
+                            next_id += 1;
+                            t.push(UiTarget {
+                                id: next_id,
+                                x: 736,
+                                y: 676,
+                                w: 308,
+                                h: 72,
+                                label: "+ Add Network",
+                                role: UiRole::PrimaryCard,
+                                action: UiAction::WifiOpenAddProfile,
+                            });
+                            next_id += 1;
+                            let mut row = 0u32;
+                            for p in ui.wifi.profiles.iter() {
+                                if !p.active {
+                                    continue;
+                                }
+                                if row >= 5 {
+                                    break;
+                                }
+                                let ry = 772 + row * 140;
+                                t.push(UiTarget {
+                                    id: next_id,
+                                    x: 596,
+                                    y: ry + 20,
+                                    w: 212,
+                                    h: 84,
+                                    label: "Connect",
+                                    role: UiRole::SecondaryCard,
+                                    action: UiAction::WifiAttemptConnect(p.id),
+                                });
+                                next_id += 1;
+                                t.push(UiTarget {
+                                    id: next_id,
+                                    x: 824,
+                                    y: ry + 20,
+                                    w: 200,
+                                    h: 84,
+                                    label: "Forget",
+                                    role: UiRole::ActionBtn,
+                                    action: UiAction::WifiDeleteProfile(p.id),
+                                });
+                                next_id += 1;
+                                row += 1;
+                            }
+                        }
+                        WifiView::AddProfile => {
+                            t.push(UiTarget {
+                                id: next_id,
+                                x: mx,
+                                y: 316,
+                                w: cw,
+                                h: 112,
+                                label: "SSID",
+                                role: UiRole::SecondaryCard,
+                                action: UiAction::WifiSetField(WifiEditorField::Ssid),
+                            });
+                            next_id += 1;
+                            t.push(UiTarget {
+                                id: next_id,
+                                x: mx,
+                                y: 448,
+                                w: col_w,
+                                h: 88,
+                                label: "Security",
+                                role: UiRole::ActionBtn,
+                                action: UiAction::WifiCycleSecurity,
+                            });
+                            next_id += 1;
+                            t.push(UiTarget {
+                                id: next_id,
+                                x: col2_x,
+                                y: 448,
+                                w: col_w,
+                                h: 88,
+                                label: "Auto-Connect",
+                                role: UiRole::ActionBtn,
+                                action: UiAction::WifiToggleAutoConnect,
+                            });
+                            next_id += 1;
+                            if ui.wifi.draft_security.requires_psk() {
+                                t.push(UiTarget {
+                                    id: next_id,
+                                    x: mx,
+                                    y: 556,
+                                    w: cw,
+                                    h: 112,
+                                    label: "Passphrase",
+                                    role: UiRole::SecondaryCard,
+                                    action: UiAction::WifiSetField(WifiEditorField::Psk),
+                                });
+                                next_id += 1;
+                            }
+                            t.push(UiTarget {
+                                id: next_id,
+                                x: mx,
+                                y: 692,
+                                w: col_w,
+                                h: 96,
+                                label: "Cancel",
+                                role: UiRole::SecondaryCard,
+                                action: UiAction::WifiCancelAddProfile,
+                            });
+                            next_id += 1;
+                            t.push(UiTarget {
+                                id: next_id,
+                                x: col2_x,
+                                y: 692,
+                                w: col_w,
+                                h: 96,
+                                label: "Save Network",
+                                role: UiRole::PrimaryCard,
+                                action: UiAction::WifiSaveProfile,
+                            });
+                            next_id += 1;
+                            push_text_keyboard_targets(&mut t, &mut next_id, ui.kbd_symbols);
+                        }
                     }
                 }
                 SettingsCategory::Appearance => {
@@ -4785,6 +4972,11 @@ pub fn execute_ui_action(
                     ContactsView::List => ui.contacts.search_push_byte(ch),
                     _ => {}
                 }
+            } else if ui.screen == ShellScreen::Settings
+                && ui.settings_category == SettingsCategory::Network
+                && ui.wifi.view == WifiView::AddProfile
+            {
+                ui.wifi.draft_push_byte(ch);
             }
             ui.full_dirty = true;
         }
@@ -4795,6 +4987,11 @@ pub fn execute_ui_action(
                     ContactsView::List => ui.contacts.search_backspace(),
                     _ => {}
                 }
+            } else if ui.screen == ShellScreen::Settings
+                && ui.settings_category == SettingsCategory::Network
+                && ui.wifi.view == WifiView::AddProfile
+            {
+                ui.wifi.draft_backspace();
             }
             ui.full_dirty = true;
         }
@@ -4805,6 +5002,11 @@ pub fn execute_ui_action(
                     ContactsView::List => ui.contacts.search_clear(),
                     _ => {}
                 }
+            } else if ui.screen == ShellScreen::Settings
+                && ui.settings_category == SettingsCategory::Network
+                && ui.wifi.view == WifiView::AddProfile
+            {
+                ui.wifi.draft_clear_field();
             }
             ui.full_dirty = true;
         }
@@ -4824,6 +5026,17 @@ pub fn execute_ui_action(
                     }
                 } else {
                     ui.contacts.search_active = false;
+                }
+            } else if ui.screen == ShellScreen::Settings
+                && ui.settings_category == SettingsCategory::Network
+                && ui.wifi.view == WifiView::AddProfile
+            {
+                match ui.wifi.commit_draft() {
+                    Ok(_) => {
+                        ui.persist_dirty_flags |= PERSIST_DIRTY_NETCFG;
+                        ui.status_banner = "Saved Wi-Fi network to IndFS";
+                    }
+                    Err(e) => ui.status_banner = e.label(),
                 }
             }
             ui.full_dirty = true;
@@ -4988,6 +5201,94 @@ pub fn execute_ui_action(
                     }
                     Err(e) => ui.status_banner = e.label(),
                 }
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::OpenSettingsCategory(cat) => {
+            ui.navigate_to(ShellScreen::Settings);
+            ui.settings_category = cat;
+            ui.focus_idx = 0;
+            ui.captured_target_idx = None;
+            ui.status_banner = match cat {
+                SettingsCategory::Network => "Wi-Fi & Network (WCN3990 radio driver pending)",
+                _ => cat.title(),
+            };
+            ui.full_dirty = true;
+        }
+        UiAction::WifiToggleRadio => {
+            ui.wifi.request_toggle(ui.wifi_hw_ready, ui.last_mono_ms);
+            ui.persist_dirty_flags |= PERSIST_DIRTY_NETCFG;
+            ui.status_banner = ui.wifi.last_error.or(ui.wifi.last_notice).unwrap_or("Wi-Fi updated");
+            ui.full_dirty = true;
+        }
+        UiAction::WifiScanNow => {
+            match ui.wifi.trigger_scan(ui.wifi_hw_ready, ui.last_mono_ms) {
+                Ok(_) => ui.status_banner = "Scanning 2.4/5 GHz networks...",
+                Err(_) => {
+                    ui.status_banner = ui
+                        .wifi
+                        .last_error
+                        .unwrap_or("Scan failed: WCN3990 QMI/CE driver pending");
+                }
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::WifiOpenAddProfile => {
+            ui.wifi.begin_add_profile();
+            ui.kbd_symbols = false;
+            ui.status_banner = "Add Wi-Fi network profile";
+            ui.full_dirty = true;
+        }
+        UiAction::WifiCancelAddProfile => {
+            ui.wifi.view = WifiView::Overview;
+            ui.wifi.last_error = None;
+            ui.status_banner = "Wi-Fi & Network";
+            ui.full_dirty = true;
+        }
+        UiAction::WifiSetField(f) => {
+            ui.wifi.active_field = f;
+            ui.kbd_symbols = false;
+            ui.status_banner = f.label();
+            ui.full_dirty = true;
+        }
+        UiAction::WifiCycleSecurity => {
+            ui.wifi.draft_security = ui.wifi.draft_security.next();
+            if !ui.wifi.draft_security.requires_psk() {
+                ui.wifi.active_field = WifiEditorField::Ssid;
+            }
+            ui.status_banner = ui.wifi.draft_security.label();
+            ui.full_dirty = true;
+        }
+        UiAction::WifiToggleAutoConnect => {
+            ui.wifi.draft_auto_connect = !ui.wifi.draft_auto_connect;
+            ui.full_dirty = true;
+        }
+        UiAction::WifiSaveProfile => {
+            match ui.wifi.commit_draft() {
+                Ok(_) => {
+                    ui.persist_dirty_flags |= PERSIST_DIRTY_NETCFG;
+                    ui.status_banner = "Saved Wi-Fi network profile";
+                }
+                Err(e) => ui.status_banner = e.label(),
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::WifiAttemptConnect(id) => {
+            match ui.wifi.attempt_connect(id, ui.wifi_hw_ready, ui.last_mono_ms) {
+                Ok(_) => ui.status_banner = "Authenticating with network...",
+                Err(_) => {
+                    ui.status_banner = ui
+                        .wifi
+                        .last_error
+                        .unwrap_or("Connect failed: WCN3990 driver pending");
+                }
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::WifiDeleteProfile(id) => {
+            if ui.wifi.delete_profile(id).is_ok() {
+                ui.persist_dirty_flags |= PERSIST_DIRTY_NETCFG;
+                ui.status_banner = "Forgot Wi-Fi profile & zeroed PSK";
             }
             ui.full_dirty = true;
         }
@@ -7038,11 +7339,19 @@ fn render_quick_settings<S: PixelSurface + ?Sized>(
     }
 
     // Consumer 3x2 Control Grid (`Wi-Fi | Bluetooth`, `Silent | DND`, `Theme | Text Size`)
-    let wifi_act = UiAction::ShowUnavailable("Wi-Fi unavailable: WCN3990 radio driver pending (SP-86)");
+    let wifi_act = UiAction::OpenSettingsCategory(SettingsCategory::Network);
     let bt_act = UiAction::ShowUnavailable("Bluetooth unavailable: WCN3990 HCI driver pending (SP-87)");
     let silent = ui.settings.silent_mode();
+    let mut wbuf = [0u8; 40];
+    let wifi_sub = if ui.wifi_hw_ready {
+        ui.wifi.phase.label()
+    } else if ui.wifi.active_profile_count() > 0 {
+        format_count_label("", ui.wifi.active_profile_count(), " saved (HW pend)", &mut wbuf)
+    } else {
+        "HW pending"
+    };
     let tiles = [
-        (wifi_act, "Wi-Fi", "No WCN3990 driver", IconKind::Wifi, false, true),
+        (wifi_act, "Wi-Fi", wifi_sub, IconKind::Wifi, ui.wifi.desired_enabled, !ui.wifi_hw_ready),
         (bt_act, "Bluetooth", "No WCN3990 driver", IconKind::Bluetooth, false, true),
         (
             UiAction::ToggleSilentMode,
@@ -7312,12 +7621,21 @@ fn render_settings<S: PixelSurface + ?Sized>(
 
     match cat {
         SettingsCategory::Root => {
-            draw_elevated_card(surf, SCREEN_MARGIN_X, 256, CONTENT_W, 556, RADIUS_L, pal.base1, false, false, pal);
+            draw_elevated_card(surf, SCREEN_MARGIN_X, 256, CONTENT_W, 600, RADIUS_L, pal.base1, false, false, pal);
             let mut app_buf = [0u8; 40];
             let app_val = if ui.settings.high_contrast() { "High Contrast" } else { ui.theme().short_label() };
             let priv_cnt = ui.settings.granted_consent_count();
             let priv_val = format_count_label("", priv_cnt, "/4 Active", &mut app_buf);
+            let mut w_buf = [0u8; 40];
+            let wifi_val = if ui.wifi_hw_ready {
+                ui.wifi.phase.label()
+            } else if ui.wifi.active_profile_count() > 0 {
+                format_count_label("", ui.wifi.active_profile_count(), " saved", &mut w_buf)
+            } else {
+                "HW pending"
+            };
             let root_vals = [
+                (UiAction::SetSettingsCategory(SettingsCategory::Network), wifi_val, true),
                 (UiAction::SetSettingsCategory(SettingsCategory::Appearance), app_val, true),
                 (UiAction::SetSettingsCategory(SettingsCategory::Navigation), ui.reticle_mode().label(), true),
                 (UiAction::SetSettingsCategory(SettingsCategory::Privacy), priv_val, true),
@@ -7330,8 +7648,8 @@ fn render_settings<S: PixelSurface + ?Sized>(
                 }
             }
 
-            draw_string_aa(surf, 52, 836, "Device & Engineering", pal.text1, pal.base0, 2);
-            draw_elevated_card(surf, SCREEN_MARGIN_X, 876, CONTENT_W, 224, RADIUS_L, pal.base1, false, false, pal);
+            draw_string_aa(surf, 52, 882, "Device & Engineering", pal.text1, pal.base0, 2);
+            draw_elevated_card(surf, SCREEN_MARGIN_X, 922, CONTENT_W, 224, RADIUS_L, pal.base1, false, false, pal);
             if let Some((idx, t)) = find_target_by_action(targets, UiAction::OpenScreen(ShellScreen::AboutDevice)) {
                 render_grouped_row(surf, t, "Moto G60", cap == Some(idx), k_focus == Some(idx), true, sc, pal);
             }
@@ -7339,6 +7657,7 @@ fn render_settings<S: PixelSurface + ?Sized>(
                 render_grouped_row(surf, t, "Isolated", cap == Some(idx), k_focus == Some(idx), false, sc, pal);
             }
         }
+        SettingsCategory::Network => render_settings_network(surf, ui, snap, targets, sc, pal),
         SettingsCategory::Appearance => {
             for &th in [
                 ThemeId::LightCrisp,
@@ -7472,7 +7791,236 @@ fn render_settings<S: PixelSurface + ?Sized>(
         }
     }
 
-    draw_string_centered_aa(surf, 100, 1244, 880, 44, ui.status_banner, pal.text1, pal.base0, 2);
+    if cat != SettingsCategory::Network {
+        draw_string_centered_aa(surf, 100, 1244, 880, 44, ui.status_banner, pal.text1, pal.base0, 2);
+    }
+}
+
+fn render_settings_network<S: PixelSurface + ?Sized>(
+    surf: &mut S,
+    ui: &IndosShellState,
+    snap: &SystemSnapshot,
+    targets: &[UiTarget],
+    sc: usize,
+    pal: &ThemePalette,
+) {
+    let cap = ui.captured_target_idx;
+    let k_focus = if ui.pointer_k58 { Some(ui.focus_idx) } else { None };
+
+    match ui.wifi.view {
+        WifiView::Overview => {
+            // 1. Hardware Discovery & Radio Status Card (`y = 300..540`)
+            draw_elevated_card(surf, SCREEN_MARGIN_X, 300, CONTENT_W, 240, RADIUS_L, pal.base1, false, false, pal);
+            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 326, "WCN3990 / ICNSS Radio", pal.text0, pal.base1, sc);
+            let badge_bg = if snap.wifi_driver_ready {
+                pal.accent_soft
+            } else {
+                pal.saffron_soft
+            };
+            let badge_fg = if snap.wifi_driver_ready {
+                pal.accent
+            } else {
+                pal.saffron
+            };
+            draw_pill_badge(surf, 760, 324, 42, ui.wifi.phase.label(), badge_bg, badge_fg, 2);
+
+            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 386, snap.wifi_status_label, pal.text1, pal.base1, 2);
+
+            let mut mac_buf = [0u8; 17];
+            let mac_lbl = if snap.wifi_mac_valid {
+                format_mac_colon(&snap.wifi_mac, &mut mac_buf)
+            } else if snap.wifi_dtb_present {
+                "MAC unset in /chosen/bootargs"
+            } else {
+                "DTB unprobed (host)"
+            };
+            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 434, "Wi-Fi MAC", pal.text1, pal.base1, 2);
+            draw_right_aligned_str(surf, SCREEN_MARGIN_X + CONTENT_W - 28, 434, 620, mac_lbl, pal.text0, pal.base1, 2);
+
+            let icnss_lbl = if snap.wifi_dtb_present {
+                "qcom,icnss@18800000"
+            } else {
+                "Not probed on host"
+            };
+            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 482, "Host Device", pal.text1, pal.base1, 2);
+            draw_right_aligned_str(surf, SCREEN_MARGIN_X + CONTENT_W - 28, 482, 620, icnss_lbl, pal.text1, pal.base1, 2);
+
+            // 2. Radio Toggle & Honest Scan Buttons (`y = 564`)
+            if let Some((idx, tg)) = find_target_by_action(targets, UiAction::WifiToggleRadio) {
+                let lbl = if ui.wifi.desired_enabled {
+                    "Wi-Fi Pref: On"
+                } else {
+                    "Wi-Fi Pref: Off"
+                };
+                draw_pill_button(
+                    surf,
+                    tg.x as usize,
+                    tg.y as usize,
+                    tg.w as usize,
+                    tg.h as usize,
+                    RADIUS_M,
+                    lbl,
+                    if ui.wifi.desired_enabled { ButtonRole::Primary } else { ButtonRole::Secondary },
+                    cap == Some(idx),
+                    k_focus == Some(idx),
+                    2,
+                    pal,
+                );
+            }
+            if let Some((idx, sc_b)) = find_target_by_action(targets, UiAction::WifiScanNow) {
+                draw_pill_button(
+                    surf,
+                    sc_b.x as usize,
+                    sc_b.y as usize,
+                    sc_b.w as usize,
+                    sc_b.h as usize,
+                    RADIUS_M,
+                    sc_b.label,
+                    ButtonRole::Secondary,
+                    cap == Some(idx),
+                    k_focus == Some(idx),
+                    2,
+                    pal,
+                );
+            }
+
+            // 3. Saved Networks Header + List (`y = 676..1460`)
+            let mut sbuf = [0u8; 40];
+            let s_hdr = format_count_label("Saved Networks (", ui.wifi.active_profile_count(), ")", &mut sbuf);
+            draw_string_aa(surf, SCREEN_MARGIN_X + 8, 694, s_hdr, pal.text0, pal.base0, sc);
+            if let Some((idx, add_b)) = find_target_by_action(targets, UiAction::WifiOpenAddProfile) {
+                draw_pill_button(
+                    surf,
+                    add_b.x as usize,
+                    add_b.y as usize,
+                    add_b.w as usize,
+                    add_b.h as usize,
+                    36,
+                    add_b.label,
+                    ButtonRole::Primary,
+                    cap == Some(idx),
+                    k_focus == Some(idx),
+                    2,
+                    pal,
+                );
+            }
+
+            if ui.wifi.active_profile_count() == 0 {
+                draw_elevated_card(surf, SCREEN_MARGIN_X, 772, CONTENT_W, 200, RADIUS_L, pal.base1, false, false, pal);
+                draw_string_centered_aa(surf, 64, 822, 952, 44, "No saved Wi-Fi networks", pal.text0, pal.base1, sc);
+                draw_string_centered_aa(surf, 64, 882, 952, 40, "Add an SSID & WPA2/WPA3 profile persisted to netcfg.db", pal.text1, pal.base1, 2);
+            } else {
+                let mut row = 0usize;
+                for p in ui.wifi.profiles.iter() {
+                    if !p.active || row >= 5 {
+                        continue;
+                    }
+                    let ry = 772 + row * 140;
+                    draw_elevated_card(surf, SCREEN_MARGIN_X, ry, CONTENT_W, 124, RADIUS_L, pal.base1, false, false, pal);
+                    let mut nbuf = [0u8; 44];
+                    let ssid_pv = truncate_ascii_preview(p.ssid_str(), 22, &mut nbuf);
+                    draw_string_aa(surf, SCREEN_MARGIN_X + 28, ry + 22, ssid_pv, pal.text0, pal.base1, sc);
+                    let auto_lbl = if p.auto_connect { "Auto-connect" } else { "Manual" };
+                    draw_string_aa(surf, SCREEN_MARGIN_X + 28, ry + 72, p.security.label(), pal.text1, pal.base1, 2);
+                    draw_pill_badge(surf, SCREEN_MARGIN_X + 220, ry + 68, 36, auto_lbl, pal.surface_alt, pal.text1, 2);
+
+                    if let Some((idx, c_b)) = find_target_by_action(targets, UiAction::WifiAttemptConnect(p.id)) {
+                        draw_pill_button(surf, c_b.x as usize, c_b.y as usize, c_b.w as usize, c_b.h as usize, RADIUS_M, c_b.label, ButtonRole::Secondary, cap == Some(idx), k_focus == Some(idx), 2, pal);
+                    }
+                    if let Some((idx, d_b)) = find_target_by_action(targets, UiAction::WifiDeleteProfile(p.id)) {
+                        draw_pill_button(surf, d_b.x as usize, d_b.y as usize, d_b.w as usize, d_b.h as usize, RADIUS_M, d_b.label, ButtonRole::Destructive, cap == Some(idx), k_focus == Some(idx), 2, pal);
+                    }
+                    row += 1;
+                }
+            }
+
+            // 4. Honest Live Scan Status Card (`y = 1488..1688`)
+            draw_elevated_card(surf, SCREEN_MARGIN_X, 1488, CONTENT_W, 192, RADIUS_L, pal.surface_alt, false, false, pal);
+            let mut sc_buf = [0u8; 40];
+            let sc_cnt = format_count_label("Live AP Scan: ", ui.wifi.last_scan_ap_count, " networks found", &mut sc_buf);
+            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1518, sc_cnt, pal.text0, pal.surface_alt, sc);
+            let detail = if snap.wifi_driver_ready {
+                "WCN3990 radio ready for 802.11 scan"
+            } else {
+                "WCN3990 QMI/CE FW pending (zero fake APs)"
+            };
+            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1574, detail, pal.text1, pal.surface_alt, 2);
+            let mut at_buf = [0u8; 40];
+            let at_lbl = format_count_label("Scan requests: ", ui.wifi.scan_attempts as usize, "", &mut at_buf);
+            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1622, at_lbl, pal.text1, pal.surface_alt, 2);
+
+            draw_string_centered_aa(surf, 80, 1732, 920, 44, ui.status_banner, pal.text1, pal.base0, 2);
+        }
+        WifiView::AddProfile => {
+            for (idx, &t) in targets.iter().enumerate() {
+                match t.action {
+                    UiAction::WifiSetField(f) => {
+                        let active = ui.wifi.active_field == f;
+                        let bg = if active { pal.accent_soft } else { pal.base1 };
+                        draw_elevated_card(surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_M, bg, cap == Some(idx), active, pal);
+                        if active {
+                            draw_rounded_ring(surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_M, 3, pal.border_focus);
+                        }
+                        draw_string_aa(surf, t.x as usize + 24, t.y as usize + 16, f.label(), if active { pal.accent } else { pal.text1 }, bg, 2);
+                        let raw = ui.wifi.draft_field_str(f);
+                        if raw.is_empty() && !active {
+                            draw_string_aa(surf, t.x as usize + 24, t.y as usize + 56, "Tap to type...", pal.text1, bg, 2);
+                        } else {
+                            let mut fb = [0u8; 44];
+                            let val = format_text_with_cursor(raw, active, 32, &mut fb);
+                            draw_string_aa(surf, t.x as usize + 24, t.y as usize + 54, val, pal.text0, bg, 2);
+                        }
+                    }
+                    UiAction::WifiCycleSecurity => {
+                        let mut sb = [0u8; 40];
+                        let mut pos = 0usize;
+                        for seg in ["Security: ", ui.wifi.draft_security.label()] {
+                            for &b in seg.as_bytes() {
+                                if pos < sb.len() {
+                                    sb[pos] = b;
+                                    pos += 1;
+                                }
+                            }
+                        }
+                        let lbl = core::str::from_utf8(&sb[..pos]).unwrap_or("Security");
+                        draw_pill_button(surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_M, lbl, ButtonRole::Secondary, cap == Some(idx), k_focus == Some(idx), 2, pal);
+                    }
+                    UiAction::WifiToggleAutoConnect => {
+                        let lbl = if ui.wifi.draft_auto_connect { "Auto-Connect: On" } else { "Auto-Connect: Off" };
+                        draw_pill_button(
+                            surf,
+                            t.x as usize,
+                            t.y as usize,
+                            t.w as usize,
+                            t.h as usize,
+                            RADIUS_M,
+                            lbl,
+                            if ui.wifi.draft_auto_connect { ButtonRole::Primary } else { ButtonRole::Secondary },
+                            cap == Some(idx),
+                            k_focus == Some(idx),
+                            2,
+                            pal,
+                        );
+                    }
+                    UiAction::WifiCancelAddProfile => {
+                        draw_pill_button(surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_M, t.label, ButtonRole::Secondary, cap == Some(idx), k_focus == Some(idx), 2, pal);
+                    }
+                    UiAction::WifiSaveProfile => {
+                        draw_pill_button(surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_M, t.label, ButtonRole::Primary, cap == Some(idx), k_focus == Some(idx), 2, pal);
+                    }
+                    _ => {}
+                }
+            }
+            if !ui.wifi.draft_security.requires_psk() {
+                draw_elevated_card(surf, SCREEN_MARGIN_X, 556, CONTENT_W, 112, RADIUS_M, pal.surface_alt, false, false, pal);
+                draw_string_aa(surf, SCREEN_MARGIN_X + 24, 594, "Open network selected (no passphrase required)", pal.text1, pal.surface_alt, 2);
+            }
+            let msg = ui.wifi.last_error.unwrap_or(ui.status_banner);
+            let msg_col = if ui.wifi.last_error.is_some() { pal.alert } else { pal.text1 };
+            draw_string_centered_aa(surf, 64, 836, 952, 44, msg, msg_col, pal.base0, 2);
+            render_text_keyboard(surf, ui, targets, pal);
+        }
+    }
 }
 
 fn render_about<S: PixelSurface + ?Sized>(

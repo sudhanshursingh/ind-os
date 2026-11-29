@@ -458,6 +458,31 @@ impl DtbUfsInfo {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DtbWifiInfo {
+    pub icnss_found: bool,
+    pub icnss_status_ok: bool,
+    pub icnss_base: u64,
+    pub icnss_size: u64,
+    pub icnss_iommus_present: bool,
+    pub mac_found: bool,
+    pub mac_addr: [u8; 6],
+}
+
+impl DtbWifiInfo {
+    pub const fn empty() -> Self {
+        Self {
+            icnss_found: false,
+            icnss_status_ok: false,
+            icnss_base: 0,
+            icnss_size: 0,
+            icnss_iommus_present: false,
+            mac_found: false,
+            mac_addr: [0; 6],
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct DtbInventory {
     pub totalsize: usize,
@@ -499,6 +524,7 @@ pub struct DtbInventory {
     pub dsi_bl_2bytes: bool,
     pub dispcc_found: bool,
     pub ufs: DtbUfsInfo,
+    pub wifi: DtbWifiInfo,
 }
 
 impl DtbInventory {
@@ -543,6 +569,7 @@ impl DtbInventory {
             dsi_bl_2bytes: false,
             dispcc_found: false,
             ufs: DtbUfsInfo::empty(),
+            wifi: DtbWifiInfo::empty(),
         }
     }
 
@@ -887,6 +914,36 @@ fn parse_dtbo_idx_from_bootargs(bs: &str) -> Option<i16> {
     } else {
         None
     }
+}
+
+fn parse_hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+pub fn parse_mac_from_bootargs(bs: &str, key: &str) -> Option<[u8; 6]> {
+    let pos = bs.find(key)?;
+    let rest = bs[pos + key.len()..].as_bytes();
+    if rest.len() < 17 {
+        return None;
+    }
+    let mut mac = [0u8; 6];
+    let mut i = 0usize;
+    while i < 6 {
+        let base = i * 3;
+        let hi = parse_hex_nibble(rest[base])?;
+        let lo = parse_hex_nibble(rest[base + 1])?;
+        if i < 5 && rest[base + 2] != b':' {
+            return None;
+        }
+        mac[i] = (hi << 4) | lo;
+        i += 1;
+    }
+    Some(mac)
 }
 
 /// Pure, bounded Devicetree Blob reader
@@ -1320,6 +1377,16 @@ impl<'a> DtbParser<'a> {
                             inv.ufs.ice_base = frame.reg_base;
                             inv.ufs.ice_size = frame.reg_size;
                         }
+                        if !frame.is_pinctrl_subtree
+                            && ((frame.has_compat && compat_s == "qcom,icnss")
+                                || name_s == "qcom,icnss@18800000")
+                        {
+                            inv.wifi.icnss_found = true;
+                            inv.wifi.icnss_status_ok = frame.status_ok;
+                            inv.wifi.icnss_base = frame.reg_base;
+                            inv.wifi.icnss_size = frame.reg_size;
+                            inv.wifi.icnss_iommus_present = frame.has_iommus;
+                        }
 
                         if !frame.is_pinctrl_subtree
                             && frame.has_compat
@@ -1534,6 +1601,10 @@ impl<'a> DtbParser<'a> {
                             inv.ufs.bootargs_slot_b = full_bs.contains("androidboot.slot_suffix=_b");
                             if let Some(idx) = parse_dtbo_idx_from_bootargs(full_bs) {
                                 inv.ufs.bootargs_dtbo_idx = idx;
+                            }
+                            if let Some(mac) = parse_mac_from_bootargs(full_bs, "wifimacaddr=") {
+                                inv.wifi.mac_found = true;
+                                inv.wifi.mac_addr = mac;
                             }
                         }
                     } else if prop_name == "qcom,qpnp-rtc-write" {
@@ -2869,5 +2940,43 @@ mod tests {
             inv.resolve_dma_address(0x7000_0000, 1024, 0x8000_0000, 0x0570_0000, 0x8800_0000, false).class,
             DmaAddressClass::OutsideRuntimeMemory
         );
+    }
+
+    #[test]
+    fn sp86_discovers_icnss_and_wifimacaddr_from_dtb_and_bootargs() {
+        let mut b = FdtBuilder::new();
+        b.begin_node("");
+        b.prop_u32("#address-cells", 2);
+        b.prop_u32("#size-cells", 2);
+
+        b.begin_node("chosen");
+        b.prop_str(
+            "bootargs",
+            "console=null wifimacaddr=C8:58:95:AA:B2:CD,C8:58:95:AA:B2:CE androidboot.dtbo_idx=1",
+        );
+        b.end_node();
+
+        b.begin_node("soc");
+        b.prop_u32("#address-cells", 1);
+        b.prop_u32("#size-cells", 1);
+        b.begin_node("qcom,icnss@18800000");
+        b.prop_str("compatible", "qcom,icnss");
+        b.prop_u32_pairs("reg", &[(0x1880_0000, 0x0080_0000)]);
+        b.prop_u32_slice("iommus", &[0x30, 0x240, 0x1]);
+        b.end_node();
+        b.end_node();
+        b.end_node();
+
+        let inv = DtbParser::from_bytes(&b.build(true, true))
+            .unwrap()
+            .discover_inventory()
+            .unwrap();
+        assert!(inv.wifi.icnss_found);
+        assert!(inv.wifi.icnss_status_ok);
+        assert_eq!(inv.wifi.icnss_base, 0x1880_0000);
+        assert_eq!(inv.wifi.icnss_size, 0x0080_0000);
+        assert!(inv.wifi.icnss_iommus_present);
+        assert!(inv.wifi.mac_found);
+        assert_eq!(inv.wifi.mac_addr, [0xC8, 0x58, 0x95, 0xAA, 0xB2, 0xCD]);
     }
 }

@@ -1598,6 +1598,7 @@ mod ux03_settings_and_personalization {
         ui.navigate_to(ShellScreen::Settings);
         for cat in [
             SettingsCategory::Root,
+            SettingsCategory::Network,
             SettingsCategory::Appearance,
             SettingsCategory::Navigation,
             SettingsCategory::Privacy,
@@ -2045,6 +2046,7 @@ mod ux05_accessibility_and_cross_system_quality {
 
         for cat in [
             SettingsCategory::Root,
+            SettingsCategory::Network,
             SettingsCategory::Appearance,
             SettingsCategory::Navigation,
             SettingsCategory::Privacy,
@@ -3872,5 +3874,87 @@ mod ux05_accessibility_and_cross_system_quality {
             }
             render_full(&mut fb, &ui, 0);
         }
+    }
+
+    #[test]
+    fn sp86_wifi_network_settings_honest_hw_profiles_validation_and_control_center() {
+        use crate::ui::{
+            SettingsCategory, UiTarget, WifiConfigState, WifiEditorField, WifiRadioPhase,
+            WifiView, NETCFG_BLOCK_BYTES, TOUCH_TARGET_MIN_H,
+        };
+        let overlap = |a: UiTarget, b: UiTarget| -> bool {
+            a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y
+        };
+        let mut ui = IndosShellState::new();
+        let mut fb = alloc_fb();
+        let mut noop = || {};
+
+        // 1. Control Center Wi-Fi opens Settings -> Network cleanly with honest pending notice
+        ui.navigate_to(ShellScreen::QuickSettings);
+        let qs_t = crate::ui::shell::layout_targets(&ui);
+        let wifi_tile = qs_t.slice().iter().find(|t| t.label == "Wi-Fi").copied().unwrap();
+        assert_eq!(wifi_tile.action, UiAction::OpenSettingsCategory(SettingsCategory::Network));
+        crate::ui::shell::execute_ui_action(&mut ui, wifi_tile.action, true, &mut noop);
+        assert_eq!(ui.screen, ShellScreen::Settings);
+        assert_eq!(ui.settings_category, SettingsCategory::Network);
+        assert!(ui.status_banner.contains("pending"));
+
+        // 2. Render with honest WCN3990 DTB snapshot & verify Scan / Toggle stay strictly truthful
+        let mut snap = collect_system_snapshot(20, true);
+        snap.wifi_dtb_present = true;
+        snap.wifi_driver_ready = false;
+        snap.wifi_icnss_base = 0x1880_0000;
+        snap.wifi_mac_valid = true;
+        snap.wifi_mac = [0xC8, 0x58, 0x95, 0xAA, 0xB2, 0xCD];
+        snap.wifi_status_label = "DTB icnss@18800000 (WCN3990 FW/QMI pending)";
+        ui.sync_time_tick(&snap);
+        render_snap(&mut fb, &ui, &snap);
+
+        crate::ui::shell::execute_ui_action(&mut ui, UiAction::WifiToggleRadio, true, &mut noop);
+        assert_eq!(ui.wifi.phase, WifiRadioPhase::HardwareUnavailable);
+        crate::ui::shell::execute_ui_action(&mut ui, UiAction::WifiScanNow, true, &mut noop);
+        assert_eq!(ui.wifi.last_scan_ap_count, 0);
+        assert_ne!(ui.wifi.phase, WifiRadioPhase::Connected);
+
+        // 3. AddProfile validation + keyboard input + non-overlap + persistence roundtrip
+        crate::ui::shell::execute_ui_action(&mut ui, UiAction::WifiOpenAddProfile, true, &mut noop);
+        assert_eq!(ui.wifi.view, WifiView::AddProfile);
+        crate::ui::shell::execute_ui_action(&mut ui, UiAction::WifiSaveProfile, true, &mut noop);
+        assert!(ui.wifi.last_error.is_some());
+
+        let add_t = crate::ui::shell::layout_targets(&ui);
+        for (i, &t) in add_t.slice().iter().enumerate() {
+            assert!(t.h as usize >= TOUCH_TARGET_MIN_H, "wifi add target {} too small", t.label);
+            for (j, &o) in add_t.slice().iter().enumerate() {
+                if i != j {
+                    assert!(!overlap(t, o), "wifi add overlap {} vs {}", t.label, o.label);
+                }
+            }
+        }
+        render_snap(&mut fb, &ui, &snap);
+
+        for &b in b"IndOS-Lab" {
+            crate::ui::shell::execute_ui_action(&mut ui, UiAction::TextKeyChar(b), true, &mut noop);
+        }
+        crate::ui::shell::execute_ui_action(&mut ui, UiAction::WifiSetField(WifiEditorField::Psk), true, &mut noop);
+        for &b in b"quantum-732g" {
+            crate::ui::shell::execute_ui_action(&mut ui, UiAction::TextKeyChar(b), true, &mut noop);
+        }
+        crate::ui::shell::execute_ui_action(&mut ui, UiAction::WifiSaveProfile, true, &mut noop);
+        assert_eq!(ui.wifi.active_profile_count(), 1);
+        assert_eq!(ui.wifi.view, WifiView::Overview);
+        render_snap(&mut fb, &ui, &snap);
+
+        crate::ui::shell::execute_ui_action(&mut ui, UiAction::WifiAttemptConnect(1), true, &mut noop);
+        assert_eq!(ui.wifi.phase, WifiRadioPhase::HardwareUnavailable);
+
+        let mut blk = [0u8; NETCFG_BLOCK_BYTES];
+        ui.wifi.serialize_block(&mut blk);
+        let mut rt = WifiConfigState::new();
+        assert_eq!(rt.deserialize_block(&blk).unwrap(), 1);
+        assert_eq!(rt.find_profile(1).unwrap().ssid_str(), "IndOS-Lab");
+
+        crate::ui::shell::execute_ui_action(&mut ui, UiAction::WifiDeleteProfile(1), true, &mut noop);
+        assert_eq!(ui.wifi.active_profile_count(), 0);
     }
 }

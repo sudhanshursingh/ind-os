@@ -2274,6 +2274,12 @@ pub fn collect_system_snapshot(uptime_sec: u32, timer_live: bool) -> crate::ui::
         ufs_reserved_count: ufs_rep.dtb_reserved_count,
         ufs_memreserve_count: ufs_rep.dtb_memreserve_count,
         ufs_ram_banks,
+        wifi_dtb_present: probes.wifi.icnss_dtb,
+        wifi_driver_ready: probes.wifi.status.is_ready(),
+        wifi_icnss_base: probes.wifi.icnss_base,
+        wifi_mac_valid: probes.wifi.mac_found,
+        wifi_mac: probes.wifi.mac_addr,
+        wifi_status_label: probes.wifi.status_label(),
     }
 }
 

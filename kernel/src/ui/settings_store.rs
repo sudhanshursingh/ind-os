@@ -50,6 +50,7 @@ impl ShellReticleMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsCategory {
     Root,
+    Network,
     Appearance,
     Navigation,
     Privacy,
@@ -61,6 +62,7 @@ impl SettingsCategory {
     pub const fn title(self) -> &'static str {
         match self {
             Self::Root => "Settings",
+            Self::Network => "Wi-Fi & Network",
             Self::Appearance => "Appearance & Display",
             Self::Navigation => "Navigation & Touch",
             Self::Privacy => "Privacy & Consents",
@@ -71,7 +73,8 @@ impl SettingsCategory {
 
     pub const fn subtitle(self) -> &'static str {
         match self {
-            Self::Root => "Preferences, privacy, accessibility & device",
+            Self::Root => "Preferences, connectivity, privacy & device",
+            Self::Network => "Saved profiles & WCN3990 ICNSS status",
             Self::Appearance => "Theme, typography size & display contrast",
             Self::Navigation => "Motion timing, touch ring & studio canvas",
             Self::Privacy => "Instant capability consent control (RAM session)",

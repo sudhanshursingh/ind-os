@@ -208,7 +208,46 @@ impl Pm6150RtcProbeReport {
     }
 }
 
-/// Consolidated `SP-80` / `SP-82` / `SP-84` + `PM6150` RTC read-only observer telemetry report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WifiProbeReport {
+    pub status: ProbeStatus,
+    pub icnss_dtb: bool,
+    pub icnss_status_ok: bool,
+    pub icnss_base: u64,
+    pub icnss_iommus: bool,
+    pub mac_found: bool,
+    pub mac_addr: [u8; 6],
+    pub fw_qmi_ready: bool,
+    pub ce_rings_ready: bool,
+}
+
+impl WifiProbeReport {
+    pub const fn empty() -> Self {
+        Self {
+            status: ProbeStatus::Unprobed,
+            icnss_dtb: false,
+            icnss_status_ok: false,
+            icnss_base: 0,
+            icnss_iommus: false,
+            mac_found: false,
+            mac_addr: [0; 6],
+            fw_qmi_ready: false,
+            ce_rings_ready: false,
+        }
+    }
+
+    pub const fn status_label(&self) -> &'static str {
+        match self.status {
+            ProbeStatus::Unprobed => "UNPROBED (HOST)",
+            ProbeStatus::MissingDtbNode => "MISSING qcom,icnss DTB",
+            ProbeStatus::HardwareDisabled => "DTB icnss@18800000 (WCN3990 FW/QMI pending)",
+            ProbeStatus::ProbedReady => "WCN3990 QMI/CE READY",
+            _ => "UNAVAILABLE",
+        }
+    }
+}
+
+/// Consolidated `SP-80` / `SP-82` / `SP-84` / `SP-86` + `PM6150` RTC read-only observer telemetry report.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HanoipProbesReport {
     pub executed_on_target: bool,
@@ -216,6 +255,7 @@ pub struct HanoipProbesReport {
     pub tsens: TsensProbeReport,
     pub usb_dwc3: UsbDwc3ProbeReport,
     pub pmic_rtc: Pm6150RtcProbeReport,
+    pub wifi: WifiProbeReport,
 }
 
 impl HanoipProbesReport {
@@ -226,6 +266,7 @@ impl HanoipProbesReport {
             tsens: TsensProbeReport::empty(),
             usb_dwc3: UsbDwc3ProbeReport::empty(),
             pmic_rtc: Pm6150RtcProbeReport::empty(),
+            wifi: WifiProbeReport::empty(),
         }
     }
 }
@@ -658,10 +699,12 @@ pub fn probe_hanoip_silicon_ro() -> HanoipProbesReport {
     let mut dwc3_dtb = false;
     let mut pmic_rtc_dtb = false;
     let pmic_rtc_wr_flag;
+    let dt_wifi;
 
     {
         let inv = crate::mm::HARDWARE_INVENTORY.lock();
         pmic_rtc_wr_flag = inv.dtb.pmic_rtc_write_enabled;
+        dt_wifi = inv.dtb.wifi;
         for i in 0..inv.dtb.mmio_count {
             let m = &inv.dtb.mmio_devices[i];
             if !m.status_ok {
@@ -737,6 +780,16 @@ pub fn probe_hanoip_silicon_ro() -> HanoipProbesReport {
         pmic_rtc_wr_flag,
         false, // SPMI PMIC Arbiter EE/APID channel transaction driver not yet implemented
     );
+    let wifi = evaluate_wifi_probe(
+        dt_wifi.icnss_found,
+        dt_wifi.icnss_status_ok,
+        dt_wifi.icnss_base,
+        dt_wifi.icnss_iommus_present,
+        dt_wifi.mac_found,
+        dt_wifi.mac_addr,
+        false, // ADSP/MSA PIL + QMI WLAN server + CE rings not implemented yet
+        false,
+    );
 
     let report = HanoipProbesReport {
         executed_on_target: true,
@@ -744,9 +797,41 @@ pub fn probe_hanoip_silicon_ro() -> HanoipProbesReport {
         tsens,
         usb_dwc3,
         pmic_rtc,
+        wifi,
     };
     *PROBES_REPORT.lock() = report;
     report
+}
+
+/// Pure evaluator for `SP-86` WCN3990 / ICNSS Wi-Fi hardware discovery & honest driver readiness.
+pub const fn evaluate_wifi_probe(
+    icnss_dtb: bool,
+    icnss_status_ok: bool,
+    icnss_base: u64,
+    icnss_iommus: bool,
+    mac_found: bool,
+    mac_addr: [u8; 6],
+    fw_qmi_ready: bool,
+    ce_rings_ready: bool,
+) -> WifiProbeReport {
+    let status = if !icnss_dtb || !icnss_status_ok {
+        ProbeStatus::MissingDtbNode
+    } else if !fw_qmi_ready || !ce_rings_ready {
+        ProbeStatus::HardwareDisabled
+    } else {
+        ProbeStatus::ProbedReady
+    };
+    WifiProbeReport {
+        status,
+        icnss_dtb,
+        icnss_status_ok,
+        icnss_base,
+        icnss_iommus,
+        mac_found,
+        mac_addr,
+        fw_qmi_ready,
+        ce_rings_ready,
+    }
 }
 
 /// Pure evaluator for Moto G60 `PM6150` QPNP RTC accessibility across SPMI Arbiter v5.
@@ -906,9 +991,31 @@ mod tests {
         for needle in &forbidden {
             assert!(
                 !prod_src.contains(needle.as_str()),
-                "SP-80/82/84 production code must not contain forbidden primitive: {}",
+                "SP-80/82/84/86 production code must not contain forbidden primitive: {}",
                 needle
             );
         }
+    }
+
+    #[test]
+    fn sp86_wifi_icnss_probe_honesty() {
+        let missing = evaluate_wifi_probe(false, false, 0, false, false, [0; 6], false, false);
+        assert_eq!(missing.status, ProbeStatus::MissingDtbNode);
+        assert!(!missing.status.is_ready());
+
+        let pending = evaluate_wifi_probe(
+            true,
+            true,
+            0x1880_0000,
+            true,
+            true,
+            [0xC8, 0x58, 0x95, 0xAA, 0xB2, 0xCD],
+            false,
+            false,
+        );
+        assert_eq!(pending.status, ProbeStatus::HardwareDisabled);
+        assert!(!pending.status.is_ready());
+        assert_eq!(pending.icnss_base, 0x1880_0000);
+        assert!(pending.mac_found);
     }
 }

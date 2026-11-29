@@ -15,6 +15,7 @@ pub mod calculator;
 pub mod calendar;
 pub mod clock;
 pub mod components;
+pub mod connectivity;
 pub mod contacts;
 pub mod font;
 pub mod notifications;
@@ -41,6 +42,10 @@ pub use clock::{ClockAppState, ClockTab, DateTime, TimezoneId, WallClockSource};
 pub use contacts::{
     ContactEntry, ContactField, ContactGroup, ContactsError, ContactsState, ContactsView,
     CONTACTS_BLOCK_BYTES, MAX_CONTACTS,
+};
+pub use connectivity::{
+    format_mac_colon, WifiConfigState, WifiEditorField, WifiError, WifiProfile, WifiRadioPhase,
+    WifiSecurityKind, WifiView, MAX_WIFI_PROFILES, NETCFG_BLOCK_BYTES,
 };
 
 pub use components::PixelSurface;

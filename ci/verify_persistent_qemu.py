@@ -146,8 +146,8 @@ def main() -> int:
     seed_line = next((ln.strip() for ln in b1_text.splitlines() if "[PERSIST-SEED]" in ln), "")
     boot1_line = next((ln.strip() for ln in b1_text.splitlines() if "[PERSIST-BOOT]" in ln), "")
     check(
-        "Boot 1 formatted IndFS & seeded Settings/Calendar/Notes/Contacts",
-        "wrote settings=true calendar=true notes=true contacts=true boot=1" in seed_line
+        "Boot 1 formatted IndFS & seeded Settings/Calendar/Notes/Contacts/Netcfg",
+        "wrote settings=true calendar=true notes=true contacts=true netcfg=true boot=1" in seed_line
         and "formatted=true mounted_existing=false boot=1" in boot1_line,
         seed_line or boot1_line,
     )
@@ -164,10 +164,11 @@ def main() -> int:
     boot2_line = next((ln.strip() for ln in b2_text.splitlines() if "[PERSIST-BOOT]" in ln), "")
     check("Stage 160_PERSISTENT_OS_BOOT emitted on Boot 2", "[STAGE:160_PERSISTENT_OS_BOOT]" in b2_text)
     check(
-        "Cross-reboot state restored (boot=2, settings, 2 calendar events, 2 contacts, notes, IndFS)",
+        "Cross-reboot state restored (boot=2, settings, 2 calendar events, 2 contacts, 1 wifi, notes, IndFS)",
         "mounted_existing=true boot=2 settings=true cal_events=2" in boot2_line
         and "notes=true" in boot2_line
         and "contacts=2" in boot2_line
+        and "wifi=1" in boot2_line
         and "posture=Persistent" in boot2_line,
         boot2_line,
     )

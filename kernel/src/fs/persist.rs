@@ -16,12 +16,13 @@ use crate::fs::indfs::{IndFs, Superblock, SUPERBLOCK_BLOCK_NUM};
 use crate::sync::Spinlock;
 use crate::ui::app_runtime::{seal_ui_block, verify_ui_block, UI_BLOCK_HDR_LEN};
 use crate::ui::calendar::CAL_BLOCK_BYTES;
+use crate::ui::connectivity::NETCFG_BLOCK_BYTES;
 use crate::ui::contacts::CONTACTS_BLOCK_BYTES;
 use crate::ui::notifications::AisSafetyMode;
 use crate::ui::settings_store::{ConsentScope, PersistencePosture, SETTINGS_BLOCK_BYTES};
 use crate::ui::shell::{
     IndosShellState, PERSIST_DIRTY_ALL, PERSIST_DIRTY_CALENDAR, PERSIST_DIRTY_CLOCK,
-    PERSIST_DIRTY_CONTACTS, PERSIST_DIRTY_NOTES, PERSIST_DIRTY_SETTINGS,
+    PERSIST_DIRTY_CONTACTS, PERSIST_DIRTY_NETCFG, PERSIST_DIRTY_NOTES, PERSIST_DIRTY_SETTINGS,
 };
 
 pub const FILE_BOOTMETA: &str = "bootmeta.db";
@@ -29,10 +30,11 @@ pub const FILE_SETTINGS: &str = "settings.db";
 pub const FILE_CALENDAR: &str = "calendar.db";
 pub const FILE_NOTES: &str = "notes.db";
 pub const FILE_CONTACTS: &str = "contacts.db";
+pub const FILE_NETCFG: &str = "netcfg.db";
 
 const BOOTMETA_MAGIC: [u8; 4] = *b"IBMT";
 const BOOTMETA_VERSION: u32 = 1;
-const BOOTMETA_PAYLOAD_LEN: usize = 40;
+const BOOTMETA_PAYLOAD_LEN: usize = 44;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PersistentBootMeta {
@@ -43,6 +45,7 @@ pub struct PersistentBootMeta {
     pub calendar_crc: u32,
     pub notes_crc: u32,
     pub contacts_crc: u32,
+    pub netcfg_crc: u32,
     pub settings_fnv: u64,
 }
 
@@ -56,6 +59,7 @@ impl PersistentBootMeta {
             calendar_crc: 0,
             notes_crc: 0,
             contacts_crc: 0,
+            netcfg_crc: 0,
             settings_fnv: 0,
         }
     }
@@ -70,6 +74,7 @@ impl PersistentBootMeta {
         out[p + 28..p + 32].copy_from_slice(&self.notes_crc.to_le_bytes());
         out[p + 32] = self.has_manual_clock as u8;
         out[p + 36..p + 40].copy_from_slice(&self.contacts_crc.to_le_bytes());
+        out[p + 40..p + 44].copy_from_slice(&self.netcfg_crc.to_le_bytes());
         seal_ui_block(BOOTMETA_MAGIC, BOOTMETA_VERSION, BOOTMETA_PAYLOAD_LEN, out)
     }
 
@@ -84,6 +89,11 @@ impl PersistentBootMeta {
         } else {
             0
         };
+        let netcfg_crc = if p.len() >= 44 {
+            u32::from_le_bytes([p[40], p[41], p[42], p[43]])
+        } else {
+            0
+        };
         Ok(Self {
             boot_count: u64::from_le_bytes([p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7]]),
             last_boot_utc_sec: i64::from_le_bytes([p[8], p[9], p[10], p[11], p[12], p[13], p[14], p[15]]),
@@ -92,6 +102,7 @@ impl PersistentBootMeta {
             notes_crc: u32::from_le_bytes([p[28], p[29], p[30], p[31]]),
             has_manual_clock: p[32] != 0,
             contacts_crc,
+            netcfg_crc,
             settings_fnv: 0,
         })
     }
@@ -110,6 +121,7 @@ pub struct PersistentBootReport {
     pub loaded_calendar_events: usize,
     pub loaded_notes: bool,
     pub loaded_contacts: usize,
+    pub loaded_wifi_profiles: usize,
     pub loaded_manual_clock: bool,
 }
 
@@ -127,6 +139,7 @@ impl PersistentBootReport {
             loaded_calendar_events: 0,
             loaded_notes: false,
             loaded_contacts: 0,
+            loaded_wifi_profiles: 0,
             loaded_manual_clock: false,
         }
     }
@@ -138,11 +151,13 @@ pub struct PersistentFlushReport {
     pub wrote_calendar: bool,
     pub wrote_notes: bool,
     pub wrote_contacts: bool,
+    pub wrote_netcfg: bool,
     pub wrote_bootmeta: bool,
     pub boot_count: u64,
     pub calendar_crc: u32,
     pub notes_crc: u32,
     pub contacts_crc: u32,
+    pub netcfg_crc: u32,
 }
 
 struct PersistMountState {
@@ -236,6 +251,14 @@ pub fn boot_init_and_load_on<D: BlockDevice + ?Sized>(
         }
     }
 
+    if read_named_block(&indfs, dev, FILE_NETCFG, &mut blk)? {
+        let nc_blk: &[u8; NETCFG_BLOCK_BYTES] = &*blk;
+        if let Ok(cnt) = ui.wifi.deserialize_block(nc_blk) {
+            report.loaded_wifi_profiles = cnt;
+            meta.netcfg_crc = ui.wifi.saved_crc32c;
+        }
+    }
+
     if meta.has_manual_clock {
         ui.manual_epoch_override = Some((meta.manual_epoch_sec, now_mono_ms));
         report.loaded_manual_clock = true;
@@ -259,6 +282,9 @@ pub fn boot_init_and_load_on<D: BlockDevice + ?Sized>(
         ui.contacts.serialize_block(&mut *blk);
         indfs.write_named_block(dev, FILE_CONTACTS, &*blk)?;
         meta.contacts_crc = ui.contacts.saved_crc32c;
+        ui.wifi.serialize_block(&mut *blk);
+        indfs.write_named_block(dev, FILE_NETCFG, &*blk)?;
+        meta.netcfg_crc = ui.wifi.saved_crc32c;
     }
 
     meta.serialize_block(&mut *blk);
@@ -288,11 +314,13 @@ pub fn flush_state_on<D: BlockDevice + ?Sized>(
         wrote_calendar: false,
         wrote_notes: false,
         wrote_contacts: false,
+        wrote_netcfg: false,
         wrote_bootmeta: false,
         boot_count: meta.boot_count,
         calendar_crc: meta.calendar_crc,
         notes_crc: meta.notes_crc,
         contacts_crc: meta.contacts_crc,
+        netcfg_crc: meta.netcfg_crc,
     };
 
     if (flags & PERSIST_DIRTY_SETTINGS) != 0 {
@@ -324,6 +352,14 @@ pub fn flush_state_on<D: BlockDevice + ?Sized>(
         meta.contacts_crc = ui.contacts.saved_crc32c;
         rep.contacts_crc = meta.contacts_crc;
         rep.wrote_contacts = true;
+    }
+
+    if (flags & PERSIST_DIRTY_NETCFG) != 0 {
+        ui.wifi.serialize_block(&mut *blk);
+        indfs.write_named_block(dev, FILE_NETCFG, &*blk)?;
+        meta.netcfg_crc = ui.wifi.saved_crc32c;
+        rep.netcfg_crc = meta.netcfg_crc;
+        rep.wrote_netcfg = true;
     }
 
     if (flags & PERSIST_DIRTY_CLOCK) != 0 {
@@ -429,11 +465,13 @@ pub fn flush_if_persistent(
             wrote_calendar: false,
             wrote_notes: false,
             wrote_contacts: false,
+            wrote_netcfg: false,
             wrote_bootmeta: false,
             boot_count: meta.boot_count,
             calendar_crc: meta.calendar_crc,
             notes_crc: meta.notes_crc,
             contacts_crc: meta.contacts_crc,
+            netcfg_crc: meta.netcfg_crc,
         });
     }
 
