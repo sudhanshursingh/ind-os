@@ -898,9 +898,14 @@ mod ux01_shell_acceptance {
             ShellScreen::DisplayTest,
             ShellScreen::HardwareDiagnostics,
         ];
-        for (slot, &expected) in launcher_apps.iter().enumerate() {
+        for &expected in launcher_apps.iter() {
             let l_targets = screen_layout_targets(ShellScreen::AppLauncher);
-            let card = l_targets.slice()[4 + slot];
+            let card = l_targets
+                .slice()
+                .iter()
+                .find(|t| t.action == UiAction::OpenScreen(expected) && t.y >= 410 && t.y < 1700)
+                .copied()
+                .expect("Launcher app card");
             tap_target(&mut harness, &mut ui, card);
             assert_eq!(ui.screen, expected);
             let back_btn = screen_layout_targets(ui.screen).slice()[1];
@@ -1040,8 +1045,12 @@ mod ux01_shell_acceptance {
 
         let mut fbs = [alloc_fb(), alloc_fb(), alloc_fb(), alloc_fb()];
         let home_t = screen_layout_targets(ShellScreen::Home);
-        let theme_btn = home_t.slice()[4];
-        assert_eq!(theme_btn.action, UiAction::CycleTheme);
+        let theme_btn = home_t
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::CycleTheme)
+            .copied()
+            .expect("Home Appearance theme toggle");
 
         for i in 0..4 {
             render_full(&mut fbs[i], &ui, 25);
@@ -3053,5 +3062,162 @@ mod ux05_accessibility_and_cross_system_quality {
         assert_eq!(rebooted.settings.theme(), ThemeId::IndigoDark);
         assert_eq!(rebooted.calendar.events[0].title_str(), "Persistent Meeting");
         assert!(rebooted.runtime.notes.active().text().ends_with("Persistent"));
+    }
+
+    #[test]
+    fn sprint4_home_redesign_launcher_search_categories_and_consumer_dock() {
+        use crate::ui::clock::WallClockSource;
+        use crate::ui::shell::{filter_launcher_catalog, LauncherCategory, LAUNCHER_CATALOG_LEN};
+        use crate::ui::{AppSlot, LauncherCategory as LC, SystemSnapshot};
+
+        reset_telemetry_for_test();
+        let mut harness = KernelTouchControllerHarness::new();
+        let mut ui = IndosShellState::new();
+        let mut fb = alloc_fb();
+        let mut fb_with_ev = alloc_fb();
+
+        let mut snap = SystemSnapshot::empty();
+        snap.timer_live = true;
+        snap.wall_source = WallClockSource::QemuPl031Rtc;
+        snap.wall_epoch_sec = 1_795_933_800; // 2026-11-29 12:00 IST
+        snap.monotonic_ms = 5_000;
+        ui.sync_time_tick(&snap);
+
+        // 1. Consumer Home & Dock never promote hardware diagnostics / touch canvas
+        let home_t = layout_targets(&ui);
+        for t in home_t.slice() {
+            assert!(
+                !matches!(
+                    t.action,
+                    UiAction::OpenScreen(ShellScreen::TouchTest)
+                        | UiAction::OpenScreen(ShellScreen::DisplayTest)
+                        | UiAction::OpenScreen(ShellScreen::HardwareDiagnostics)
+                ),
+                "Home screen must not surface developer/calibration screen '{}'",
+                t.label
+            );
+        }
+        let dock_actions: Vec<UiAction> = home_t
+            .slice()
+            .iter()
+            .filter(|t| t.y >= 1880 && t.y < crate::ui::NAV_BAR_Y as u32)
+            .map(|t| t.action)
+            .collect();
+        assert_eq!(
+            dock_actions,
+            vec![
+                UiAction::OpenApp(AppSlot::Calendar),
+                UiAction::OpenApp(AppSlot::Clock),
+                UiAction::OpenApp(AppSlot::Calculator),
+                UiAction::OpenScreen(ShellScreen::AppLauncher),
+            ]
+        );
+
+        // 2. Adding a genuine Calendar event updates Home Today's Schedule widget visibly
+        render_snap(&mut fb, &ui, &snap);
+        let mut noop = || {};
+        crate::ui::shell::execute_ui_action(&mut ui, UiAction::CalNewEvent, true, &mut noop);
+        crate::ui::shell::execute_ui_action(&mut ui, UiAction::CalEditorAppend("Design Review"), true, &mut noop);
+        crate::ui::shell::execute_ui_action(&mut ui, UiAction::CalEditorSave, true, &mut noop);
+        render_snap(&mut fb_with_ev, &ui, &snap);
+        assert_ne!(fb, fb_with_ev, "Home Today Schedule widget must reflect genuine events");
+
+        // 3. Tapping Search Capsule on Home opens AppLauncher with interactive QWERTY search
+        let srch_btn = layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::LauncherOpenSearch)
+            .copied()
+            .expect("Home Search Capsule");
+        tap_target(&mut harness, &mut ui, srch_btn);
+        assert_eq!(ui.screen, ShellScreen::AppLauncher);
+        assert!(ui.launcher_search_open);
+
+        for ch in [b'c', b'a', b'l'] {
+            let key = layout_targets(&ui)
+                .slice()
+                .iter()
+                .find(|t| t.action == UiAction::LauncherSearchChar(ch))
+                .copied()
+                .expect("Search QWERTY key");
+            tap_target(&mut harness, &mut ui, key);
+        }
+        assert_eq!(ui.launcher_query_str(), "cal");
+        let mut matched = [0usize; LAUNCHER_CATALOG_LEN];
+        let m_cnt = filter_launcher_catalog(LauncherCategory::All, "cal", &mut matched);
+        assert!(m_cnt >= 2, "Calendar & Calculator must match 'cal'");
+        let cal_only = filter_launcher_catalog(LauncherCategory::All, "calcul", &mut matched);
+        assert_eq!(cal_only, 1, "Only Calculator matches 'calcul'");
+
+        // Render & audit geometry + punch-hole with search keyboard open
+        let srch_targets = layout_targets(&ui);
+        let srch_sl = srch_targets.slice();
+        for (i, &t) in srch_sl.iter().enumerate() {
+            assert!(t.h as usize >= crate::ui::TOUCH_TARGET_MIN_H, "key too short: {}", t.label);
+            for (j, &o) in srch_sl.iter().enumerate() {
+                if i != j {
+                    let ov = t.x < o.x + o.w && t.x + t.w > o.x && t.y < o.y + o.h && t.y + t.h > o.y;
+                    assert!(!ov, "Launcher search overlap {} vs {}", t.label, o.label);
+                }
+            }
+        }
+        assert!(ui.semantic_tree().audit_complete(srch_sl.len()).is_ok());
+        render_snap(&mut fb, &ui, &snap);
+        let bar_bg = ui.settings.effective_palette().status_bar_bg;
+        for py in 12usize..52usize {
+            for px in PUNCH_HOLE_X0..PUNCH_HOLE_X1 {
+                assert_eq!(fb[py * HANOIP_PANEL_WIDTH + px], bar_bg);
+            }
+        }
+
+        // Launch Calendar directly from filtered search results
+        let cal_res = srch_sl
+            .iter()
+            .find(|t| t.action == UiAction::OpenApp(AppSlot::Calendar) && t.y >= 410 && t.y < 1700)
+            .copied()
+            .expect("Calendar filtered result");
+        tap_target(&mut harness, &mut ui, cal_res);
+        assert_eq!(ui.screen, ShellScreen::CalendarApp);
+
+        // 4. Empty search state + Clear button + Category tabs
+        let apps_btn = layout_targets(&ui).slice()[3];
+        tap_target(&mut harness, &mut ui, apps_btn);
+        assert_eq!(ui.screen, ShellScreen::AppLauncher);
+        for _ in 0..2 {
+            let z_key = layout_targets(&ui)
+                .slice()
+                .iter()
+                .find(|t| t.action == UiAction::LauncherSearchChar(b'z'))
+                .copied();
+            if let Some(k) = z_key {
+                tap_target(&mut harness, &mut ui, k);
+            } else {
+                crate::ui::shell::execute_ui_action(&mut ui, UiAction::LauncherSearchChar(b'z'), true, &mut noop);
+            }
+        }
+        assert_eq!(filter_launcher_catalog(LC::All, ui.launcher_query_str(), &mut matched), 0);
+        render_snap(&mut fb, &ui, &snap);
+
+        let clr_btn = layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::LauncherSearchClear)
+            .copied()
+            .expect("Clear Search");
+        tap_target(&mut harness, &mut ui, clr_btn);
+        assert_eq!(ui.launcher_query_len, 0);
+        assert!(!ui.launcher_search_open);
+
+        for cat in [LC::Everyday, LC::System, LC::Utilities, LC::All] {
+            let tab = layout_targets(&ui)
+                .slice()
+                .iter()
+                .find(|t| t.action == UiAction::LauncherSetCategory(cat))
+                .copied()
+                .expect("Launcher category tab");
+            tap_target(&mut harness, &mut ui, tab);
+            assert_eq!(ui.launcher_category, cat);
+            render_snap(&mut fb, &ui, &snap);
+        }
     }
 }

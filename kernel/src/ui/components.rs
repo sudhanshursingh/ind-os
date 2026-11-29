@@ -440,37 +440,43 @@ pub fn draw_status_bar<S: PixelSurface + ?Sized>(
         "--:--"
     };
 
-    // Left of punch-hole (`x = 36..440`): clock/brand + optional quiet unread notification pill
+    // Left of punch-hole (`x = 36..440`): refined Ind OS signature mark on Home, crisp time in apps
     let badge_x = if on_home {
-        fill_rounded_rect(surf, SCREEN_MARGIN_X, 24, 14, 14, 7, pal.saffron);
+        fill_rounded_rect(surf, SCREEN_MARGIN_X, 24, 14, 14, 7, pal.accent);
         draw_string_aa(surf, SCREEN_MARGIN_X + 24, 18, "Ind OS", pal.text0, pal.status_bar_bg, 2);
         180usize
     } else {
         draw_string_aa(surf, SCREEN_MARGIN_X, 18, clk, pal.text0, pal.status_bar_bg, 2);
-        204usize
+        196usize
     };
 
     if unread_notifs > 0 {
         let cnt_str = format_u64_buf(unread_notifs as u64, &mut cnt_buf);
-        let bw = draw_pill_badge(surf, badge_x, 15, 34, cnt_str, pal.saffron_soft, pal.saffron, 2);
-        let _ = bw;
+        let _ = draw_pill_badge(surf, badge_x, 15, 34, cnt_str, pal.saffron_soft, pal.saffron, 2);
     } else if dnd_enabled {
-        draw_pill_badge(surf, badge_x, 15, 34, "DND", pal.surface_alt, pal.text1, 2);
+        let _ = draw_pill_badge(surf, badge_x, 15, 34, "DND", pal.surface_alt, pal.text1, 2);
     }
 
     // Center camera cutout clearance (`460..620`) explicitly clean
     let _ = (PUNCH_HOLE_X0, PUNCH_HOLE_X1);
 
-    // Right of punch-hole (`x = 640..1044`): quiet active status dots + theme short name + pull chevron
-    let touch_dot = if touch_ready { pal.ok } else { pal.warn };
-    let ais_dot = match ais_mode {
-        AisSafetyMode::Active => pal.accent,
-        AisSafetyMode::Restricted => pal.warn,
-        AisSafetyMode::Killed => pal.alert,
-    };
-    fill_rounded_rect(surf, 670, 26, 12, 12, 6, ais_dot);
-    fill_rounded_rect(surf, 700, 26, 12, 12, 6, touch_dot);
-    draw_string_aa(surf, 730, 18, theme_short, pal.text1, pal.status_bar_bg, 2);
+    // Right of punch-hole (`x = 640..1044`): clear consumer indicators + pull chevron
+    match ais_mode {
+        AisSafetyMode::Killed => {
+            let _ = draw_pill_badge(surf, 650, 15, 34, "AI Off", pal.alert, pal.on_accent, 2);
+        }
+        AisSafetyMode::Restricted => {
+            let _ = draw_pill_badge(surf, 646, 15, 34, "Safe", pal.saffron_soft, pal.saffron, 2);
+        }
+        AisSafetyMode::Active => {
+            if !touch_ready && !on_home {
+                fill_rounded_rect(surf, 760, 26, 10, 10, 5, pal.warn);
+            }
+        }
+    }
+    let th_w = measure_str_px(theme_short, 2);
+    let th_x = 976usize.saturating_sub(th_w);
+    draw_string_aa(surf, th_x, 18, theme_short, pal.text1, pal.status_bar_bg, 2);
     draw_icon(surf, 996, 16, 32, IconKind::ChevronDown, pal.text1);
 }
 
@@ -496,10 +502,10 @@ pub fn draw_navigation_bar<S: PixelSurface + ?Sized>(
         let sy = NAV_BAR_Y + 20;
         let sh = 88;
         if pressed || active {
-            let pill_w = 180usize;
+            let pill_w = 160usize;
             let px = sx + (sw - pill_w) / 2;
             let pill_bg = if pressed { pal.accent_soft } else { pal.surface_alt };
-            fill_rounded_rect(surf, px, sy + 12, pill_w, sh - 24, 32, pill_bg);
+            fill_rounded_rect(surf, px, sy + 14, pill_w, sh - 28, 30, pill_bg);
         }
         let fg = if !enabled {
             pal.disabled_fg
@@ -508,7 +514,7 @@ pub fn draw_navigation_bar<S: PixelSurface + ?Sized>(
         } else {
             pal.text1
         };
-        let ic_size = if idx == 1 { 42 } else { 34 };
+        let ic_size = if idx == 1 { 46 } else { 34 };
         draw_icon(
             surf,
             sx + (sw - ic_size) / 2,

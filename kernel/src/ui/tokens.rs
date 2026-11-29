@@ -1,10 +1,10 @@
-//! Normative & Visual Design Tokens for Ind OS (`UX-01 Visual Refinement`)
+//! Normative & Visual Design Tokens for Ind OS (`UX-01` -> Sprint 4 Cobalt & Warm Ivory Refresh)
 //!
-//! Warm Ivory Light (`LightCrisp`) is the default presentation:
-//! - Warm ivory canvas (`#F7F5F0`), clean white elevated cards (`#FFFFFF`)
-//! - Deep indigo primary brand (`#3B3299`), soft violet selection (`#E9E6FC`)
-//! - Restrained saffron secondary highlights (`#E0821D`), soft surface lips (`#E4E0D6`)
-//! - Carefully crafted Indigo Dark, OLED Black, and Amber Night palettes
+//! Warm Ivory Light (`LightCrisp`) is the default consumer presentation:
+//! - Warm linen-ivory canvas (`#F7F4EC`), crisp elevated white cards (`#FFFFFF`)
+//! - Sophisticated cobalt-indigo primary (`#2844C4`), delicate cobalt mist selection (`#E7EDFD`)
+//! - Restrained ochre-saffron secondary accents (`#C46E1C`), whisper surface lips (`#E1DCD0`)
+//! - Coordinated Indigo Dark, OLED Black, and Amber Night palettes
 
 pub const HANOIP_WIDTH: usize = 1080;
 pub const HANOIP_HEIGHT: usize = 2460;
@@ -90,27 +90,27 @@ impl ThemeId {
     pub const fn palette(self) -> ThemePalette {
         match self {
             Self::LightCrisp => ThemePalette {
-                base0: 0xFFF7_F5F0,         // Warm ivory canvas
-                base1: 0xFFFF_FFFF,         // Crisp elevated white surface
-                surface_alt: 0xFFEF_ECE4,   // Soft warm stone tint
-                shadow_lip: 0xFFE4_E0D6,    // Whisper bottom elevation lip
-                border_subtle: 0xFFE5_E1D8, // Gentle hairline divider
-                border_focus: 0xFF3E_34A8,  // Deep indigo focus
-                accent: 0xFF3B_3299,        // Primary brand deep indigo
-                accent_soft: 0xFFE9_E6FC,   // Soft violet selection tint
-                saffron: 0xFFE0_821D,       // Restrained saffron accent
-                saffron_soft: 0xFFFA_ECDC,  // Warm saffron tint
+                base0: 0xFFF7_F4EC,         // Warm linen-ivory consumer canvas
+                base1: 0xFFFF_FFFF,         // Pure elevated card surface
+                surface_alt: 0xFFEC_E8DE,   // Soft warm stone surface
+                shadow_lip: 0xFFE1_DCD0,    // Whisper 2px elevation lip
+                border_subtle: 0xFFE5_E0D5, // Quiet hairline divider
+                border_focus: 0xFF1B_34A2,  // Deep cobalt active/focus
+                accent: 0xFF28_44C4,        // Primary brand cobalt-indigo
+                accent_soft: 0xFFE7_EDFD,   // Delicate cobalt mist wash
+                saffron: 0xFFC4_6E1C,       // Restrained burnished ochre-saffron
+                saffron_soft: 0xFFFA_F0E2,  // Soft parchment-amber tint
                 on_accent: 0xFFFF_FFFF,
-                ok: 0xFF15_855E,
-                warn: 0xFFC7_7700,
-                alert: 0xFFD1_3B3B,
-                text0: 0xFF19_1B24,         // Refined charcoal ink
-                text1: 0xFF63_6677,         // Calm slate secondary text
+                ok: 0xFF16_7D58,
+                warn: 0xFFB8_6B0A,
+                alert: 0xFFC9_3838,
+                text0: 0xFF15_1824,         // Crisp ink charcoal
+                text1: 0xFF5D_6273,         // Calm slate graphite secondary text
                 disabled_fg: 0xFF9C_9FA8,
-                disabled_bg: 0xFFEB_E8E0,
-                status_bar_bg: 0xFFF7_F5F0, // Seamless top canvas blend
-                nav_bar_bg: 0xFFF7_F5F0,    // Seamless bottom gesture zone
-                wallpaper_arc: 0xFFEF_ECE4, // Subtle ivory tonal curve
+                disabled_bg: 0xFFE9_E5DB,
+                status_bar_bg: 0xFFF7_F4EC, // Seamless top canvas blend
+                nav_bar_bg: 0xFFF7_F4EC,    // Seamless bottom gesture zone
+                wallpaper_arc: 0xFFEF_EBE1, // Subtle architectural warm paper tone
             },
             Self::IndigoDark => ThemePalette {
                 base0: 0xFF0F_1118,         // Refined deep navy-charcoal

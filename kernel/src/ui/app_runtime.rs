@@ -283,9 +283,9 @@ impl NotesAppState {
     pub const fn new() -> Self {
         Self {
             docs: [
-                NoteDocument::new_seeded("Session Note 1", b"Ind OS RAM Workspace"),
-                NoteDocument::new_seeded("Touch Log", b""),
-                NoteDocument::new_seeded("Scratch Pad", b""),
+                NoteDocument::new_seeded("Quick Note", b""),
+                NoteDocument::new_seeded("Checklist", b""),
+                NoteDocument::new_seeded("Scratchpad", b""),
             ],
             active_doc: 0,
             dirty: false,

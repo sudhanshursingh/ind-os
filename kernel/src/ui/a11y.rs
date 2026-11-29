@@ -9,7 +9,7 @@
 use crate::ui::shell::{IndosShellState, ShellScreen, UiAction, UiRole, UiTarget};
 use crate::ui::tokens::{HANOIP_HEIGHT, HANOIP_WIDTH, NAV_BAR_H, NAV_BAR_Y, STATUS_BAR_H};
 
-pub const MAX_SEMANTIC_NODES: usize = 56;
+pub const MAX_SEMANTIC_NODES: usize = 68;
 pub const MAGNIFIER_MIN_PCT: u16 = 100;
 pub const MAGNIFIER_MAX_PCT: u16 = 400;
 

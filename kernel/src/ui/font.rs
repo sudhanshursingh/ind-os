@@ -5,7 +5,7 @@
 //! - Provides smooth rounded-bar geometric Hero Clock numerals (`draw_hero_clock`) for Home.
 //! - Provides harmonious rounded-squircle App Icons (`AppIconKind`, `draw_app_icon`) and geometric system icons.
 
-use crate::ui::components::{fill_rounded_rect, draw_border, mix_rgb, PixelSurface};
+use crate::ui::components::{draw_line_segment, draw_border, fill_rounded_rect, mix_rgb, PixelSurface};
 use crate::ui::tokens::ThemePalette;
 
 pub const GLYPH_W: usize = 8;
@@ -700,41 +700,72 @@ pub fn draw_prop_char_aa<S: PixelSurface + ?Sized>(
     ink_w * scale + (scale + 1).max(2)
 }
 
-/// Renders crisp large geometric vector numerals (`MM:SS` or `HH:MM`) without blocky bitmap magnification.
-pub fn draw_hero_clock<S: PixelSurface + ?Sized>(
+/// Measures width of geometric numerals rendered by `draw_hero_digits`.
+pub fn measure_hero_digits_px(digits_text: &str, dw: usize, gap: usize, colon_w: usize) -> usize {
+    let mut total_w = 0usize;
+    let bytes = digits_text.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        let w = if b == b':' {
+            colon_w
+        } else if b == b'1' {
+            (dw * 3) / 4
+        } else {
+            dw
+        };
+        total_w += w;
+        if i + 1 < bytes.len() {
+            total_w += gap;
+        }
+    }
+    total_w
+}
+
+/// Renders crisp large geometric numerals left-aligned at `(x, y)` with bespoke dimensions.
+pub fn draw_hero_digits<S: PixelSurface + ?Sized>(
     surf: &mut S,
-    cx: usize,
+    x: usize,
     y: usize,
+    dh: usize,
+    dw: usize,
+    thick: usize,
+    gap: usize,
     digits_text: &str,
     fg: u32,
     colon_color: u32,
-) {
-    // 5 glyph slots: `D D : D D` (`72 px` digit width + `20 px` gap, `32 px` colon width)
-    let dw = 74usize;
-    let dh = 132usize;
-    let thick = 14usize;
-    let gap = 22usize;
-    let colon_w = 34usize;
-
-    let mut total_w = 0usize;
-    for &b in digits_text.as_bytes() {
-        total_w += if b == b':' { colon_w } else { dw } + gap;
-    }
-    total_w = total_w.saturating_sub(gap);
-
-    let mut cur_x = cx.saturating_sub(total_w / 2);
-    for &b in digits_text.as_bytes() {
+) -> usize {
+    let colon_w = (thick + 8).min(dw / 2);
+    let mut cur_x = x;
+    let bytes = digits_text.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
         if b == b':' {
-            let dot_x = cur_x + (colon_w - thick) / 2;
-            fill_rounded_rect(surf, dot_x, y + dh / 3 - thick / 2, thick, thick, thick / 2, colon_color);
-            fill_rounded_rect(surf, dot_x, y + (dh * 2) / 3 - thick / 2, thick, thick, thick / 2, colon_color);
-            cur_x += colon_w + gap;
+            let dot_sz = thick.max(10);
+            let dot_x = cur_x + colon_w.saturating_sub(dot_sz) / 2;
+            fill_rounded_rect(surf, dot_x, y + (dh * 32) / 100 - dot_sz / 2, dot_sz, dot_sz, dot_sz / 2, colon_color);
+            fill_rounded_rect(surf, dot_x, y + (dh * 68) / 100 - dot_sz / 2, dot_sz, dot_sz, dot_sz / 2, colon_color);
+            cur_x += colon_w;
+            if i + 1 < bytes.len() {
+                cur_x += gap;
+            }
             continue;
         }
-        // Seven-segment smooth rounded pill geometry (`a=top, b=tr, c=br, d=bot, e=bl, f=tl, g=mid`)
+
+        let r_seg = (thick / 2).max(2);
+        if b == b'1' {
+            // Balanced numeral '1' with crisp angled flag & firm weighted vertical stem
+            let w1 = (dw * 3) / 4;
+            let stem_x = cur_x + w1.saturating_sub(thick) / 2 + 2;
+            fill_rounded_rect(surf, stem_x, y, thick, dh, r_seg, fg);
+            fill_rounded_rect(surf, cur_x + w1 / 6, y, (w1 / 2).max(thick), thick, r_seg, fg);
+            cur_x += w1;
+            if i + 1 < bytes.len() {
+                cur_x += gap;
+            }
+            continue;
+        }
+
+        // Seamless overlapping 7-segment architectural grotesque (`a=top, b=tr, c=br, d=bot, e=bl, f=tl, g=mid`)
         let mask: u8 = match b {
             b'0' => 0b0111_111,
-            b'1' => 0b0000_110,
             b'2' => 0b1011_011,
             b'3' => 0b1001_111,
             b'4' => 0b1100_110,
@@ -746,35 +777,57 @@ pub fn draw_hero_clock<S: PixelSurface + ?Sized>(
             b'-' => 0b1000_000,
             _ => 0,
         };
-        let half_h = (dh - thick) / 2;
-        let mid_y = y + half_h;
+        let mid_y = y + (dh.saturating_sub(thick)) / 2;
+        let top_seg_h = (mid_y + thick).saturating_sub(y);
+        let bot_seg_h = (y + dh).saturating_sub(mid_y);
         let rx = cur_x;
-        let r_seg = thick / 2;
-        let inset = 2usize;
 
         if (mask & 0b0000_001) != 0 {
-            fill_rounded_rect(surf, rx + inset, y, dw - inset * 2, thick, r_seg, fg); // top
+            fill_rounded_rect(surf, rx, y, dw, thick, r_seg, fg); // top
         }
         if (mask & 0b0000_010) != 0 {
-            fill_rounded_rect(surf, rx + dw - thick, y + inset, thick, half_h + thick / 2, r_seg, fg); // top-right
+            fill_rounded_rect(surf, rx + dw - thick, y, thick, top_seg_h, r_seg, fg); // top-right
         }
         if (mask & 0b0000_100) != 0 {
-            fill_rounded_rect(surf, rx + dw - thick, mid_y + thick / 2 - inset, thick, half_h + thick / 2, r_seg, fg); // bot-right
+            fill_rounded_rect(surf, rx + dw - thick, mid_y, thick, bot_seg_h, r_seg, fg); // bot-right
         }
         if (mask & 0b0001_000) != 0 {
-            fill_rounded_rect(surf, rx + inset, y + dh - thick, dw - inset * 2, thick, r_seg, fg); // bottom
+            fill_rounded_rect(surf, rx, y + dh - thick, dw, thick, r_seg, fg); // bottom
         }
         if (mask & 0b0010_000) != 0 {
-            fill_rounded_rect(surf, rx, mid_y + thick / 2 - inset, thick, half_h + thick / 2, r_seg, fg); // bot-left
+            fill_rounded_rect(surf, rx, mid_y, thick, bot_seg_h, r_seg, fg); // bot-left
         }
         if (mask & 0b0100_000) != 0 {
-            fill_rounded_rect(surf, rx, y + inset, thick, half_h + thick / 2, r_seg, fg); // top-left
+            fill_rounded_rect(surf, rx, y, thick, top_seg_h, r_seg, fg); // top-left
         }
         if (mask & 0b1000_000) != 0 {
-            fill_rounded_rect(surf, rx + inset, mid_y, dw - inset * 2, thick, r_seg, fg); // middle
+            fill_rounded_rect(surf, rx, mid_y, dw, thick, r_seg, fg); // middle
         }
-        cur_x += dw + gap;
+        cur_x += dw;
+        if i + 1 < bytes.len() {
+            cur_x += gap;
+        }
     }
+    cur_x.saturating_sub(x)
+}
+
+/// Renders crisp large centered geometric numerals (`MM:SS` or `HH:MM`) without bitmap staircasing.
+pub fn draw_hero_clock<S: PixelSurface + ?Sized>(
+    surf: &mut S,
+    cx: usize,
+    y: usize,
+    digits_text: &str,
+    fg: u32,
+    colon_color: u32,
+) {
+    let dw = 72usize;
+    let dh = 132usize;
+    let thick = 18usize;
+    let gap = 20usize;
+    let colon_w = 26usize;
+    let total_w = measure_hero_digits_px(digits_text, dw, gap, colon_w);
+    let start_x = cx.saturating_sub(total_w / 2);
+    let _ = draw_hero_digits(surf, start_x, y, dh, dw, thick, gap, digits_text, fg, colon_color);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -794,9 +847,10 @@ pub enum AppIconKind {
     Clock,
     Calculator,
     Calendar,
+    ThemeSwatch,
 }
 
-/// Renders rich rounded-squircle App Icons with coordinated inner geometric glyphs.
+/// Renders unified Ind OS rounded-squircle App Icons with coordinated inner geometric glyphs.
 pub fn draw_app_icon<S: PixelSurface + ?Sized>(
     surf: &mut S,
     x: usize,
@@ -805,36 +859,46 @@ pub fn draw_app_icon<S: PixelSurface + ?Sized>(
     kind: AppIconKind,
     pal: &ThemePalette,
 ) {
-    let rad = (size / 4).max(16);
+    let rad = ((size * 28) / 100).max(16);
     let (bg, fg, hi) = match kind {
         AppIconKind::AllApps => (pal.accent, pal.on_accent, pal.saffron),
-        AppIconKind::Settings => (0xFF3E_4A61, 0xFFFF_FFFF, pal.saffron),
-        AppIconKind::QuickSettings => (0xFF56_4AE0, 0xFFFF_FFFF, 0xFFAE_F4DC),
-        AppIconKind::AboutIndOs => (0xFF28_245A, 0xFFFF_FFFF, pal.saffron),
-        AppIconKind::TouchLab => (0xFF16_7E5B, 0xFFFF_FFFF, 0xFF9E_F5D3),
-        AppIconKind::DisplayLab => (0xFFC9_6E18, 0xFFFF_FFFF, 0xFFFF_E2B8),
-        AppIconKind::Diagnostics => (0xFF2B_3040, 0xFF9C_A6FF, 0xFF4C_D9A6),
+        AppIconKind::Clock => (0xFF1E_2C56, 0xFFFF_FFFF, pal.saffron),
+        AppIconKind::Calendar => (0xFFFB_F9F4, 0xFF22_2634, 0xFFC4_4F3B),
+        AppIconKind::Calculator => (0xFF1A_5952, 0xFFFF_FFFF, 0xFFD2_EEEA),
+        AppIconKind::Notes => (0xFFC8_8526, 0xFFFC_F9F0, 0xFF6B_4310),
+        AppIconKind::Settings => (0xFF3E_4558, 0xFFFF_FFFF, pal.accent_soft),
+        AppIconKind::QuickSettings => (pal.accent, 0xFFFF_FFFF, 0xFFB8_D0FF),
+        AppIconKind::Notifications => (0xFF47_45A8, 0xFFFF_FFFF, pal.saffron),
+        AppIconKind::WhyExplorer => (0xFF21_6496, 0xFFFF_FFFF, 0xFFAD_E6FF),
+        AppIconKind::Recents => (0xFF39_54B5, 0xFFFF_FFFF, 0xFFC9_D9FF),
+        AppIconKind::AboutIndOs => (0xFF23_3378, 0xFFFF_FFFF, pal.saffron),
         AppIconKind::Home => (pal.accent_soft, pal.accent, pal.saffron),
-        AppIconKind::Notifications => (0xFF5C_3CD9, 0xFFFF_FFFF, pal.saffron),
-        AppIconKind::Notes => (0xFFD9_8A16, 0xFFFF_FFFF, 0xFFFF_EECC),
-        AppIconKind::WhyExplorer => (0xFF22_6B9E, 0xFFFF_FFFF, 0xFF9E_EAFF),
-        AppIconKind::Recents => (0xFF4B_3FA3, 0xFFFF_FFFF, pal.saffron),
-        AppIconKind::Clock => (0xFF1E_2C4A, 0xFFFF_FFFF, pal.saffron),
-        AppIconKind::Calculator => (0xFF1A_5E54, 0xFFFF_FFFF, pal.saffron),
-        AppIconKind::Calendar => (0xFFB5_3B2A, 0xFFFF_FFFF, pal.saffron),
+        AppIconKind::ThemeSwatch => (pal.surface_alt, pal.accent, pal.saffron),
+        // Calm slate-graphite tone clearly distinguishing device utilities from consumer apps
+        AppIconKind::TouchLab => (0xFF4A_5262, 0xFFE8_ECF2, 0xFF9E_C2FF),
+        AppIconKind::DisplayLab => (0xFF4A_5262, 0xFFE8_ECF2, pal.saffron_soft),
+        AppIconKind::Diagnostics => (0xFF40_4756, 0xFFCB_D5F6, 0xFF7B_E0B4),
     };
 
+    // Subtle specular top lip inside exact icon frame (`no OOB beyond (x, y, size, size)`)
     fill_rounded_rect(surf, x, y, size, size, rad, bg);
-    let p = size / 5;
-    let inner = size - p * 2;
+    let edge_hi = mix_rgb(0xFFFF_FFFF, bg, 40);
+    if size >= 48 {
+        let rim = (size / 28).max(2);
+        let pad = rad / 2;
+        fill_rounded_rect(surf, x + pad, y + 2, size.saturating_sub(pad * 2), rim, rim / 2, edge_hi);
+    }
+
+    let p = (size * 22) / 100;
+    let inner = size.saturating_sub(p * 2);
     let ix = x + p;
     let iy = y + p;
 
     match kind {
         AppIconKind::AllApps => {
-            let dot = (inner * 2) / 5;
-            let g = inner - dot * 2;
-            let r = dot / 3;
+            let g = (inner / 6).max(6);
+            let dot = (inner.saturating_sub(g)) / 2;
+            let r = (dot / 3).max(4);
             fill_rounded_rect(surf, ix, iy, dot, dot, r, fg);
             fill_rounded_rect(surf, ix + dot + g, iy, dot, dot, r, hi);
             fill_rounded_rect(surf, ix, iy + dot + g, dot, dot, r, fg);
@@ -844,92 +908,107 @@ pub fn draw_app_icon<S: PixelSurface + ?Sized>(
             let track_h = (inner / 5).max(8);
             let knob = track_h + 6;
             fill_rounded_rect(surf, ix, iy + inner / 4, inner, track_h, track_h / 2, hi);
-            fill_rounded_rect(surf, ix + inner - knob, iy + inner / 4 - 3, knob, knob, knob / 2, fg);
+            fill_rounded_rect(surf, ix + inner.saturating_sub(knob), iy + inner / 4 - 3, knob, knob, knob / 2, fg);
             fill_rounded_rect(surf, ix, iy + (inner * 3) / 4 - track_h, inner, track_h, track_h / 2, fg);
-            fill_rounded_rect(surf, ix + 4, iy + (inner * 3) / 4 - track_h - 3, knob, knob, knob / 2, hi);
+            fill_rounded_rect(surf, ix + 2, iy + (inner * 3) / 4 - track_h - 3, knob, knob, knob / 2, hi);
         }
         AppIconKind::Settings => {
             let ring_w = (inner / 5).max(8);
-            fill_rounded_rect(surf, ix + 2, iy + 2, inner - 4, inner - 4, (inner - 4) / 2, fg);
+            let st = (inner / 7).max(5);
+            let cx = x + size / 2;
+            let cy = y + size / 2;
+            fill_rounded_rect(surf, cx - st / 2, iy - 2, st, inner + 4, st / 2, fg);
+            fill_rounded_rect(surf, ix - 2, cy - st / 2, inner + 4, st, st / 2, fg);
+            fill_rounded_rect(surf, ix + 3, iy + 3, inner.saturating_sub(6), inner.saturating_sub(6), (inner.saturating_sub(6)) / 2, fg);
             fill_rounded_rect(
                 surf,
-                ix + 2 + ring_w,
-                iy + 2 + ring_w,
-                inner - 4 - ring_w * 2,
-                inner - 4 - ring_w * 2,
-                (inner - 4) / 2,
+                ix + 3 + ring_w,
+                iy + 3 + ring_w,
+                inner.saturating_sub(6 + ring_w * 2),
+                inner.saturating_sub(6 + ring_w * 2),
+                (inner.saturating_sub(6)) / 2,
                 bg,
             );
             let hub = ring_w + 4;
-            fill_rounded_rect(surf, x + (size - hub) / 2, y + (size - hub) / 2, hub, hub, hub / 2, hi);
+            fill_rounded_rect(surf, cx - hub / 2, cy - hub / 2, hub, hub, hub / 2, hi);
         }
         AppIconKind::AboutIndOs => {
-            // IndOS Emblem: Stylized balanced dome + saffron core dot
-            fill_rounded_rect(surf, ix + inner / 6, iy + 2, (inner * 2) / 3, (inner * 2) / 3, inner / 3, fg);
-            let pill = (inner / 4).max(10);
-            fill_rounded_rect(surf, x + (size - pill) / 2, y + (size - pill) / 2 - 4, pill, pill, pill / 2, hi);
-            fill_rounded_rect(surf, ix + inner / 4, iy + inner - (inner / 5), inner / 2, inner / 6, 4, fg);
+            let cx = x + size / 2;
+            let st = (inner / 4).max(10);
+            fill_rounded_rect(surf, cx - st / 2, iy + 2, st, st, st / 2, hi);
+            fill_rounded_rect(surf, cx - st / 2, iy + st + (inner / 8).max(4), st, (inner * 5) / 8, st / 2, fg);
         }
         AppIconKind::TouchLab => {
-            // Smooth ripple rings + active contact core
-            fill_rounded_rect(surf, ix, iy, inner, inner, inner / 2, hi);
-            let inset = (inner / 6).max(6);
-            fill_rounded_rect(surf, ix + inset, iy + inset, inner - inset * 2, inner - inset * 2, inner / 2, bg);
-            let core = (inner / 3).max(12);
+            fill_rounded_rect(surf, ix + 2, iy + 2, inner - 4, inner - 4, (inner - 4) / 2, hi);
+            let inset = (inner / 5).max(6);
+            fill_rounded_rect(surf, ix + 2 + inset, iy + 2 + inset, inner - 4 - inset * 2, inner - 4 - inset * 2, inner / 2, bg);
+            let core = (inner / 3).max(10);
             fill_rounded_rect(surf, x + (size - core) / 2, y + (size - core) / 2, core, core, core / 2, fg);
         }
         AppIconKind::DisplayLab => {
-            let bw = (inner - 10) / 3;
+            let gap = 5;
+            let bw = (inner.saturating_sub(gap * 2)) / 3;
             let r = (bw / 3).max(4);
-            fill_rounded_rect(surf, ix, iy + inner / 4, bw, (inner * 3) / 4, r, hi);
-            fill_rounded_rect(surf, ix + bw + 5, iy + inner / 8, bw, (inner * 7) / 8, r, fg);
-            fill_rounded_rect(surf, ix + (bw + 5) * 2, iy, bw, inner, r, pal.accent);
+            fill_rounded_rect(surf, ix, iy + inner / 3, bw, (inner * 2) / 3, r, hi);
+            fill_rounded_rect(surf, ix + bw + gap, iy + inner / 6, bw, (inner * 5) / 6, r, fg);
+            fill_rounded_rect(surf, ix + (bw + gap) * 2, iy, bw, inner, r, pal.accent_soft);
         }
         AppIconKind::Diagnostics => {
-            // Stepped telemetry pulse waveform inside clean bezel
-            let st = (inner / 7).max(6);
-            surf.fill_rect(ix, iy + inner / 2, inner / 4, st, fg);
-            surf.fill_rect(ix + inner / 4, iy + inner / 6, st, inner / 3 + st, hi);
-            surf.fill_rect(ix + inner / 4, iy + inner / 6, inner / 4, st, hi);
-            surf.fill_rect(ix + inner / 2, iy + inner / 6, st, (inner * 2) / 3, hi);
-            surf.fill_rect(ix + inner / 2, iy + (inner * 5) / 6 - st, inner / 4, st, fg);
-            surf.fill_rect(ix + (inner * 3) / 4, iy + inner / 2, inner / 4, st, fg);
+            let st = (inner / 7).max(5);
+            let cy = y + size / 2;
+            draw_line_segment(surf, ix, cy + 4, ix + inner / 4, cy + 4, st, fg);
+            draw_line_segment(surf, ix + inner / 4, cy + 4, ix + (inner * 2) / 5, iy + 4, st, hi);
+            draw_line_segment(surf, ix + (inner * 2) / 5, iy + 4, ix + (inner * 3) / 5, iy + inner - 4, st, hi);
+            draw_line_segment(surf, ix + (inner * 3) / 5, iy + inner - 4, ix + (inner * 3) / 4, cy + 4, st, fg);
+            draw_line_segment(surf, ix + (inner * 3) / 4, cy + 4, ix + inner, cy + 4, st, fg);
         }
         AppIconKind::Home => {
-            let t = (inner / 5).max(8);
-            fill_rounded_rect(surf, ix, iy + inner / 3, inner, (inner * 2) / 3, 10, fg);
-            fill_rounded_rect(surf, ix + inner / 3, iy + inner / 2, inner / 3, inner / 2, 6, hi);
-            fill_rounded_rect(surf, ix - 4, iy + inner / 4, inner + 8, t, t / 2, fg);
+            let st = (inner / 7).max(6);
+            let cx = x + size / 2;
+            draw_line_segment(surf, ix, iy + inner / 2, cx, iy + 4, st, fg);
+            draw_line_segment(surf, cx, iy + 4, ix + inner, iy + inner / 2, st, fg);
+            fill_rounded_rect(surf, ix + inner / 6, iy + inner / 2 - 2, (inner * 2) / 3, inner / 2 + 2, 8, fg);
+            fill_rounded_rect(surf, cx - inner / 6, iy + (inner * 5) / 8, inner / 3, (inner * 3) / 8, 5, hi);
         }
         AppIconKind::Notifications => {
-            let dome_w = (inner * 3) / 5;
-            let dome_h = (inner * 3) / 5;
-            fill_rounded_rect(surf, x + (size - dome_w) / 2, iy + 2, dome_w, dome_h, dome_w / 2, fg);
-            fill_rounded_rect(surf, ix + 4, iy + dome_h - 4, inner - 8, (inner / 5).max(8), 4, fg);
+            let dw = (inner * 5) / 8;
+            let dh = (inner * 3) / 5;
+            fill_rounded_rect(surf, x + (size - dw) / 2, iy + 2, dw, dh, dw / 2, fg);
+            fill_rounded_rect(surf, ix + 4, iy + dh - 6, inner - 8, (inner / 6).max(8), 4, fg);
             let dot = (inner / 4).max(10);
-            fill_rounded_rect(surf, x + (size - dot) / 2, iy + dome_h + (inner / 8).max(4), dot, dot, dot / 2, hi);
+            fill_rounded_rect(surf, x + (size - dot) / 2, iy + dh + (inner / 8).max(4), dot, dot, dot / 2, hi);
         }
         AppIconKind::Notes => {
-            fill_rounded_rect(surf, ix + 2, iy + 4, inner - 4, (inner / 5).max(8), 4, hi);
-            let lh = (inner / 6).max(6);
-            fill_rounded_rect(surf, ix + 4, iy + inner / 3, inner - 8, lh, 3, fg);
-            fill_rounded_rect(surf, ix + 4, iy + (inner * 5) / 8, (inner * 3) / 4, lh, 3, fg);
-            fill_rounded_rect(surf, ix + 4, iy + (inner * 5) / 6, inner / 2, lh, 3, fg);
+            // Crisp warm cream notepad sheet with rich espresso binder strip & clean ruled lines
+            let top_h = (inner / 4).max(7);
+            fill_rounded_rect(surf, ix + 2, iy, inner - 4, inner, 10, fg);
+            fill_rounded_rect(surf, ix + 2, iy, inner - 4, top_h, 6, 0xFF7A_4C14);
+            let lh = (inner / 9).max(3);
+            let lp = ix + (inner / 5).max(6);
+            let lw = inner.saturating_sub((inner / 5).max(6) * 2);
+            fill_rounded_rect(surf, lp, iy + (inner * 44) / 100, lw, lh, lh / 2, hi);
+            fill_rounded_rect(surf, lp, iy + (inner * 62) / 100, (lw * 4) / 5, lh, lh / 2, hi);
+            fill_rounded_rect(surf, lp, iy + (inner * 80) / 100, (lw * 3) / 5, lh, lh / 2, pal.accent);
         }
         AppIconKind::WhyExplorer => {
-            let st = (inner / 6).max(7);
-            fill_rounded_rect(surf, ix + 4, iy + 4, st, inner - 8, st / 2, fg);
-            fill_rounded_rect(surf, ix + 10, iy + inner / 4, inner - 14, st, st / 2, hi);
-            fill_rounded_rect(surf, ix + 10, iy + (inner * 2) / 3, (inner * 2) / 3, st, st / 2, fg);
+            // Clean causal vertical branch nodes
+            let node = (inner / 4).max(12);
+            let st = (node / 2).max(5);
+            let cx = ix + node;
+            draw_line_segment(surf, cx, iy + node / 2, cx, iy + inner - node / 2, st, fg);
+            draw_line_segment(surf, cx, y + size / 2, ix + inner - node / 2, y + size / 2, st, hi);
+            fill_rounded_rect(surf, cx - node / 2, iy + 2, node, node, node / 2, fg);
+            fill_rounded_rect(surf, ix + inner - node, y + size / 2 - node / 2, node, node, node / 2, hi);
+            fill_rounded_rect(surf, cx - node / 2, iy + inner - node - 2, node, node, node / 2, fg);
         }
         AppIconKind::Recents => {
-            let cw = (inner * 3) / 4;
-            let ch = (inner * 3) / 4;
-            fill_rounded_rect(surf, ix, iy, cw, ch, 12, hi);
-            fill_rounded_rect(surf, ix + inner - cw, iy + inner - ch, cw, ch, 12, fg);
+            let cw = (inner * 7) / 10;
+            let ch = (inner * 7) / 10;
+            fill_rounded_rect(surf, ix, iy, cw, ch, 10, hi);
+            fill_rounded_rect(surf, ix + inner - cw, iy + inner - ch, cw, ch, 10, fg);
         }
         AppIconKind::Clock => {
-            let ring_t = (inner / 7).max(6);
+            let ring_t = (inner / 8).max(5);
             fill_rounded_rect(surf, ix, iy, inner, inner, inner / 2, fg);
             fill_rounded_rect(
                 surf,
@@ -942,38 +1021,45 @@ pub fn draw_app_icon<S: PixelSurface + ?Sized>(
             );
             let cx = x + size / 2;
             let cy = y + size / 2;
-            let hand_t = (inner / 10).max(5);
-            fill_rounded_rect(surf, cx - hand_t / 2, iy + ring_t + 6, hand_t, (cy - (iy + ring_t + 6)) + hand_t / 2, 2, fg);
-            fill_rounded_rect(surf, cx - hand_t / 2, cy - hand_t / 2, inner / 3, hand_t, 2, hi);
+            let ht = (inner / 11).max(5);
+            draw_line_segment(surf, cx, cy, cx - inner / 5, cy - inner / 5, ht, fg);
+            draw_line_segment(surf, cx, cy, cx + inner / 4, cy - inner / 8, ht, fg);
+            let hub = ht + 4;
+            fill_rounded_rect(surf, cx - hub / 2, cy - hub / 2, hub, hub, hub / 2, hi);
         }
         AppIconKind::Calculator => {
-            // Display strip at top + balanced 2x2 key grid
             let top_h = (inner / 4).max(12);
             fill_rounded_rect(surf, ix + 2, iy + 2, inner - 4, top_h, 6, hi);
-            let k_y0 = iy + top_h + (inner / 7).max(8);
-            let avail_h = inner.saturating_sub(top_h + (inner / 7).max(8));
-            let gap = (inner / 9).max(6);
+            let k_y0 = iy + top_h + (inner / 7).max(7);
+            let avail_h = inner.saturating_sub(top_h + (inner / 7).max(7));
+            let gap = (inner / 9).max(5);
             let kw = (inner.saturating_sub(gap) / 2).max(10);
             let kh = (avail_h.saturating_sub(gap) / 2).max(10);
             fill_rounded_rect(surf, ix + 2, k_y0, kw - 2, kh, 6, fg);
             fill_rounded_rect(surf, ix + kw + gap, k_y0, kw - 2, kh, 6, fg);
             fill_rounded_rect(surf, ix + 2, k_y0 + kh + gap, kw - 2, kh, 6, fg);
-            fill_rounded_rect(surf, ix + kw + gap, k_y0 + kh + gap, kw - 2, kh, 6, hi);
+            fill_rounded_rect(surf, ix + kw + gap, k_y0 + kh + gap, kw - 2, kh, 6, pal.saffron);
         }
         AppIconKind::Calendar => {
-            // Calendar top binder bar + clean 2x2 date cell grid inside page sheet
-            let top_h = (inner / 4).max(12);
-            fill_rounded_rect(surf, ix + 2, iy + 2, inner - 4, inner - 4, 10, fg);
-            fill_rounded_rect(surf, ix + 2, iy + 2, inner - 4, top_h, 8, hi);
-            let k_y0 = iy + top_h + (inner / 8).max(8);
-            let avail_h = inner.saturating_sub(top_h + (inner / 8).max(8) + 6);
-            let gap = (inner / 10).max(5);
-            let kw = (inner.saturating_sub(gap + 14) / 2).max(8);
-            let kh = (avail_h.saturating_sub(gap) / 2).max(8);
-            fill_rounded_rect(surf, ix + 7, k_y0, kw, kh, 4, bg);
-            fill_rounded_rect(surf, ix + 7 + kw + gap, k_y0, kw, kh, 4, bg);
-            fill_rounded_rect(surf, ix + 7, k_y0 + kh + gap, kw, kh, 4, bg);
-            fill_rounded_rect(surf, ix + 7 + kw + gap, k_y0 + kh + gap, kw, kh, 4, hi);
+            // Top coral-terracotta calendar header + clean ruled cream card & cobalt today square
+            let top_h = (inner * 30) / 100;
+            fill_rounded_rect(surf, ix, iy + 2, inner, top_h, 8, hi);
+            let body_y = iy + top_h - 4;
+            let body_h = inner.saturating_sub(top_h - 4);
+            let gap = (inner / 11).max(4);
+            let kw = (inner.saturating_sub(gap + 8) / 2).max(8);
+            let kh = (body_h.saturating_sub(gap + 10) / 2).max(8);
+            let c_muted = mix_rgb(fg, bg, 48);
+            fill_rounded_rect(surf, ix + 4, body_y + 6, kw, kh, 4, c_muted);
+            fill_rounded_rect(surf, ix + 4 + kw + gap, body_y + 6, kw, kh, 4, c_muted);
+            fill_rounded_rect(surf, ix + 4, body_y + 6 + kh + gap, kw, kh, 4, pal.accent);
+            fill_rounded_rect(surf, ix + 4 + kw + gap, body_y + 6 + kh + gap, kw, kh, 4, c_muted);
+        }
+        AppIconKind::ThemeSwatch => {
+            let dot = (inner / 2).max(14);
+            fill_rounded_rect(surf, ix + 2, iy + (inner - dot) / 2, dot, dot, dot / 2, pal.accent);
+            fill_rounded_rect(surf, ix + inner / 2 - dot / 2, iy + 2, dot, dot, dot / 2, pal.saffron);
+            fill_rounded_rect(surf, ix + inner - dot - 2, iy + (inner - dot) / 2, dot, dot, dot / 2, pal.base1);
         }
     }
 }
@@ -994,6 +1080,8 @@ pub enum IconKind {
     ChevronDown,
     Bell,
     Shield,
+    Search,
+    CloseX,
 }
 
 /// Renders crisp geometric system icons aligned cleanly inside `(x, y, size, size)`.
@@ -1012,28 +1100,22 @@ pub fn draw_icon<S: PixelSurface + ?Sized>(
     match kind {
         IconKind::BackChevron => {
             let h = s / 3;
-            for i in 0..=h {
-                surf.fill_rect(cx + h / 2 - i, cy - i, u, u, color);
-                surf.fill_rect(cx + h / 2 - i, cy + i, u, u, color);
-            }
+            draw_line_segment(surf, cx + h / 2, cy - h, cx - h / 2, cy, u, color);
+            draw_line_segment(surf, cx - h / 2, cy, cx + h / 2, cy + h, u, color);
         }
         IconKind::ChevronRight => {
             let h = s / 4;
-            for i in 0..=h {
-                surf.fill_rect(cx - h / 2 + i, cy - i, u, u, color);
-                surf.fill_rect(cx - h / 2 + i, cy + i, u, u, color);
-            }
+            draw_line_segment(surf, cx - h / 2, cy - h, cx + h / 2, cy, u, color);
+            draw_line_segment(surf, cx + h / 2, cy, cx - h / 2, cy + h, u, color);
         }
         IconKind::ChevronDown => {
             let h = s / 4;
-            for i in 0..=h {
-                surf.fill_rect(cx - i, cy + h / 2 - i, u, u, color);
-                surf.fill_rect(cx + i, cy + h / 2 - i, u, u, color);
-            }
+            draw_line_segment(surf, cx - h, cy - h / 2, cx, cy + h / 2, u, color);
+            draw_line_segment(surf, cx, cy + h / 2, cx + h, cy - h / 2, u, color);
         }
         IconKind::HomeCapsule => {
-            let pw = (s * 4) / 3;
-            let ph = 10usize;
+            let pw = s;
+            let ph = (s / 5).max(8);
             fill_rounded_rect(surf, cx.saturating_sub(pw / 2), cy.saturating_sub(ph / 2), pw, ph, ph / 2, color);
         }
         IconKind::LauncherGrid => {
@@ -1044,7 +1126,7 @@ pub fn draw_icon<S: PixelSurface + ?Sized>(
             let step = dot + gap;
             for r in 0..2 {
                 for c in 0..2 {
-                    fill_rounded_rect(surf, ox + c * step, oy + r * step, dot, dot, 3, color);
+                    fill_rounded_rect(surf, ox + c * step, oy + r * step, dot, dot, (dot / 3).max(2), color);
                 }
             }
         }
@@ -1105,6 +1187,37 @@ pub fn draw_icon<S: PixelSurface + ?Sized>(
             let sh = (s * 2) / 3;
             draw_border(surf, cx - sw / 2, y + s / 6, sw, sh, u, color);
             fill_rounded_rect(surf, cx - sw / 4, cy - sh / 6, sw / 2, sh / 2, sw / 6, color);
+        }
+        IconKind::Search => {
+            let rad = (s * 30) / 100;
+            let lt = (s / 8).max(3);
+            let ring_cx = x + (s * 40) / 100;
+            let ring_cy = y + (s * 40) / 100;
+            let rw = rad * 2;
+            crate::ui::components::draw_rounded_ring(
+                surf,
+                ring_cx.saturating_sub(rad),
+                ring_cy.saturating_sub(rad),
+                rw,
+                rw,
+                rad,
+                lt,
+                color,
+            );
+            draw_line_segment(
+                surf,
+                ring_cx + (rad * 7) / 10,
+                ring_cy + (rad * 7) / 10,
+                x + s - s / 6,
+                y + s - s / 6,
+                lt,
+                color,
+            );
+        }
+        IconKind::CloseX => {
+            let pad = s / 4;
+            draw_line_segment(surf, x + pad, y + pad, x + s - pad, y + s - pad, u, color);
+            draw_line_segment(surf, x + s - pad, y + pad, x + pad, y + s - pad, u, color);
         }
     }
 }
@@ -1173,6 +1286,8 @@ mod tests {
             IconKind::ThemeSunMoon,
             IconKind::Bell,
             IconKind::Shield,
+            IconKind::Search,
+            IconKind::CloseX,
         ];
         for icon in icons {
             let mut canvas = TestCanvas {
@@ -1204,6 +1319,7 @@ mod tests {
             AppIconKind::Clock,
             AppIconKind::Calculator,
             AppIconKind::Calendar,
+            AppIconKind::ThemeSwatch,
         ];
         for a in app_icons {
             let mut canvas = TestCanvas {
