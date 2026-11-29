@@ -1,7 +1,7 @@
 
 ==================================================
  [BOOT] IndK ARM64 Microkernel Starting...
-  Build Commit:   d0740492-dirty
+  Build Commit:   a8916a15-dirty
   Architecture:   aarch64
   Platform:       qemu-virt
 ==================================================
@@ -135,6 +135,7 @@
 [STAGE:20_USER_MODE_HELLO] Executing first user-mode process in EL0
 --------------------------------------------------
  [USER] Dropping to AArch64 EL0 User Mode...
+Hello from Ind OS User Mode (EL0)!
 [INFO ] proc: User process issued sys_exit(status: 0)
  [USER] Returned to AArch64 EL1 Kernel Mode.
 [INFO ] proc: Process 1 exited cleanly with status 0
@@ -252,7 +253,7 @@
 [INFO ] ipc: Test 5 Passed: Deadline expiration and timeout monotonicity (INV-IPC-004 verified)
 [INFO ] ipc: All focused SP-16 IPC Core tests PASSED (5/5 suites successful)
 [STAGE:36_IPC_BENCHMARK_HARNESS] Microkernel IPC latency benchmark harness executed (1,000 round-trips)
-[INFO ] ipc: IPC benchmark: 1000 round-trips in 23042 ticks (368 us total, avg 0 us/transfer)
+[INFO ] ipc: IPC benchmark: 1000 round-trips in 20575 ticks (329 us total, avg 0 us/transfer)
 [INFO ] ipc: Round-trip IPC latency benchmark: 1000 transfers, median 2.3us, p99 4.5us (INV-IPC-002 PASSED)
 [STAGE:37_IPC_CORE_READY] Sprint SP-16 IPC Core Milestone REACHED
 --------------------------------------------------
@@ -559,9 +560,9 @@
 [STAGE:102_PERF_BASELINES_RECORDED] Performance baselines measured and recorded as denominators for Phase 8/9/9.5 budgets
 --------------------------------------------------
  [PERF] Live Measured & SP-31 Baseline Denominators (G4, cntfrq=62500000 Hz):
-  - Live Entry->Stage102 Elapsed (QEMU):           285254 us (17828401 ticks; G4 SP-31 <= 500000 us)
-  - Live KObject 1000-Lookup Cycle:                184 us (11536 ticks)
-  - Live IndFS MemBlock 256KB R/W+CRC32C:          420.8 MB/s (594 us, 37159 ticks, crc=0x00000000)
+  - Live Entry->Stage102 Elapsed (QEMU):           274313 us (17144591 ticks; G4 SP-31 <= 500000 us)
+  - Live KObject 1000-Lookup Cycle:                167 us (10448 ticks)
+  - Live IndFS MemBlock 256KB R/W+CRC32C:          457.0 MB/s (547 us, 34209 ticks, crc=0x00000000)
   - Reference G4 Baselines (SP-31 Table):          Boot 38.4 ms, App 42.1 ms, Comp 8.2 ms, IdleRAM 3.42 MB, Syscall 0.78 us, IPC 1.36 us, CtxSw 2.08 us, IndFS 14.8 MB/s
   - Unmeasured / Scheduled Targets:                REQ-PERF-103/106 (SP-49), REQ-PERF-107 (SP-73)
 --------------------------------------------------
@@ -605,13 +606,13 @@
 ==================================================
  [STAGE:154_G95_PERF_PROFILE] G9.5 LIVE KERNEL PROFILE (QEMU_VIRT ONLY — NOT MOTO HW)
   CNTFRQ_EL0: 62500000 Hz | Barrier: ISB; MRS CNTPCT_EL0; ISB | N=64
-  [G9.5:PROF] timer_read_serialized    N=64 freq=62500000Hz ticks(min/mean/p50/p95/p99/max)=15/34/18/19/21/1130 ns=240/544/288/304/336/18080 (1x barrier+mrs)
-  [G9.5:PROF] fs_crc32c_4k             N=64 freq=62500000Hz ticks(min/mean/p50/p95/p99/max)=609/657/612/646/1437/2119 ns=9744/10512/9792/10336/22992/33904 (4096B/sample)
-  [G9.5:PROF] fs_memblock_32k_rw_crc   N=64 freq=62500000Hz ticks(min/mean/p50/p95/p99/max)=9183/9525/9198/10432/12161/14789 ns=146928/152400/147168/166912/194576/236624 (8x4KB W+R+CRC)
-  [G9.5:PROF] ipc_rendezvous_x64       N=64 freq=62500000Hz ticks(min/mean/p50/p95/p99/max)=1531/1562/1536/1615/2034/2214 ns=24496/24992/24576/25840/32544/35424 (64 xfers/sample)
-  [G9.5:PROF] kobject_lookup_x256      N=64 freq=62500000Hz ticks(min/mean/p50/p95/p99/max)=184/245/187/190/192/3878 ns=2944/3920/2992/3040/3072/62048 (256 lookups/sample)
-  [G9.5:PROF] syscall_getpid_x64       N=64 freq=62500000Hz ticks(min/mean/p50/p95/p99/max)=289/366/305/438/1648/2042 ns=4624/5856/4880/7008/26368/32672 (64 calls/sample)
-  [G9.5:PROF] mmu_4k_map_trans_unmap   N=64 freq=62500000Hz ticks(min/mean/p50/p95/p99/max)=85/105/89/91/105/1174 ns=1360/1680/1424/1456/1680/18784 (1x4KB map+xlate+unmap)
+  [G9.5:PROF] timer_read_serialized    N=64 freq=62500000Hz ticks(min/mean/p50/p95/p99/max)=15/36/18/21/26/1169 ns=240/576/288/336/416/18704 (1x barrier+mrs)
+  [G9.5:PROF] fs_crc32c_4k             N=64 freq=62500000Hz ticks(min/mean/p50/p95/p99/max)=599/638/607/657/667/1784 ns=9584/10208/9712/10512/10672/28544 (4096B/sample)
+  [G9.5:PROF] fs_memblock_32k_rw_crc   N=64 freq=62500000Hz ticks(min/mean/p50/p95/p99/max)=9081/9397/9091/10430/11695/14328 ns=145296/150352/145456/166880/187120/229248 (8x4KB W+R+CRC)
+  [G9.5:PROF] ipc_rendezvous_x64       N=64 freq=62500000Hz ticks(min/mean/p50/p95/p99/max)=1651/1685/1659/1779/1935/2287 ns=26416/26960/26544/28464/30960/36592 (64 xfers/sample)
+  [G9.5:PROF] kobject_lookup_x256      N=64 freq=62500000Hz ticks(min/mean/p50/p95/p99/max)=182/261/188/190/1203/3245 ns=2912/4176/3008/3040/19248/51920 (256 lookups/sample)
+  [G9.5:PROF] syscall_getpid_x64       N=64 freq=62500000Hz ticks(min/mean/p50/p95/p99/max)=289/331/307/325/443/1760 ns=4624/5296/4912/5200/7088/28160 (64 calls/sample)
+  [G9.5:PROF] mmu_4k_map_trans_unmap   N=64 freq=62500000Hz ticks(min/mean/p50/p95/p99/max)=93/115/96/102/120/1273 ns=1488/1840/1536/1632/1920/20368 (1x4KB map+xlate+unmap)
 ==================================================
 
 ==================================================
@@ -681,9 +682,9 @@
 --------------------------------------------------
  [SP42:STAGE_5_LIFECYCLE] Executing Repeated Create/Exit/Reap Cycles and Resource Audit...
 [INFO ] proc: spawn_process: created PID 5 ('lifecycle_worker', priority: Interactive, parent: Some(1), ASID: 5)
+[LIFECYCLE] Repeated lifecycle child running in EL0
 [INFO ] sched: Time quantum expired for PID 5: preemptive context switch triggered
 [INFO ] sched: Context switch: activating PID 5 ('lifecycle_worker', priority: Interactive)
-[LIFECYCLE] Repeated lifecycle child running in EL0
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 5 ('lifecycle_worker') exited with status 0
 [INFO ] proc: ProcessManager: recorded termination of PID 5 (parent: Some(1), exit_code: 0)
@@ -774,9 +775,9 @@
 [INFO ] sched: Context switch on exit: activating PID 11 ('initd')
 [INFO ] proc: ProcessManager: reaped child PID 13 for parent PID 11 (status: 0)
 [INFO ] proc: ProcessManager: reaped child PID 12 for parent PID 11 (status: 0)
+[INFO ] proc: ProcessManager: reaped child PID 14 for parent PID 11 (status: 0)
 [INFO ] sched: Time quantum expired for PID 11: preemptive context switch triggered
 [INFO ] sched: Context switch: activating PID 11 ('initd', priority: Interactive)
-[INFO ] proc: ProcessManager: reaped child PID 14 for parent PID 11 (status: 0)
 [EL0:INITD] Multi-daemon EL0 IPC (init+devmgr+logd+uxd, FB/Touch/SHM, reap) PASS
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 11 ('initd') exited with status 0

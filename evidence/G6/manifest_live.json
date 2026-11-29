@@ -1,7 +1,7 @@
 {
   "gate": "GATE-G6",
   "phase": "Phase 6 \u2014 AIS + ENF + Consent (Live Host & Cross-Target Verification)",
-  "timestamp_utc": "2026-11-29T04:36:28Z",
+  "timestamp_utc": "2026-11-29T04:48:05Z",
   "status": "HOST_AND_CROSS_COMPILE_VERIFIED",
   "external_blockers": {
     "PEN-008": "Signed production LLM weights are not bundled in ais/models/ (empty directory); sandbox loader validates signed manifest hash contracts against test payloads.",

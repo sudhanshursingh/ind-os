@@ -1,79 +1,79 @@
 {
   "gate": "GATE-G9.5",
   "phase": "Phase 9.5 \u2014 Performance & Usability Pass (SP-110..115) & SP-96 NEON",
-  "timestamp_utc": "2026-11-29T04:37:04Z",
+  "timestamp_utc": "2026-11-29T04:49:53Z",
   "verdict": "SCRIPT_HOST_EMULATOR_VERIFIED_GATE_PARTIAL (PHYSICAL MOTO G60 PERF METRICS PENDING)",
   "environment_scope": "QEMU virt (indos-qemu Docker / QEMU 11.0.3) and host CPU only \u2014 NOT physical Moto G60.",
   "qemu_metrics_ticks": {
     "timer_read_serialized": {
       "n": 64,
       "freq_hz": 62500000,
-      "min": 13,
-      "mean": 36,
+      "min": 15,
+      "mean": 37,
       "p50": 18,
       "p95": 19,
-      "p99": 20,
-      "max": 1235
+      "p99": 24,
+      "max": 1279
     },
     "fs_crc32c_4k": {
       "n": 64,
       "freq_hz": 62500000,
-      "min": 609,
-      "mean": 675,
-      "p50": 614,
-      "p95": 828,
-      "p99": 1575,
-      "max": 2006
+      "min": 599,
+      "mean": 659,
+      "p50": 602,
+      "p95": 664,
+      "p99": 1586,
+      "max": 2299
     },
     "fs_memblock_32k_rw_crc": {
       "n": 64,
       "freq_hz": 62500000,
-      "min": 9265,
-      "mean": 9621,
-      "p50": 9302,
-      "p95": 10401,
-      "p99": 11252,
-      "max": 15701
+      "min": 9081,
+      "mean": 9400,
+      "p50": 9091,
+      "p95": 10474,
+      "p99": 12393,
+      "max": 13338
     },
     "ipc_rendezvous_x64": {
       "n": 64,
       "freq_hz": 62500000,
-      "min": 1568,
-      "mean": 1713,
-      "p50": 1591,
-      "p95": 1633,
-      "p99": 3057,
-      "max": 7469
+      "min": 1651,
+      "mean": 1689,
+      "p50": 1656,
+      "p95": 1786,
+      "p99": 2216,
+      "max": 2466
     },
     "kobject_lookup_x256": {
       "n": 64,
       "freq_hz": 62500000,
-      "min": 190,
-      "mean": 267,
-      "p50": 193,
-      "p95": 206,
-      "p99": 390,
-      "max": 4711
+      "min": 185,
+      "mean": 255,
+      "p50": 188,
+      "p95": 193,
+      "p99": 594,
+      "max": 4123
     },
     "syscall_getpid_x64": {
       "n": 64,
       "freq_hz": 62500000,
-      "min": 294,
-      "mean": 394,
-      "p50": 302,
-      "p95": 479,
-      "p99": 1648,
-      "max": 2956
+      "min": 286,
+      "mean": 325,
+      "p50": 291,
+      "p95": 295,
+      "p99": 948,
+      "max": 1886
     },
     "mmu_4k_map_trans_unmap": {
       "n": 64,
       "freq_hz": 62500000,
-      "min": 88,
+      "min": 86,
       "mean": 108,
-      "p50": 91,
-      "p95": 94,
-      "p99": 107,
-      "max": 1184
+      "p50": 88,
+      "p95": 93,
+      "p99": 109,
+      "max": 1307
     }
   },
   "explicit_open_items": [

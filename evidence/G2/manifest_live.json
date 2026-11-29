@@ -1,7 +1,7 @@
 {
   "gate": "GATE-G2",
   "phase": "Phase 2 \u2014 Core Kernel (Live Revalidation)",
-  "timestamp_utc": "2026-11-29T02:32:46Z",
+  "timestamp_utc": "2026-11-29T04:40:42Z",
   "technical_status": "PASS (LIVE QEMU VERIFIED)",
   "purged_efe308b_note": "Historical Oct-26 evidence/G2/manifest.json preserved; deleted SP-15-validation.md and golden-boot-sp15.log remain unrestored (DEBT-10).",
   "governance": {
@@ -38,12 +38,12 @@
       "sha256": "5784081c759d6aaf9f5c1a74d7dad9f1d1e75f8a604fdfb53b0204b7e9826b22"
     },
     "evidence/G2/qemu_g2_live.log": {
-      "bytes": 71547,
-      "sha256": "f9488e415a3abb46c2b4f0a93d4701a4c28a69b7861c42af8018a79e538eef48"
+      "bytes": 63275,
+      "sha256": "f44d61863f56ee5c58a29c3bf05b6ab9fff2954542dc930c73309dc8b7ae9faa"
     },
     "evidence/G2/qemu_g2_live.meta.json": {
       "bytes": 642,
-      "sha256": "69d0e63acb57a1800cf221c8838a9ba45fa17cb6ed20198ef1af4bc2d8ac8b8b"
+      "sha256": "de351f7c97d571e297aa26323b3bc6a3a593ec5f8f95ee4ef3c8c4e4a3af37f9"
     }
   }
 }
