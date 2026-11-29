@@ -3726,4 +3726,7 @@ pub fn run_verification_stages(kernel_root: usize) {
 
     // Stage 153: DEBT-01 / DEF-001 Capability-Gated UX Syscalls (SYS_FB_INFO / SYS_TOUCH_POLL / SYS_SHM_MAP)
     syscall::run_debt01_ux_syscall_verification();
+
+    // Stage 154: Phase 9.5 Live Statistical CNTPCT_EL0 Profiler (QEMU_VIRT ONLY)
+    crate::telemetry::profiler::run_g95_kernel_profiler("G9.5 LIVE KERNEL PROFILE");
 }

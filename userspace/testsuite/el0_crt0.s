@@ -4,6 +4,9 @@ indus_el0_start:
     bl indus_el0_testsuite_run
     mov x19, x0
     cbnz x19, .Lel0_fail
+    bl indus_el0_sp96_neon_verify
+    mov x19, x0
+    cbnz x19, .Lel0_fail
     adr x1, .Lel0_pass_msg
     adr x2, .Lel0_pass_end
     sub x2, x2, x1

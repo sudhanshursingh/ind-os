@@ -1,7 +1,7 @@
 {
   "gate": "GATE-G9",
   "phase": "Phase 9 \u2014 Moto G60 (hanoip) Bring-Up & HAL Protocol Audit (SP-70..109)",
-  "timestamp_utc": "2026-11-29T02:57:54Z",
+  "timestamp_utc": "2026-11-29T03:11:42Z",
   "verdict": "SCRIPT_VERIFIED_GATE_PARTIAL (SW/HAL PROTOCOL CONTRACTS PASS; HW DRIVERS SP-80..109 & DEBT-03 HW RE-TEST & DEBT-12 OPEN; NOT RATIFIED)",
   "counts": {
     "hal_unit_tests": {
@@ -27,7 +27,7 @@
       "current-slot": "b",
       "slot-successful:_b": "yes",
       "securestate": "flashing_unlocked",
-      "battery-voltage": "4243"
+      "battery-voltage": "4242"
     }
   },
   "explicit_open_items": [

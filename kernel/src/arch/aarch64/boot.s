@@ -78,9 +78,13 @@ _start:
     eret
 
 .Lin_el1:
-    /* Enable Advanced SIMD and Floating-Point in EL1 (CPACR_EL1.FPEN = 0b11) */
+    /* Enable Advanced SIMD and Floating-Point in EL1/EL0 (CPACR_EL1.FPEN = 0b11) */
     mov x1, #(3 << 20)
     msr cpacr_el1, x1
+    /* Enable non-destructive EL0 reads of CNTPCT_EL0 and CNTFRQ_EL0 (CNTKCTL_EL1.EL0PCTEN = 1) */
+    mrs x1, cntkctl_el1
+    orr x1, x1, #1
+    msr cntkctl_el1, x1
     isb
 
     /* Initialize stack pointer to top of early stack */

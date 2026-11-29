@@ -34,6 +34,45 @@ pub fn read_count() -> u64 {
     count
 }
 
+/// Reads CNTPCT_EL0 with instruction synchronization barriers before and after
+/// to prevent out-of-order speculative counter sampling around timed regions.
+#[inline]
+pub fn read_count_serialized() -> u64 {
+    let count: u64;
+    // SAFETY: ISB + reading CNTPCT_EL0 is side-effect free and architecturally serializes counter reads.
+    unsafe {
+        asm!(
+            "isb",
+            "mrs {}, cntpct_el0",
+            "isb",
+            out(reg) count,
+            options(nomem, nostack)
+        );
+    }
+    count
+}
+
+/// Validates CNTFRQ_EL0 is non-zero before converting raw timer ticks to wall time.
+#[inline]
+pub fn validate_cntfrq_hz() -> Option<u64> {
+    let hz = read_frequency();
+    if hz == 0 {
+        None
+    } else {
+        Some(hz)
+    }
+}
+
+/// Converts raw `CNTPCT_EL0` ticks into nanoseconds for a validated non-zero frequency.
+#[inline]
+pub fn ticks_to_ns(ticks: u64, freq_hz: u64) -> Option<u64> {
+    if freq_hz == 0 {
+        return None;
+    }
+    let ns = (ticks as u128).saturating_mul(1_000_000_000) / (freq_hz as u128);
+    Some(ns.min(u64::MAX as u128) as u64)
+}
+
 /// Configures the ARM Generic Timer for periodic ticks at `hz` frequency
 pub fn init_timer(hz: u64) {
     let freq = read_frequency();

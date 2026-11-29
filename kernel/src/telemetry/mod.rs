@@ -2,6 +2,7 @@
 //! Implements read-only circular ring buffer of scheduler/IPC/memory events for later AIS consumption (REQ-KRN-113).
 
 pub mod event;
+pub mod profiler;
 pub mod ring_buffer;
 
 pub use event::{TelemetryEvent, TelemetryEventKind};
