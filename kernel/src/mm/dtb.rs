@@ -407,6 +407,12 @@ pub struct DtbUfsInfo {
     pub phy_found: bool,
     pub phy_status_ok: bool,
     pub phy_has_compat: bool,
+    /// True if `vdda-phy-supply` property is present on the UFS PHY node.
+    /// Only appears in a merged DTBO; never in the base `hanoip.dts`.
+    pub phy_vdda_phy_supply: bool,
+    /// True if `vdda-pll-supply` property is present on the UFS PHY node.
+    /// Only appears in a merged DTBO; never in the base `hanoip.dts`.
+    pub phy_vdda_pll_supply: bool,
     pub phy_base: u64,
     pub phy_size: u64,
     pub ice_found: bool,
@@ -436,6 +442,8 @@ impl DtbUfsInfo {
             phy_found: false,
             phy_status_ok: false,
             phy_has_compat: false,
+            phy_vdda_phy_supply: false,
+            phy_vdda_pll_supply: false,
             phy_base: 0,
             phy_size: 0,
             ice_found: false,
@@ -902,6 +910,8 @@ struct NodeFrame {
     has_vcc_supply: bool,
     has_vccq2_supply: bool,
     has_vdd_hba_supply: bool,
+    has_vdda_phy_supply: bool,
+    has_vdda_pll_supply: bool,
 }
 
 impl NodeFrame {
@@ -963,6 +973,8 @@ impl NodeFrame {
             has_vcc_supply: false,
             has_vccq2_supply: false,
             has_vdd_hba_supply: false,
+            has_vdda_phy_supply: false,
+            has_vdda_pll_supply: false,
         }
     }
 }
@@ -1470,6 +1482,8 @@ impl<'a> DtbParser<'a> {
                             inv.ufs.phy_found = true;
                             inv.ufs.phy_status_ok = frame.status_ok;
                             inv.ufs.phy_has_compat = frame.has_compat;
+                            inv.ufs.phy_vdda_phy_supply = frame.has_vdda_phy_supply;
+                            inv.ufs.phy_vdda_pll_supply = frame.has_vdda_pll_supply;
                             inv.ufs.phy_base = frame.reg_base;
                             inv.ufs.phy_size = frame.reg_size;
                         }
@@ -1737,6 +1751,12 @@ impl<'a> DtbParser<'a> {
                         cur.has_vccq2_supply = true;
                     } else if prop_name == "vdd-hba-supply" {
                         cur.has_vdd_hba_supply = true;
+                    } else if prop_name == "vdda-phy-supply" {
+                        // Only present in merged DTBO, never in base hanoip.dts.
+                        cur.has_vdda_phy_supply = true;
+                    } else if prop_name == "vdda-pll-supply" {
+                        // Only present in merged DTBO, never in base hanoip.dts.
+                        cur.has_vdda_pll_supply = true;
                     } else if prop_name == "bootargs" && cur.is_chosen && prop_len > 0 {
                         let b_end = val.iter().position(|&b| b == 0).unwrap_or(val.len());
                         copy_bytes(&mut inv.bootargs, &mut inv.bootargs_len, &val[..b_end]);
@@ -2955,6 +2975,15 @@ mod tests {
         assert!(base_inv.ufs.phy_found);
         assert!(!base_inv.ufs.phy_status_ok);
         assert!(!base_inv.ufs.phy_has_compat, "Base hanoip.dtb omits ufsphy compatible");
+        // vdda-phy-supply and vdda-pll-supply never appear in the base DTB (DTBO-only).
+        assert!(
+            !base_inv.ufs.phy_vdda_phy_supply,
+            "vdda-phy-supply must be absent in base hanoip.dtb"
+        );
+        assert!(
+            !base_inv.ufs.phy_vdda_pll_supply,
+            "vdda-pll-supply must be absent in base hanoip.dtb"
+        );
         assert_eq!(base_inv.ufs.phy_base, 0x01D8_7000);
         assert_eq!(base_inv.ufs.phy_size, 0x0DDC);
         assert!(base_inv.ufs.ice_found);
@@ -2986,6 +3015,9 @@ mod tests {
         b.prop_str("compatible", "qcom,qmp-v3-ufs-phy");
         b.prop_str("status", "okay");
         b.prop_u32_pairs("reg", &[(0x01D8_7000, 0x0DDC)]);
+        // These two supply properties only appear in merged DTBO (never base hanoip.dts).
+        b.prop_u32("vdda-phy-supply", 0x20);
+        b.prop_u32("vdda-pll-supply", 0x21);
         b.end_node();
 
         b.begin_node("ufshc@1d84000");
@@ -3012,6 +3044,15 @@ mod tests {
         assert!(rt_inv.ufs.bootargs_full_len > 120);
         assert!(rt_inv.ufs.hc_vcc_supply && rt_inv.ufs.hc_vccq2_supply && rt_inv.ufs.hc_vdd_hba_supply);
         assert!(!rt_inv.ufs.hc_iommus_present);
+        // vdda-phy-supply and vdda-pll-supply should be present on the PHY node in merged DTBO.
+        assert!(
+            rt_inv.ufs.phy_vdda_phy_supply,
+            "vdda-phy-supply must be present in runtime (DTBO-merged) DTB"
+        );
+        assert!(
+            rt_inv.ufs.phy_vdda_pll_supply,
+            "vdda-pll-supply must be present in runtime (DTBO-merged) DTB"
+        );
     }
 
     #[test]

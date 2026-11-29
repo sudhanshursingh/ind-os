@@ -1540,13 +1540,19 @@ impl<B: UfsMmioBus> UfshciController<B> {
         let utrl = self.utrl_phys();
         let utmrl = self.utmrl_phys();
 
-        // Zero UTRL (slot 0) and UTMRL (slot 0) prior to programming hardware bases.
-        let zero_utrd = [0u8; core::mem::size_of::<UtrdDescriptor>()];
-        let zero_utmrd = [0u8; core::mem::size_of::<UtmrdDescriptor>()];
-        self.bus.dma_write_bytes(utrl, &zero_utrd, &bus_cap);
-        self.bus.dma_write_bytes(utmrl, &zero_utmrd, &bus_cap);
-        self.bus.dma_sync_to_device(utrl, 1024, &bus_cap);
-        self.bus.dma_sync_to_device(utmrl, 1024, &bus_cap);
+        // Zero all 32 UTRD slots (1024 B) and all 8 UTMRD slots (640 B) before
+        // programming hardware bases, ensuring no stale data persists in any slot.
+        // Previously only slot 0 of each ring was zeroed — this left slots 1–31 (UTRL)
+        // and 1–7 (UTMRL) containing stale allocation data, and the UTMRL cache-sync
+        // was using the wrong length (1024 instead of 640).
+        const UTRL_RING_BYTES: usize = 32 * core::mem::size_of::<UtrdDescriptor>(); // 1024 B
+        const UTMRL_RING_BYTES: usize = 8 * core::mem::size_of::<UtmrdDescriptor>(); // 640 B
+        let zero_utrl = [0u8; UTRL_RING_BYTES];
+        let zero_utmrl = [0u8; UTMRL_RING_BYTES];
+        self.bus.dma_write_bytes(utrl, &zero_utrl, &bus_cap);
+        self.bus.dma_write_bytes(utmrl, &zero_utmrl, &bus_cap);
+        self.bus.dma_sync_to_device(utrl, UTRL_RING_BYTES, &bus_cap);
+        self.bus.dma_sync_to_device(utmrl, UTMRL_RING_BYTES, &bus_cap);
 
         self.bus.write32(REG_UTRLBA, (utrl & 0xFFFF_FFFF) as u32, &bus_cap);
         self.bus.write32(REG_UTRLBAU, (utrl >> 32) as u32, &bus_cap);
@@ -2919,6 +2925,135 @@ mod tests {
             assert!(
                 !out.status.success(),
                 "Security regression: intra-crate sibling fixture `{name}` compiled unexpectedly (possible pub(crate) leak)!"
+            );
+        }
+    }
+
+    // ── Task 1 / Task 2 regression: full descriptor-ring initialization ────────
+    //
+    // Verifies that configure_lists() zeroes ALL 32 UTRD slots (1024 B) and ALL
+    // 8 UTMRD slots (640 B), not just slot 0 of each ring, and that it does not
+    // write beyond the two rings into the UCD area.
+    //
+    // Memory layout (DMA arena, one 16 KiB frame):
+    //   0x0000 – 0x03FF  UTRL ring  (32 × 32 B = 1024 B)
+    //   0x0400 – 0x067F  UTMRL ring ( 8 × 80 B =  640 B)
+    //   0x0800 – …       UCD / bounce (must NOT be touched by configure_lists)
+    #[test]
+    fn configure_lists_zeroes_all_descriptor_slots() {
+        const DMA_BASE: u64 = 0x9000_0000;
+        const UTRL_START: usize = UFS_DMA_OFF_UTRL;
+        const UTRL_LEN: usize = 1024; // 32 × sizeof(UtrdDescriptor)
+        const UTMRL_START: usize = UFS_DMA_OFF_UTMRL;
+        const UTMRL_LEN: usize = 640; // 8 × sizeof(UtmrdDescriptor)
+        const UCD_START: usize = UFS_DMA_OFF_UCD;
+
+        // ── Sub-test A: sentinel-fill then full-ring zeroing ──────────────────
+        {
+            let mut bus = MockUfsBus::new(DMA_BASE);
+            // Pre-fill both rings with sentinel bytes so we can detect partial zeroing.
+            bus.dma[UTRL_START..UTRL_START + UTRL_LEN].fill(0xAB);
+            bus.dma[UTMRL_START..UTMRL_START + UTMRL_LEN].fill(0xCD);
+            // Mark the first byte of UCD to detect unintended write-past-ring.
+            bus.dma[UCD_START] = 0xEF;
+
+            let mut ctrl = UfshciController::new_write_protected(bus, DMA_BASE);
+            ctrl.authorize_ownership(issue_test_capability(DMA_BASE))
+                .expect("ownership auth");
+            ctrl.enable_controller().expect("enable HCE");
+            ctrl.configure_lists().expect("configure UTRL/UTMRL");
+
+            // All 32 UTRD slots must be zero.
+            assert!(
+                ctrl.bus.dma[UTRL_START..UTRL_START + UTRL_LEN]
+                    .iter()
+                    .all(|&b| b == 0),
+                "configure_lists must zero all 32 UTRD slots (1024 B); stale data remains"
+            );
+            // All 8 UTMRD slots must be zero.
+            assert!(
+                ctrl.bus.dma[UTMRL_START..UTMRL_START + UTMRL_LEN]
+                    .iter()
+                    .all(|&b| b == 0),
+                "configure_lists must zero all 8 UTMRD slots (640 B); stale data remains"
+            );
+            // UCD area must be untouched by configure_lists.
+            assert_eq!(
+                ctrl.bus.dma[UCD_START], 0xEF,
+                "configure_lists must not write into the UCD area"
+            );
+        }
+
+        // ── Sub-test B: ownership denial — no DMA write without capability ────
+        {
+            let bus = MockUfsBus::new(DMA_BASE);
+            let mut ctrl = UfshciController::new_write_protected(bus, DMA_BASE);
+            // Do NOT call authorize_ownership.
+            let result = ctrl.configure_lists();
+            assert!(
+                matches!(
+                    result,
+                    Err(UfsError::OwnershipDenied(UfsOwnershipVerdict::Unverified))
+                        | Err(UfsError::ControllerDisabled)
+                ),
+                "configure_lists on unowned controller must fail closed: {result:?}"
+            );
+            assert_eq!(
+                ctrl.bus.dma_writes, 0,
+                "No DMA write may occur when ownership is unproven"
+            );
+        }
+
+        // ── Sub-test C: misaligned DMA base is rejected at authorization (not tested
+        //    again in configure_lists since the alignment path is exercised upstream
+        //    by authorize_ownership and covered by existing
+        //    bypass_attempts_fail_closed_with_zero_mmio_and_dma_writes).
+        //    Verify here that dma_arena_valid() returns false for +1 offset,
+        //    confirming the guard works at the struct level.
+        {
+            let bus = MockUfsBus::new(DMA_BASE + 1);
+            let ctrl = UfshciController::new_write_protected(bus, DMA_BASE + 1);
+            // A +1 offset breaks the 1 KiB UTRL alignment requirement.
+            // The arena-valid check must report false before any MMIO or DMA.
+            // We confirm via authorize_ownership returning DmaNotProven — the ownership
+            // layer rejects before configure_lists can even be called.
+            let cap = issue_test_capability(DMA_BASE + 1);
+            let mut ctrl = ctrl;
+            let result = ctrl.authorize_ownership(cap);
+            assert!(
+                matches!(
+                    result,
+                    Err(UfsError::OwnershipDenied(UfsOwnershipVerdict::DmaNotProven))
+                ),
+                "Misaligned DMA base must be rejected at authorization boundary: {result:?}"
+            );
+            assert_eq!(
+                ctrl.bus.dma_writes, 0,
+                "No DMA write may occur when arena is misaligned"
+            );
+        }
+
+        // ── Sub-test D: second call after active queues returns error, no DMA ─
+        {
+            let bus = MockUfsBus::new(DMA_BASE);
+            let mut ctrl = UfshciController::new_write_protected(bus, DMA_BASE);
+            ctrl.authorize_ownership(issue_test_capability(DMA_BASE))
+                .expect("auth");
+            ctrl.enable_controller().expect("enable");
+            ctrl.configure_lists().expect("first configure");
+            let dma_after_first = ctrl.bus.dma_writes;
+            // Second call: queues already active — must fail closed.
+            let result = ctrl.configure_lists();
+            assert!(
+                matches!(
+                    result,
+                    Err(UfsError::OwnershipDenied(UfsOwnershipVerdict::OwnedActiveQueues))
+                ),
+                "Second configure_lists call must fail with OwnedActiveQueues: {result:?}"
+            );
+            assert_eq!(
+                ctrl.bus.dma_writes, dma_after_first,
+                "Second configure_lists must not issue any additional DMA writes"
             );
         }
     }
