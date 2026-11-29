@@ -75,19 +75,17 @@ pub fn push_ux_input_event(
     true
 }
 
-fn check_mapped_user_range_with_perm(out_ptr: usize, size: usize, require_write: bool) -> i64 {
-    if let Err(err) = validate_user_buffer(out_ptr, size) {
-        return err;
-    }
-    let sched = SCHEDULER.lock();
-    let Some(proc) = sched.current_process() else {
-        return EPERM;
-    };
+fn check_range_in_aspace(
+    space: &crate::mm::address_space::AddressSpace,
+    out_ptr: usize,
+    size: usize,
+    require_write: bool,
+) -> i64 {
     let start_page = out_ptr & !(crate::mm::page_table::PAGE_SIZE_4K - 1);
     let end_page = (out_ptr + size - 1) & !(crate::mm::page_table::PAGE_SIZE_4K - 1);
     let mut page = start_page;
     while page <= end_page {
-        match proc.address_space.translate(page) {
+        match space.translate(page) {
             Some((_, flags)) => {
                 if !flags.is_user() {
                     return EFAULT;
@@ -101,6 +99,24 @@ fn check_mapped_user_range_with_perm(out_ptr: usize, size: usize, require_write:
         page = page.saturating_add(crate::mm::page_table::PAGE_SIZE_4K);
     }
     0
+}
+
+fn check_mapped_user_range_with_perm(out_ptr: usize, size: usize, require_write: bool) -> i64 {
+    if let Err(err) = validate_user_buffer(out_ptr, size) {
+        return err;
+    }
+    {
+        let sched = SCHEDULER.lock();
+        if let Some(proc) = sched.current_process() {
+            return check_range_in_aspace(&proc.address_space, out_ptr, size, require_write);
+        }
+    }
+    let cur = CURRENT_PROCESS.lock();
+    if let Some(proc) = cur.as_ref() {
+        check_range_in_aspace(&proc.address_space, out_ptr, size, require_write)
+    } else {
+        EPERM
+    }
 }
 
 fn check_mapped_user_range(out_ptr: usize, size: usize) -> i64 {
