@@ -82,8 +82,8 @@ No memory leaks: SHM pages unmapped via `unmap_page_4k_asid()`, quota uncharged 
 |------|--------|
 | EL0 `uxd` daemon with real EL0 framebuffer/touch path | NOT BUILT — `DEF-001` prototype only at EL1 layer |
 | Human trial `SP-68` usability study | EXTERNAL — requires human participants; not automatable |
-| Moto G60 (`hanoip`) physical hardware | UNAVAILABLE — device not attached in this session |
-| Founder sign-off `gate-G8-dec001-review.md` | UNSIGNED — requires explicit Founder action |
+| Moto G60 (`hanoip`) physical hardware runtime test | PENDING — attached via `fastboot` (read-only only); UX/Security runtime not exercised on device for G8 |
+| Founder sign-off `gate-G8-dec001-review.md` | UNSIGNED — gate remains HOST & EMULATOR VERIFIED / PARTIAL ACCEPTANCE PENDING |
 | Native QEMU | UNAVAILABLE — using Docker `indos-qemu:latest` / QEMU 11.0.3 |
 
 > [!IMPORTANT]

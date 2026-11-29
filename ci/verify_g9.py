@@ -240,7 +240,7 @@ def main():
         "gate": "GATE-G9",
         "phase": "Phase 9 — Moto G60 (hanoip) Bring-Up & HAL Protocol Audit (SP-70..109)",
         "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "verdict": "PARTIAL (SW/HAL PROTOCOL + SP-70..73/76..79 HW VERIFIED; SP-80..109 DRIVERS UNAVAILABLE)",
+        "verdict": "SCRIPT_VERIFIED_GATE_PARTIAL (SW/HAL PROTOCOL CONTRACTS PASS; HW DRIVERS SP-80..109 & DEBT-03 HW RE-TEST & DEBT-12 OPEN; NOT RATIFIED)",
         "counts": {
             "hal_unit_tests": hal_counts,
             "ux_host_tests": ux_cnt,
@@ -266,8 +266,8 @@ def main():
 
     total = PASS_COUNT + FAIL_COUNT
     print("\n" + "=" * 64)
-    print(f"Gate G9 verifier result: {PASS_COUNT}/{total} checks PASS")
-    print("Note: G9 overall gate remains PARTIAL pending SP-80..109 physical drivers.")
+    print(f"Gate G9 script checks: {PASS_COUNT}/{total} PASS")
+    print("GATE G9 STATUS: PARTIAL / NOT RATIFIED (SP-80..109 HW, UFS RW, DEBT-03 HW, DEBT-12 open)")
     print("=" * 64)
     sys.exit(0 if FAIL_COUNT == 0 else 1)
 

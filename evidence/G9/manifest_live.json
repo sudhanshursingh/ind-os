@@ -1,8 +1,8 @@
 {
   "gate": "GATE-G9",
   "phase": "Phase 9 \u2014 Moto G60 (hanoip) Bring-Up & HAL Protocol Audit (SP-70..109)",
-  "timestamp_utc": "2026-11-29T02:33:11Z",
-  "verdict": "PARTIAL (SW/HAL PROTOCOL + SP-70..73/76..79 HW VERIFIED; SP-80..109 DRIVERS UNAVAILABLE)",
+  "timestamp_utc": "2026-11-29T02:57:54Z",
+  "verdict": "SCRIPT_VERIFIED_GATE_PARTIAL (SW/HAL PROTOCOL CONTRACTS PASS; HW DRIVERS SP-80..109 & DEBT-03 HW RE-TEST & DEBT-12 OPEN; NOT RATIFIED)",
   "counts": {
     "hal_unit_tests": {
       "kernel/src/hal/platform/hanoip_subsystems.rs": 5,
@@ -27,7 +27,7 @@
       "current-slot": "b",
       "slot-successful:_b": "yes",
       "securestate": "flashing_unlocked",
-      "battery-voltage": "4242"
+      "battery-voltage": "4243"
     }
   },
   "explicit_open_items": [
@@ -48,8 +48,8 @@
       "sha256": "963890ab3bd2dd77e7346a6e334d52f2840e078c14909a5f172847e429b86b50"
     },
     "docs/evidence/G9-live-revalidation.md": {
-      "bytes": 4935,
-      "sha256": "c65085cec8728c95c03061cf81a6c9204e3eaf08c0991b617d412eb7740d1b79"
+      "bytes": 5617,
+      "sha256": "ee455fea3aa613904c4dd609660e98be79b3005a313fcea866860f1e3ade0168"
     },
     "docs/evidence/sbom-phase9.json": {
       "bytes": 2486,

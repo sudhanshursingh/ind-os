@@ -1,5 +1,6 @@
 {
   "gate": "G8",
+  "gate_verdict": "HOST_AND_EMULATOR_VERIFIED_PARTIAL_ACCEPTANCE_PENDING",
   "sprint_range": "SP-60..69",
   "commit_at_verification": "62b2a97",
   "date": "2026-11-29",

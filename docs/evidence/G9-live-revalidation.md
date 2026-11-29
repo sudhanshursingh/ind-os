@@ -2,22 +2,23 @@
 
 **Document ID:** `INDOS-G9-REVALIDATION-2026-11-29`  
 **Phase:** Phase 9 — Moto G60 (`hanoip`) Bring-Up & HAL Audit (`SP-70..SP-109`)  
-**Policy Note:** Pre-purge Oct-27 G9 ratification claims ([gate-g9-audit-report.md](file:///Users/dhan/IndOS/docs/evidence/gate-g9-audit-report.md)) and `efe308b`-purged fake stubs remain superseded (`DEBT-10`). Gate G9 remains **`IN PROGRESS / PARTIAL`**, separating verified physical milestones from `SP-80..109` software protocol contracts and unimplemented silicon drivers (`MATRIX-HW-001`).
+**Canonical Status:** **`IMPLEMENTED (SW Contracts) | SCRIPT VERIFIED (ci/verify_g9.py 29/29) | GATE PARTIAL — NOT RATIFIED`**  
+**Policy Note:** Pre-purge Oct-27 G9 ratification claims ([gate-g9-audit-report.md](file:///Users/dhan/IndOS/docs/evidence/gate-g9-audit-report.md)) and `efe308b`-purged fake stubs remain superseded (`DEBT-10`). Passing `ci/verify_g9.py` verifies script/host/build checks only; Gate G9 remains **`PARTIAL`** until all open hardware, NAND-persistence (`INV-UFS-JRN-003`), `SP-80..109`, `DEBT-03` physical HW re-exercise, `DEBT-12`, and Founder ratification criteria are fulfilled or dispositioned per Bible §19.
 
 ---
 
-## 1. Verified Hardware Milestones (`SP-70..SP-79`) — Preserved Clean
+## 1. Narrow Prior Hardware Exercises vs. Open Validation (`SP-70..SP-79`)
 
-1. **Physical Boot, Core, GICv3, Timer & MMU (`SP-70..73`, `FOUNDER ACCEPTED`):**
-   - Non-destructive RAM boot (`fastboot boot target/indos-hanoip-boot.img` & `target/indos-hanoip-mmudiag.img`) on `ZD2225QGHM` (`hanoip` XT2135-2 / SM7150): Core 0 Kryo 470 EL1h, APCS WDT disarm/pet, `6,692 MB` DTB discovery safely clamped to `256 MiB`, GICv3 NS Group 1 + `PPI=18` (`100.0 Hz`), and Dual-Granule `16KB/4KB` MMU (`DIAGNOSIS STATUS: PASSED`).
-   - Fresh cross-target build & boot-image verification (`make kernel-hanoip`, `make kernel-hanoip-mmudiag`) validates DTB (`343,054 B`, `0xd00dfeed`) and disjoint ARM64 DRAM geometry cleanly.
-2. **Physical Display, Ind Surface v2 & Touchscreen (`SP-76..79`, `FOUNDER ACCEPTED`):**
+1. **Physical Boot, Core, GICv3, Timer & MMU (`SP-70..73`, Narrow Pre-Remediation Exercises):**
+   - Non-destructive RAM boot (`target/indos-hanoip-boot.img` & `target/indos-hanoip-mmudiag.img`) on `ZD2225QGHM` (`2026-11-01`, pre-`972c535` Security Spine remediation): Core 0 Kryo 470 EL1h, APCS WDT disarm/pet, `6,692 MB` DTB discovery safely clamped to `256 MiB`, GICv3 NS Group 1 + `PPI=18` (`100.0 Hz`), and Dual-Granule `16KB/4KB` MMU (`DIAGNOSIS STATUS: PASSED`).
+   - Fresh cross-target build & boot-image verification (`make kernel-hanoip`, `make kernel-hanoip-mmudiag`) validates DTB (`343,054 B`, `0xd00dfeed`) and disjoint ARM64 DRAM geometry cleanly. Does **not** constitute post-`972c535` hardware regression verification.
+2. **Physical Display, Ind Surface v2 & Touchscreen (`SP-76..79`, Frozen `29e34ad` Touch Milestone Preserved):**
    - Frozen `29e34ad` touchscreen baseline (`geni_spi.rs`, `ilitek_tddi.rs`, `touch_controller_core.rs`, `tools/convert_fw.rs`) preserved bit-for-bit (`git diff 29e34ad` empty) per `Rule N-06`.
-   - `simplefb` `1080x2460` double-buffered scanout and `UX-01..UX-05` host/physical functional baseline verified (`tools/emulator_ui_test.rs`).
-3. **UFS 2.1 Storage & Write-Guard (`SP-74..75`, `PARTIAL / RO GUARD`):**
-   - Read-only clock-gated UFSHCI probe (`ufs_hanoip.rs`) and `.bss` IndFS WAL crash recovery pass host unit tests; physical NAND writes remain blocked by `INV-UFS-JRN-003` (`Rule N-06`).
-4. **Read-Only Bootloader Presence Probe (`fastboot` `ZD2225QGHM`):**
-   - Non-destructive `fastboot -s ZD2225QGHM getvar` inspection confirms attached EVT/PVT unit (`product: hanoip`, `sku: XT2135-2`, `current-slot: b`, `slot-successful:_b: yes`, `securestate: flashing_unlocked`, `battery-voltage: 4242` mV) with zero flash writes and stock Slot B preserved.
+   - `simplefb` `1080x2460` double-buffered scanout and `UX-01..UX-05` were functionally exercised prior to `DEBT-03` (`2026-11-28`, [MOTO-G60-PHYSICAL-HARDWARE-VALIDATION.md](file:///Users/dhan/IndOS/docs/evidence/MOTO-G60-PHYSICAL-HARDWARE-VALIDATION.md)); post-`DEBT-03` physical re-exercise on `hanoip` remains pending Founder RAM-boot approval.
+3. **UFS 2.1 Storage & Write-Guard (`SP-74..75`, `SCRIPT/HOST VERIFIED (RO Probe) | BLOCKED (Physical Writes)`):**
+   - Read-only clock-gated UFSHCI decoder + `.bss` IndFS WAL crash recovery pass host unit tests (`ufs_hanoip.rs`); physical NAND writes remain strictly blocked by `INV-UFS-JRN-003` (`Rule N-06`).
+4. **Read-Only Bootloader Presence Inspection (`fastboot` `ZD2225QGHM`):**
+   - Non-destructive `fastboot -s ZD2225QGHM getvar` inspection confirms attached unit (`product: hanoip`, `sku: XT2135-2`, `current-slot: b`, `slot-successful:_b: yes`, `securestate: flashing_unlocked`, `battery-voltage: 4242` mV) with zero flash writes and stock Slot B preserved. Read-only `getvar` is **not** OS runtime verification.
 
 ---
 
