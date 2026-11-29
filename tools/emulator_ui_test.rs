@@ -3945,6 +3945,7 @@ mod ux05_accessibility_and_cross_system_quality {
         render_snap(&mut fb, &ui, &snap);
 
         crate::ui::shell::execute_ui_action(&mut ui, UiAction::WifiToggleRadio, true, &mut noop);
+        assert_eq!(ui.pending_wifi_hw_toggle, Some(true));
         assert_eq!(ui.wifi.phase, WifiRadioPhase::HardwareUnavailable);
         crate::ui::shell::execute_ui_action(&mut ui, UiAction::WifiScanNow, true, &mut noop);
         assert!(ui.pending_wifi_hw_scan);
@@ -4043,6 +4044,7 @@ mod ux05_accessibility_and_cross_system_quality {
         render_snap(&mut fb, &ui, &snap);
 
         crate::ui::shell::execute_ui_action(&mut ui, UiAction::BtToggleRadio, true, &mut noop);
+        assert_eq!(ui.pending_bt_hw_toggle, Some(true));
         assert_eq!(ui.bluetooth.phase, BtRadioPhase::HardwareUnavailable);
         crate::ui::shell::execute_ui_action(&mut ui, UiAction::BtScanNow, true, &mut noop);
         assert!(ui.pending_bt_hw_scan);

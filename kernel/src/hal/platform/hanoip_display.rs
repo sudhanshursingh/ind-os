@@ -2295,12 +2295,26 @@ pub fn collect_system_snapshot(uptime_sec: u32, timer_live: bool) -> crate::ui::
         wifi_mac_valid: probes.wifi.mac_found,
         wifi_mac: probes.wifi.mac_addr,
         wifi_status_label: probes.wifi.status_label(),
+        wifi_stage_detail: super::hanoip_wireless::wireless_snapshot().wifi_detail_label,
+        wifi_power_on: super::hanoip_wireless::wireless_snapshot().wifi_power_rails_on,
         bt_dtb_present: probes.bt.wcn3990_dtb && probes.bt.hsuart_dtb,
         bt_driver_ready: probes.bt.status.is_ready(),
         bt_hsuart_base: probes.bt.hsuart_base,
         bt_mac_valid: probes.bt.mac_found,
         bt_mac: probes.bt.mac_addr,
         bt_status_label: probes.bt.status_label(),
+        bt_stage_detail: super::hanoip_wireless::wireless_snapshot().bt_detail_label,
+        bt_power_on: super::hanoip_wireless::wireless_snapshot().bt_power_rails_on,
+        bt_fw_loaded: super::hanoip_wireless::wireless_snapshot().bt_fw_bytes > 0,
+        wireless_power_summary: if super::hanoip_wireless::wireless_snapshot().cmd_db_ready
+            && super::hanoip_wireless::wireless_snapshot().apps_rsc_ready
+        {
+            "CMD-DB + apps_rsc TCS Live"
+        } else if super::hanoip_wireless::wireless_snapshot().executed_on_target {
+            "RPMh CMD-DB/RSC Pending"
+        } else {
+            "UNPROBED (HOST)"
+        },
         audio_dtb_present: probes.audio.lpass_dtb,
         audio_driver_ready: probes.audio.status.is_ready(),
         audio_status_label: probes.audio.audio_label(),
@@ -2521,13 +2535,14 @@ pub fn run_interactive_display_loop() -> ! {
             let _ = super::hanoip::verify_sp72_boot_chain(boot_cnt);
             let _ = super::hanoip::verify_sp73_kernel_core();
             let _ = super::display_panel::probe_display_panel();
-            let _ = super::hanoip_probes::probe_hanoip_silicon_ro();
             touch_harness.init_hardware_pins();
             let _ = super::ilitek_tddi::probe_and_init_touch();
 
-            // Mount native IndFS on UFS GPT partition (falling back to RAM-only if hardware denies).
+            // Mount native IndFS on UFS GPT partition BEFORE wireless probe so UFS RO firmware partitions
+            // (`bt_firmware_a`, `modem_a`) are immediately readable by `hanoip_wireless`.
             let ts_boot = crate::time::snapshot_now();
             let pboot = crate::fs::mount_and_restore(&mut ui_state, ts_boot.utc_epoch_sec, loop_mono_ms);
+            let _ = super::hanoip_probes::probe_hanoip_silicon_ro();
             ui_state.status_banner = if pboot.disk_present && (pboot.mounted_existing || pboot.formatted_fresh) {
                 "IndFS UFS storage mounted"
             } else {
@@ -2568,6 +2583,63 @@ pub fn run_interactive_display_loop() -> ! {
                 reprobe_touch_ic_action();
             });
 
+            if let Some(enable) = ui_state.pending_wifi_hw_toggle.take() {
+                match super::hanoip_wireless::wifi_set_enabled(enable) {
+                    Ok(ws) => {
+                        ui_state.wifi_hw_ready = ws.wifi_ready;
+                        ui_state.wifi.last_error = None;
+                        ui_state.wifi.last_notice = Some(if enable {
+                            "WCN3990 Wi-Fi WMI Ready"
+                        } else {
+                            "Wi-Fi powered down (shared rails preserved)"
+                        });
+                        ui_state.status_banner = ui_state.wifi.last_notice.unwrap_or("Wi-Fi updated");
+                    }
+                    Err(msg) => {
+                        ui_state.wifi_hw_ready = false;
+                        if enable {
+                            ui_state.wifi.fail_scan_with_hw_error(msg);
+                        }
+                        ui_state.status_banner = msg;
+                    }
+                }
+                ui_state.full_dirty = true;
+            }
+
+            if let Some(id) = ui_state.pending_wifi_hw_connect.take() {
+                if let Some(prof) = ui_state.wifi.find_profile(id).copied() {
+                    let sec = match prof.security {
+                        crate::ui::connectivity::WifiSecurityKind::Open => {
+                            crate::drivers::wcn3990_wifi::Iee80211Security::Open
+                        }
+                        crate::ui::connectivity::WifiSecurityKind::Wpa2Psk => {
+                            crate::drivers::wcn3990_wifi::Iee80211Security::Wpa2Psk
+                        }
+                        crate::ui::connectivity::WifiSecurityKind::Wpa3Sae => {
+                            crate::drivers::wcn3990_wifi::Iee80211Security::Wpa3Sae
+                        }
+                    };
+                    match super::hanoip_probes::hanoip_wifi_connect(
+                        prof.ssid_str(),
+                        [0; 6],
+                        sec,
+                        prof.psk_len > 0,
+                    ) {
+                        Ok(()) => {
+                            ui_state.wifi.phase = crate::ui::connectivity::WifiRadioPhase::Connected;
+                            ui_state.wifi.last_error = None;
+                            ui_state.wifi.last_notice = Some("Associated with Wi-Fi AP");
+                            ui_state.status_banner = "Connected to Wi-Fi network";
+                        }
+                        Err(msg) => {
+                            ui_state.wifi.fail_scan_with_hw_error(msg);
+                            ui_state.status_banner = msg;
+                        }
+                    }
+                }
+                ui_state.full_dirty = true;
+            }
+
             if ui_state.pending_wifi_hw_scan {
                 ui_state.pending_wifi_hw_scan = false;
                 let mut raw_wifi = [crate::drivers::wcn3990_wifi::WifiRealScanEntry::empty();
@@ -2603,10 +2675,51 @@ pub fn run_interactive_display_loop() -> ! {
                         ui_state.wifi.set_real_scan_results(&mapped[..n]);
                         ui_state.status_banner = ui_state.wifi.last_notice.unwrap_or("Scan complete");
                     }
-                    Err(e) => {
-                        let msg = e.as_str();
+                    Err(msg) => {
                         ui_state.wifi.fail_scan_with_hw_error(msg);
                         ui_state.status_banner = msg;
+                    }
+                }
+                ui_state.full_dirty = true;
+            }
+
+            if let Some(enable) = ui_state.pending_bt_hw_toggle.take() {
+                match super::hanoip_wireless::bt_set_enabled(enable) {
+                    Ok(ws) => {
+                        ui_state.bt_hw_ready = ws.bt_ready;
+                        ui_state.bluetooth.last_error = None;
+                        ui_state.bluetooth.last_notice = Some(if enable {
+                            "WCN3990 Bluetooth HCI Ready"
+                        } else {
+                            "Bluetooth off (shared rails preserved)"
+                        });
+                        ui_state.status_banner =
+                            ui_state.bluetooth.last_notice.unwrap_or("Bluetooth updated");
+                    }
+                    Err(msg) => {
+                        ui_state.bt_hw_ready = false;
+                        if enable {
+                            ui_state.bluetooth.fail_scan_with_hw_error(msg);
+                        }
+                        ui_state.status_banner = msg;
+                    }
+                }
+                ui_state.full_dirty = true;
+            }
+
+            if let Some(id) = ui_state.pending_bt_hw_connect.take() {
+                if let Some(dev) = ui_state.bluetooth.find_device(id).copied() {
+                    match super::hanoip_probes::hanoip_bt_connect(dev.addr, true) {
+                        Ok(()) => {
+                            ui_state.bluetooth.phase = crate::ui::connectivity::BtRadioPhase::Connected;
+                            ui_state.bluetooth.last_error = None;
+                            ui_state.bluetooth.last_notice = Some("Bluetooth L2CAP/LE link up");
+                            ui_state.status_banner = "Connected Bluetooth device";
+                        }
+                        Err(msg) => {
+                            ui_state.bluetooth.fail_scan_with_hw_error(msg);
+                            ui_state.status_banner = msg;
+                        }
                     }
                 }
                 ui_state.full_dirty = true;
@@ -2637,8 +2750,7 @@ pub fn run_interactive_display_loop() -> ! {
                         ui_state.status_banner =
                             ui_state.bluetooth.last_notice.unwrap_or("BT scan complete");
                     }
-                    Err(e) => {
-                        let msg = e.as_str();
+                    Err(msg) => {
                         ui_state.bluetooth.fail_scan_with_hw_error(msg);
                         ui_state.status_banner = msg;
                     }

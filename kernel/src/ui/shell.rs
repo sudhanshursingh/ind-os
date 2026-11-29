@@ -800,12 +800,18 @@ pub struct SystemSnapshot {
     pub wifi_mac_valid: bool,
     pub wifi_mac: [u8; 6],
     pub wifi_status_label: &'static str,
+    pub wifi_stage_detail: &'static str,
+    pub wifi_power_on: bool,
     pub bt_dtb_present: bool,
     pub bt_driver_ready: bool,
     pub bt_hsuart_base: u64,
     pub bt_mac_valid: bool,
     pub bt_mac: [u8; 6],
     pub bt_status_label: &'static str,
+    pub bt_stage_detail: &'static str,
+    pub bt_power_on: bool,
+    pub bt_fw_loaded: bool,
+    pub wireless_power_summary: &'static str,
     pub audio_dtb_present: bool,
     pub audio_driver_ready: bool,
     pub audio_status_label: &'static str,
@@ -994,12 +1000,18 @@ impl SystemSnapshot {
             wifi_mac_valid: false,
             wifi_mac: [0; 6],
             wifi_status_label: "UNPROBED (HOST)",
+            wifi_stage_detail: "UNPROBED (HOST)",
+            wifi_power_on: false,
             bt_dtb_present: false,
             bt_driver_ready: false,
             bt_hsuart_base: 0,
             bt_mac_valid: false,
             bt_mac: [0; 6],
             bt_status_label: "UNPROBED (HOST)",
+            bt_stage_detail: "UNPROBED (HOST)",
+            bt_power_on: false,
+            bt_fw_loaded: false,
+            wireless_power_summary: "RPMh unprobed (HOST)",
             audio_dtb_present: false,
             audio_driver_ready: false,
             audio_status_label: "UNPROBED (HOST)",
@@ -1171,6 +1183,10 @@ pub struct IndosShellState {
     pub pending_power_action: Option<bool>,
     pub pending_wifi_hw_scan: bool,
     pub pending_bt_hw_scan: bool,
+    pub pending_wifi_hw_toggle: Option<bool>,
+    pub pending_bt_hw_toggle: Option<bool>,
+    pub pending_wifi_hw_connect: Option<u32>,
+    pub pending_bt_hw_connect: Option<u32>,
 }
 
 impl IndosShellState {
@@ -1253,6 +1269,10 @@ impl IndosShellState {
             pending_power_action: None,
             pending_wifi_hw_scan: false,
             pending_bt_hw_scan: false,
+            pending_wifi_hw_toggle: None,
+            pending_bt_hw_toggle: None,
+            pending_wifi_hw_connect: None,
+            pending_bt_hw_connect: None,
         }
     }
 
@@ -5484,6 +5504,7 @@ pub fn execute_ui_action(
         }
         UiAction::WifiToggleRadio => {
             ui.wifi.request_toggle(ui.wifi_hw_ready, ui.last_mono_ms);
+            ui.pending_wifi_hw_toggle = Some(ui.wifi.desired_enabled);
             ui.persist_dirty_flags |= PERSIST_DIRTY_NETCFG;
             ui.status_banner = ui.wifi.last_error.or(ui.wifi.last_notice).unwrap_or("Wi-Fi updated");
             ui.full_dirty = true;
@@ -5542,6 +5563,7 @@ pub fn execute_ui_action(
             ui.full_dirty = true;
         }
         UiAction::WifiAttemptConnect(id) => {
+            ui.pending_wifi_hw_connect = Some(id);
             match ui.wifi.attempt_connect(id, ui.wifi_hw_ready, ui.last_mono_ms) {
                 Ok(_) => ui.status_banner = "Authenticating with network...",
                 Err(_) => {
@@ -5562,6 +5584,7 @@ pub fn execute_ui_action(
         }
         UiAction::BtToggleRadio => {
             ui.bluetooth.request_toggle(ui.bt_hw_ready, ui.last_mono_ms);
+            ui.pending_bt_hw_toggle = Some(ui.bluetooth.desired_enabled);
             ui.persist_dirty_flags |= PERSIST_DIRTY_NETCFG;
             ui.status_banner = ui
                 .bluetooth
@@ -5599,6 +5622,7 @@ pub fn execute_ui_action(
             ui.full_dirty = true;
         }
         UiAction::BtAttemptConnect(id) => {
+            ui.pending_bt_hw_connect = Some(id);
             match ui.bluetooth.attempt_connect(id, ui.bt_hw_ready, ui.last_mono_ms) {
                 Ok(_) => ui.status_banner = "Opening L2CAP ACL link...",
                 Err(_) => {
@@ -8380,6 +8404,7 @@ fn render_settings_bluetooth<S: PixelSurface + ?Sized>(
     };
     draw_pill_badge(surf, 760, 324, 42, ui.bluetooth.phase.label(), badge_bg, badge_fg, 2);
     draw_string_aa(surf, SCREEN_MARGIN_X + 28, 386, snap.bt_status_label, pal.text1, pal.base1, 2);
+    draw_string_aa(surf, SCREEN_MARGIN_X + 28, 418, snap.bt_stage_detail, pal.text1, pal.base1, 2);
 
     let mut mac_buf = [0u8; 17];
     let mac_lbl = if snap.bt_mac_valid {
@@ -8389,16 +8414,20 @@ fn render_settings_bluetooth<S: PixelSurface + ?Sized>(
     } else {
         "DTB unprobed (host)"
     };
-    draw_string_aa(surf, SCREEN_MARGIN_X + 28, 434, "Bluetooth MAC", pal.text1, pal.base1, 2);
-    draw_right_aligned_str(surf, SCREEN_MARGIN_X + CONTENT_W - 28, 434, 620, mac_lbl, pal.text0, pal.base1, 2);
+    draw_string_aa(surf, SCREEN_MARGIN_X + 28, 454, "Bluetooth MAC", pal.text1, pal.base1, 2);
+    draw_right_aligned_str(surf, SCREEN_MARGIN_X + CONTENT_W - 28, 454, 620, mac_lbl, pal.text0, pal.base1, 2);
 
-    let uart_lbl = if snap.bt_dtb_present {
+    let uart_lbl = if snap.bt_fw_loaded {
+        "SE3 UART3 + Cherokee FW OK"
+    } else if snap.bt_power_on {
+        "SE3 UART3 + RPMh Rails On"
+    } else if snap.bt_dtb_present {
         "qcom,qup_uart@0x88c000 (hsuart0)"
     } else {
         "Not probed on host"
     };
-    draw_string_aa(surf, SCREEN_MARGIN_X + 28, 482, "Transport", pal.text1, pal.base1, 2);
-    draw_right_aligned_str(surf, SCREEN_MARGIN_X + CONTENT_W - 28, 482, 620, uart_lbl, pal.text1, pal.base1, 2);
+    draw_string_aa(surf, SCREEN_MARGIN_X + 28, 492, "Transport", pal.text1, pal.base1, 2);
+    draw_right_aligned_str(surf, SCREEN_MARGIN_X + CONTENT_W - 28, 492, 620, uart_lbl, pal.text1, pal.base1, 2);
 
     // 2. Radio & Protocol Actions (`y = 564` & `y = 668`)
     if let Some((idx, tg)) = find_target_by_action(targets, UiAction::BtToggleRadio) {
@@ -8537,6 +8566,7 @@ fn render_settings_network<S: PixelSurface + ?Sized>(
             draw_pill_badge(surf, 760, 324, 42, ui.wifi.phase.label(), badge_bg, badge_fg, 2);
 
             draw_string_aa(surf, SCREEN_MARGIN_X + 28, 386, snap.wifi_status_label, pal.text1, pal.base1, 2);
+            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 418, snap.wifi_stage_detail, pal.text1, pal.base1, 2);
 
             let mut mac_buf = [0u8; 17];
             let mac_lbl = if snap.wifi_mac_valid {
@@ -8546,16 +8576,18 @@ fn render_settings_network<S: PixelSurface + ?Sized>(
             } else {
                 "DTB unprobed (host)"
             };
-            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 434, "Wi-Fi MAC", pal.text1, pal.base1, 2);
-            draw_right_aligned_str(surf, SCREEN_MARGIN_X + CONTENT_W - 28, 434, 620, mac_lbl, pal.text0, pal.base1, 2);
+            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 454, "Wi-Fi MAC", pal.text1, pal.base1, 2);
+            draw_right_aligned_str(surf, SCREEN_MARGIN_X + CONTENT_W - 28, 454, 620, mac_lbl, pal.text0, pal.base1, 2);
 
-            let icnss_lbl = if snap.wifi_dtb_present {
+            let icnss_lbl = if snap.wifi_power_on {
+                "icnss@18800000 (RPMh VRM On)"
+            } else if snap.wifi_dtb_present {
                 "qcom,icnss@18800000"
             } else {
                 "Not probed on host"
             };
-            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 482, "Host Device", pal.text1, pal.base1, 2);
-            draw_right_aligned_str(surf, SCREEN_MARGIN_X + CONTENT_W - 28, 482, 620, icnss_lbl, pal.text1, pal.base1, 2);
+            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 492, "Host Device", pal.text1, pal.base1, 2);
+            draw_right_aligned_str(surf, SCREEN_MARGIN_X + CONTENT_W - 28, 492, 620, icnss_lbl, pal.text1, pal.base1, 2);
 
             // 2. Radio Toggle & Honest Scan Buttons (`y = 564`)
             if let Some((idx, tg)) = find_target_by_action(targets, UiAction::WifiToggleRadio) {
@@ -9207,44 +9239,40 @@ fn render_diagnostics<S: PixelSurface + ?Sized>(
     }
 
     surf.fill_rect(60, 2052, CONTENT_W - 48, 1, pal.border_subtle);
-    draw_mono_string(surf, 60, 2070, "WIFI  :", pal.text1, 2);
+    draw_mono_string(surf, 60, 2064, "WIFI  :", pal.text1, 2);
     draw_mono_string(
         surf,
         196,
-        2070,
+        2064,
         snap.wifi_status_label,
         if snap.wifi_driver_ready { pal.ok } else { pal.warn },
         2,
     );
     let mut mac_w = [0u8; 17];
     let mut mac_b = [0u8; 17];
-    draw_mono_string(surf, 60, 2110, "W-MAC :", pal.text1, 2);
+    draw_mono_string(surf, 60, 2096, "W-IPC :", pal.text1, 2);
+    draw_mono_string(surf, 196, 2096, snap.wifi_stage_detail, pal.text0, 2);
+    draw_mono_string(surf, 60, 2128, "BT    :", pal.text1, 2);
     draw_mono_string(
         surf,
         196,
-        2110,
-        if snap.wifi_mac_valid { crate::ui::format_mac_colon(&snap.wifi_mac, &mut mac_w) } else { "UNSET" },
-        pal.text0,
-        2,
-    );
-    draw_mono_string(surf, 60, 2150, "BT    :", pal.text1, 2);
-    draw_mono_string(
-        surf,
-        196,
-        2150,
+        2128,
         snap.bt_status_label,
         if snap.bt_driver_ready { pal.ok } else { pal.warn },
         2,
     );
-    draw_mono_string(surf, 60, 2190, "B-MAC :", pal.text1, 2);
+    draw_mono_string(surf, 60, 2160, "BT-HW :", pal.text1, 2);
+    draw_mono_string(surf, 196, 2160, snap.bt_stage_detail, pal.text0, 2);
+    draw_mono_string(surf, 60, 2192, "RPMH  :", pal.text1, 2);
     draw_mono_string(
         surf,
         196,
-        2190,
-        if snap.bt_mac_valid { crate::ui::format_mac_colon(&snap.bt_mac, &mut mac_b) } else { "UNSET" },
-        pal.text0,
+        2192,
+        snap.wireless_power_summary,
+        if snap.wifi_power_on || snap.bt_power_on { pal.ok } else { pal.text1 },
         2,
     );
+    let _ = (&mut mac_w, &mut mac_b);
     let _ = sc;
 }
 
