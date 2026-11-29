@@ -1,7 +1,7 @@
 {
   "gate": "G4",
   "phase": "Phase 4 \u2014 VFS, Driver Framework, SMP & HAL (Live Revalidation)",
-  "timestamp_utc": "2026-11-29T02:32:50Z",
+  "timestamp_utc": "2026-11-29T04:36:22Z",
   "status": "LIVE_QEMU_VERIFIED",
   "purged_efe308b_note": "Historical manifest.json/test_result.json preserved; purged SP-24..31-validation.md and golden-boot-sp31.log remain unrestored (DEBT-10).",
   "criteria": {

@@ -1,5 +1,5 @@
 {
-  "timestamp_utc": "2026-11-29T03:20:52Z",
+  "timestamp_utc": "2026-11-29T04:37:04Z",
   "run_nonce": "",
   "emulator_available": true,
   "emulator_mode": "docker-qemu",
@@ -7,7 +7,7 @@
   "emulator_version": "QEMU emulator version 11.0.3",
   "qemu_invoked": true,
   "supplied_target": "kernel/target/aarch64-unknown-none/debug/indk.bin",
-  "supplied_target_sha256": "24492b17bab97143af626d46c2e71c0fc8f12fd524cf188bb5a0ad4af60670b3",
+  "supplied_target_sha256": "63b8be7041061d76246573f9ff3e25117c30a6d35716982c868615b70f900ea7",
   "supplied_dtb": null,
   "supplied_dtb_sha256": null,
   "qemu_returncode": 0,
@@ -15,5 +15,5 @@
   "matched_stop_reason": "boot_complete",
   "guest_boot_completed": true,
   "launch_error": null,
-  "elapsed_ms": 790
+  "elapsed_ms": 757
 }

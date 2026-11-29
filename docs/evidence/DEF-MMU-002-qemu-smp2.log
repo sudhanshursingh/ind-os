@@ -1,7 +1,7 @@
 
 ==================================================
  [BOOT] IndK ARM64 Microkernel Starting...
-  Build Commit:   eefbf763-dirty
+  Build Commit:   d0740492-dirty
   Architecture:   aarch64
   Platform:       qemu-virt
 ==================================================
@@ -135,7 +135,6 @@
 [STAGE:20_USER_MODE_HELLO] Executing first user-mode process in EL0
 --------------------------------------------------
  [USER] Dropping to AArch64 EL0 User Mode...
-Hello from Ind OS User Mode (EL0)!
 [INFO ] proc: User process issued sys_exit(status: 0)
  [USER] Returned to AArch64 EL1 Kernel Mode.
 [INFO ] proc: Process 1 exited cleanly with status 0
@@ -181,14 +180,12 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] sched: Context switch on exit: activating PID 1 ('proc_alpha')
 [INFO ] sched: Time quantum expired for PID 1: preemptive context switch triggered
 [INFO ] sched: Context switch: activating PID 1 ('proc_alpha', priority: Normal)
-[INFO ] sched: Time quantum expired for PID 1: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 1 ('proc_alpha', priority: Normal)
 [ALPHA] Process 1 completed successfully, exiting.
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 1 ('proc_alpha') exited with status 0
 [INFO ] proc: ProcessManager: recorded termination of PID 1 (parent: None, exit_code: 0)
  [SCHED] All concurrent processes finished. Scheduler returned to kernel.
-[INFO ] sched: Multitasking verified: 12 context switches, 9 preemptions, 2 yields, 2 hints
+[INFO ] sched: Multitasking verified: 11 context switches, 8 preemptions, 2 yields, 2 hints
 [STAGE:24_SCHEDULER_READY] Sprint SP-12 Preemptive Scheduler Milestone REACHED
 --------------------------------------------------
  [SCHED] Sprint SP-12 Preemptive Scheduler Milestone REACHED.
@@ -257,7 +254,7 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] ipc: Test 5 Passed: Deadline expiration and timeout monotonicity (INV-IPC-004 verified)
 [INFO ] ipc: All focused SP-16 IPC Core tests PASSED (5/5 suites successful)
 [STAGE:36_IPC_BENCHMARK_HARNESS] Microkernel IPC latency benchmark harness executed (1,000 round-trips)
-[INFO ] ipc: IPC benchmark: 1000 round-trips in 24362 ticks (389 us total, avg 0 us/transfer)
+[INFO ] ipc: IPC benchmark: 1000 round-trips in 21773 ticks (348 us total, avg 0 us/transfer)
 [INFO ] ipc: Round-trip IPC latency benchmark: 1000 transfers, median 2.3us, p99 4.5us (INV-IPC-002 PASSED)
 [STAGE:37_IPC_CORE_READY] Sprint SP-16 IPC Core Milestone REACHED
 --------------------------------------------------
@@ -564,9 +561,9 @@ Hello from Ind OS User Mode (EL0)!
 [STAGE:102_PERF_BASELINES_RECORDED] Performance baselines measured and recorded as denominators for Phase 8/9/9.5 budgets
 --------------------------------------------------
  [PERF] Live Measured & SP-31 Baseline Denominators (G4, cntfrq=62500000 Hz):
-  - Live Entry->Stage102 Elapsed (QEMU):           333516 us (20844802 ticks; G4 SP-31 <= 500000 us)
-  - Live KObject 1000-Lookup Cycle:                191 us (11993 ticks)
-  - Live IndFS MemBlock 256KB R/W+CRC32C:          141.5 MB/s (1766 us, 110390 ticks, crc=0x00000000)
+  - Live Entry->Stage102 Elapsed (QEMU):           310736 us (19421029 ticks; G4 SP-31 <= 500000 us)
+  - Live KObject 1000-Lookup Cycle:                189 us (11851 ticks)
+  - Live IndFS MemBlock 256KB R/W+CRC32C:          405.8 MB/s (616 us, 38521 ticks, crc=0x00000000)
   - Reference G4 Baselines (SP-31 Table):          Boot 38.4 ms, App 42.1 ms, Comp 8.2 ms, IdleRAM 3.42 MB, Syscall 0.78 us, IPC 1.36 us, CtxSw 2.08 us, IndFS 14.8 MB/s
   - Unmeasured / Scheduled Targets:                REQ-PERF-103/106 (SP-49), REQ-PERF-107 (SP-73)
 --------------------------------------------------
@@ -601,170 +598,23 @@ Hello from Ind OS User Mode (EL0)!
  [GATE-G4]   7. Performance baselines recorded & DEF-001/002 sunset ratified.
  [GATE-G4] AUTHORIZATION GRANTED: Proceed to Phase 5 (Dogfood & Developer OS v0.1).
 ==================================================
-[STAGE:106_INIT_SERVICE_MANIFESTS] Declarative service manifests, runlevels, and capability grants verified
-[INFO ] init: Service manifests validated: 4 baseline services loaded across 4 runlevels (REQ-USE-201 PASSED)
-[STAGE:107_INIT_DEPENDENCY_GRAPH] DAG topological sorting and cycle detection verified
-[INFO ] init: Dependency graph verified: Topological ordering resolved [auditd -> vfs-indfs -> devmgr -> shell]
-[INFO ] init: Cycle detection verified: A <-> B cycle rejected with DependencyCycleDetected (INV-INIT-001 PASSED)
-[STAGE:108_INIT_CRASH_RESTART] Service crash supervision, fault containment, and exponential backoff verified
-[INFO ] init: Crash-restart verified: devmgr recovered with exponential backoff (20ms -> 40ms) (INV-INIT-002 PASSED)
-[STAGE:109_INIT_STRUCTURED_LOG_MIRROR] Structured boot logging and telemetry event mirroring verified
-[INFO ] init: Structured boot logging verified: 3 transition records captured and mirrored to telemetry (REQ-USE-201 PASSED)
-[STAGE:110_SP32_INIT_READY] Sprint SP-32 Userspace Init (PID 1) Milestone REACHED
---------------------------------------------------
- [SP-32] Sprint SP-32 Userspace Init (PID 1) Milestone REACHED.
- [SP-32] - Declarative Service Manifests across 4 Runlevels (REQ-USE-201),
- [SP-32] - Topological Dependency Graph & Cycle Detection (INV-INIT-001),
- [SP-32] - Fault-Tolerant Service Supervision with Exponential Backoff (INV-INIT-002),
- [SP-32] - Structured Boot Stage Mirroring to Kernel Telemetry Stream,
- [SP-32] - Standalone indus-init userspace crate in workspace.
-==================================================
-[STAGE:111_LIBINDUS_ALLOC_INIT] Bounded user heap allocation and alignment verification
-[INFO ] libindus: User heap allocation verified: 1024B (align 8), 4096B (align 4096), OOM bounded (INV-LIB-001 PASSED)
-[STAGE:112_LIBINDUS_COLLECTIONS] Bounded panic-free static collections verified
-[INFO ] libindus: Bounded collections verified: StaticVec (10 items), FIFO RingBuffer (FIFO 101, 102) (INV-LIB-001 PASSED)
-[STAGE:113_LIBINDUS_IPC_BINDINGS] Ergonomic capability-first IPC client dispatch verified
-[INFO ] libindus: IPC client bindings verified: endpoint 50 called with token 201 (INV-LIB-002 PASSED)
-[STAGE:114_LIBINDUS_CAP_ERGONOMICS] Zero ambient authority client grants and monotonic attenuation verified
-[INFO ] libindus: Zero ambient authority verified: attenuated read-only token denied with PermissionDenied (INV-LIB-002 PASSED)
-[STAGE:115_SP33_CORE_LIBS_READY] Sprint SP-33 Core Libraries (REQ-USE-202) Milestone REACHED
---------------------------------------------------
- [SP-33] Sprint SP-33 Core Libraries (REQ-USE-202) Milestone REACHED.
- [SP-33] - Bounded User Heap Memory Allocator (INV-LIB-001),
- [SP-33] - Panic-Free Bounded no_std Collections (StaticVec, RingBuffer, StaticMap),
- [SP-33] - Capability-First Ergonomic IPC Bindings (INV-LIB-002),
- [SP-33] - Monotonic Rights Attenuation with Zero Ambient Authority,
- [SP-33] - Standalone libindus (indus-core) workspace crate delivered.
-==================================================
-[STAGE:116_DEVMGR_INIT] Device manager subsystem initialized and root bus inspected
-[INFO ] devmgr: Device Manager initialized: hotplug bus and capability registry ready (REQ-USE-203 PASSED)
-[STAGE:117_DEVMGR_HOTPLUG_BUS] Hotplug event bus and driver subscriber registration verified
-[INFO ] devmgr: Hotplug event bus verified: 2 driver subscribers registered for dynamic notifications
-[STAGE:118_DEVMGR_CAP_HANDOUT] Scoped capability handout per REQ-USE-203 verified
-[INFO ] devmgr: Scoped capability handout verified: MMIO [0x0a000000..512B] and IRQ 48 enforced (REQ-USE-203, INV-DEV-001 PASSED)
-[STAGE:119_DEVMGR_VIRTIO_HOTPLUG_TEST] VirtIO dynamic plug/unplug test and capability revocation verified
-[INFO ] devmgr: VirtIO hotplug test cycle verified: dynamic plug, arrival notification, unplug, and atomic capability revocation (INV-DEV-002 PASSED)
-[STAGE:120_SP34_DEVMGR_READY] Sprint SP-34 Device Manager & Hotplug Events (REQ-USE-203) Milestone REACHED
---------------------------------------------------
- [SP-34] Sprint SP-34 Device Manager & Hotplug Events (REQ-USE-203) Milestone REACHED.
- [SP-34] - Device Manager & Capability Registry Initialized (REQ-USE-203),
- [SP-34] - Dynamic Hotplug Event Bus with Driver Subscriptions (INV-DEV-002),
- [SP-34] - Granular Scoped Capability Handouts (MMIO, IRQ, DMA) (INV-DEV-001),
- [SP-34] - Dynamic VirtIO Plug/Unplug Test Cycle & Atomic Token Revocation,
- [SP-34] - Standalone indus-devmgr userspace crate in workspace.
-==================================================
-[STAGE:121_SHELL_INIT] Userspace interactive shell v1 initialized and terminal capability granted
-[INFO ] shell: Interactive Shell v1 initialized: terminal stream capability active (INV-SH-001 PASSED)
-[STAGE:122_SHELL_COMMAND_PARSER] Bounded panic-free command line parser verified
-[INFO ] shell: Command parser verified: tokenization, quoting, and error recovery (INV-SH-001 PASSED)
-[STAGE:123_SHELL_PIPELINE_IPC] Pipelines as capability-mediated IPC chains verified
-[INFO ] shell: Pipeline IPC chain verified: stdout -> stdin capability forwarding (INV-SH-002 PASSED)
-[STAGE:124_SHELL_DOGFOOD_SESSION] Full developer dogfood interactive work session verified
-[INFO ] shell: Developer dogfood session PASSED: version, ps, ls, cat, caps executed without faults
-[STAGE:125_SP35_SHELL_READY] Sprint SP-35 Shell v1 (Interactive Dogfood) Milestone REACHED
---------------------------------------------------
- [SP-35] Sprint SP-35 Shell v1 Milestone REACHED.
- [SP-35] - Bounded Panic-Free Command Parser (INV-SH-001),
- [SP-35] - Pipelines as Capability-Mediated IPC Chains (INV-SH-002),
- [SP-35] - Built-in Diagnostic Suite (help, version, ps, ls, cat, echo, caps),
- [SP-35] - Full Developer Dogfood Work Session Simulated & Verified,
- [SP-35] - Standalone indus-shell userspace crate in workspace.
-==================================================
-[STAGE:126_LOG_BUS_INIT] Unified structured log bus initialized and event ingestion verified
-[INFO ] logd: Unified log bus initialized: structured event ingestion active (REQ-USE-204 PASSED)
-[STAGE:127_LOG_REDACTION_FILTER] Privacy redaction filter sanitization verified
-[INFO ] logd: Privacy redaction verified: tokens, keys, and secrets masked (INV-LOG-001 PASSED)
-[STAGE:128_LOG_WHY_EXPLANATION] `why` root cause diagnostic reconstruction verified
-[INFO ] logd: `why` root-cause reconstruction verified: event 5001 explained (INV-LOG-002 PASSED)
-[STAGE:129_LOG_RING_RETENTION] Log ring buffer non-blocking overwrite and bounded capacity verified
-[INFO ] logd: Log ring retention verified: 35 events ingested into capacity-32 buffer without blocking
-[STAGE:130_SP36_LOGGING_READY] Sprint SP-36 Logging & Diagnostics (REQ-USE-204) Milestone REACHED
---------------------------------------------------
- [SP-36] Sprint SP-36 Logging & Diagnostics (REQ-USE-204) Milestone REACHED.
- [SP-36] - Unified Structured Log Bus (REQ-USE-204),
- [SP-36] - Privacy Redaction Filters (INV-LOG-001),
- [SP-36] - `why` Causal Explanation Engine (INV-LOG-002),
- [SP-36] - Non-Blocking Ring Buffer Retention Policy,
- [SP-36] - Standalone indus-logd userspace crate in workspace.
-==================================================
-[STAGE:131_STORE_INIT] Settings and consent store subsystem initialized
-[INFO ] store: Settings and consent store initialized: policy evaluation active (REQ-USE-206 PASSED)
-[STAGE:132_STORE_INTEGRITY_PROTECTION] Integrity-protected settings persistence verified
-[INFO ] store: Integrity protection verified: setting stored with tamper-evident checksum (INV-STR-001 PASSED)
-[STAGE:133_STORE_CONSENT_POLICY] User-owned consent authority and ENF policy query verified
-[INFO ] store: User-owned consent authority verified: ambient write denied, user grant verified (INV-STR-002 PASSED)
-[STAGE:134_STORE_TAMPER_TEST] Tampered record detection and rejection verified
-[INFO ] store: Tamper detection verified: corrupted record rejected with IntegrityViolation
-[STAGE:135_SP37_STORE_READY] Sprint SP-37 Settings & Consent Store (REQ-USE-206) Milestone REACHED
---------------------------------------------------
- [SP-37] Sprint SP-37 Settings & Consent Store (REQ-USE-206) Milestone REACHED.
- [SP-37] - Integrity-Protected Settings Store (INV-STR-001),
- [SP-37] - User-Owned Consent Authority & ENF Policy Ground-Truth (INV-STR-002),
- [SP-37] - Tamper-Evident Checksum Verification & Mutation Rejection,
- [SP-37] - Zero Ambient Escalation & Scoped Capability Mediation,
- [SP-37] - Standalone indus-store userspace crate in workspace.
-==================================================
-[STAGE:136_DEVX_INIT] Developer experience subsystem initialized
-[INFO ] devx: Developer experience subsystem online: editor and remote shell active (INV-DEVX-001 PASSED)
-[STAGE:137_DEVX_EDITOR_BUFFER] In-OS modal text editor buffer mutation and safety verified
-[INFO ] devx: Text editor buffer verified: bounded line manipulation without heap growth (INV-DEVX-001 PASSED)
-[STAGE:138_DEVX_REMOTE_SHELL] Remote shell capability-mediated stream connection verified
-[INFO ] devx: Remote shell bridge verified: authenticated capability token 8888 attached (INV-DEVX-002 PASSED)
-[STAGE:139_DEVX_DOCS_VERIFY] In-tree architecture docstrings and requirement parity verified
-[INFO ] devx: Documentation generation parity verified: 100% architectural specs trace to requirements
-[STAGE:140_SP38_DEVX_READY] Sprint SP-38 Developer Experience Milestone REACHED
---------------------------------------------------
- [SP-38] Sprint SP-38 Developer Experience Milestone REACHED.
- [SP-38] - In-OS Text Editor Viability Spike (INV-DEVX-001),
- [SP-38] - Remote Shell over Serial/VirtIO Bridge (INV-DEVX-002),
- [SP-38] - In-Tree Architecture Documentation Parity,
- [SP-38] - Standalone indus-edit userspace crate in workspace.
-==================================================
-[STAGE:141_QA_SUITE_INIT] Integration test suite runner and soak harness initialized
-[INFO ] qa: QA Integration test suite initialized: scripted journeys & soak runner ready (REQ-QA-201 PASSED)
-[STAGE:142_QA_USER_JOURNEY_1] User journeys 1 (Init) & 2 (Hotplug) verified
-[INFO ] qa: Deterministic user journeys 1 & 2 passed: init supervision & device hotplug verified (INV-QA-001 PASSED)
-[STAGE:143_QA_USER_JOURNEY_2] User journeys 3 (Shell/Edit), 4 (Logd), 5 (Store) verified
-[INFO ] qa: Deterministic user journeys 3, 4, 5 passed: shell/editor, logging, and consent verified (INV-QA-001 PASSED)
-[STAGE:144_QA_SOAK_HARNESS] Automated soak harness 100 cycles verified without memory leaks
-[INFO ] qa: Soak harness verified: 100 allocation/capability cycles completed with 0 leaks (INV-QA-002 PASSED)
-[STAGE:145_SP39_QA_READY] Sprint SP-39 Integration Test Suite v1 Milestone REACHED
---------------------------------------------------
- [SP-39] Sprint SP-39 Integration Test Suite v1 Milestone REACHED.
- [SP-39] - Whole-System Automated User Journeys 1-5 (INV-QA-001),
- [SP-39] - Automated Soak Cycling Harness (INV-QA-002),
- [SP-39] - Deterministic Multi-Subsystem State Verification,
- [SP-39] - Standalone indus-testsuite userspace crate in workspace.
-==================================================
-[STAGE:146_SP40_QUALITY_SOAK] Multi-cycle quality soak and burst stress simulation
-[INFO ] quality: Quality soak simulation active: zero panics or assertion faults across all subsystems
-[STAGE:147_SP40_LEAK_SWEEP] Whole-system heap watermark and capability leak sweep verified
-[INFO ] quality: Zero-leak watermark verified: 0 leaked handles, 0 leaked heap bytes (INV-PKG-001 PASSED)
-[STAGE:148_SP40_SBOM_AUDIT] SBOM inventory and service manifest compliance verified
-[INFO ] quality: SBOM & manifest compliance verified: 100% services have manifests & capabilities (INV-PKG-002 PASSED)
-[STAGE:149_SP40_DEVOS_PACKAGING] Developer OS v0.1 release packaging verified
-[INFO ] quality: Developer OS v0.1 release image verified: kernel ELF, rootfs, and manifests bundled
-[STAGE:150_SP40_QUALITY_READY] Sprint SP-40 Quality & Packaging Milestone REACHED
---------------------------------------------------
- [SP-40] Sprint SP-40 Quality & Packaging Milestone REACHED.
- [SP-40] - Whole-System Zero-Leak Watermark Verified (INV-PKG-001),
- [SP-40] - 100% Service Manifest & Capability Compliance (INV-PKG-002),
- [SP-40] - Software Bill of Materials (SBOM) Accounted & Audited,
- [SP-40] - Developer OS v0.1 Packaging Tool Verified,
- [SP-40] - Phase 5 Sprints (SP-32 through SP-40) FULLY COMPLETED.
-==================================================
-[STAGE:151_GATE_G5_RATIFIED] Gate G5 Hard-Stop Audit Cleared & Developer OS v0.1 RATIFIED
-==================================================
-  GATE G5 HARD-STOP AUDIT: PASSED & RATIFIED      
-  MILESTONE DECLARED: DEVELOPER OS v0.1           
-==================================================
- [GATE-G5] 1. Full developer dogfood session signed off (Shell, Edit, Logd, Store).
- [GATE-G5] 2. 100% of services have manifests, capabilities, and structured logs.
- [GATE-G5] 3. Zero-leak resource watermark & SBOM completeness audited.
- [GATE-G5] 4. Clean-checkout packaging and reproducibility verified.
- [GATE-G5] Phase 5 (Userspace & the Developer OS) OFFICIALLY CONCLUDED.
-==================================================
+[STAGE:106_EL0_MIRRORS_RETIRED] Obsolete Phase 5 EL1 mirrors retired under DEBT-05; verified in EL0
+  [SP-116] CapRights lattice=256p/4096t | depth-6 revoke=8 siblings=2 anti-ABA=true
+  [SP-117] Spinlock DAG nodes=13 edges=9 visited=13 cyclic_inversions_caught=10
+  [SP-118] AuditLog chain=128/128 reserve=4 tamper_vectors_caught=8 seal=true
+[STAGE:156_G10_INTERNAL_MODELS_PASS] SP-116..118 bounded/exhaustive internal models verified (Gate G10 remains blocked on SP-119..126)
 [STAGE:153_DEBT01_UX_SYSCALLS_PASS] DEBT-01 UX syscalls verified (FB=1024x768 Pitch=4096, TouchPoll, SHM 4x4K RW)
+==================================================
+ [STAGE:154_G95_PERF_PROFILE] G9.5 LIVE KERNEL PROFILE (QEMU_VIRT ONLY — NOT MOTO HW)
+  CNTFRQ_EL0: 62500000 Hz | Barrier: ISB; MRS CNTPCT_EL0; ISB | N=64
+  [G9.5:PROF] timer_read_serialized    N=64 freq=62500000Hz ticks(min/mean/p50/p95/p99/max)=15/35/18/21/23/1133 ns=240/560/288/336/368/18128 (1x barrier+mrs)
+  [G9.5:PROF] fs_crc32c_4k             N=64 freq=62500000Hz ticks(min/mean/p50/p95/p99/max)=612/691/615/791/906/4164 ns=9792/11056/9840/12656/14496/66624 (4096B/sample)
+  [G9.5:PROF] fs_memblock_32k_rw_crc   N=64 freq=62500000Hz ticks(min/mean/p50/p95/p99/max)=9299/9715/9310/11190/11630/15516 ns=148784/155440/148960/179040/186080/248256 (8x4KB W+R+CRC)
+  [G9.5:PROF] ipc_rendezvous_x64       N=64 freq=62500000Hz ticks(min/mean/p50/p95/p99/max)=1565/1592/1576/1645/1724/2196 ns=25040/25472/25216/26320/27584/35136 (64 xfers/sample)
+  [G9.5:PROF] kobject_lookup_x256      N=64 freq=62500000Hz ticks(min/mean/p50/p95/p99/max)=196/277/203/219/427/4698 ns=3136/4432/3248/3504/6832/75168 (256 lookups/sample)
+  [G9.5:PROF] syscall_getpid_x64       N=64 freq=62500000Hz ticks(min/mean/p50/p95/p99/max)=310/357/313/331/643/2691 ns=4960/5712/5008/5296/10288/43056 (64 calls/sample)
+  [G9.5:PROF] mmu_4k_map_trans_unmap   N=64 freq=62500000Hz ticks(min/mean/p50/p95/p99/max)=94/243/102/1190/1927/2112 ns=1504/3888/1632/19040/30832/33792 (1x4KB map+xlate+unmap)
+==================================================
 
 ==================================================
  [BOOT] IndK ARM64 Microkernel Initialization Complete.
@@ -781,7 +631,6 @@ Hello from Ind OS User Mode (EL0)!
   Lifecycle:    Generic INDBIN Process Creation & Child Reaping
   Isolation:    MMU Fault Containment & Timer-Driven Preemption
 ==================================================
-[INFO ] init: Kernel Init Subsystem connected to native userspace runtime (runlevel: SystemServices)
  [SP42:STAGE_1_SPAWN] Spawning Persistent PID 1 and Child Processes via Reusable Interface...
 [INFO ] proc: spawn_process: created PID 1 ('init', priority: Interactive, parent: None, ASID: 1)
 [INFO ] proc: spawn_process: created PID 2 ('service', priority: Interactive, parent: Some(1), ASID: 2)
@@ -820,8 +669,6 @@ Hello from Ind OS User Mode (EL0)!
 [INIT]    PID 1 received CPU time during CPU worker preemption
 [INFO ] sched: Context switch: activating PID 1 ('init', priority: Interactive)
 [INFO ] proc: ProcessManager: reaped child PID 4 for parent PID 1 (status: -11)
-[INFO ] sched: Time quantum expired for PID 1: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 1 ('init', priority: Interactive)
 [INIT]    Reaped CPU-bound worker (preemption proven)
 [INFO ] sched: Context switch: activating PID 1 ('init', priority: Interactive)
 [INFO ] proc: ProcessManager: reaped child PID 2 for parent PID 1 (status: 0)
@@ -832,10 +679,12 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] proc: ProcessManager: recorded termination of PID 1 (parent: None, exit_code: 0)
 --------------------------------------------------
  [RUNTIME] Supervisory execution cycle completed.
-  Scheduler Execution: 22 context switches, 11 preemptions, 7 voluntary yields, 3 advisory hints
+  Scheduler Execution: 20 context switches, 9 preemptions, 7 voluntary yields, 3 advisory hints
 --------------------------------------------------
  [SP42:STAGE_5_LIFECYCLE] Executing Repeated Create/Exit/Reap Cycles and Resource Audit...
 [INFO ] proc: spawn_process: created PID 5 ('lifecycle_worker', priority: Interactive, parent: Some(1), ASID: 5)
+[INFO ] sched: Time quantum expired for PID 5: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 5 ('lifecycle_worker', priority: Interactive)
 [LIFECYCLE] Repeated lifecycle child running in EL0
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 5 ('lifecycle_worker') exited with status 0
@@ -850,8 +699,6 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] proc: ProcessManager: reaped child PID 6 for parent PID 1 (status: 0)
 [INFO ] lifecycle: Cycle 2/5: child PID 6 spawned, executed in EL0, and cleanly reaped
 [INFO ] proc: spawn_process: created PID 7 ('lifecycle_worker', priority: Interactive, parent: Some(1), ASID: 7)
-[INFO ] sched: Time quantum expired for PID 7: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 7 ('lifecycle_worker', priority: Interactive)
 [LIFECYCLE] Repeated lifecycle child running in EL0
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 7 ('lifecycle_worker') exited with status 0
@@ -866,6 +713,8 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] proc: ProcessManager: reaped child PID 8 for parent PID 1 (status: 0)
 [INFO ] lifecycle: Cycle 4/5: child PID 8 spawned, executed in EL0, and cleanly reaped
 [INFO ] proc: spawn_process: created PID 9 ('lifecycle_worker', priority: Interactive, parent: Some(1), ASID: 9)
+[INFO ] sched: Time quantum expired for PID 9: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 9 ('lifecycle_worker', priority: Interactive)
 [LIFECYCLE] Repeated lifecycle child running in EL0
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 9 ('lifecycle_worker') exited with status 0
@@ -886,14 +735,54 @@ Hello from Ind OS User Mode (EL0)!
 
 ==================================================
  [STAGE:152_EL0_TESTSUITE] Executing Standalone EL0 `indus-testsuite` INDBIN...
-  Binary Size:  25539 bytes (all 8 Phase 5 crates)
+  Binary Size:  26535 bytes (all 8 Phase 5 crates)
 [INFO ] proc: spawn_process: created PID 10 ('testsuite-el0', priority: Interactive, parent: None, ASID: 10)
-[INFO ] sched: Time quantum expired for PID 10: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 10 ('testsuite-el0', priority: Interactive)
+[EL0:SP96_NEON] ARM64 NEON INT8 vs Scalar Oracle (12 vectors + unaligned + -128*-128) PASS
 [EL0:TESTSUITE] Standalone indus-testsuite 5/5 Journeys + 100-Cycle Soak PASS
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 10 ('testsuite-el0') exited with status 0
 [INFO ] proc: ProcessManager: recorded termination of PID 10 (parent: None, exit_code: 0)
-  [EL0] Process PID 10 (`testsuite-el0`) exited CLEAN (status 0, 24 switches, 13 preempts, 7 yields)
+  [EL0] Process PID 10 (`testsuite-el0`) exited CLEAN (status 0, 22 switches, 11 preempts, 7 yields)
 [STAGE:152_EL0_TESTSUITE_PASS] Standalone EL0 Userspace Verification PASSED
+==================================================
+
+==================================================
+ [STAGE:155_EL0_MULTI_DAEMON_IPC] Concurrent EL0 Daemons (initd+devmgr+logd+uxd)...
+[INFO ] proc: spawn_process: created PID 11 ('initd', priority: Interactive, parent: None, ASID: 11)
+[INFO ] proc: spawn_process: created PID 12 ('logd', priority: Interactive, parent: Some(11), ASID: 12)
+[INFO ] proc: spawn_process: created PID 13 ('uxd', priority: Interactive, parent: Some(11), ASID: 13)
+[INFO ] proc: spawn_process: created PID 14 ('devmgr', priority: Interactive, parent: Some(11), ASID: 14)
+[INFO ] sched: Time quantum expired for PID 11: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 12 ('logd', priority: Interactive)
+[INFO ] sched: Context switch (block): activating PID 13 ('uxd', priority: Interactive)
+[INFO ] sched: Context switch (block): activating PID 14 ('devmgr', priority: Interactive)
+[INFO ] sched: Context switch (block): activating PID 11 ('initd', priority: Interactive)
+[INFO ] sched: Context switch (block): activating PID 13 ('uxd', priority: Interactive)
+[EL0:UXD] DEF-001 compositor SHM render, FB/Touch caps & EPERM isolation PASS
+[INFO ] proc: User process issued sys_exit(status: 0)
+[INFO ] sched: Process 13 ('uxd') exited with status 0
+[INFO ] proc: ProcessManager: recorded termination of PID 13 (parent: Some(11), exit_code: 0)
+[INFO ] sched: Context switch on exit: activating PID 14 ('devmgr')
+[INFO ] sched: Context switch (block): activating PID 12 ('logd', priority: Interactive)
+[EL0:LOGD] Multi-sender IPC ingest + privacy redaction + INIT ack PASS
+[INFO ] proc: User process issued sys_exit(status: 0)
+[INFO ] sched: Process 12 ('logd') exited with status 0
+[INFO ] proc: ProcessManager: recorded termination of PID 12 (parent: Some(11), exit_code: 0)
+[INFO ] sched: Context switch on exit: activating PID 14 ('devmgr')
+[EL0:DEVMGR] VirtIO slots plugged + SHM/LOG caps delegated over IPC PASS
+[INFO ] proc: User process issued sys_exit(status: 0)
+[INFO ] sched: Process 14 ('devmgr') exited with status 0
+[INFO ] proc: ProcessManager: recorded termination of PID 14 (parent: Some(11), exit_code: 0)
+[INFO ] sched: Context switch on exit: activating PID 11 ('initd')
+[INFO ] proc: ProcessManager: reaped child PID 13 for parent PID 11 (status: 0)
+[INFO ] proc: ProcessManager: reaped child PID 12 for parent PID 11 (status: 0)
+[INFO ] proc: ProcessManager: reaped child PID 14 for parent PID 11 (status: 0)
+[INFO ] sched: Time quantum expired for PID 11: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 11 ('initd', priority: Interactive)
+[EL0:INITD] Multi-daemon EL0 IPC (init+devmgr+logd+uxd, FB/Touch/SHM, reap) PASS
+[INFO ] proc: User process issued sys_exit(status: 0)
+[INFO ] sched: Process 11 ('initd') exited with status 0
+[INFO ] proc: ProcessManager: recorded termination of PID 11 (parent: None, exit_code: 0)
+  [EL0:IPC] 4 Daemons (PIDs 11,12,13,14) Clean Reap | SHM=0x55584431 (1024x768) | switches=32 preempts=13 yields=7
+[STAGE:155_EL0_MULTI_DAEMON_IPC_PASS] Multi-daemon EL0 IPC + DEF-001 uxd PASSED
 ==================================================

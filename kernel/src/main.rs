@@ -15,6 +15,7 @@ pub mod consent;
 pub mod drivers;
 pub mod driver_framework;
 pub mod ds;
+pub mod formal_models;
 pub mod interrupts;
 pub mod ipc;
 pub mod loader;

@@ -15,10 +15,12 @@ In `Ind_OS_Development_Bible_v1.0.0.0.md` (§8.17, line 761), Section 10 is titl
 and declares:  
 `STATUS: Gate G10 passed & ratified at SP-126.`
 
-However, a thorough forensic audit of the repository filesystem, test automation, and cryptographic logs reveals that **zero empirical evidence exists for Gate G10**. The evidence directory `evidence/G10/` does not exist on disk, no machine-checked formal verification proofs exist in CI, no third-party security audit reports are on file, the red-team modules in-tree were synthetic test loops, and the prerequisite hardware gate (Gate G9 on the Motorola Moto G60) has not been met.
+However, a forensic audit establishes that **Gate G10 itself remains UNSATISFIED / BLOCKED**:
+- Internal engineering preparation (`SP-116..118`) now provides **bounded and exhaustive finite-state internal model verification** in [formal_models.rs](file:///Users/dhan/IndOS/kernel/src/formal_models.rs), [verify_g10_models.rs](file:///Users/dhan/IndOS/tools/verify_g10_models.rs), and [verify_g10_internal.py](file:///Users/dhan/IndOS/ci/verify_g10_internal.py) (`11/11` checks + live QEMU `[STAGE:156_G10_INTERNAL_MODELS_PASS]` + static Spinlock nesting scan which uncovered and resolved an early-boot `mm::init_heap()` lock overlap), outputting `evidence/G10/manifest_internal.json` (`formal_theorem_prover_used: false`).
+- However, **bounded internal model checks are NOT machine-checked formal proofs (Lean/Coq/Isabelle/SMT)**, **zero external audit reports, red-team campaigns, production signing ceremonies, or beta cohort protocols exist (`SP-119..126`)**, and the **prerequisite hardware gate (`Gate G9` on Moto G60) remains partial**.
 
-Under Rule N-12 (*Founder resolves pending decisions*), an engineering auditor cannot unilaterally strike the text `[RATIFIED]` from the Development Bible. However, under Rule N-02 (*Evidence or it did not happen*) and Rule N-13 (*Honesty over momentum*), the auditor must formally record the empirical status:  
-**"Ratification declared in Development Bible text; supporting empirical evidence not established by this audit."**
+Under Rule N-12 (*Founder resolves pending decisions*), an engineering auditor cannot unilaterally strike the text `[RATIFIED]` from the Development Bible. Under Rule N-02 (*Evidence or it did not happen*) and Rule N-13 (*Honesty over momentum*), the empirical status is recorded strictly as:  
+**"NOT STARTED / BLOCKED (Bounded Internal SP-116..118 Models Only; Formal Theorem Proofs & External SP-119..126 Evidence Missing)."**
 
 ---
 
@@ -28,14 +30,14 @@ The table below audits every binding exit criterion and constituent sprint requi
 
 | Requirement ID / Sprint | Bible Mandate (§8.17, §19, §27.3) | Repository In-Tree Reality | Audit Verification Result |
 |---|---|---|:---:|
-| **REQ-SEC-106** (SP-116..118) | **Formal Verification Push:** Capability-core invariants proved (delegation monotonicity, revocation soundness). Proof artifacts executing in CI pipeline. | No Lean, Coq, Isabelle, or Kani proof files exist in the repository. CI has no formal verification harness. | ❌ **EVIDENCE MISSING** |
+| **REQ-SEC-106** (SP-116..118) | **Formal Verification Push:** Capability-core invariants proved (delegation monotonicity, revocation soundness). Proof artifacts executing in CI pipeline. | `kernel/src/formal_models.rs` + `tools/verify_g10_models.rs` + `ci/verify_g10_internal.py` (`11/11` PASS, QEMU Stage `156`) run **bounded/exhaustive internal model checks** (256p/4096t `CapRights` lattice, depth-6 revocation, 13-lock DAG + static scan, 128-entry SHA-256 `AuditLog` + reserve/seal). **No Lean/Coq/Isabelle/Kani theorem prover proofs exist.** | ⚠️ **PARTIAL (Internal Models Only; Formal Proof Missing)** |
 | **REQ-SEC-109** (SP-119) | **External Security Audit:** Contracted independent TCB review. Findings triaged. Zero open critical vulnerabilities confirmed before any outward "secure" claims. | No external audit reports, vendor contracts, or vulnerability triage documents exist in `docs/evidence/` or `evidence/G10/`. | ❌ **EVIDENCE MISSING** |
-| **REQ-SEC-110** (SP-120) | **Red-Team Programme:** Multi-week adversarial penetration campaign. Findings and fixes documented in internal security logs. | `kernel/src/redteam/` contained in-kernel unit test assertions, not adversarial penetration reports. No external/internal campaign minutes exist. | ❌ **EVIDENCE MISSING** |
+| **REQ-SEC-110** (SP-120) | **Red-Team Programme:** Multi-week adversarial penetration campaign. Findings and fixes documented in internal security logs. | `kernel/src/redteam/` contains in-kernel unit assertions, not an external multi-week penetration campaign. | ❌ **EVIDENCE MISSING** |
 | **SP-121** | **Production Ops & Update Staging:** Live signing ceremonies rehearsed for real; update infrastructure staging; incident response playbook on file. | No production signing keys exist; update server infrastructure is not staged; no incident response playbook exists in `docs/engineering/`. | ❌ **EVIDENCE MISSING** |
 | **SP-122** | **Beta Cohort Planning:** Fleet deployment plan (QEMU + hanoip + dev boards); consent-first telemetry architecture; user research protocol approved. | No user-research protocol documents exist; no beta cohort management tooling or telemetry ingestion servers exist. | ❌ **EVIDENCE MISSING** |
-| **SP-123..126** | **Continuous Hardening Cadence:** Rolling security sprints, cold-boot double-buffered animation sequence (2.8s budget on physical hardware). | The cold boot animation routine exists in `hanoip_display.rs`, but 2.8s budget has not been measured or benchmarked on hardware. | ❌ **EVIDENCE MISSING** |
-| **Prerequisite: Gate G9** (§8.15) | **Hardware Acceptance Pack:** Reproducible cold boots ($N \ge 10$) on Motorola Moto G60; recovery route proven after tests; display/input functional. | Physical capacitive touch digitizer is non-functional (`TELEM_TOUCH_DISPATCHED = 0`). UFS, PMIC, Wi-Fi, BT are mocks. Gate G9 is NOT met. | ❌ **PREREQUISITE FAILED** |
-| **Evidence Artifact** (§19) | **`evidence/G10/` Directory:** Canonical evidence bundle containing signed manifests, proof logs, and audit certificates. | The path `evidence/G10/` **does not exist** on the filesystem. (The evidence directory terminates at `SP-54` and `G8`). | ❌ **ARTIFACT ABSENT** |
+| **SP-123..126** | **Continuous Hardening Cadence:** Rolling security sprints, cold-boot double-buffered animation sequence (2.8s budget on physical hardware). | QEMU performance baseline & optimization (`G9.5`) ran (`N=64`), but physical 2.8s `hanoip` cold-boot cadence/benchmark is unmeasured. | ❌ **EVIDENCE MISSING** |
+| **Prerequisite: Gate G9** (§8.15) | **Hardware Acceptance Pack:** Reproducible cold boots ($N \ge 10$) on Motorola Moto G60; recovery route proven after tests; display/input functional. | Touch HAL (`29e34ad`) & narrow EL1 UI (`2026-11-28`) exercised pre-`DEBT-03`, and RO `SP-80/82/84` observer probes landed (`688a114`), but UFS/PMIC/TSENS/USB/Wi-Fi/BT/Audio operational HW drivers remain `UNAVAILABLE` and `G9` acceptance pack is incomplete. | ❌ **PREREQUISITE PARTIAL / OPEN** |
+| **Evidence Artifact** (§19) | **`evidence/G10/` Directory:** Signed manifests, proof logs, and audit certificates. | `evidence/G10/manifest_internal.json` & `qemu_g10_internal.log` record **only** internal `SP-116..118` bounded model checks with `gate_g10_status: NOT_STARTED_BLOCKED_ON_EXTERNAL_HW_AND_LAB_AUDIT`; zero external proof/audit bundles exist. | ⚠️ **INTERNAL PREP ONLY (G10 PACK ABSENT)** |
 
 ---
 
@@ -55,9 +57,8 @@ This discrepancy creates a divergence between the project's constitutional decla
 
 Bible §8.18 states that Gate G10 exit activates Phase 11 (Primary Applications & Cross-App Services: `SP-127` to `SP-170`) and Phase 12 (Beta Cohort & v1.0 Release: `SP-171` to `SP-184`).
 
-### Engineering Advisory:
-1. **Unstable Foundation:** The 44 application sprints in Phase 11 presuppose a verified capability spine, audited IPC endpoints, and a functional physical display/input stack on the Moto G60.
-2. **Empty Application Space:** The `apps/` directory is currently 100% empty (0 files).
-3. **Cascading Risk:** Implementing high-level apps (Phone, Messages, Camera, Browser) while the low-level microkernel has uncommitted memory migrations, non-functional touch digitizers, and unverified IPC capabilities violates Rule N-07 (*One milestone at a time*).
-4. **Recommendation:** Work on Phase 11 application sprints must remain classified as **Pending** until the low-level kernel bootstrap (Phase 1) and hardware bring-up (Phase 9) produce genuine, independently reproducible evidence.
+### Engineering Advisory (2026-11-29 Update):
+1. **Unclosed Foundation Prerequisites:** While touch HAL (`29e34ad`), EL0 4-daemon IPC on QEMU (`c70de6d`), and internal bounded G10 prep (`SP-116..118`) are implemented, operational SM7150 silicon drivers (`SP-74..75`, `SP-80..95`), physical `hanoip` security/EL0 validation (`DEBT-03`, `G9.5`), and formal proofs/external audits (`SP-119..126`) remain open.
+2. **Empty Application Space:** The `apps/` directory remains empty; standalone apps belong to Phase 11 behind `G9..G10`.
+3. **Rule N-07 / Honest Boundaries:** Phase 11 application sprints (`SP-127..184`) and Gate G10 itself remain blocked behind hardware bring-up (`G9`), theorem-proving artifacts, and independent external security audits.
 

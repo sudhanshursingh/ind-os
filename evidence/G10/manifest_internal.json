@@ -1,0 +1,32 @@
+{
+  "gate": "G10",
+  "gate_g10_status": "NOT_STARTED_BLOCKED_ON_EXTERNAL_HW_AND_LAB_AUDIT",
+  "internal_prep_status": "PASS",
+  "verification_class": "BOUNDED_EXHAUSTIVE_INTERNAL_MODELS_ONLY",
+  "formal_theorem_prover_used": false,
+  "checks_passed": 11,
+  "checks_total": 11,
+  "sp_116_118_scope": {
+    "SP-116": "Exhaustive 256-pair / 4096-triple CapRights lattice + bounded depth-6 CapTable cascading revocation + anti-ABA",
+    "SP-117": "13-node Spinlock DAG topological acyclicity + 9 adversarial cyclic-inversion rejections + static source scan",
+    "SP-118": "128-entry AuditLog SHA-256 hash chain + 4-slot emergency reserve boundary + pointwise tamper + checkpoint seal"
+  },
+  "observed_coheld_kernel_lock_pairs": [
+    "CONSENT_BROKER -> AUDIT_LOG",
+    "CONSENT_BROKER -> POLICY_ENGINE",
+    "HARDWARE_INVENTORY -> FRAME_ALLOCATOR",
+    "NAMESPACE_REGISTRY -> OBJECT_TABLE",
+    "POLICY_ENGINE -> AUDIT_LOG",
+    "SCHEDULER -> ENDPOINT_REGISTRY"
+  ],
+  "open_external_prereqs": [
+    "SP-119",
+    "SP-120",
+    "SP-121",
+    "SP-122",
+    "SP-123",
+    "SP-124",
+    "SP-125",
+    "SP-126"
+  ]
+}

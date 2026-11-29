@@ -3003,6 +3003,9 @@ pub fn run_verification_stages(kernel_root: usize) {
     // genuine EL0 multi-daemon execution (Stage 152 testsuite-el0 + Stage 155 initd/devmgr/logd/uxd).
     stage_marker!("106_EL0_MIRRORS_RETIRED", "Obsolete Phase 5 EL1 mirrors retired under DEBT-05; verified in EL0");
 
+    // Stage 156: SP-116..118 Bounded/Exhaustive Internal Model Checks (G10 Internal Prep)
+    crate::formal_models::run_g10_internal_model_checks();
+
     // Stage 153: DEBT-01 / DEF-001 Capability-Gated UX Syscalls (SYS_FB_INFO / SYS_TOUCH_POLL / SYS_SHM_MAP)
     syscall::run_debt01_ux_syscall_verification();
 

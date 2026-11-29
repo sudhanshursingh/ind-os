@@ -262,6 +262,7 @@ pub fn init_heap() -> usize {
         let f = allocator.alloc_frame().expect("Failed to allocate contiguous heap frame");
         assert_eq!(f.addr(), expected_addr, "Heap frames must be physically contiguous in early bootstrap");
     }
+    drop(allocator);
 
     // SAFETY: The frames are allocated from physical RAM and reserved exclusively for the heap arena.
     unsafe {

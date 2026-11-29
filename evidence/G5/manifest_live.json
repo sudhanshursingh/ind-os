@@ -1,11 +1,11 @@
 {
   "gate": "GATE-G5",
   "phase": "Phase 5 \u2014 Userspace & the Developer OS (Live Multi-Daemon EL0 Revalidation)",
-  "timestamp_utc": "2026-11-29T04:02:28Z",
+  "timestamp_utc": "2026-11-29T04:36:27Z",
   "status": "LIVE_QEMU_MULTI_DAEMON_EL0_VERIFIED",
   "milestone": "DEVELOPER OS v0.1 + DEF-001/DEBT-05 REMEDIATED IN QEMU",
   "purged_efe308b_note": "Historical manifest.json preserved; deleted SP-32..40-validation.md and ci/verify_sp*.py remain unrestored (DEBT-10). Obsolete kernel/src/userspace/ EL1 mirrors retired (DEBT-05).",
-  "packaging_seconds": 0.779,
+  "packaging_seconds": 0.733,
   "files": {
     "docs/evidence/gate-g5-audit-report.md": {
       "bytes": 5349,
@@ -20,12 +20,12 @@
       "sha256": "19edc623a1528dcddcaf4306367c1859c53ad8c7ce92801190d146b4f41b6a9f"
     },
     "evidence/G5/qemu_g5_live.log": {
-      "bytes": 62691,
-      "sha256": "74745d3e4a2b08af955c862c2853da38fdeb873542a2d273529d692222ace798"
+      "bytes": 63414,
+      "sha256": "ee865f2d980964a6cce57e3ff0d59d3997a20c9240edc5b20af8b835966b6f3e"
     },
     "evidence/G5/qemu_g5_live.meta.json": {
       "bytes": 642,
-      "sha256": "33c5e9eca87339aff484e56db7af659c00e132617deb88dc1708e70dfa302331"
+      "sha256": "e2772081f9a8bc56a4a56d269a13bb1055076befdb7333c153abb6559426196b"
     },
     "target/el0/testsuite.indbin": {
       "bytes": 26535,
