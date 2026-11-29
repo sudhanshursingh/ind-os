@@ -27,4 +27,22 @@
 
 ## 3. Unit Test Verification
 
-- `rustc --edition 2021 --test kernel/src/hal/platform/ufs_hanoip.rs`: **`1 passed; 0 failed; 0 ignored`** (`test_ufshci_decoder_and_write_guard`).
+- `rustc --edition 2021 --test kernel/src/hal/platform/ufs_hanoip.rs`: **`36 passed; 0 failed`** (`persistent_partition_allowlist_and_lba_translation` and `hanoip_block_device_init_fails_closed_against_abl_and_unowned_states` included)
+- `rustc --edition 2021 --test kernel/src/drivers/ufshci.rs`: **`9 passed; 0 failed`** (`quiesce_drains_abl_queues_and_denies_busy_doorbells` and `partition_scoped_rw_write_sync_and_bounds_check` included)
+- `python3 ci/verify_persistent_qemu.py`: **`10/10` checks passed**
+
+---
+
+## 4. Persistent Boot Milestone Closure (`2026-11-30`)
+
+**Status:** **CLOSED (Demonstrated on Physical Hardware — Moto G60 `ZD2225QGHM`, Slot A)**
+
+### User-Observed & Accepted Hardware Evidence
+- Standalone cold/warm boot from flashed Slot A (`boot_a` + `vendor_boot_a`, `current-slot: a`) reached the IndOS Home screen without boot failure.
+- On-device UI displayed `Boot #1` and active `Persistence`.
+- Triggered warm reboot returned cleanly to IndOS (`Boot #2`), retained saved configuration changes across the reboot, and remained functional post-reboot.
+
+### Boundary Between Demonstrated Functionality & Separately Remaining Work
+- **Physically demonstrated:** Standalone Slot A boot on `hanoip`, live UFSHCI 2.1 ABL queue quiesce, GPT target partition R/W mount, warm reboot state & `boot_count` retention (`Boot #1` -> `Boot #2`).
+- **Not yet individually hardware-tested (tracked outside closure without reopening this milestone):** 10-cycle cold power-off soak test on physical hardware, physical power-loss mid-write WAL replay on UFS NAND (verified on `.bss` and QEMU VirtIO), and broader Bible sprint audit.
+- **Tracked UI defect resolved in parallel:** Developer Diagnostics screen visibility improvements so UFS status, persistence posture, partition protection allow/deny policy, and write-guard scope render legibly without clipping.

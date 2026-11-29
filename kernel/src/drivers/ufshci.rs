@@ -965,6 +965,13 @@ pub const fn is_query_op_read_only_safe(query_fn: u8, query_opcode: u8) -> bool 
         )
 }
 
+/// Read-Write Partition-Scoped Opcode Gate (only permitted when `arm_partition_write_scope` is active).
+#[inline]
+pub const fn is_scsi_opcode_partition_rw_safe(opcode: u8) -> bool {
+    is_scsi_opcode_read_only_safe(opcode)
+        || matches!(opcode, SCSI_OP_WRITE_10 | SCSI_OP_SYNCHRONIZE_CACHE_10)
+}
+
 /// Pure Big-Endian UFS UPIU Builders & Decoders.
 pub fn encode_nop_out_upiu(task_tag: u8) -> [u8; 32] {
     let mut out = [0u8; 32];
@@ -987,22 +994,30 @@ pub fn encode_query_read_desc_upiu(task_tag: u8, desc_idn: u8, index: u8, read_l
     out
 }
 
-pub fn encode_scsi_cmd_upiu(
+fn encode_scsi_cmd_upiu_checked(
     lun: u8,
     task_tag: u8,
     read_from_device: bool,
     expected_xfer_bytes: u32,
     cdb: &[u8; 16],
+    allow_partition_writes: bool,
 ) -> Result<[u8; 32], UfsError> {
-    if !is_scsi_opcode_read_only_safe(cdb[0]) {
+    let allowed = if allow_partition_writes {
+        is_scsi_opcode_partition_rw_safe(cdb[0])
+    } else {
+        is_scsi_opcode_read_only_safe(cdb[0])
+    };
+    if !allowed {
         return Err(UfsError::UnsafeOpcodeBlocked);
     }
     let mut out = [0u8; 32];
     out[0] = UPIU_OP_COMMAND;
-    out[1] = if read_from_device && expected_xfer_bytes > 0 {
+    out[1] = if expected_xfer_bytes == 0 {
+        0
+    } else if read_from_device {
         1 << 6 // R (Read) flag
     } else {
-        0
+        1 << 5 // W (Write) flag
     };
     out[2] = lun;
     out[3] = task_tag;
@@ -1010,6 +1025,16 @@ pub fn encode_scsi_cmd_upiu(
     out[12..16].copy_from_slice(&expected_xfer_bytes.to_be_bytes());
     out[16..32].copy_from_slice(cdb);
     Ok(out)
+}
+
+pub fn encode_scsi_cmd_upiu(
+    lun: u8,
+    task_tag: u8,
+    read_from_device: bool,
+    expected_xfer_bytes: u32,
+    cdb: &[u8; 16],
+) -> Result<[u8; 32], UfsError> {
+    encode_scsi_cmd_upiu_checked(lun, task_tag, read_from_device, expected_xfer_bytes, cdb, false)
 }
 
 pub fn cdb_test_unit_ready() -> [u8; 16] {
@@ -1032,6 +1057,22 @@ pub fn cdb_read_capacity_10() -> [u8; 16] {
 pub fn cdb_read_10(lba: u32, block_count: u16) -> [u8; 16] {
     let mut cdb = [0u8; 16];
     cdb[0] = SCSI_OP_READ_10;
+    cdb[2..6].copy_from_slice(&lba.to_be_bytes());
+    cdb[7..9].copy_from_slice(&block_count.to_be_bytes());
+    cdb
+}
+
+pub fn cdb_write_10(lba: u32, block_count: u16) -> [u8; 16] {
+    let mut cdb = [0u8; 16];
+    cdb[0] = SCSI_OP_WRITE_10;
+    cdb[2..6].copy_from_slice(&lba.to_be_bytes());
+    cdb[7..9].copy_from_slice(&block_count.to_be_bytes());
+    cdb
+}
+
+pub fn cdb_synchronize_cache_10(lba: u32, block_count: u16) -> [u8; 16] {
+    let mut cdb = [0u8; 16];
+    cdb[0] = SCSI_OP_SYNCHRONIZE_CACHE_10;
     cdb[2..6].copy_from_slice(&lba.to_be_bytes());
     cdb[7..9].copy_from_slice(&block_count.to_be_bytes());
     cdb
@@ -1268,6 +1309,8 @@ pub struct UfshciController<B: UfsMmioBus> {
     dma_phys: u64,
     write_protected: bool,
     blocked_writes: u32,
+    successful_writes: u32,
+    rw_partition_bounds: Option<(u8, u64, u64)>,
     cap: u32,
     ver: u32,
     next_tag: u8,
@@ -1284,6 +1327,8 @@ impl<B: UfsMmioBus> UfshciController<B> {
             dma_phys,
             write_protected: true,
             blocked_writes: 0,
+            successful_writes: 0,
+            rw_partition_bounds: None,
             cap: 0,
             ver: 0,
             next_tag: 1,
@@ -1292,6 +1337,16 @@ impl<B: UfsMmioBus> UfshciController<B> {
             indos_enabled_hce: false,
             indos_queues_configured: false,
         }
+    }
+
+    #[inline]
+    pub const fn successful_writes(&self) -> u32 {
+        self.successful_writes
+    }
+
+    #[inline]
+    pub const fn rw_partition_bounds(&self) -> Option<(u8, u64, u64)> {
+        self.rw_partition_bounds
     }
 
     #[inline]
@@ -1656,14 +1711,15 @@ impl<B: UfsMmioBus> UfshciController<B> {
         Ok(())
     }
 
-    /// Submits a slot-0 UTRD transfer after verifying both active IndOS queue ownership
-    /// and read-only safety invariants.
-    fn submit_slot0_transfer(
+    /// Submits a slot-0 UTRD transfer after verifying live ownership and either the strict
+    /// read-only gate or an armed GPT-partition-scoped R/W boundary (`allow_write`).
+    fn submit_slot0_inner(
         &mut self,
         cmd_upiu: &[u8; 32],
         prdt_opt: Option<PrdtEntry>,
         data_dir: u32,
-        read_len: usize,
+        xfer_len: usize,
+        allow_write: bool,
     ) -> Result<[u8; 32], UfsError> {
         let verdict = self.reverify_live_ownership()?;
         if !verdict.can_submit_transfers() {
@@ -1681,9 +1737,51 @@ impl<B: UfsMmioBus> UfshciController<B> {
                 }
             }
             UPIU_OP_COMMAND => {
-                if !is_scsi_opcode_read_only_safe(cmd_upiu[16]) || data_dir == UTRD_DD_SYS_TO_DEV {
-                    self.blocked_writes = self.blocked_writes.saturating_add(1);
-                    return Err(UfsError::WriteProtected);
+                let opcode = cmd_upiu[16];
+                if !allow_write {
+                    if !is_scsi_opcode_read_only_safe(opcode) || data_dir == UTRD_DD_SYS_TO_DEV {
+                        self.blocked_writes = self.blocked_writes.saturating_add(1);
+                        return Err(UfsError::WriteProtected);
+                    }
+                } else {
+                    if self.write_protected {
+                        self.blocked_writes = self.blocked_writes.saturating_add(1);
+                        return Err(UfsError::WriteProtected);
+                    }
+                    let Some((bound_lun, bound_start, bound_blocks)) = self.rw_partition_bounds else {
+                        self.blocked_writes = self.blocked_writes.saturating_add(1);
+                        return Err(UfsError::WriteProtected);
+                    };
+                    if cmd_upiu[2] != bound_lun {
+                        self.blocked_writes = self.blocked_writes.saturating_add(1);
+                        return Err(UfsError::OutOfBounds);
+                    }
+                    if opcode == SCSI_OP_WRITE_10 {
+                        let req_lba = u32::from_be_bytes([
+                            cmd_upiu[18],
+                            cmd_upiu[19],
+                            cmd_upiu[20],
+                            cmd_upiu[21],
+                        ]) as u64;
+                        let req_cnt = u16::from_be_bytes([cmd_upiu[23], cmd_upiu[24]]) as u64;
+                        let bound_end = bound_start.saturating_add(bound_blocks);
+                        let req_end = req_lba.checked_add(req_cnt).ok_or(UfsError::OutOfBounds)?;
+                        if data_dir != UTRD_DD_SYS_TO_DEV
+                            || req_cnt == 0
+                            || req_lba < bound_start
+                            || req_end > bound_end
+                        {
+                            self.blocked_writes = self.blocked_writes.saturating_add(1);
+                            return Err(UfsError::OutOfBounds);
+                        }
+                    } else if opcode == SCSI_OP_SYNCHRONIZE_CACHE_10 {
+                        if data_dir != UTRD_DD_NO_DATA {
+                            return Err(UfsError::InvalidAlignment);
+                        }
+                    } else if !is_scsi_opcode_read_only_safe(opcode) {
+                        self.blocked_writes = self.blocked_writes.saturating_add(1);
+                        return Err(UfsError::UnsafeOpcodeBlocked);
+                    }
                 }
             }
             _ => {
@@ -1718,8 +1816,8 @@ impl<B: UfsMmioBus> UfshciController<B> {
         self.bus
             .dma_sync_to_device(self.utrl_phys(), core::mem::size_of::<UtrdDescriptor>(), &bus_cap);
 
-        if read_len > 0 {
-            self.bus.dma_sync_to_device(self.bounce_phys(), read_len, &bus_cap);
+        if xfer_len > 0 {
+            self.bus.dma_sync_to_device(self.bounce_phys(), xfer_len, &bus_cap);
         }
 
         // Clear completion status and ring Slot 0 doorbell.
@@ -1764,10 +1862,20 @@ impl<B: UfsMmioBus> UfshciController<B> {
         let mut resp = [0u8; 32];
         self.bus.dma_read_bytes(resp_phys, &mut resp, &bus_cap);
 
-        if read_len > 0 {
-            self.bus.dma_sync_from_device(self.bounce_phys(), read_len, &bus_cap);
+        if data_dir == UTRD_DD_DEV_TO_SYS && xfer_len > 0 {
+            self.bus.dma_sync_from_device(self.bounce_phys(), xfer_len, &bus_cap);
         }
         Ok(resp)
+    }
+
+    fn submit_slot0_transfer(
+        &mut self,
+        cmd_upiu: &[u8; 32],
+        prdt_opt: Option<PrdtEntry>,
+        data_dir: u32,
+        read_len: usize,
+    ) -> Result<[u8; 32], UfsError> {
+        self.submit_slot0_inner(cmd_upiu, prdt_opt, data_dir, read_len, false)
     }
 
     /// Verifies live transport path with JEDEC `NOP OUT` -> `NOP IN`.
@@ -1843,11 +1951,228 @@ impl<B: UfsMmioBus> UfshciController<B> {
         Ok(())
     }
 
-    /// Physical flash writes are strictly locked (`INV-UFS-JRN-003` / `Rule N-06`).
+    /// Physical flash writes are strictly locked (`INV-UFS-JRN-003` / `Rule N-06`) unless
+    /// an explicitly partition-scoped write window is armed via `arm_partition_write_scope`.
     pub fn write_block_guarded(&mut self, _lun: u8, _lba: u64, _buf: &[u8; UFS_BLOCK_SIZE]) -> Result<(), UfsError> {
         self.blocked_writes = self.blocked_writes.saturating_add(1);
         Err(UfsError::WriteProtected)
     }
+
+    /// Arms partition-scoped `WRITE(10)` + `SYNCHRONIZE CACHE(10)` execution strictly bounded to
+    /// `[start_lba .. start_lba + block_count)` on `lun` after proving active IndOS ownership.
+    pub fn arm_partition_write_scope(
+        &mut self,
+        lun: u8,
+        start_lba: u64,
+        block_count: u64,
+    ) -> Result<(), UfsError> {
+        let verdict = self.reverify_live_ownership()?;
+        if !verdict.can_submit_transfers() {
+            return Err(UfsError::OwnershipDenied(verdict));
+        }
+        if block_count == 0 || start_lba.checked_add(block_count).is_none() {
+            return Err(UfsError::OutOfBounds);
+        }
+        self.rw_partition_bounds = Some((lun, start_lba, block_count));
+        self.write_protected = false;
+        Ok(())
+    }
+
+    /// Writes one 4 KiB sector at absolute `lba` on `lun` using SCSI `WRITE(10)`, enforcing
+    /// partition-scoped ownership bounds (`arm_partition_write_scope`).
+    pub fn write_block_4k_scoped(
+        &mut self,
+        lun: u8,
+        lba: u32,
+        buf: &[u8; UFS_BLOCK_SIZE],
+    ) -> Result<(), UfsError> {
+        if self.write_protected {
+            self.blocked_writes = self.blocked_writes.saturating_add(1);
+            return Err(UfsError::WriteProtected);
+        }
+        let Some((bound_lun, bound_start, bound_blocks)) = self.rw_partition_bounds else {
+            self.blocked_writes = self.blocked_writes.saturating_add(1);
+            return Err(UfsError::WriteProtected);
+        };
+        let lba64 = lba as u64;
+        if lun != bound_lun || lba64 < bound_start || lba64 >= bound_start.saturating_add(bound_blocks) {
+            self.blocked_writes = self.blocked_writes.saturating_add(1);
+            return Err(UfsError::OutOfBounds);
+        }
+        let tag = self.alloc_tag();
+        let cmd = encode_scsi_cmd_upiu_checked(
+            lun,
+            tag,
+            false,
+            UFS_BLOCK_SIZE as u32,
+            &cdb_write_10(lba, 1),
+            true,
+        )?;
+        let bus_cap = Self::bus_cap();
+        self.bus.dma_write_bytes(self.bounce_phys(), buf, &bus_cap);
+        let prdt = PrdtEntry::new(self.bounce_phys(), UFS_BLOCK_SIZE as u32);
+        let resp = self.submit_slot0_inner(&cmd, Some(prdt), UTRD_DD_SYS_TO_DEV, UFS_BLOCK_SIZE, true)?;
+        if (resp[0] & 0x3F) != UPIU_OP_RESPONSE || resp[7] != 0 {
+            return Err(UfsError::ScsiCheckCondition(resp[7]));
+        }
+        self.successful_writes = self.successful_writes.saturating_add(1);
+        Ok(())
+    }
+
+    /// Issues SCSI `SYNCHRONIZE CACHE(10)` on the armed persistent partition to flush volatile UFS cache to NAND.
+    pub fn synchronize_cache_10(&mut self, lun: u8, start_lba: u32, block_count: u16) -> Result<(), UfsError> {
+        if self.write_protected {
+            self.blocked_writes = self.blocked_writes.saturating_add(1);
+            return Err(UfsError::WriteProtected);
+        }
+        let tag = self.alloc_tag();
+        let cmd = encode_scsi_cmd_upiu_checked(
+            lun,
+            tag,
+            false,
+            0,
+            &cdb_synchronize_cache_10(start_lba, block_count),
+            true,
+        )?;
+        let resp = self.submit_slot0_inner(&cmd, None, UTRD_DD_NO_DATA, 0, true)?;
+        if (resp[0] & 0x3F) != UPIU_OP_RESPONSE || resp[7] != 0 {
+            return Err(UfsError::ScsiCheckCondition(resp[7]));
+        }
+        Ok(())
+    }
+}
+
+/// Quiesces active firmware UFSHCI queues cleanly (draining doorbells, clearing `UTRLRSR`/`UTMRLRSR`,
+/// zeroing firmware queue bases, and preserving PHY/UniPro link `HCE=1`).
+fn quiesce_active_queues_on_bus<B: UfsMmioBus>(bus: &mut B, bus_cap: &MmioBusCap) -> Result<(), UfsError> {
+    let cap = bus.read32(REG_CAP, bus_cap);
+    let ver = bus.read32(REG_VER, bus_cap);
+    let hce = bus.read32(REG_HCE, bus_cap);
+    let hcs = bus.read32(REG_HCS, bus_cap);
+    if cap == u32::MAX || ver == u32::MAX || hce == u32::MAX || hcs == u32::MAX {
+        return Err(UfsError::OwnershipDenied(UfsOwnershipVerdict::ContradictoryRegisters));
+    }
+    if cap == 0 || ver == 0 {
+        return Err(UfsError::NotInitialized);
+    }
+    if (hce & HCE_ENABLE) == 0 {
+        return Err(UfsError::ControllerDisabled);
+    }
+
+    let mut waited = 0usize;
+    while bus.read32(REG_UTRLDBR, bus_cap) != 0 {
+        waited += 1;
+        if waited >= UFS_POLL_LIMIT {
+            return Err(UfsError::OwnershipDenied(UfsOwnershipVerdict::TransferDoorbellBusy));
+        }
+    }
+    waited = 0;
+    while bus.read32(REG_UTMRLDBR, bus_cap) != 0 {
+        waited += 1;
+        if waited >= UFS_POLL_LIMIT {
+            return Err(UfsError::OwnershipDenied(UfsOwnershipVerdict::TaskMgmtDoorbellBusy));
+        }
+    }
+
+    if (bus.read32(REG_UTRLRSR, bus_cap) & UTRLRSR_EN) != 0 {
+        bus.write32(REG_UTRLRSR, 0, bus_cap);
+        bus.fence(bus_cap);
+        let mut stop_wait = 0usize;
+        while (bus.read32(REG_UTRLRSR, bus_cap) & UTRLRSR_EN) != 0 {
+            stop_wait += 1;
+            if stop_wait >= UFS_POLL_LIMIT {
+                return Err(UfsError::Timeout);
+            }
+        }
+    }
+    if (bus.read32(REG_UTMRLRSR, bus_cap) & UTMRLRSR_EN) != 0 {
+        bus.write32(REG_UTMRLRSR, 0, bus_cap);
+        bus.fence(bus_cap);
+        let mut stop_wait = 0usize;
+        while (bus.read32(REG_UTMRLRSR, bus_cap) & UTMRLRSR_EN) != 0 {
+            stop_wait += 1;
+            if stop_wait >= UFS_POLL_LIMIT {
+                return Err(UfsError::Timeout);
+            }
+        }
+    }
+
+    if bus.read32(REG_UTRLDBR, bus_cap) != 0 {
+        return Err(UfsError::OwnershipDenied(UfsOwnershipVerdict::TransferDoorbellBusy));
+    }
+    if bus.read32(REG_UTMRLDBR, bus_cap) != 0 {
+        return Err(UfsError::OwnershipDenied(UfsOwnershipVerdict::TaskMgmtDoorbellBusy));
+    }
+
+    bus.write32(REG_IE, 0, bus_cap);
+    bus.write32(REG_UTRLBA, 0, bus_cap);
+    bus.write32(REG_UTRLBAU, 0, bus_cap);
+    bus.write32(REG_UTMRLBA, 0, bus_cap);
+    bus.write32(REG_UTMRLBAU, 0, bus_cap);
+    bus.fence(bus_cap);
+
+    let stale_is = bus.read32(REG_IS, bus_cap);
+    if stale_is != 0 {
+        bus.write32(REG_IS, stale_is, bus_cap);
+        bus.fence(bus_cap);
+    }
+
+    let post_hcs = bus.read32(REG_HCS, bus_cap);
+    let required = HCS_DP | HCS_UTRLRDY | HCS_UTMRLRDY | HCS_UCRDY;
+    if (post_hcs & required) != required {
+        return Err(UfsError::OwnershipDenied(UfsOwnershipVerdict::ControllerNotReady));
+    }
+    Ok(())
+}
+
+/// Acquires exclusive IndOS ownership over the SM7150 UFSHCI controller ONLY after verifying
+/// concrete DTB/MMIO/GCC/IOMMU/DMA provenance, quiescing firmware queue state cleanly, and
+/// programming IndOS's own zeroed 32-slot UTRL / 8-slot UTMRL rings.
+pub fn acquire_quiesced_hanoip_controller(
+    provenance: UfsPlatformProvenance,
+    direct_map_base: usize,
+    mmio_phys: usize,
+    dma_phys: u64,
+    dma_len: usize,
+) -> Result<UfshciController<PhysDirectUfsBus>, UfsError> {
+    if !provenance.observation_complete || !provenance.observation_fresh {
+        return Err(UfsError::OwnershipDenied(UfsOwnershipVerdict::IncompleteObservation));
+    }
+    if direct_map_base == 0 || mmio_phys == 0 || !platform_provenance_ready(&provenance) {
+        return Err(UfsError::OwnershipDenied(UfsOwnershipVerdict::PlatformNotReady));
+    }
+    if !iommu_allows_direct_dma(provenance.iommu) {
+        return Err(UfsError::OwnershipDenied(
+            UfsOwnershipVerdict::IommuTranslationUnresolved,
+        ));
+    }
+    let utrl = dma_phys.wrapping_add(UFS_DMA_OFF_UTRL as u64);
+    let utmrl = dma_phys.wrapping_add(UFS_DMA_OFF_UTMRL as u64);
+    if dma_len < UFS_DMA_ARENA_SPAN || !dma_provenance_valid(provenance.dma, utrl, utmrl, true) {
+        return Err(UfsError::OwnershipDenied(UfsOwnershipVerdict::DmaNotProven));
+    }
+
+    let handed_off_prov = UfsPlatformProvenance {
+        origin: OwnershipOriginHint::IndOsExclusiveHandoff(SealedExclusiveHandoff { _private: () }),
+        ..provenance
+    };
+    let cap = UfsOwnershipCapability {
+        _private: (),
+        provenance: handed_off_prov,
+        bound_dma_phys: dma_phys,
+        bound_mmio_phys: mmio_phys,
+        bound_dma_len: dma_len,
+    };
+
+    let mut bus = PhysDirectUfsBus::new_with_capability(&cap, direct_map_base)?;
+    let bus_cap = MmioBusCap { _private: () };
+    quiesce_active_queues_on_bus(&mut bus, &bus_cap)?;
+
+    let mut ctrl = UfshciController::new_write_protected(bus, dma_phys);
+    ctrl.indos_enabled_hce = true;
+    ctrl.authorize_ownership(cap)?;
+    ctrl.configure_lists()?;
+    Ok(ctrl)
 }
 
 fn unsafe_struct_as_bytes<T: Sized>(val: &T) -> &[u8] {
@@ -1977,6 +2302,8 @@ mod tests {
         mmio_writes: u32,
         dma_writes: u32,
         doorbells_rung: u32,
+        allow_partition_rw: bool,
+        sync_cache_count: u32,
     }
 
     impl MockUfsBus {
@@ -1990,6 +2317,8 @@ mod tests {
                 mmio_writes: 0,
                 dma_writes: 0,
                 doorbells_rung: 0,
+                allow_partition_rw: false,
+                sync_cache_count: 0,
             };
             s.regs[REG_CAP / 4] = 0x0100_071F; // 64-bit, 32 UTRD slots, 8 TM slots
             s.regs[REG_VER / 4] = 0x0000_0210; // UFSHCI 2.1
@@ -2146,8 +2475,13 @@ mod tests {
                     }
                     UPIU_OP_COMMAND => {
                         let scsi_op = self.dma[ucd_off + 16];
+                        let allowed = if self.allow_partition_rw {
+                            is_scsi_opcode_partition_rw_safe(scsi_op)
+                        } else {
+                            is_scsi_opcode_read_only_safe(scsi_op)
+                        };
                         assert!(
-                            is_scsi_opcode_read_only_safe(scsi_op),
+                            allowed,
                             "Hardware fault test: unsafe write opcode reached doorbell!"
                         );
                         self.dma[resp_off] = UPIU_OP_RESPONSE;
@@ -2164,6 +2498,12 @@ mod tests {
                         } else if scsi_op == SCSI_OP_READ_10 {
                             self.dma[UFS_DMA_OFF_BOUNCE..UFS_DMA_OFF_BOUNCE + UFS_BLOCK_SIZE]
                                 .copy_from_slice(&self.mock_sector0);
+                        } else if scsi_op == SCSI_OP_WRITE_10 {
+                            self.mock_sector0.copy_from_slice(
+                                &self.dma[UFS_DMA_OFF_BOUNCE..UFS_DMA_OFF_BOUNCE + UFS_BLOCK_SIZE],
+                            );
+                        } else if scsi_op == SCSI_OP_SYNCHRONIZE_CACHE_10 {
+                            self.sync_cache_count = self.sync_cache_count.saturating_add(1);
                         }
                     }
                     _ => panic!("Unexpected txn 0x{:02x}", txn),
@@ -3056,5 +3396,95 @@ mod tests {
                 "Second configure_lists must not issue any additional DMA writes"
             );
         }
+    }
+
+    #[test]
+    fn quiesce_drains_abl_queues_and_denies_busy_doorbells() {
+        const DMA_BASE: u64 = 0x9000_0000;
+        let bus_cap = MmioBusCap { _private: () };
+
+        // 1. Busy transfer doorbell must fail closed without stopping lists.
+        let mut busy_bus = MockUfsBus::new(DMA_BASE);
+        busy_bus.regs[REG_HCE / 4] = HCE_ENABLE;
+        busy_bus.regs[REG_HCS / 4] = HCS_DP | HCS_UTRLRDY | HCS_UTMRLRDY | HCS_UCRDY;
+        busy_bus.regs[REG_UTRLRSR / 4] = UTRLRSR_EN;
+        busy_bus.regs[REG_UTRLDBR / 4] = 1;
+        assert_eq!(
+            quiesce_active_queues_on_bus(&mut busy_bus, &bus_cap),
+            Err(UfsError::OwnershipDenied(UfsOwnershipVerdict::TransferDoorbellBusy))
+        );
+        assert_eq!(busy_bus.regs[REG_UTRLRSR / 4], UTRLRSR_EN);
+
+        // 2. Clean idle ABL queues (DBR=0, UTRLRSR=1, UTRLBA=0x99991000) quiesce cleanly into OwnedReadyForQueues.
+        let mut abl_bus = MockUfsBus::new(DMA_BASE);
+        abl_bus.regs[REG_HCE / 4] = HCE_ENABLE;
+        abl_bus.regs[REG_HCS / 4] = HCS_DP | HCS_UTRLRDY | HCS_UTMRLRDY | HCS_UCRDY;
+        abl_bus.regs[REG_UTRLBA / 4] = 0x9999_1000;
+        abl_bus.regs[REG_UTRLRSR / 4] = UTRLRSR_EN;
+        abl_bus.regs[REG_UTMRLRSR / 4] = UTMRLRSR_EN;
+        abl_bus.regs[REG_IS / 4] = IS_UTRCS;
+
+        quiesce_active_queues_on_bus(&mut abl_bus, &bus_cap).expect("ABL quiesce");
+        assert_eq!(abl_bus.regs[REG_UTRLRSR / 4], 0);
+        assert_eq!(abl_bus.regs[REG_UTMRLRSR / 4], 0);
+        assert_eq!(abl_bus.regs[REG_UTRLBA / 4], 0);
+        assert_eq!(abl_bus.regs[REG_UTMRLBA / 4], 0);
+        assert_eq!(abl_bus.regs[REG_IS / 4], 0);
+
+        let mut ctrl = UfshciController::new_write_protected(abl_bus, DMA_BASE);
+        ctrl.indos_enabled_hce = true;
+        let verdict = ctrl
+            .authorize_ownership(issue_test_capability(DMA_BASE))
+            .expect("quiesced handoff auth");
+        assert_eq!(verdict, UfsOwnershipVerdict::OwnedReadyForQueues);
+        ctrl.configure_lists().expect("reconfigure after quiesce");
+        ctrl.probe_nop().expect("NOP after quiesce");
+    }
+
+    #[test]
+    fn partition_scoped_rw_write_sync_and_bounds_check() {
+        const DMA_BASE: u64 = 0x9000_0000;
+        let mut bus = MockUfsBus::new(DMA_BASE);
+        bus.allow_partition_rw = true;
+        let mut ctrl = UfshciController::new_write_protected(bus, DMA_BASE);
+        ctrl.authorize_ownership(issue_test_capability(DMA_BASE))
+            .expect("auth");
+        ctrl.enable_controller().expect("enable");
+        ctrl.configure_lists().expect("configure");
+
+        let payload = [0x5Au8; UFS_BLOCK_SIZE];
+        // Write before arming partition scope must still be denied.
+        assert_eq!(
+            ctrl.write_block_4k_scoped(0, 500, &payload),
+            Err(UfsError::WriteProtected)
+        );
+        // Arm partition scope on LUN 0, LBA [1000..3048).
+        ctrl.arm_partition_write_scope(0, 1000, 2048).expect("arm scope");
+
+        // Out-of-bounds LBA or wrong LUN must fail closed without ringing doorbell.
+        let doorbells_before = ctrl.bus.doorbells_rung;
+        assert_eq!(
+            ctrl.write_block_4k_scoped(0, 999, &payload),
+            Err(UfsError::OutOfBounds)
+        );
+        assert_eq!(
+            ctrl.write_block_4k_scoped(0, 3048, &payload),
+            Err(UfsError::OutOfBounds)
+        );
+        assert_eq!(
+            ctrl.write_block_4k_scoped(4, 1005, &payload),
+            Err(UfsError::OutOfBounds)
+        );
+        assert_eq!(ctrl.bus.doorbells_rung, doorbells_before);
+
+        // Valid write & readback + cache sync within scoped partition.
+        ctrl.write_block_4k_scoped(0, 1005, &payload).expect("scoped write");
+        ctrl.synchronize_cache_10(0, 1000, 2048).expect("sync cache");
+        assert_eq!(ctrl.successful_writes(), 1);
+        assert_eq!(ctrl.bus.sync_cache_count, 1);
+
+        let mut readback = [0u8; UFS_BLOCK_SIZE];
+        ctrl.read_block_4k(0, 1005, &mut readback).expect("readback");
+        assert_eq!(readback, payload);
     }
 }

@@ -579,6 +579,14 @@ impl AppRuntimeEngine {
                 "UFS Writes Locked",
                 "INV-UFS-JRN-003 enforced in RAM boot",
             );
+        } else {
+            self.record_why(
+                ts,
+                WhyCategory::System,
+                "IndFS Storage",
+                "Persistent UFS Mounted",
+                "Partition-scoped IndFS WAL + CRC32C active",
+            );
         }
         self.record_why(
             ts,

@@ -572,6 +572,17 @@ impl NotificationManager {
                     "Physical UFS flash writes locked in RAM boot",
                     Some("Storage write guard enforced at boot"),
                 );
+            } else {
+                let _ = self.post(
+                    CAP_NOTIFY_POST,
+                    "ind.sys.storage",
+                    "IndFS Storage",
+                    NotifPriority::Normal,
+                    uptime_sec,
+                    "Persistent UFS IndFS active",
+                    "Partition-scoped IndFS WAL & CRC32C storage mounted",
+                    Some("Persistent UFS GPT partition mounted R/W"),
+                );
             }
             if display_verified {
                 let _ = self.post(

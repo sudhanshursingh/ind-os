@@ -17,8 +17,9 @@ const BLOCK_SIZE: usize = 4096;
 use core::sync::atomic::{AtomicBool, Ordering};
 #[cfg(not(test))]
 use crate::drivers::ufshci::{
-    evaluate_ufs_ownership, ufshci_supports_utrlcnr, OwnershipOriginHint, PhysDirectUfsBus,
-    UfsCapacityInfo, UfsDmaProvenance, UfsDtbProvenance, UfsError, UfsIommuProvenance, UfsMmioBus,
+    acquire_quiesced_hanoip_controller, evaluate_ufs_ownership, parse_gpt_entry, parse_gpt_header,
+    ufshci_supports_utrlcnr, OwnershipOriginHint, PhysDirectUfsBus, UfsCapacityInfo,
+    UfsDmaProvenance, UfsDtbProvenance, UfsError, UfsIommuProvenance, UfsMmioBus,
     UfsMmioMappingProvenance, UfsOwnershipObservation, UfsOwnershipVerdict, UfsPlatformProvenance,
     UfsPowerClockProvenance, UfshciController, HCE_ENABLE, REG_CAP, REG_HCE, REG_HCMID, REG_HCPID,
     REG_HCS, REG_IE, REG_IS, REG_UECDL, REG_UECDME, REG_UECN, REG_UECPA, REG_UECT, REG_UTMRLBA,
@@ -295,6 +296,54 @@ pub const fn build_hanoip_ownership_observation(
         UfsProbeStatus::ReadOnlyVerified => rep.reg_cap != 0 && rep.reg_ver != 0,
         _ => true,
     };
+    let origin = infer_hanoip_origin(
+        rep.reg_hce,
+        rep.reg_utrlba,
+        rep.reg_utrlbau,
+        rep.reg_utrlrsr,
+        rep.reg_utmrlba,
+        rep.reg_utmrlbau,
+        rep.reg_utmrlrsr,
+    );
+    let provenance =
+        build_hanoip_platform_provenance(rep, dma, observation_complete, observation_fresh, origin);
+    let (expected_utrl_base, expected_utmrl_base) = match dma {
+        UfsDmaProvenance::VerifiedDirectMapArena { arena_phys, .. } => (
+            arena_phys.wrapping_add(0),
+            arena_phys.wrapping_add(0x400),
+        ),
+        _ => (0, 0),
+    };
+
+    UfsOwnershipObservation {
+        provenance,
+        expected_utrl_base,
+        expected_utmrl_base,
+        indos_claimed_hce: false,
+        indos_claimed_queues: false,
+        cap: rep.reg_cap,
+        ver: rep.reg_ver,
+        hce: rep.reg_hce,
+        hcs: rep.reg_hcs,
+        utrlba: rep.reg_utrlba,
+        utrlbau: rep.reg_utrlbau,
+        utrlrsr: rep.reg_utrlrsr,
+        utrldbr: rep.reg_utrldbr,
+        utmrlba: rep.reg_utmrlba,
+        utmrlbau: rep.reg_utmrlbau,
+        utmrlrsr: rep.reg_utmrlrsr,
+        utmrldbr: rep.reg_utmrldbr,
+    }
+}
+
+/// Builds concrete `UfsPlatformProvenance` from `hanoip` probe/DTB/allocator facts.
+pub const fn build_hanoip_platform_provenance(
+    rep: &UfsHanoipReport,
+    dma: UfsDmaProvenance,
+    observation_complete: bool,
+    observation_fresh: bool,
+    origin: OwnershipOriginHint,
+) -> UfsPlatformProvenance {
     let dtb = if rep.dt_found && rep.dt_status_ok {
         UfsDtbProvenance::Validated {
             ram_populated: rep.dt_ram_populated,
@@ -309,9 +358,9 @@ pub const fn build_hanoip_ownership_observation(
         UfsDtbProvenance::MissingOrDisabled
     };
     let mmio = match rep.status {
-        UfsProbeStatus::NotProbed | UfsProbeStatus::MmioUnmapped | UfsProbeStatus::DtNodeMissingOrDisabled => {
-            UfsMmioMappingProvenance::Unmapped
-        }
+        UfsProbeStatus::NotProbed
+        | UfsProbeStatus::MmioUnmapped
+        | UfsProbeStatus::DtNodeMissingOrDisabled => UfsMmioMappingProvenance::Unmapped,
         _ => UfsMmioMappingProvenance::Mapped {
             mmio_phys: HANOIP_UFS_MEM_BASE,
             aperture_bytes: 0x3000,
@@ -337,50 +386,30 @@ pub const fn build_hanoip_ownership_observation(
             hc_iommus_prop_present: false,
         }
     };
-    let origin = infer_hanoip_origin(
-        rep.reg_hce,
-        rep.reg_utrlba,
-        rep.reg_utrlbau,
-        rep.reg_utrlrsr,
-        rep.reg_utmrlba,
-        rep.reg_utmrlbau,
-        rep.reg_utmrlrsr,
-    );
-    let (expected_utrl_base, expected_utmrl_base) = match dma {
-        UfsDmaProvenance::VerifiedDirectMapArena { arena_phys, .. } => (
-            arena_phys.wrapping_add(0),
-            arena_phys.wrapping_add(0x400),
-        ),
-        _ => (0, 0),
-    };
+    UfsPlatformProvenance {
+        observation_complete,
+        observation_fresh,
+        dtb,
+        mmio,
+        power_clock,
+        iommu,
+        dma,
+        origin,
+    }
+}
 
-    UfsOwnershipObservation {
-        provenance: UfsPlatformProvenance {
-            observation_complete,
-            observation_fresh,
-            dtb,
-            mmio,
-            power_clock,
-            iommu,
-            dma,
-            origin,
-        },
-        expected_utrl_base,
-        expected_utmrl_base,
-        indos_claimed_hce: false,
-        indos_claimed_queues: false,
-        cap: rep.reg_cap,
-        ver: rep.reg_ver,
-        hce: rep.reg_hce,
-        hcs: rep.reg_hcs,
-        utrlba: rep.reg_utrlba,
-        utrlbau: rep.reg_utrlbau,
-        utrlrsr: rep.reg_utrlrsr,
-        utrldbr: rep.reg_utrldbr,
-        utmrlba: rep.reg_utmrlba,
-        utmrlbau: rep.reg_utmrlbau,
-        utmrlrsr: rep.reg_utmrlrsr,
-        utmrldbr: rep.reg_utmrldbr,
+/// Evaluates whether a discovered GPT partition name is safe for IndOS persistent IndFS storage.
+/// Returns `Some(priority)` (0 = highest preference) ONLY for dedicated or scratch partitions;
+/// unconditionally denies Slot B Android, firmware, EFS/modem, FBE metadata, and userdata volumes.
+pub fn persistent_partition_priority(name: &str) -> Option<u8> {
+    if name == "indos_persist" || name == "indos" {
+        Some(0)
+    } else if name == "kpan" {
+        Some(1)
+    } else if name.starts_with("last_parti") {
+        Some(2)
+    } else {
+        None
     }
 }
 
@@ -525,6 +554,16 @@ pub struct UfsHanoipReport {
     pub indfs_crc_tamper_caught: bool,
     pub sp74_passed: bool,
     pub sp75_passed: bool,
+    // Persistent GPT-scoped IndOS UFS storage state
+    pub persistent_rw_active: bool,
+    pub persistent_lun: u8,
+    pub persistent_part_start_lba: u64,
+    pub persistent_part_blocks: u64,
+    pub persistent_part_name: [u8; 36],
+    pub persistent_part_name_len: usize,
+    pub persistent_writes_issued: u32,
+    pub persistent_syncs_issued: u32,
+    pub persistent_stage_note: &'static str,
 }
 
 impl UfsHanoipReport {
@@ -618,6 +657,15 @@ impl UfsHanoipReport {
             indfs_crc_tamper_caught: false,
             sp74_passed: false,
             sp75_passed: false,
+            persistent_rw_active: false,
+            persistent_lun: 0,
+            persistent_part_start_lba: 0,
+            persistent_part_blocks: 0,
+            persistent_part_name: [0u8; 36],
+            persistent_part_name_len: 0,
+            persistent_writes_issued: 0,
+            persistent_syncs_issued: 0,
+            persistent_stage_note: "UNPROBED",
         }
     }
 
@@ -908,18 +956,29 @@ pub fn probe_ufs_and_resilience() -> UfsHanoipReport {
     rep
 }
 
-/// Strictly Read-Only Moto G60 (`hanoip`) Native UFS Block Device (`SP-74` / `SP-75`).
+/// Moto G60 (`hanoip`) Native UFS Block Device (`SP-74` / `SP-75` + Persistent IndFS Partition).
 ///
-/// Implements `crate::fs::block::BlockDevice` over verified SM7150 UFSHCI LUN 0 reads while
-/// unconditionally blocking all physical flash writes under `INV-UFS-JRN-003` (`Rule N-06`).
+/// Implements `crate::fs::block::BlockDevice` either in strict read-only fail-closed mode OR
+/// after acquiring quiesced controller ownership and bounding all I/O to a verified GPT
+/// partition (`indos_persist`, `kpan`, or `last_parti*`).
 pub struct UfsHanoipBlockDevice {
     pub guard: UfsReadOnlyWriteGuard,
     pub lun: u8,
     pub capacity: Option<UfsCapacityInfo>,
+    pub part_start_lba: u64,
+    pub part_block_count: u64,
+    pub part_name: [u8; 36],
+    pub part_name_len: usize,
+    pub persistent_rw_enabled: bool,
+    pub successful_writes: u32,
     ownership_verdict: UfsOwnershipVerdict,
     #[cfg(not(test))]
     ctrl: crate::sync::Spinlock<Option<UfshciController<PhysDirectUfsBus>>>,
 }
+
+#[cfg(not(test))]
+pub static UFS_HANOIP_PERSIST_DEVICE: crate::sync::Spinlock<UfsHanoipBlockDevice> =
+    crate::sync::Spinlock::new(UfsHanoipBlockDevice::new_read_only());
 
 impl UfsHanoipBlockDevice {
     pub const fn new_read_only() -> Self {
@@ -927,6 +986,12 @@ impl UfsHanoipBlockDevice {
             guard: UfsReadOnlyWriteGuard::new_read_only(),
             lun: 0,
             capacity: None,
+            part_start_lba: 0,
+            part_block_count: 0,
+            part_name: [0u8; 36],
+            part_name_len: 0,
+            persistent_rw_enabled: false,
+            successful_writes: 0,
             ownership_verdict: UfsOwnershipVerdict::Unverified,
             #[cfg(not(test))]
             ctrl: crate::sync::Spinlock::new(None),
@@ -936,6 +1001,293 @@ impl UfsHanoipBlockDevice {
     #[inline]
     pub const fn ownership_verdict(&self) -> UfsOwnershipVerdict {
         self.ownership_verdict
+    }
+
+    #[inline]
+    pub const fn translate_partition_lba(&self, rel_block_idx: u64) -> Result<u32, &'static str> {
+        if self.persistent_rw_enabled {
+            if rel_block_idx >= self.part_block_count {
+                return Err("EINVAL: Partition block index out of bounds");
+            }
+            let Some(abs_lba) = self.part_start_lba.checked_add(rel_block_idx) else {
+                return Err("EINVAL: UFS partition LBA overflow");
+            };
+            if abs_lba > (u32::MAX as u64) {
+                return Err("EINVAL: UFS LBA exceeds 32-bit CDB");
+            }
+            Ok(abs_lba as u32)
+        } else {
+            let Some(cap) = self.capacity else {
+                return Err("ENODEV: Hanoip UFS controller not initialized");
+            };
+            if rel_block_idx >= cap.block_count || rel_block_idx > (u32::MAX as u64) {
+                return Err("EINVAL: UFS LBA out of bounds");
+            }
+            Ok(rel_block_idx as u32)
+        }
+    }
+
+    /// Acquires exclusive quiesced SM7150 UFSHCI ownership, scans GPT across ready LUNs (`0..=5`)
+    /// for a safe IndOS partition (`indos_persist` -> `kpan` -> `last_parti*`), and arms
+    /// partition-scoped R/W for IndFS WAL persistence.
+    #[cfg(not(test))]
+    pub fn init_persistent_hanoip(&mut self) -> Result<UfsCapacityInfo, UfsError> {
+        if self.persistent_rw_enabled {
+            if let Some(cap) = self.capacity {
+                return Ok(cap);
+            }
+        }
+        if !HANOIP_UFS_MMIO_MAPPED.load(Ordering::Acquire) {
+            self.ownership_verdict = UfsOwnershipVerdict::PlatformNotReady;
+            unsafe {
+                UFS_REPORT.persistent_stage_note = "MMIO UNMAPPED";
+            }
+            return Err(UfsError::UnmappedMmio);
+        }
+
+        let mut rep = probe_ufs_and_resilience();
+        if !rep.sp74_passed {
+            self.ownership_verdict = rep.ownership_verdict;
+            rep.persistent_stage_note = "SP74 PROBE INCOMPLETE";
+            unsafe {
+                UFS_REPORT = rep;
+            }
+            return Err(UfsError::ClockGated);
+        }
+
+        let dma_frame = crate::mm::FRAME_ALLOCATOR
+            .lock()
+            .alloc_frame()
+            .map_err(|_| {
+                rep.persistent_stage_note = "DMA ALLOC FAILED";
+                unsafe {
+                    UFS_REPORT = rep;
+                }
+                UfsError::OwnershipDenied(UfsOwnershipVerdict::DmaNotProven)
+            })?;
+        let dma_phys = dma_frame.addr() as u64;
+
+        let dma_prov = {
+            let inv = crate::mm::HARDWARE_INVENTORY.lock();
+            let direct_map_end = inv.direct_map_dram_end as u64;
+            let res = inv.dtb.resolve_dma_address(
+                dma_phys,
+                crate::mm::PAGE_SIZE as u64,
+                inv.allocator_window_base as u64,
+                inv.allocator_window_size as u64,
+                direct_map_end,
+                rep.dt_iommus_present,
+            );
+            if !res.in_ram_bank || !res.in_frame_allocator || res.in_reserved || !res.aligned_1k {
+                UfsDmaProvenance::RejectedUnsafe
+            } else {
+                UfsDmaProvenance::VerifiedDirectMapArena {
+                    arena_phys: dma_phys,
+                    arena_bytes: crate::mm::PAGE_SIZE,
+                    ram_bank_base: res.ram_bank.base,
+                    ram_bank_size: res.ram_bank.size,
+                    allocator_base: inv.allocator_window_base as u64,
+                    allocator_size: inv.allocator_window_size as u64,
+                    direct_map_end,
+                    overlaps_reserved_count: if res.in_reserved { 1 } else { 0 },
+                }
+            }
+        };
+
+        if matches!(dma_prov, UfsDmaProvenance::RejectedUnsafe) {
+            let _ = crate::mm::FRAME_ALLOCATOR.lock().free_frame(dma_frame);
+            self.ownership_verdict = UfsOwnershipVerdict::DmaNotProven;
+            rep.persistent_stage_note = "DMA OUTSIDE SAFE WINDOW";
+            unsafe {
+                UFS_REPORT = rep;
+            }
+            return Err(UfsError::OwnershipDenied(UfsOwnershipVerdict::DmaNotProven));
+        }
+
+        unsafe {
+            core::ptr::write_bytes(
+                (crate::mm::PHYS_DIRECT_MAP + dma_phys as usize) as *mut u8,
+                0,
+                crate::mm::PAGE_SIZE,
+            );
+        }
+
+        let prov = build_hanoip_platform_provenance(
+            &rep,
+            dma_prov,
+            true,
+            true,
+            OwnershipOriginHint::FirmwareRetained,
+        );
+        let mut ctrl = match acquire_quiesced_hanoip_controller(
+            prov,
+            crate::mm::PHYS_DIRECT_MAP,
+            HANOIP_UFS_MEM_BASE,
+            dma_phys,
+            crate::mm::PAGE_SIZE,
+        ) {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = crate::mm::FRAME_ALLOCATOR.lock().free_frame(dma_frame);
+                self.ownership_verdict = match e {
+                    UfsError::OwnershipDenied(v) => v,
+                    _ => UfsOwnershipVerdict::ControllerNotReady,
+                };
+                rep.ownership_verdict = self.ownership_verdict;
+                rep.persistent_stage_note = e.as_errno_str();
+                unsafe {
+                    UFS_REPORT = rep;
+                }
+                return Err(e);
+            }
+        };
+
+        let mut nop_ok = false;
+        for _ in 0..3 {
+            if ctrl.probe_nop().is_ok() {
+                nop_ok = true;
+                break;
+            }
+        }
+        if !nop_ok {
+            let _ = crate::mm::FRAME_ALLOCATOR.lock().free_frame(dma_frame);
+            rep.persistent_stage_note = "UFS NOP FAILED";
+            unsafe {
+                UFS_REPORT = rep;
+            }
+            return Err(UfsError::InvalidResponse);
+        }
+
+        // Discover safe IndOS GPT partition across LUNs 0..=5
+        let mut best: Option<(u8, u8, crate::drivers::ufshci::GptPartitionSummary, u64)> = None;
+        let mut sector = [0u8; BLOCK_SIZE];
+        for lun in 0..=5u8 {
+            let mut tur_ok = false;
+            for _ in 0..5 {
+                match ctrl.scsi_test_unit_ready(lun) {
+                    Ok(()) => {
+                        tur_ok = true;
+                        break;
+                    }
+                    Err(UfsError::ScsiCheckCondition(0x02)) => continue,
+                    Err(_) => break,
+                }
+            }
+            if !tur_ok {
+                continue;
+            }
+            let Ok(lun_cap) = ctrl.scsi_read_capacity_10(lun) else {
+                continue;
+            };
+            if lun_cap.block_size != BLOCK_SIZE as u32 || lun_cap.block_count < 34 {
+                continue;
+            }
+            if ctrl.read_block_4k(lun, 1, &mut sector).is_err() {
+                continue;
+            }
+            let Ok(gpt_hdr) = parse_gpt_header(&sector) else {
+                continue;
+            };
+            let entry_sz = (gpt_hdr.part_entry_size as usize).max(128);
+            if entry_sz > BLOCK_SIZE || (BLOCK_SIZE % entry_sz) != 0 {
+                continue;
+            }
+            let entries_per_blk = BLOCK_SIZE / entry_sz;
+            let total_entries = (gpt_hdr.num_part_entries as usize).min(256);
+            let num_blks = total_entries.div_ceil(entries_per_blk);
+            let mut parsed_entries = 0usize;
+            for blk_off in 0..num_blks {
+                let Some(lba) = gpt_hdr.part_entry_lba.checked_add(blk_off as u64) else {
+                    break;
+                };
+                if lba > (u32::MAX as u64) || ctrl.read_block_4k(lun, lba as u32, &mut sector).is_err() {
+                    break;
+                }
+                for slot in 0..entries_per_blk {
+                    if parsed_entries >= total_entries {
+                        break;
+                    }
+                    parsed_entries += 1;
+                    let start = slot * entry_sz;
+                    let Some(part) = parse_gpt_entry(&sector[start..start + entry_sz]) else {
+                        continue;
+                    };
+                    if part.last_lba < part.first_lba || part.last_lba >= lun_cap.block_count {
+                        continue;
+                    }
+                    let blocks = part.last_lba - part.first_lba + 1;
+                    if blocks < 512 || part.last_lba > (u32::MAX as u64) {
+                        continue;
+                    }
+                    let Ok(name_str) = core::str::from_utf8(&part.name_ascii[..part.name_len]) else {
+                        continue;
+                    };
+                    let Some(prio) = persistent_partition_priority(name_str) else {
+                        continue;
+                    };
+                    let replace = match best {
+                        None => true,
+                        Some((cur_prio, _, _, _)) => prio < cur_prio,
+                    };
+                    if replace {
+                        best = Some((prio, lun, part, blocks));
+                    }
+                }
+            }
+        }
+
+        let Some((_, target_lun, target_part, target_blocks)) = best else {
+            let _ = crate::mm::FRAME_ALLOCATOR.lock().free_frame(dma_frame);
+            rep.persistent_stage_note = "NO SAFE GPT PARTITION";
+            unsafe {
+                UFS_REPORT = rep;
+            }
+            return Err(UfsError::OutOfBounds);
+        };
+
+        if let Err(e) = ctrl.arm_partition_write_scope(target_lun, target_part.first_lba, target_blocks) {
+            let _ = crate::mm::FRAME_ALLOCATOR.lock().free_frame(dma_frame);
+            rep.persistent_stage_note = e.as_errno_str();
+            unsafe {
+                UFS_REPORT = rep;
+            }
+            return Err(e);
+        }
+
+        let cap_info = UfsCapacityInfo {
+            block_count: target_blocks,
+            block_size: BLOCK_SIZE as u32,
+            total_bytes: target_blocks.saturating_mul(BLOCK_SIZE as u64),
+        };
+        let verdict = ctrl.ownership_verdict();
+        self.lun = target_lun;
+        self.capacity = Some(cap_info);
+        self.part_start_lba = target_part.first_lba;
+        self.part_block_count = target_blocks;
+        self.part_name = target_part.name_ascii;
+        self.part_name_len = target_part.name_len;
+        self.persistent_rw_enabled = true;
+        self.guard.write_protected = false;
+        self.ownership_verdict = verdict;
+        *self.ctrl.lock() = Some(ctrl);
+
+        rep.ownership_verdict = verdict;
+        rep.queue_ownership = UfsQueueOwnership::IndOsOwnedActive;
+        rep.write_guard_active = false;
+        rep.persistent_rw_active = true;
+        rep.persistent_lun = target_lun;
+        rep.persistent_part_start_lba = target_part.first_lba;
+        rep.persistent_part_blocks = target_blocks;
+        rep.persistent_part_name = target_part.name_ascii;
+        rep.persistent_part_name_len = target_part.name_len;
+        rep.reg_utrlba = (dma_phys & 0xFFFF_FFFF) as u32;
+        rep.reg_utrlbau = (dma_phys >> 32) as u32;
+        rep.reg_utrlrsr = UTRLRSR_EN;
+        rep.persistent_stage_note = "GPT SCOPED RW ACTIVE";
+        unsafe {
+            UFS_REPORT = rep;
+        }
+        Ok(cap_info)
     }
 
     /// Evaluates fail-closed `hanoip` controller ownership against concrete platform provenance.
@@ -986,30 +1338,84 @@ impl UfsHanoipBlockDevice {
     pub fn read_block(&self, block_idx: u64, buf: &mut [u8; BLOCK_SIZE]) -> Result<(), &'static str> {
         #[cfg(test)]
         {
-            let _ = (block_idx, buf);
+            let _ = self.translate_partition_lba(block_idx)?;
+            let _ = buf;
             return Err("ENODEV: Hanoip UFS controller not initialized");
         }
         #[cfg(not(test))]
         {
-            let cap = self.capacity.ok_or("ENODEV: Hanoip UFS controller not initialized")?;
-            if block_idx >= cap.block_count || block_idx > (u32::MAX as u64) {
-                return Err("EINVAL: UFS LBA out of bounds");
-            }
+            let abs_lba = self.translate_partition_lba(block_idx)?;
             let mut guard_ctrl = self.ctrl.lock();
             let ctrl = guard_ctrl
                 .as_mut()
                 .ok_or("ENODEV: Hanoip UFS controller unavailable")?;
-            ctrl.read_block_4k(self.lun, block_idx as u32, buf)
+            ctrl.read_block_4k(self.lun, abs_lba, buf)
                 .map_err(|e| e.as_errno_str())
         }
     }
 
     pub fn write_block(&mut self, block_idx: u64, buf: &[u8; BLOCK_SIZE]) -> Result<(), &'static str> {
-        self.guard.try_write_lba(block_idx, buf)
+        if !self.persistent_rw_enabled {
+            return self.guard.try_write_lba(block_idx, buf);
+        }
+        #[cfg(test)]
+        {
+            let _ = self.translate_partition_lba(block_idx)?;
+            let _ = buf;
+            return Err("ENODEV: Hanoip UFS controller not initialized");
+        }
+        #[cfg(not(test))]
+        {
+            let abs_lba = self.translate_partition_lba(block_idx)?;
+            let mut guard_ctrl = self.ctrl.lock();
+            let ctrl = guard_ctrl
+                .as_mut()
+                .ok_or("ENODEV: Hanoip UFS controller unavailable")?;
+            ctrl.write_block_4k_scoped(self.lun, abs_lba, buf)
+                .map_err(|e| e.as_errno_str())?;
+            self.successful_writes = self.successful_writes.saturating_add(1);
+            unsafe {
+                UFS_REPORT.persistent_writes_issued = self.successful_writes;
+                UFS_REPORT.physical_writes_issued = self.successful_writes;
+            }
+            Ok(())
+        }
+    }
+
+    pub fn flush(&mut self) -> Result<(), &'static str> {
+        if !self.persistent_rw_enabled {
+            return Ok(());
+        }
+        #[cfg(test)]
+        {
+            return Ok(());
+        }
+        #[cfg(not(test))]
+        {
+            let mut guard_ctrl = self.ctrl.lock();
+            let ctrl = guard_ctrl
+                .as_mut()
+                .ok_or("ENODEV: Hanoip UFS controller unavailable")?;
+            ctrl.synchronize_cache_10(
+                self.lun,
+                self.part_start_lba as u32,
+                self.part_block_count.min(u16::MAX as u64) as u16,
+            )
+            .map_err(|e| e.as_errno_str())?;
+            unsafe {
+                UFS_REPORT.persistent_syncs_issued =
+                    UFS_REPORT.persistent_syncs_issued.saturating_add(1);
+            }
+            Ok(())
+        }
     }
 
     pub fn block_count(&self) -> u64 {
-        self.capacity.map_or(0, |c| c.block_count)
+        if self.persistent_rw_enabled {
+            self.part_block_count
+        } else {
+            self.capacity.map_or(0, |c| c.block_count)
+        }
     }
 }
 
@@ -1025,6 +1431,10 @@ impl BlockDevice for UfsHanoipBlockDevice {
 
     fn block_count(&self) -> u64 {
         UfsHanoipBlockDevice::block_count(self)
+    }
+
+    fn flush(&mut self) -> Result<(), &'static str> {
+        UfsHanoipBlockDevice::flush(self)
     }
 }
 
@@ -1373,5 +1783,50 @@ mod tests {
         assert_eq!(dev.capacity, None);
         assert_eq!(writes.get(), 0, "Fail-closed init must issue 0 MMIO writes");
         assert_eq!(dma_writes.get(), 0, "Fail-closed init must issue 0 DMA writes");
+    }
+
+    #[test]
+    fn persistent_partition_allowlist_and_lba_translation() {
+        assert_eq!(persistent_partition_priority("indos_persist"), Some(0));
+        assert_eq!(persistent_partition_priority("indos"), Some(0));
+        assert_eq!(persistent_partition_priority("kpan"), Some(1));
+        assert_eq!(persistent_partition_priority("last_parti4"), Some(2));
+
+        // Slot B, EFS, modem, FBE metadata, and userdata must NEVER be selected
+        for forbidden in [
+            "boot_b",
+            "boot_a",
+            "vendor_boot_b",
+            "super",
+            "userdata",
+            "metadata",
+            "persist",
+            "modemst1",
+            "modemst2",
+            "fsc",
+            "fsg",
+            "xbl_b",
+            "abl_b",
+            "utags",
+            "misc",
+            "logfs",
+        ] {
+            assert_eq!(
+                persistent_partition_priority(forbidden),
+                None,
+                "Critical partition {} must remain excluded",
+                forbidden
+            );
+        }
+
+        let mut dev = UfsHanoipBlockDevice::new_read_only();
+        dev.persistent_rw_enabled = true;
+        dev.part_start_lba = 15200;
+        dev.part_block_count = 2048;
+        assert_eq!(dev.block_count(), 2048);
+        assert_eq!(dev.translate_partition_lba(0), Ok(15200));
+        assert_eq!(dev.translate_partition_lba(255), Ok(15455));
+        assert_eq!(dev.translate_partition_lba(2047), Ok(17247));
+        assert!(dev.translate_partition_lba(2048).is_err());
     }
 }

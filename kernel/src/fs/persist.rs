@@ -165,6 +165,7 @@ pub struct PersistentFlushReport {
 struct PersistMountState {
     indfs: Box<IndFs>,
     meta: PersistentBootMeta,
+    restored_existing: bool,
 }
 
 static PERSIST_MOUNT: Spinlock<Option<PersistMountState>> = Spinlock::new(None);
@@ -387,29 +388,53 @@ pub fn flush_state_on<D: BlockDevice + ?Sized>(
     Ok(rep)
 }
 
-/// Initializes QEMU `VirtioMmioBlk` (if present), recovers/mounts IndFS, and loads saved OS/app state.
+#[inline]
+fn uses_hanoip_ufs_persist() -> bool {
+    cfg!(not(test)) && option_env!("INDK_PLATFORM") == Some("hanoip")
+}
+
+/// Initializes native persistent storage (Moto G60 UFS partition on `hanoip`, VirtIO-MMIO on QEMU),
+/// recovers/mounts IndFS, and loads saved OS/app state.
 pub fn mount_and_restore(
     ui: &mut IndosShellState,
     now_utc_sec: i64,
     now_mono_ms: u64,
 ) -> PersistentBootReport {
-    if crate::drivers::virtio_blk::init_virtio_blk().is_err() {
-        ui.settings.set_persistence_posture(PersistencePosture::RamOnlyGuarded);
-        ui.persisted_boot_count = 0;
-        return PersistentBootReport::unavailable();
-    }
-
-    // Drop any previous mount state without co-holding locks alongside VIRTIO_BLK_DEVICE.
+    // Drop any previous mount state without co-holding locks alongside the block device mutex.
     let _ = PERSIST_MOUNT.lock().take();
 
-    let res = {
+    let res = if uses_hanoip_ufs_persist() {
+        #[cfg(not(test))]
+        {
+            let mut ufs_dev = crate::hal::platform::ufs_hanoip::UFS_HANOIP_PERSIST_DEVICE.lock();
+            if ufs_dev.init_persistent_hanoip().is_err() {
+                ui.settings.set_persistence_posture(PersistencePosture::RamOnlyGuarded);
+                ui.persisted_boot_count = 0;
+                return PersistentBootReport::unavailable();
+            }
+            boot_init_and_load_on(&mut *ufs_dev, ui, now_utc_sec, now_mono_ms)
+        }
+        #[cfg(test)]
+        {
+            Err("ENODEV: Test mode uses explicit BlockDevice")
+        }
+    } else {
+        if crate::drivers::virtio_blk::init_virtio_blk().is_err() {
+            ui.settings.set_persistence_posture(PersistencePosture::RamOnlyGuarded);
+            ui.persisted_boot_count = 0;
+            return PersistentBootReport::unavailable();
+        }
         let mut dev = crate::drivers::virtio_blk::VIRTIO_BLK_DEVICE.lock();
         boot_init_and_load_on(&mut *dev, ui, now_utc_sec, now_mono_ms)
     };
 
     match res {
         Ok((indfs, meta, rep)) => {
-            *PERSIST_MOUNT.lock() = Some(PersistMountState { indfs, meta });
+            *PERSIST_MOUNT.lock() = Some(PersistMountState {
+                indfs,
+                meta,
+                restored_existing: rep.mounted_existing,
+            });
             ui.security_baseline_synced = false;
             if rep.loaded_settings {
                 let mut baseline = (ui.security_hooks.sync_baseline)(
@@ -483,7 +508,17 @@ pub fn flush_if_persistent(
         .take()
         .ok_or("ENODEV: Persistent storage unavailable")?;
 
-    let res = {
+    let res = if uses_hanoip_ufs_persist() {
+        #[cfg(not(test))]
+        {
+            let mut ufs_dev = crate::hal::platform::ufs_hanoip::UFS_HANOIP_PERSIST_DEVICE.lock();
+            flush_state_on(&mut state.indfs, &mut *ufs_dev, &mut state.meta, ui, force_all)
+        }
+        #[cfg(test)]
+        {
+            Err("ENODEV: Test mode uses explicit BlockDevice")
+        }
+    } else {
         let mut dev = crate::drivers::virtio_blk::VIRTIO_BLK_DEVICE.lock();
         flush_state_on(&mut state.indfs, &mut *dev, &mut state.meta, ui, force_all)
     };
@@ -494,4 +529,15 @@ pub fn flush_if_persistent(
 
 pub fn is_persistent_active() -> bool {
     PERSIST_MOUNT.lock().is_some()
+}
+
+pub fn persisted_boot_count() -> u64 {
+    PERSIST_MOUNT.lock().as_ref().map_or(0, |m| m.meta.boot_count)
+}
+
+pub fn persistent_restored_existing() -> bool {
+    PERSIST_MOUNT
+        .lock()
+        .as_ref()
+        .map_or(false, |m| m.restored_existing)
 }

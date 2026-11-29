@@ -606,6 +606,54 @@ impl HalDevice for HanoipHalDevice {
     }
 }
 
+/// Triggers an ARM PSCI v1.0 `SYSTEM_RESET` (`0x8400_0009`) warm restart via SM7150 EL3 `smc #0`.
+pub fn psci_system_reset() -> ! {
+    #[cfg(all(not(test), target_arch = "aarch64"))]
+    unsafe {
+        core::arch::asm!(
+            "dsb sy",
+            "smc #0",
+            in("x0") 0x8400_0009_u64,
+            in("x1") 0_u64,
+            in("x2") 0_u64,
+            in("x3") 0_u64,
+            options(nomem, nostack)
+        );
+    }
+    loop {
+        #[cfg(all(not(test), target_arch = "aarch64"))]
+        unsafe {
+            core::arch::asm!("wfi", options(nomem, nostack));
+        }
+        #[cfg(any(test, not(target_arch = "aarch64")))]
+        core::hint::spin_loop();
+    }
+}
+
+/// Triggers an ARM PSCI v1.0 `SYSTEM_OFF` (`0x8400_0008`) clean shutdown via SM7150 EL3 `smc #0`.
+pub fn psci_system_off() -> ! {
+    #[cfg(all(not(test), target_arch = "aarch64"))]
+    unsafe {
+        core::arch::asm!(
+            "dsb sy",
+            "smc #0",
+            in("x0") 0x8400_0008_u64,
+            in("x1") 0_u64,
+            in("x2") 0_u64,
+            in("x3") 0_u64,
+            options(nomem, nostack)
+        );
+    }
+    loop {
+        #[cfg(all(not(test), target_arch = "aarch64"))]
+        unsafe {
+            core::arch::asm!("wfi", options(nomem, nostack));
+        }
+        #[cfg(any(test, not(target_arch = "aarch64")))]
+        core::hint::spin_loop();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
