@@ -17,11 +17,13 @@ const BLOCK_SIZE: usize = 4096;
 use core::sync::atomic::{AtomicBool, Ordering};
 #[cfg(not(test))]
 use crate::drivers::ufshci::{
-    ufshci_supports_utrlcnr, PhysDirectUfsBus, UfsCapacityInfo, UfsError, UfshciController,
-    REG_CAP, REG_HCE, REG_HCMID, REG_HCPID, REG_HCS, REG_IE, REG_IS, REG_UECDL, REG_UECDME,
-    REG_UECN, REG_UECPA, REG_UECT, REG_UTMRLBA, REG_UTMRLBAU, REG_UTMRLDBR, REG_UTMRLRSR,
-    REG_UTRLBA, REG_UTRLBAU, REG_UTRLCNR, REG_UTRLDBR, REG_UTRLRSR, REG_VER, REG_VS_UFS_CFG1,
-    REG_VS_UFS_DBG, REG_VS_UFS_SYS1CLK_1US,
+    evaluate_ufs_ownership, ufshci_supports_utrlcnr, OwnershipOriginHint, PhysDirectUfsBus,
+    UfsCapacityInfo, UfsError, UfsMmioBus, UfsOwnershipAttestation, UfsOwnershipObservation,
+    UfsOwnershipVerdict, UfshciController, HCE_ENABLE, REG_CAP, REG_HCE, REG_HCMID, REG_HCPID,
+    REG_HCS, REG_IE, REG_IS, REG_UECDL, REG_UECDME, REG_UECN, REG_UECPA, REG_UECT, REG_UTMRLBA,
+    REG_UTMRLBAU, REG_UTMRLDBR, REG_UTMRLRSR, REG_UTRLBA, REG_UTRLBAU, REG_UTRLCNR, REG_UTRLDBR,
+    REG_UTRLRSR, REG_VER, REG_VS_UFS_CFG1, REG_VS_UFS_DBG, REG_VS_UFS_SYS1CLK_1US, UTMRLRSR_EN,
+    UTRLRSR_EN,
 };
 #[cfg(not(test))]
 use crate::mm::dtb::{DmaAddressResolution, DtbRamBank};
@@ -32,11 +34,13 @@ mod test_ufshci;
 #[cfg(test)]
 #[allow(unused_imports)]
 use test_ufshci::{
-    ufshci_supports_utrlcnr, PhysDirectUfsBus, UfsCapacityInfo, UfsError, UfshciController,
-    REG_CAP, REG_HCE, REG_HCMID, REG_HCPID, REG_HCS, REG_IE, REG_IS, REG_UECDL, REG_UECDME,
-    REG_UECN, REG_UECPA, REG_UECT, REG_UTMRLBA, REG_UTMRLBAU, REG_UTMRLDBR, REG_UTMRLRSR,
-    REG_UTRLBA, REG_UTRLBAU, REG_UTRLCNR, REG_UTRLDBR, REG_UTRLRSR, REG_VER, REG_VS_UFS_CFG1,
-    REG_VS_UFS_DBG, REG_VS_UFS_SYS1CLK_1US,
+    evaluate_ufs_ownership, ufshci_supports_utrlcnr, OwnershipOriginHint, PhysDirectUfsBus,
+    UfsCapacityInfo, UfsError, UfsMmioBus, UfsOwnershipAttestation, UfsOwnershipObservation,
+    UfsOwnershipVerdict, UfshciController, HCE_ENABLE, REG_CAP, REG_HCE, REG_HCMID, REG_HCPID,
+    REG_HCS, REG_IE, REG_IS, REG_UECDL, REG_UECDME, REG_UECN, REG_UECPA, REG_UECT, REG_UTMRLBA,
+    REG_UTMRLBAU, REG_UTMRLDBR, REG_UTMRLRSR, REG_UTRLBA, REG_UTRLBAU, REG_UTRLCNR, REG_UTRLDBR,
+    REG_UTRLRSR, REG_VER, REG_VS_UFS_CFG1, REG_VS_UFS_DBG, REG_VS_UFS_SYS1CLK_1US, UTMRLRSR_EN,
+    UTRLRSR_EN,
 };
 #[cfg(test)]
 #[path = "../../mm/dtb.rs"]
@@ -197,45 +201,152 @@ pub const fn classify_abl_handoff(
     }
 }
 
-/// U0-B classification of ABL-configured UTP/UTMR queues.
+/// Fail-closed U0-B classification of ABL/controller queue ownership.
+/// Zero-doorbell (`DBR == 0`) NEVER implies IndOS owns or may overwrite existing queues.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UfsQueueOwnership {
     GatedOrUnprobed,
+    ContradictoryState,
     ControllerNotReady,
-    IdleReadyToAdopt,
+    FirmwareQueueRetained,
+    FirmwareRetainedNoQueues,
     RequestsInFlight,
+    TaskMgmtBusy,
+    OwnershipNotProven,
+    IndOsOwnedActive,
 }
 
 impl UfsQueueOwnership {
+    pub const fn from_verdict(verdict: UfsOwnershipVerdict) -> Self {
+        match verdict {
+            UfsOwnershipVerdict::Unverified
+            | UfsOwnershipVerdict::IncompleteObservation
+            | UfsOwnershipVerdict::StaleObservation
+            | UfsOwnershipVerdict::PlatformNotReady => Self::GatedOrUnprobed,
+            UfsOwnershipVerdict::ContradictoryRegisters => Self::ContradictoryState,
+            UfsOwnershipVerdict::ControllerNotReady => Self::ControllerNotReady,
+            UfsOwnershipVerdict::FirmwareQueuesActive => Self::FirmwareQueueRetained,
+            UfsOwnershipVerdict::FirmwareRetained => Self::FirmwareRetainedNoQueues,
+            UfsOwnershipVerdict::TransferDoorbellBusy => Self::RequestsInFlight,
+            UfsOwnershipVerdict::TaskMgmtDoorbellBusy => Self::TaskMgmtBusy,
+            UfsOwnershipVerdict::IommuTranslationUnresolved
+            | UfsOwnershipVerdict::DmaNotProven
+            | UfsOwnershipVerdict::OwnershipUnknown
+            | UfsOwnershipVerdict::ControllerReadyUnowned => Self::OwnershipNotProven,
+            UfsOwnershipVerdict::OwnedCleanForSetup
+            | UfsOwnershipVerdict::OwnedReadyForQueues
+            | UfsOwnershipVerdict::OwnedActiveQueues => Self::IndOsOwnedActive,
+        }
+    }
+
     pub const fn as_label(self) -> &'static str {
         match self {
             Self::GatedOrUnprobed => "GATED / UNPROBED",
+            Self::ContradictoryState => "CONTRADICTORY REGS (HALT)",
             Self::ControllerNotReady => "CTRL NOT READY (RDY=0)",
-            Self::IdleReadyToAdopt => "IDLE ABL QUEUE (DBR=0)",
+            Self::FirmwareQueueRetained => "FW QUEUE RETAINED (LOCK)",
+            Self::FirmwareRetainedNoQueues => "FW RETAINED (NO TAKEOVER)",
             Self::RequestsInFlight => "IN-FLIGHT CMD (DBR!=0)",
+            Self::TaskMgmtBusy => "TM QUEUE BUSY (UTMRL!=0)",
+            Self::OwnershipNotProven => "UNOWNED (NO TAKEOVER)",
+            Self::IndOsOwnedActive => "INDOS OWNED QUEUE",
         }
     }
 }
 
-/// Classify ABL queue activity purely from read-only UFSHCI register state.
-pub const fn classify_queue_ownership(
-    status: UfsProbeStatus,
-    caps: UfshciDecodedCaps,
-    reg_utrldbr: u32,
-    reg_utmrldbr: u32,
-) -> UfsQueueOwnership {
-    match status {
-        UfsProbeStatus::ReadOnlyVerified => {
-            if !caps.hce_enabled || !caps.utrl_ready || !caps.utmrl_ready || !caps.uic_cmd_ready {
-                UfsQueueOwnership::ControllerNotReady
-            } else if reg_utrldbr == 0 && reg_utmrldbr == 0 {
-                UfsQueueOwnership::IdleReadyToAdopt
-            } else {
-                UfsQueueOwnership::RequestsInFlight
-            }
-        }
-        _ => UfsQueueOwnership::GatedOrUnprobed,
+/// Infers platform controller ownership provenance on `hanoip` without assuming ownership.
+/// Under current architecture, ABL retains control or handoff provenance is unknown — never `IndOsExclusiveHandoff`.
+pub const fn infer_hanoip_origin(
+    hce: u32,
+    utrlba: u32,
+    utrlbau: u32,
+    utrlrsr: u32,
+    utmrlba: u32,
+    utmrlbau: u32,
+    utmrlrsr: u32,
+) -> OwnershipOriginHint {
+    if (hce & HCE_ENABLE) != 0
+        || utrlba != 0
+        || utrlbau != 0
+        || (utrlrsr & UTRLRSR_EN) != 0
+        || utmrlba != 0
+        || utmrlbau != 0
+        || (utmrlrsr & UTMRLRSR_EN) != 0
+    {
+        OwnershipOriginHint::FirmwareRetained
+    } else {
+        OwnershipOriginHint::Unknown
     }
+}
+
+/// Builds a pure fail-closed ownership observation from a `hanoip` probe report.
+pub const fn build_hanoip_ownership_observation(
+    rep: &UfsHanoipReport,
+    observation_fresh: bool,
+    indos_dma_proven: bool,
+    expected_utrl_base: u64,
+    expected_utmrl_base: u64,
+) -> UfsOwnershipObservation {
+    let observation_complete = match rep.status {
+        UfsProbeStatus::NotProbed => false,
+        UfsProbeStatus::ReadOnlyVerified => rep.reg_cap != 0 && rep.reg_ver != 0,
+        _ => true,
+    };
+    let clocks_active = rep.ahb_clk_on
+        && cbcr_is_active(rep.axi_cbcr)
+        && cbcr_is_active(rep.unipro_cbcr);
+    let origin = infer_hanoip_origin(
+        rep.reg_hce,
+        rep.reg_utrlba,
+        rep.reg_utrlbau,
+        rep.reg_utrlrsr,
+        rep.reg_utmrlba,
+        rep.reg_utmrlbau,
+        rep.reg_utmrlrsr,
+    );
+
+    UfsOwnershipObservation {
+        attestation: UfsOwnershipAttestation {
+            observation_complete,
+            observation_fresh,
+            dt_ready: rep.dt_found && rep.dt_status_ok,
+            mmio_mapped: !matches!(
+                rep.status,
+                UfsProbeStatus::NotProbed | UfsProbeStatus::MmioUnmapped
+            ),
+            power_domain_on: rep.gdsc_pwr_on,
+            clocks_active,
+            dt_iommus_present: rep.dt_iommus_present,
+            indos_dma_proven,
+            origin,
+        },
+        expected_utrl_base,
+        expected_utmrl_base,
+        indos_claimed_hce: false,
+        indos_claimed_queues: false,
+        cap: rep.reg_cap,
+        ver: rep.reg_ver,
+        hce: rep.reg_hce,
+        hcs: rep.reg_hcs,
+        utrlba: rep.reg_utrlba,
+        utrlbau: rep.reg_utrlbau,
+        utrlrsr: rep.reg_utrlrsr,
+        utrldbr: rep.reg_utrldbr,
+        utmrlba: rep.reg_utmrlba,
+        utmrlbau: rep.reg_utmrlbau,
+        utmrlrsr: rep.reg_utmrlrsr,
+        utmrldbr: rep.reg_utmrldbr,
+    }
+}
+
+/// Evaluates `hanoip` probe report through the shared pure fail-closed ownership guard.
+pub const fn classify_hanoip_report_ownership(
+    rep: &UfsHanoipReport,
+    observation_fresh: bool,
+) -> (UfsOwnershipVerdict, UfsQueueOwnership) {
+    let obs = build_hanoip_ownership_observation(rep, observation_fresh, false, 0, 0);
+    let verdict = evaluate_ufs_ownership(&obs);
+    (verdict, UfsQueueOwnership::from_verdict(verdict))
 }
 
 /// Pure decoder for JEDEC `UFSHCI_CAP` / `VER` / `HCS` / `HCE`.
@@ -281,6 +392,7 @@ pub const fn decode_ufshci_regs(cap: u32, ver: u32, hcs: u32, hce: u32) -> Ufshc
 pub struct UfsHanoipReport {
     pub status: UfsProbeStatus,
     pub handoff_state: UfsAblHandoffState,
+    pub ownership_verdict: UfsOwnershipVerdict,
     pub queue_ownership: UfsQueueOwnership,
     pub dt_found: bool,
     pub dt_status_ok: bool,
@@ -372,6 +484,7 @@ impl UfsHanoipReport {
         Self {
             status: UfsProbeStatus::NotProbed,
             handoff_state: UfsAblHandoffState::Unprobed,
+            ownership_verdict: UfsOwnershipVerdict::Unverified,
             queue_ownership: UfsQueueOwnership::GatedOrUnprobed,
             dt_found: false,
             dt_status_ok: false,
@@ -667,12 +780,9 @@ pub fn probe_ufs_and_resilience() -> UfsHanoipReport {
     }
 
     rep.handoff_state = classify_abl_handoff(rep.status, rep.caps);
-    rep.queue_ownership = classify_queue_ownership(
-        rep.status,
-        rep.caps,
-        rep.reg_utrldbr,
-        rep.reg_utmrldbr,
-    );
+    let (ownership_verdict, queue_ownership) = classify_hanoip_report_ownership(&rep, true);
+    rep.ownership_verdict = ownership_verdict;
+    rep.queue_ownership = queue_ownership;
 
     // SP-74 hardware probe passes ONLY when DT runtime node is active, GDSC/AHB clocks are live,
     // and UFSHCI registers prove host enable + device presence.
@@ -752,8 +862,9 @@ pub struct UfsHanoipBlockDevice {
     pub guard: UfsReadOnlyWriteGuard,
     pub lun: u8,
     pub capacity: Option<UfsCapacityInfo>,
+    ownership_verdict: UfsOwnershipVerdict,
     #[cfg(not(test))]
-    pub ctrl: crate::sync::Spinlock<Option<UfshciController<PhysDirectUfsBus>>>,
+    ctrl: crate::sync::Spinlock<Option<UfshciController<PhysDirectUfsBus>>>,
 }
 
 impl UfsHanoipBlockDevice {
@@ -762,36 +873,76 @@ impl UfsHanoipBlockDevice {
             guard: UfsReadOnlyWriteGuard::new_read_only(),
             lun: 0,
             capacity: None,
+            ownership_verdict: UfsOwnershipVerdict::Unverified,
             #[cfg(not(test))]
             ctrl: crate::sync::Spinlock::new(None),
         }
     }
 
-    /// Initializes read-only UFSHCI DMA queues + capacity probe ONLY if DTB, MMIO, GCC GDSC,
-    /// and AHB/AXI/UniPro clocks are verified active by `probe_ufs_and_resilience()`.
+    #[inline]
+    pub const fn ownership_verdict(&self) -> UfsOwnershipVerdict {
+        self.ownership_verdict
+    }
+
+    /// Evaluates fail-closed `hanoip` controller ownership against a live probe snapshot and bus,
+    /// refusing any queue writes or DMA frame setup unless exclusive ownership is genuinely proven.
+    pub fn try_init_from_probe_with_bus<B: UfsMmioBus>(
+        &mut self,
+        bus: B,
+        dma_phys: u64,
+        rep: &UfsHanoipReport,
+        observation_fresh: bool,
+        indos_dma_proven: bool,
+    ) -> Result<UfshciController<B>, UfsError> {
+        let mut ctrl = UfshciController::new_write_protected(bus, dma_phys);
+        let obs = build_hanoip_ownership_observation(
+            rep,
+            observation_fresh,
+            indos_dma_proven,
+            ctrl.utrl_phys(),
+            ctrl.utmrl_phys(),
+        );
+        let verdict = evaluate_ufs_ownership(&obs);
+        self.ownership_verdict = verdict;
+        if !verdict.is_owned() {
+            return Err(UfsError::OwnershipDenied(verdict));
+        }
+        ctrl.authorize_ownership(obs.attestation)?;
+        ctrl.enable_controller()?;
+        ctrl.configure_lists()?;
+        let cap = ctrl.scsi_read_capacity_10(self.lun)?;
+        self.capacity = Some(cap);
+        Ok(ctrl)
+    }
+
+    /// Fail-closed initialization path for Moto G60 (`hanoip`):
+    /// inspects live probe state read-only and refuses controller/queue takeover unless exclusive
+    /// ownership is established under the current architecture.
     #[cfg(not(test))]
     pub fn init_read_only_hanoip(&mut self) -> Result<UfsCapacityInfo, UfsError> {
         if let Some(cap) = self.capacity {
             return Ok(cap);
         }
         if !HANOIP_UFS_MMIO_MAPPED.load(Ordering::Acquire) {
+            self.ownership_verdict = UfsOwnershipVerdict::PlatformNotReady;
             return Err(UfsError::UnmappedMmio);
         }
         let rep = probe_ufs_and_resilience();
-        if rep.status != UfsProbeStatus::ReadOnlyVerified || !cbcr_is_active(rep.axi_cbcr) {
-            return Err(UfsError::ClockGated);
+        let obs = build_hanoip_ownership_observation(&rep, true, false, 0, 0);
+        let verdict = evaluate_ufs_ownership(&obs);
+        self.ownership_verdict = verdict;
+        if !verdict.is_owned() {
+            return Err(UfsError::OwnershipDenied(verdict));
         }
+
         let dma_frame = crate::mm::FRAME_ALLOCATOR
             .lock()
             .alloc_frame()
             .map_err(|_| UfsError::NotInitialized)?;
         let dma_phys = dma_frame.addr() as u64;
         let bus = PhysDirectUfsBus::new(HANOIP_UFS_MEM_BASE, crate::mm::PHYS_DIRECT_MAP);
-        let mut ctrl = UfshciController::new_write_protected(bus, dma_phys);
-        ctrl.enable_controller()?;
-        ctrl.configure_lists()?;
-        let cap = ctrl.scsi_read_capacity_10(self.lun)?;
-        self.capacity = Some(cap);
+        let ctrl = self.try_init_from_probe_with_bus(bus, dma_phys, &rep, true, true)?;
+        let cap = self.capacity.ok_or(UfsError::NotInitialized)?;
         *self.ctrl.lock() = Some(ctrl);
         Ok(cap)
     }
@@ -910,39 +1061,224 @@ mod tests {
         let d = decode_ufshci_regs(0x1587_031F, 0x0000_0210, 0x0000_010F, 0x0000_0001);
         assert_eq!(d.transfer_slots, 32);
         assert_eq!(d.task_mgmt_slots, 8);
-        assert_eq!(
-            classify_queue_ownership(UfsProbeStatus::ReadOnlyVerified, d, 0, 0),
-            UfsQueueOwnership::IdleReadyToAdopt
-        );
-        assert_eq!(
-            classify_queue_ownership(UfsProbeStatus::ReadOnlyVerified, d, 1, 0),
-            UfsQueueOwnership::RequestsInFlight
-        );
-        assert_eq!(
-            classify_queue_ownership(UfsProbeStatus::ReadOnlyVerified, d, 0, 1),
-            UfsQueueOwnership::RequestsInFlight
-        );
-        let not_rdy = decode_ufshci_regs(0x1587_031F, 0x0000_0210, 0x0000_0109, 0x0000_0001);
-        assert_eq!(
-            classify_queue_ownership(UfsProbeStatus::ReadOnlyVerified, not_rdy, 0, 0),
-            UfsQueueOwnership::ControllerNotReady
-        );
-        assert_eq!(
-            classify_queue_ownership(UfsProbeStatus::PowerDomainGatedByAbl, d, 0, 0),
-            UfsQueueOwnership::GatedOrUnprobed
-        );
 
         let mut rep = UfsHanoipReport::empty();
+        assert_eq!(
+            classify_hanoip_report_ownership(&rep, true),
+            (UfsOwnershipVerdict::IncompleteObservation, UfsQueueOwnership::GatedOrUnprobed)
+        );
+
         rep.status = UfsProbeStatus::ReadOnlyVerified;
+        rep.dt_found = true;
+        rep.dt_status_ok = true;
+        rep.gdsc_pwr_on = true;
+        rep.ahb_clk_on = true;
+        rep.axi_cbcr = 1;
+        rep.unipro_cbcr = 1;
+        rep.reg_cap = 0x1587_031F;
         rep.reg_ver = 0x0000_0210;
+        rep.reg_hce = 0x0000_0001;
+        rep.reg_hcs = 0x0000_010F;
+        rep.reg_utrlba = 0x9999_1000;
+        rep.reg_utrlbau = 0;
+        rep.reg_utrlrsr = UTRLRSR_EN;
+        rep.reg_utrldbr = 0;
+        rep.reg_utmrlba = 0;
+        rep.reg_utmrlbau = 0;
+        rep.reg_utmrlrsr = 0;
+        rep.reg_utmrldbr = 0;
         rep.utrlcnr_supported = ufshci_supports_utrlcnr(rep.reg_ver);
         assert!(!rep.utrlcnr_supported);
         assert_eq!(rep.completion_mode_label(), "UFSHCI 2.1: IS.UTRCS+DBR");
-        rep.reg_utrlba = 0x9999_1000;
-        rep.reg_utrlbau = 0;
-        rep.reg_utmrlba = 0x9999_2000;
-        rep.reg_utmrlbau = 1;
         assert_eq!(rep.utrl_addr64(), 0x0000_0000_9999_1000);
-        assert_eq!(rep.utmrl_addr64(), 0x0000_0001_9999_2000);
+
+        // Moto G60 U0 evidence: DBR == 0 NEVER implies IndOS owns ABL's configured UTRL queue.
+        assert_eq!(
+            classify_hanoip_report_ownership(&rep, true),
+            (
+                UfsOwnershipVerdict::FirmwareQueuesActive,
+                UfsQueueOwnership::FirmwareQueueRetained
+            )
+        );
+        // Stale snapshot must always fail closed.
+        assert_eq!(
+            classify_hanoip_report_ownership(&rep, false),
+            (UfsOwnershipVerdict::StaleObservation, UfsQueueOwnership::GatedOrUnprobed)
+        );
+
+        // In-flight transfer & task-mgmt requests.
+        rep.reg_utrldbr = 1;
+        assert_eq!(
+            classify_hanoip_report_ownership(&rep, true),
+            (
+                UfsOwnershipVerdict::TransferDoorbellBusy,
+                UfsQueueOwnership::RequestsInFlight
+            )
+        );
+        rep.reg_utrldbr = 0;
+        rep.reg_utmrlba = 0x9999_2000;
+        rep.reg_utmrlrsr = UTMRLRSR_EN;
+        rep.reg_utmrldbr = 1;
+        assert_eq!(
+            classify_hanoip_report_ownership(&rep, true),
+            (UfsOwnershipVerdict::TaskMgmtDoorbellBusy, UfsQueueOwnership::TaskMgmtBusy)
+        );
+
+        // Even with queues == 0 and DBR == 0, HCE=1 or HCE=0 on hanoip cannot claim IndOS ownership.
+        rep.reg_utrlba = 0;
+        rep.reg_utrlrsr = 0;
+        rep.reg_utmrlba = 0;
+        rep.reg_utmrlrsr = 0;
+        rep.reg_utmrldbr = 0;
+        assert_eq!(
+            classify_hanoip_report_ownership(&rep, true),
+            (
+                UfsOwnershipVerdict::FirmwareRetained,
+                UfsQueueOwnership::FirmwareRetainedNoQueues
+            )
+        );
+        rep.reg_hce = 0;
+        rep.reg_hcs = 0;
+        assert_eq!(
+            classify_hanoip_report_ownership(&rep, true),
+            (
+                UfsOwnershipVerdict::OwnershipUnknown,
+                UfsQueueOwnership::OwnershipNotProven
+            )
+        );
+
+        // Gated / not-ready controller checks.
+        rep.reg_hce = 1;
+        rep.reg_hcs = 0x0000_0109;
+        assert_eq!(
+            classify_hanoip_report_ownership(&rep, true),
+            (UfsOwnershipVerdict::FirmwareRetained, UfsQueueOwnership::FirmwareRetainedNoQueues)
+        );
+        rep.status = UfsProbeStatus::PowerDomainGatedByAbl;
+        rep.gdsc_pwr_on = false;
+        assert_eq!(
+            classify_hanoip_report_ownership(&rep, true),
+            (UfsOwnershipVerdict::PlatformNotReady, UfsQueueOwnership::GatedOrUnprobed)
+        );
+        rep.utmrl_addr64();
+    }
+
+    struct SpyHanoipBus<'a> {
+        writes: &'a core::cell::Cell<u32>,
+        dma_writes: &'a core::cell::Cell<u32>,
+        utrlba: u32,
+        utrlrsr: u32,
+    }
+
+    impl<'a> SpyHanoipBus<'a> {
+        const fn new(
+            writes: &'a core::cell::Cell<u32>,
+            dma_writes: &'a core::cell::Cell<u32>,
+            utrlba: u32,
+            utrlrsr: u32,
+        ) -> Self {
+            Self {
+                writes,
+                dma_writes,
+                utrlba,
+                utrlrsr,
+            }
+        }
+    }
+
+    impl<'a> UfsMmioBus for SpyHanoipBus<'a> {
+        fn read32(&self, offset: usize) -> u32 {
+            assert_ne!(
+                offset, REG_UTRLCNR,
+                "Forbidden read of Reserved offset 0x64 (UTRLCNR) on UFSHCI 2.1"
+            );
+            match offset {
+                REG_CAP => 0x1587_031F,
+                REG_VER => 0x0000_0210,
+                REG_HCE => HCE_ENABLE,
+                REG_HCS => 0x0000_010F,
+                REG_UTRLBA => self.utrlba,
+                REG_UTRLRSR => self.utrlrsr,
+                _ => 0,
+            }
+        }
+        fn write32(&mut self, offset: usize, _val: u32) {
+            assert_ne!(
+                offset, REG_UTRLCNR,
+                "Forbidden write to Reserved offset 0x64 (UTRLCNR) on UFSHCI 2.1"
+            );
+            self.writes.set(self.writes.get().saturating_add(1));
+        }
+        fn fence(&self) {}
+        fn dma_sync_to_device(&self, _phys: u64, _len: usize) {}
+        fn dma_sync_from_device(&self, _phys: u64, _len: usize) {}
+        fn dma_write_bytes(&mut self, _phys: u64, _data: &[u8]) {
+            self.dma_writes.set(self.dma_writes.get().saturating_add(1));
+        }
+        fn dma_read_bytes(&self, _phys: u64, _out: &mut [u8]) {}
+    }
+
+    #[test]
+    fn hanoip_block_device_init_fails_closed_against_abl_and_unowned_states() {
+        let mut dev = UfsHanoipBlockDevice::new_read_only();
+        assert_eq!(dev.ownership_verdict(), UfsOwnershipVerdict::Unverified);
+        let writes = core::cell::Cell::new(0);
+        let dma_writes = core::cell::Cell::new(0);
+
+        let mut rep = UfsHanoipReport::empty();
+        rep.status = UfsProbeStatus::ReadOnlyVerified;
+        rep.dt_found = true;
+        rep.dt_status_ok = true;
+        rep.gdsc_pwr_on = true;
+        rep.ahb_clk_on = true;
+        rep.axi_cbcr = 1;
+        rep.unipro_cbcr = 1;
+        rep.reg_cap = 0x1587_031F;
+        rep.reg_ver = 0x0000_0210;
+        rep.reg_hce = 0x0000_0001;
+        rep.reg_hcs = 0x0000_010F;
+        rep.reg_utrlba = 0x9999_1000;
+        rep.reg_utrlrsr = UTRLRSR_EN;
+
+        // 1. Live ABL queue configuration fails closed with 0 MMIO/DMA writes.
+        let bus = SpyHanoipBus::new(&writes, &dma_writes, 0x9999_1000, UTRLRSR_EN);
+        let res = dev.try_init_from_probe_with_bus(bus, 0x8400_0000, &rep, true, true);
+        assert_eq!(
+            res.err(),
+            Some(UfsError::OwnershipDenied(UfsOwnershipVerdict::FirmwareQueuesActive))
+        );
+        assert_eq!(dev.ownership_verdict(), UfsOwnershipVerdict::FirmwareQueuesActive);
+        assert_eq!(dev.capacity, None);
+
+        // 2. Stale observation fails closed immediately.
+        let bus_stale = SpyHanoipBus::new(&writes, &dma_writes, 0x9999_1000, UTRLRSR_EN);
+        let res_stale = dev.try_init_from_probe_with_bus(bus_stale, 0x8400_0000, &rep, false, true);
+        assert_eq!(
+            res_stale.err(),
+            Some(UfsError::OwnershipDenied(UfsOwnershipVerdict::StaleObservation))
+        );
+
+        // 3. Even DBR=0 and zeroed queues on hanoip cannot claim ownership.
+        rep.reg_utrlba = 0;
+        rep.reg_utrlrsr = 0;
+        let bus_idle = SpyHanoipBus::new(&writes, &dma_writes, 0, 0);
+        let res_idle = dev.try_init_from_probe_with_bus(bus_idle, 0x8400_0000, &rep, true, true);
+        assert_eq!(
+            res_idle.err(),
+            Some(UfsError::OwnershipDenied(UfsOwnershipVerdict::FirmwareRetained))
+        );
+        assert_eq!(dev.ownership_verdict(), UfsOwnershipVerdict::FirmwareRetained);
+
+        // 4. Contradictory HCE=0 with HCS=0x10F fails closed immediately.
+        rep.reg_hce = 0;
+        let bus_contra = SpyHanoipBus::new(&writes, &dma_writes, 0, 0);
+        let res_contra = dev.try_init_from_probe_with_bus(bus_contra, 0x8400_0000, &rep, true, true);
+        assert_eq!(
+            res_contra.err(),
+            Some(UfsError::OwnershipDenied(UfsOwnershipVerdict::ContradictoryRegisters))
+        );
+        assert_eq!(dev.capacity, None);
+        assert_eq!(writes.get(), 0, "Fail-closed init must issue 0 MMIO writes");
+        assert_eq!(dma_writes.get(), 0, "Fail-closed init must issue 0 DMA writes");
     }
 }

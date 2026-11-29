@@ -187,6 +187,7 @@ pub enum UfsError {
     WriteProtected,
     UnsafeOpcodeBlocked,
     ControllerDisabled,
+    OwnershipDenied(UfsOwnershipVerdict),
     LinkStartupFailed,
     UicError(u32),
     FatalControllerError(u32),
@@ -208,6 +209,7 @@ impl UfsError {
                 "EROFS: Physical UFS writes locked by INV-UFS-JRN-003"
             }
             Self::ControllerDisabled => "EIO: UFS host controller disabled (HCE=0)",
+            Self::OwnershipDenied(verdict) => verdict.as_diagnostic_str(),
             Self::LinkStartupFailed => "EIO: UFS UniPro DME_LINKSTARTUP failed",
             Self::UicError(_) => "EIO: UFS UIC DME command error",
             Self::FatalControllerError(_) => "EIO: UFS fatal host/bus error",
@@ -217,6 +219,365 @@ impl UfsError {
             Self::InvalidAlignment => "EINVAL: UFS DMA descriptor alignment violation",
             Self::Timeout => "ETIMEDOUT: UFS command completion timeout",
             Self::OutOfBounds => "EINVAL: UFS LBA out of bounds",
+        }
+    }
+}
+
+// ============================================================================
+// Pure Fail-Closed Controller & Queue Ownership Decision Model (MMIO-Free)
+// ============================================================================
+
+/// Provenance hint classifying who initialized/retains the UFSHCI controller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OwnershipOriginHint {
+    /// Ownership provenance is unknown or unverified (fail closed).
+    Unknown,
+    /// Bootloader / firmware retained controller initialization or queues.
+    FirmwareRetained,
+    /// Platform explicitly verified clean exclusive controller handoff to IndOS.
+    IndOsExclusiveHandoff,
+}
+
+/// Fail-closed ownership verdict returned by [`evaluate_ufs_ownership`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UfsOwnershipVerdict {
+    Unverified,
+    IncompleteObservation,
+    StaleObservation,
+    ContradictoryRegisters,
+    PlatformNotReady,
+    IommuTranslationUnresolved,
+    DmaNotProven,
+    TransferDoorbellBusy,
+    TaskMgmtDoorbellBusy,
+    FirmwareQueuesActive,
+    FirmwareRetained,
+    OwnershipUnknown,
+    ControllerNotReady,
+    ControllerReadyUnowned,
+    OwnedCleanForSetup,
+    OwnedReadyForQueues,
+    OwnedActiveQueues,
+}
+
+impl UfsOwnershipVerdict {
+    #[inline]
+    pub const fn is_owned(self) -> bool {
+        matches!(
+            self,
+            Self::OwnedCleanForSetup | Self::OwnedReadyForQueues | Self::OwnedActiveQueues
+        )
+    }
+
+    #[inline]
+    pub const fn can_enable_controller(self) -> bool {
+        matches!(self, Self::OwnedCleanForSetup | Self::OwnedReadyForQueues)
+    }
+
+    #[inline]
+    pub const fn can_configure_lists(self) -> bool {
+        matches!(self, Self::OwnedReadyForQueues)
+    }
+
+    #[inline]
+    pub const fn can_send_uic(self) -> bool {
+        matches!(self, Self::OwnedReadyForQueues | Self::OwnedActiveQueues)
+    }
+
+    #[inline]
+    pub const fn can_submit_transfers(self) -> bool {
+        matches!(self, Self::OwnedActiveQueues)
+    }
+
+    pub const fn as_diagnostic_str(self) -> &'static str {
+        match self {
+            Self::Unverified => "EPERM: UFS ownership unverified; controller writes blocked",
+            Self::IncompleteObservation => {
+                "EAGAIN: UFS ownership denied due to incomplete observation or zero CAP/VER"
+            }
+            Self::StaleObservation => {
+                "EAGAIN: UFS ownership denied because cached snapshot is stale"
+            }
+            Self::ContradictoryRegisters => {
+                "EIO: UFS ownership denied due to contradictory UFSHCI registers"
+            }
+            Self::PlatformNotReady => {
+                "EAGAIN: UFS ownership denied; DTB, MMIO, power domain, or clocks not ready"
+            }
+            Self::IommuTranslationUnresolved => {
+                "EPERM: UFS ownership denied; DTB iommus present without SMMU DMA mapping"
+            }
+            Self::DmaNotProven => {
+                "EINVAL: UFS ownership denied; DMA ring provenance or alignment unproven"
+            }
+            Self::TransferDoorbellBusy => {
+                "EBUSY: UFS ownership denied; UTRLDBR has in-flight transfer requests"
+            }
+            Self::TaskMgmtDoorbellBusy => {
+                "EBUSY: UFS ownership denied; UTMRLDBR has in-flight task-mgmt requests"
+            }
+            Self::FirmwareQueuesActive => {
+                "EPERM: UFS ownership denied; firmware already configured UTRL/UTMRL queues"
+            }
+            Self::FirmwareRetained => {
+                "EPERM: UFS ownership denied; controller retained by firmware"
+            }
+            Self::OwnershipUnknown => {
+                "EPERM: UFS ownership denied; controller ownership provenance unknown"
+            }
+            Self::ControllerNotReady => {
+                "EAGAIN: UFS ownership denied; HCS ready bits not asserted"
+            }
+            Self::ControllerReadyUnowned => {
+                "EPERM: UFS ownership denied; HCE=1 and DBR=0 alone do not prove ownership"
+            }
+            Self::OwnedCleanForSetup => "OK: Exclusive IndOS UFS ownership proven (clean pre-HCE)",
+            Self::OwnedReadyForQueues => {
+                "OK: Exclusive IndOS UFS ownership proven (HCE enabled, awaiting lists)"
+            }
+            Self::OwnedActiveQueues => "OK: Exclusive IndOS UFS ownership proven (active lists)",
+        }
+    }
+
+    pub const fn as_short_label(self) -> &'static str {
+        match self {
+            Self::Unverified | Self::IncompleteObservation | Self::StaleObservation
+            | Self::PlatformNotReady => "GATED / UNPROBED",
+            Self::ContradictoryRegisters => "CONTRADICTORY REGS (HALT)",
+            Self::IommuTranslationUnresolved => "IOMMU UNRESOLVED (NO TAKEOVER)",
+            Self::DmaNotProven => "DMA UNPROVEN (NO TAKEOVER)",
+            Self::TransferDoorbellBusy => "IN-FLIGHT CMD (DBR!=0)",
+            Self::TaskMgmtDoorbellBusy => "TM QUEUE BUSY (UTMRL!=0)",
+            Self::FirmwareQueuesActive => "FW QUEUE RETAINED (LOCK)",
+            Self::FirmwareRetained => "FW RETAINED (NO TAKEOVER)",
+            Self::OwnershipUnknown => "OWNERSHIP UNKNOWN (LOCK)",
+            Self::ControllerNotReady => "CTRL NOT READY (RDY=0)",
+            Self::ControllerReadyUnowned => "UNOWNED HCE=1/DBR=0 (LOCK)",
+            Self::OwnedCleanForSetup => "INDOS OWNED (SETUP)",
+            Self::OwnedReadyForQueues => "INDOS OWNED (HCE=1)",
+            Self::OwnedActiveQueues => "INDOS OWNED QUEUE",
+        }
+    }
+}
+
+/// Platform, DTB, clock, DMA, and origin attestation supplied to hardware ownership verification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UfsOwnershipAttestation {
+    pub observation_complete: bool,
+    pub observation_fresh: bool,
+    pub dt_ready: bool,
+    pub mmio_mapped: bool,
+    pub power_domain_on: bool,
+    pub clocks_active: bool,
+    pub dt_iommus_present: bool,
+    pub indos_dma_proven: bool,
+    pub origin: OwnershipOriginHint,
+}
+
+impl UfsOwnershipAttestation {
+    pub const fn fail_closed() -> Self {
+        Self {
+            observation_complete: false,
+            observation_fresh: false,
+            dt_ready: false,
+            mmio_mapped: false,
+            power_domain_on: false,
+            clocks_active: false,
+            dt_iommus_present: true,
+            indos_dma_proven: false,
+            origin: OwnershipOriginHint::Unknown,
+        }
+    }
+}
+
+/// Complete pure snapshot combining platform attestation, IndOS expectations, and live registers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UfsOwnershipObservation {
+    pub attestation: UfsOwnershipAttestation,
+    pub expected_utrl_base: u64,
+    pub expected_utmrl_base: u64,
+    pub indos_claimed_hce: bool,
+    pub indos_claimed_queues: bool,
+    pub cap: u32,
+    pub ver: u32,
+    pub hce: u32,
+    pub hcs: u32,
+    pub utrlba: u32,
+    pub utrlbau: u32,
+    pub utrlrsr: u32,
+    pub utrldbr: u32,
+    pub utmrlba: u32,
+    pub utmrlbau: u32,
+    pub utmrlrsr: u32,
+    pub utmrldbr: u32,
+}
+
+/// Verifies alignment, non-nullity, non-overlap, and 32/64-bit capability bounds of DMA ring bases.
+pub const fn valid_indos_dma_layout(utrl_base: u64, utmrl_base: u64, cap_64bit: bool) -> bool {
+    if utrl_base == 0 || utmrl_base == 0 {
+        return false;
+    }
+    if (utrl_base & 0x3FF) != 0 || (utmrl_base & 0x3FF) != 0 {
+        return false;
+    }
+    let diff = if utrl_base >= utmrl_base {
+        utrl_base - utmrl_base
+    } else {
+        utmrl_base - utrl_base
+    };
+    if diff < 1024 {
+        return false;
+    }
+    cap_64bit || ((utrl_base >> 32) == 0 && (utmrl_base >> 32) == 0)
+}
+
+/// Pure fail-closed UFSHCI controller/queue ownership evaluator (decoupled from MMIO hardware).
+pub const fn evaluate_ufs_ownership(obs: &UfsOwnershipObservation) -> UfsOwnershipVerdict {
+    if !obs.attestation.observation_complete {
+        return UfsOwnershipVerdict::IncompleteObservation;
+    }
+    if !obs.attestation.observation_fresh {
+        return UfsOwnershipVerdict::StaleObservation;
+    }
+    if !obs.attestation.dt_ready
+        || !obs.attestation.mmio_mapped
+        || !obs.attestation.power_domain_on
+        || !obs.attestation.clocks_active
+    {
+        return UfsOwnershipVerdict::PlatformNotReady;
+    }
+    if obs.cap == u32::MAX || obs.ver == u32::MAX || obs.hce == u32::MAX || obs.hcs == u32::MAX {
+        return UfsOwnershipVerdict::ContradictoryRegisters;
+    }
+    if obs.cap == 0 || obs.ver == 0 {
+        return UfsOwnershipVerdict::IncompleteObservation;
+    }
+
+    let hce_en = (obs.hce & HCE_ENABLE) != 0;
+    let dp = (obs.hcs & HCS_DP) != 0;
+    let utrl_rdy = (obs.hcs & HCS_UTRLRDY) != 0;
+    let utmrl_rdy = (obs.hcs & HCS_UTMRLRDY) != 0;
+    let uc_rdy = (obs.hcs & HCS_UCRDY) != 0;
+    let utrl_run = (obs.utrlrsr & UTRLRSR_EN) != 0;
+    let utmrl_run = (obs.utmrlrsr & UTMRLRSR_EN) != 0;
+    let utrl_addr = ((obs.utrlbau as u64) << 32) | (obs.utrlba as u64);
+    let utmrl_addr = ((obs.utmrlbau as u64) << 32) | (obs.utmrlba as u64);
+    let cap_64bit = (obs.cap & (1 << 24)) != 0;
+
+    // 1. Reject UFSHCI hardware invariant contradictions immediately.
+    if !hce_en && (dp || utrl_rdy || utmrl_rdy || uc_rdy || utrl_run || utmrl_run || obs.utrldbr != 0 || obs.utmrldbr != 0) {
+        return UfsOwnershipVerdict::ContradictoryRegisters;
+    }
+    if (utrl_run && utrl_addr == 0) || (utmrl_run && utmrl_addr == 0) {
+        return UfsOwnershipVerdict::ContradictoryRegisters;
+    }
+    if (utrl_addr != 0 && (utrl_addr & 0x3FF) != 0) || (utmrl_addr != 0 && (utmrl_addr & 0x3FF) != 0) {
+        return UfsOwnershipVerdict::ContradictoryRegisters;
+    }
+    if !cap_64bit && (obs.utrlbau != 0 || obs.utmrlbau != 0) {
+        return UfsOwnershipVerdict::ContradictoryRegisters;
+    }
+    if obs.utrldbr != 0 && (!hce_en || !utrl_run || !utrl_rdy || utrl_addr == 0) {
+        return UfsOwnershipVerdict::ContradictoryRegisters;
+    }
+    if obs.utmrldbr != 0 && (!hce_en || !utmrl_run || !utmrl_rdy || utmrl_addr == 0) {
+        return UfsOwnershipVerdict::ContradictoryRegisters;
+    }
+    if obs.indos_claimed_hce && !hce_en {
+        return UfsOwnershipVerdict::ContradictoryRegisters;
+    }
+    if obs.indos_claimed_queues
+        && (!obs.indos_claimed_hce
+            || !utrl_run
+            || !utmrl_run
+            || utrl_addr != obs.expected_utrl_base
+            || utmrl_addr != obs.expected_utmrl_base)
+    {
+        return UfsOwnershipVerdict::ContradictoryRegisters;
+    }
+
+    // 2. Reject any active hardware doorbells across both queues.
+    if obs.utrldbr != 0 {
+        return UfsOwnershipVerdict::TransferDoorbellBusy;
+    }
+    if obs.utmrldbr != 0 {
+        return UfsOwnershipVerdict::TaskMgmtDoorbellBusy;
+    }
+
+    // 3. Previously established active IndOS queues must still satisfy all invariants.
+    if obs.indos_claimed_queues {
+        if !matches!(obs.attestation.origin, OwnershipOriginHint::IndOsExclusiveHandoff) {
+            return UfsOwnershipVerdict::ControllerReadyUnowned;
+        }
+        if obs.attestation.dt_iommus_present {
+            return UfsOwnershipVerdict::IommuTranslationUnresolved;
+        }
+        if !obs.attestation.indos_dma_proven
+            || !valid_indos_dma_layout(obs.expected_utrl_base, obs.expected_utmrl_base, cap_64bit)
+        {
+            return UfsOwnershipVerdict::DmaNotProven;
+        }
+        if !utrl_rdy || !utmrl_rdy {
+            return UfsOwnershipVerdict::ControllerNotReady;
+        }
+        return UfsOwnershipVerdict::OwnedActiveQueues;
+    }
+
+    // 4. Never overwrite pre-existing / firmware-configured queue bases or active run bits.
+    if utrl_addr != 0 || utrl_run || utmrl_addr != 0 || utmrl_run {
+        return UfsOwnershipVerdict::FirmwareQueuesActive;
+    }
+
+    // 5. Controller enabled by IndOS awaiting queue list configuration.
+    if obs.indos_claimed_hce {
+        if !matches!(obs.attestation.origin, OwnershipOriginHint::IndOsExclusiveHandoff) {
+            return UfsOwnershipVerdict::ControllerReadyUnowned;
+        }
+        if obs.attestation.dt_iommus_present {
+            return UfsOwnershipVerdict::IommuTranslationUnresolved;
+        }
+        if !obs.attestation.indos_dma_proven
+            || !valid_indos_dma_layout(obs.expected_utrl_base, obs.expected_utmrl_base, cap_64bit)
+        {
+            return UfsOwnershipVerdict::DmaNotProven;
+        }
+        if !utrl_rdy || !utmrl_rdy || !uc_rdy {
+            return UfsOwnershipVerdict::ControllerNotReady;
+        }
+        return UfsOwnershipVerdict::OwnedReadyForQueues;
+    }
+
+    // 6. Unclaimed controller: HCE=1 or DBR=0 alone NEVER proves ownership.
+    if hce_en {
+        return match obs.attestation.origin {
+            OwnershipOriginHint::FirmwareRetained => UfsOwnershipVerdict::FirmwareRetained,
+            OwnershipOriginHint::Unknown | OwnershipOriginHint::IndOsExclusiveHandoff => {
+                if !utrl_rdy || !utmrl_rdy || !uc_rdy {
+                    UfsOwnershipVerdict::ControllerNotReady
+                } else {
+                    UfsOwnershipVerdict::ControllerReadyUnowned
+                }
+            }
+        };
+    }
+
+    match obs.attestation.origin {
+        OwnershipOriginHint::Unknown => UfsOwnershipVerdict::OwnershipUnknown,
+        OwnershipOriginHint::FirmwareRetained => UfsOwnershipVerdict::FirmwareRetained,
+        OwnershipOriginHint::IndOsExclusiveHandoff => {
+            if obs.attestation.dt_iommus_present {
+                return UfsOwnershipVerdict::IommuTranslationUnresolved;
+            }
+            if !obs.attestation.indos_dma_proven
+                || !valid_indos_dma_layout(
+                    obs.expected_utrl_base,
+                    obs.expected_utmrl_base,
+                    cap_64bit,
+                )
+            {
+                return UfsOwnershipVerdict::DmaNotProven;
+            }
+            UfsOwnershipVerdict::OwnedCleanForSetup
         }
     }
 }
@@ -599,15 +960,20 @@ impl UfsMmioBus for PhysDirectUfsBus {
     }
 }
 
-/// Core JEDEC UFSHCI Controller Engine with Immutable `INV-UFS-JRN-003` Write Protection.
+/// Core JEDEC UFSHCI Controller Engine with Immutable `INV-UFS-JRN-003` Write Protection
+/// and Fail-Closed Controller/Queue Ownership Enforcement.
 pub struct UfshciController<B: UfsMmioBus> {
-    pub bus: B,
-    pub dma_phys: u64,
-    pub write_protected: bool,
-    pub blocked_writes: u32,
-    pub cap: u32,
-    pub ver: u32,
-    pub next_tag: u8,
+    bus: B,
+    dma_phys: u64,
+    write_protected: bool,
+    blocked_writes: u32,
+    cap: u32,
+    ver: u32,
+    next_tag: u8,
+    ownership_attestation: Option<UfsOwnershipAttestation>,
+    last_verdict: UfsOwnershipVerdict,
+    indos_enabled_hce: bool,
+    indos_queues_configured: bool,
 }
 
 impl<B: UfsMmioBus> UfshciController<B> {
@@ -620,7 +986,46 @@ impl<B: UfsMmioBus> UfshciController<B> {
             cap: 0,
             ver: 0,
             next_tag: 1,
+            ownership_attestation: None,
+            last_verdict: UfsOwnershipVerdict::Unverified,
+            indos_enabled_hce: false,
+            indos_queues_configured: false,
         }
+    }
+
+    #[inline]
+    pub const fn ownership_verdict(&self) -> UfsOwnershipVerdict {
+        self.last_verdict
+    }
+
+    #[inline]
+    pub const fn is_write_protected(&self) -> bool {
+        self.write_protected
+    }
+
+    #[inline]
+    pub const fn blocked_writes(&self) -> u32 {
+        self.blocked_writes
+    }
+
+    #[inline]
+    pub const fn cap(&self) -> u32 {
+        self.cap
+    }
+
+    #[inline]
+    pub const fn ver(&self) -> u32 {
+        self.ver
+    }
+
+    #[cfg(test)]
+    pub(crate) fn bus_ref(&self) -> &B {
+        &self.bus
+    }
+
+    #[cfg(test)]
+    pub(crate) fn bus_mut_for_fault_test(&mut self) -> &mut B {
+        &mut self.bus
     }
 
     fn alloc_tag(&mut self) -> u8 {
@@ -631,28 +1036,131 @@ impl<B: UfsMmioBus> UfshciController<B> {
 
     #[inline]
     pub const fn utrl_phys(&self) -> u64 {
-        self.dma_phys + UFS_DMA_OFF_UTRL as u64
+        self.dma_phys.wrapping_add(UFS_DMA_OFF_UTRL as u64)
     }
 
     #[inline]
     pub const fn utmrl_phys(&self) -> u64 {
-        self.dma_phys + UFS_DMA_OFF_UTMRL as u64
+        self.dma_phys.wrapping_add(UFS_DMA_OFF_UTMRL as u64)
     }
 
     #[inline]
     pub const fn ucd_phys(&self) -> u64 {
-        self.dma_phys + UFS_DMA_OFF_UCD as u64
+        self.dma_phys.wrapping_add(UFS_DMA_OFF_UCD as u64)
     }
 
     #[inline]
     pub const fn bounce_phys(&self) -> u64 {
-        self.dma_phys + UFS_DMA_OFF_BOUNCE as u64
+        self.dma_phys.wrapping_add(UFS_DMA_OFF_BOUNCE as u64)
     }
 
-    /// Reads capabilities/version and enables Host Controller Enable (`HCE=1`) if inactive.
+    #[inline]
+    const fn dma_arena_valid(&self) -> bool {
+        if self.dma_phys == 0 || self.dma_phys.checked_add(UFS_DMA_ARENA_SPAN as u64).is_none() {
+            return false;
+        }
+        (self.utrl_phys() & 0x3FF) == 0
+            && (self.utmrl_phys() & 0x3FF) == 0
+            && (self.ucd_phys() & 0x7F) == 0
+            && (self.bounce_phys() & 0xFFF) == 0
+    }
+
+    /// Captures a pure ownership observation without issuing MMIO reads unless platform gates pass.
+    fn capture_live_observation(&self, mut att: UfsOwnershipAttestation) -> UfsOwnershipObservation {
+        att.indos_dma_proven = att.indos_dma_proven && self.dma_arena_valid();
+        let can_touch_mmio = att.observation_complete
+            && att.observation_fresh
+            && att.dt_ready
+            && att.mmio_mapped
+            && att.power_domain_on
+            && att.clocks_active;
+
+        let (cap, ver, hce, hcs, utrlba, utrlbau, utrlrsr, utrldbr, utmrlba, utmrlbau, utmrlrsr, utmrldbr) =
+            if can_touch_mmio {
+                (
+                    self.bus.read32(REG_CAP),
+                    self.bus.read32(REG_VER),
+                    self.bus.read32(REG_HCE),
+                    self.bus.read32(REG_HCS),
+                    self.bus.read32(REG_UTRLBA),
+                    self.bus.read32(REG_UTRLBAU),
+                    self.bus.read32(REG_UTRLRSR),
+                    self.bus.read32(REG_UTRLDBR),
+                    self.bus.read32(REG_UTMRLBA),
+                    self.bus.read32(REG_UTMRLBAU),
+                    self.bus.read32(REG_UTMRLRSR),
+                    self.bus.read32(REG_UTMRLDBR),
+                )
+            } else {
+                (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+            };
+
+        UfsOwnershipObservation {
+            attestation: att,
+            expected_utrl_base: self.utrl_phys(),
+            expected_utmrl_base: self.utmrl_phys(),
+            indos_claimed_hce: self.indos_enabled_hce,
+            indos_claimed_queues: self.indos_queues_configured,
+            cap,
+            ver,
+            hce,
+            hcs,
+            utrlba,
+            utrlbau,
+            utrlrsr,
+            utrldbr,
+            utmrlba,
+            utmrlbau,
+            utmrlrsr,
+            utmrldbr,
+        }
+    }
+
+    /// Evaluates fail-closed controller ownership from live hardware registers and platform attestation.
+    /// Never modifies controller or queue registers.
+    pub fn authorize_ownership(
+        &mut self,
+        attestation: UfsOwnershipAttestation,
+    ) -> Result<UfsOwnershipVerdict, UfsError> {
+        let obs = self.capture_live_observation(attestation);
+        let verdict = evaluate_ufs_ownership(&obs);
+        self.last_verdict = verdict;
+        if verdict.is_owned() {
+            self.cap = obs.cap;
+            self.ver = obs.ver;
+            self.ownership_attestation = Some(attestation);
+            Ok(verdict)
+        } else {
+            self.ownership_attestation = None;
+            Err(UfsError::OwnershipDenied(verdict))
+        }
+    }
+
+    /// Re-verifies live register invariants before every MMIO or DMA mutation path.
+    fn reverify_live_ownership(&mut self) -> Result<UfsOwnershipVerdict, UfsError> {
+        let Some(att) = self.ownership_attestation else {
+            self.last_verdict = UfsOwnershipVerdict::Unverified;
+            return Err(UfsError::OwnershipDenied(UfsOwnershipVerdict::Unverified));
+        };
+        let obs = self.capture_live_observation(att);
+        let verdict = evaluate_ufs_ownership(&obs);
+        self.last_verdict = verdict;
+        if !verdict.is_owned() {
+            self.ownership_attestation = None;
+            return Err(UfsError::OwnershipDenied(verdict));
+        }
+        self.cap = obs.cap;
+        self.ver = obs.ver;
+        Ok(verdict)
+    }
+
+    /// Enables Host Controller Enable (`HCE=1`) only after proving exclusive IndOS ownership.
     pub fn enable_controller(&mut self) -> Result<(), UfsError> {
-        self.cap = self.bus.read32(REG_CAP);
-        self.ver = self.bus.read32(REG_VER);
+        let verdict = self.reverify_live_ownership()?;
+        if !verdict.can_enable_controller() {
+            return Err(UfsError::OwnershipDenied(verdict));
+        }
+
         let hce = self.bus.read32(REG_HCE);
         if (hce & HCE_ENABLE) == 0 {
             self.bus.write32(REG_HCE, HCE_ENABLE);
@@ -665,12 +1173,16 @@ impl<B: UfsMmioBus> UfshciController<B> {
                 }
             }
         }
-        // Clear pending stale interrupt flags non-destructively (W1C).
+        // Clear pending stale interrupt flags non-destructively (W1C) on owned controller.
         let stale_is = self.bus.read32(REG_IS);
         if stale_is != 0 {
             self.bus.write32(REG_IS, stale_is);
             self.bus.fence();
         }
+        self.indos_enabled_hce = true;
+        self.cap = self.bus.read32(REG_CAP);
+        self.ver = self.bus.read32(REG_VER);
+        let _ = self.reverify_live_ownership();
         Ok(())
     }
 
@@ -689,25 +1201,37 @@ impl<B: UfsMmioBus> UfshciController<B> {
     }
 
     /// Acknowledges completed transfer slots cleanly per controller specification version.
-    /// Never writes Reserved offset `0x64` on UFSHCI 2.1 (`VER < 0x0000_0300`).
-    pub fn clear_utrl_completion(&mut self, slot_mask: u32) {
+    /// Never writes Reserved offset `0x64` on UFSHCI 2.1 (`VER < 0x0000_0300`), and refuses
+    /// execution unless IndOS actively owns configured queues.
+    pub fn clear_utrl_completion(&mut self, slot_mask: u32) -> Result<(), UfsError> {
+        let verdict = self.reverify_live_ownership()?;
+        if !verdict.can_submit_transfers() {
+            return Err(UfsError::OwnershipDenied(verdict));
+        }
         self.bus.write32(REG_IS, IS_UTRCS);
         if self.supports_utrlcnr() && slot_mask != 0 {
             self.bus.write32(REG_UTRLCNR, slot_mask);
         }
         self.bus.fence();
+        Ok(())
     }
 
-    /// Programs 1 KiB-aligned UTRL and UTMRL descriptor bases and enables Run-Stop bits.
+    /// Programs 1 KiB-aligned UTRL and UTMRL descriptor bases and enables Run-Stop bits ONLY
+    /// when IndOS holds exclusive pre-queue ownership and hardware lists are clean and ready.
     pub fn configure_lists(&mut self) -> Result<(), UfsError> {
-        let utrl = self.utrl_phys();
-        let utmrl = self.utmrl_phys();
-        if (utrl & 0x3FF) != 0 || (utmrl & 0x3FF) != 0 || (self.ucd_phys() & 0x7F) != 0 {
-            return Err(UfsError::InvalidAlignment);
-        }
-        if (self.bus.read32(REG_HCE) & HCE_ENABLE) == 0 {
+        let verdict = self.reverify_live_ownership()?;
+        if verdict == UfsOwnershipVerdict::OwnedCleanForSetup {
             return Err(UfsError::ControllerDisabled);
         }
+        if !verdict.can_configure_lists() {
+            return Err(UfsError::OwnershipDenied(verdict));
+        }
+        if !self.dma_arena_valid() {
+            return Err(UfsError::InvalidAlignment);
+        }
+
+        let utrl = self.utrl_phys();
+        let utmrl = self.utmrl_phys();
 
         // Zero UTRL (slot 0) and UTMRL (slot 0) prior to programming hardware bases.
         let zero_utrd = [0u8; core::mem::size_of::<UtrdDescriptor>()];
@@ -723,36 +1247,21 @@ impl<B: UfsMmioBus> UfshciController<B> {
         self.bus.write32(REG_UTMRLBAU, (utmrl >> 32) as u32);
         self.bus.fence();
 
-        // Wait boundedly for HCS.UTRLRDY / UTMRLRDY then start rings.
-        let mut waited = 0usize;
-        loop {
-            let hcs = self.bus.read32(REG_HCS);
-            if (hcs & (HCS_UTRLRDY | HCS_UTMRLRDY)) == (HCS_UTRLRDY | HCS_UTMRLRDY) {
-                break;
-            }
-            waited += 1;
-            if waited >= UFS_POLL_LIMIT {
-                return Err(UfsError::Timeout);
-            }
-        }
         self.bus.write32(REG_UTRLRSR, UTRLRSR_EN);
         self.bus.write32(REG_UTMRLRSR, UTMRLRSR_EN);
         self.bus.fence();
+        self.indos_queues_configured = true;
+        let _ = self.reverify_live_ownership();
         Ok(())
     }
 
-    /// Executes a synchronous UIC DME command (`DME_GET`, `DME_LINKSTARTUP`, etc.).
-    pub fn send_uic_command(
+    fn send_uic_command_inner(
         &mut self,
         cmd_opcode: u32,
         arg1: u32,
         arg2: u32,
         arg3: u32,
     ) -> Result<u32, UfsError> {
-        let hcs = self.bus.read32(REG_HCS);
-        if (hcs & HCS_UCRDY) == 0 {
-            return Err(UfsError::ControllerDisabled);
-        }
         self.bus.write32(REG_IS, IS_UCCS | IS_UE);
         self.bus.write32(REG_UICCMDARG1, arg1);
         self.bus.write32(REG_UICCMDARG2, arg2);
@@ -782,13 +1291,47 @@ impl<B: UfsMmioBus> UfshciController<B> {
         }
     }
 
+    /// Executes a synchronous UIC DME command (`DME_GET`, `DME_LINKSTARTUP`, etc.)
+    /// only after proving active IndOS controller ownership.
+    pub fn send_uic_command(
+        &mut self,
+        cmd_opcode: u32,
+        arg1: u32,
+        arg2: u32,
+        arg3: u32,
+    ) -> Result<u32, UfsError> {
+        let verdict = self.reverify_live_ownership()?;
+        if verdict == UfsOwnershipVerdict::OwnedCleanForSetup {
+            return Err(UfsError::ControllerDisabled);
+        }
+        if !verdict.can_send_uic() {
+            return Err(UfsError::OwnershipDenied(verdict));
+        }
+        let hcs = self.bus.read32(REG_HCS);
+        if (hcs & HCS_UCRDY) == 0 {
+            return Err(UfsError::ControllerDisabled);
+        }
+        self.send_uic_command_inner(cmd_opcode, arg1, arg2, arg3)
+    }
+
     pub fn dme_get(&mut self, attr_id: u16, gen_sel_idx: u16) -> Result<u32, UfsError> {
         let arg1 = ((attr_id as u32) << 16) | (gen_sel_idx as u32);
         self.send_uic_command(UIC_CMD_DME_GET, arg1, 0, 0)
     }
 
     pub fn link_startup(&mut self) -> Result<(), UfsError> {
-        self.send_uic_command(UIC_CMD_DME_LINKSTARTUP, 0, 0, 0)
+        let verdict = self.reverify_live_ownership()?;
+        if verdict == UfsOwnershipVerdict::OwnedCleanForSetup {
+            return Err(UfsError::ControllerDisabled);
+        }
+        if !verdict.can_send_uic() {
+            return Err(UfsError::OwnershipDenied(verdict));
+        }
+        let hcs = self.bus.read32(REG_HCS);
+        if (hcs & HCS_UCRDY) == 0 {
+            return Err(UfsError::ControllerDisabled);
+        }
+        self.send_uic_command_inner(UIC_CMD_DME_LINKSTARTUP, 0, 0, 0)
             .map_err(|_| UfsError::LinkStartupFailed)?;
         let hcs = self.bus.read32(REG_HCS);
         if (hcs & HCS_DP) == 0 {
@@ -797,7 +1340,8 @@ impl<B: UfsMmioBus> UfshciController<B> {
         Ok(())
     }
 
-    /// Submits a slot-0 UTRD transfer after strictly verifying read-only safety invariants.
+    /// Submits a slot-0 UTRD transfer after verifying both active IndOS queue ownership
+    /// and read-only safety invariants.
     fn submit_slot0_transfer(
         &mut self,
         cmd_upiu: &[u8; 32],
@@ -805,6 +1349,11 @@ impl<B: UfsMmioBus> UfshciController<B> {
         data_dir: u32,
         read_len: usize,
     ) -> Result<[u8; 32], UfsError> {
+        let verdict = self.reverify_live_ownership()?;
+        if !verdict.can_submit_transfers() {
+            return Err(UfsError::OwnershipDenied(verdict));
+        }
+
         let txn = cmd_upiu[0] & 0x3F;
         match txn {
             UPIU_OP_NOP_OUT => {}
@@ -1094,12 +1643,16 @@ pub fn parse_gpt_entry(entry: &[u8]) -> Option<GptPartitionSummary> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core::cell::Cell;
 
     struct MockUfsBus {
         regs: [u32; 64],
         dma: [u8; 0x4000],
         dma_base: u64,
         mock_sector0: [u8; UFS_BLOCK_SIZE],
+        mmio_reads: Cell<u32>,
+        mmio_writes: u32,
+        dma_writes: u32,
         doorbells_rung: u32,
     }
 
@@ -1110,18 +1663,63 @@ mod tests {
                 dma: [0u8; 0x4000],
                 dma_base,
                 mock_sector0: [0u8; UFS_BLOCK_SIZE],
+                mmio_reads: Cell::new(0),
+                mmio_writes: 0,
+                dma_writes: 0,
                 doorbells_rung: 0,
             };
             s.regs[REG_CAP / 4] = 0x0100_071F; // 64-bit, 32 UTRD slots, 8 TM slots
             s.regs[REG_VER / 4] = 0x0000_0210; // UFSHCI 2.1
-            s.regs[REG_HCS / 4] = HCS_DP | HCS_UTRLRDY | HCS_UTMRLRDY | HCS_UCRDY;
+            s.regs[REG_HCE / 4] = 0;
+            s.regs[REG_HCS / 4] = 0; // Spec-clean while HCE=0
             s.mock_sector0[0..8].copy_from_slice(b"INDS_GPT");
             s
+        }
+
+        fn read_count(&self) -> u32 {
+            self.mmio_reads.get()
+        }
+    }
+
+    fn valid_owned_attestation() -> UfsOwnershipAttestation {
+        UfsOwnershipAttestation {
+            observation_complete: true,
+            observation_fresh: true,
+            dt_ready: true,
+            mmio_mapped: true,
+            power_domain_on: true,
+            clocks_active: true,
+            dt_iommus_present: false,
+            indos_dma_proven: true,
+            origin: OwnershipOriginHint::IndOsExclusiveHandoff,
+        }
+    }
+
+    fn clean_observation(utrl_base: u64, utmrl_base: u64) -> UfsOwnershipObservation {
+        UfsOwnershipObservation {
+            attestation: valid_owned_attestation(),
+            expected_utrl_base: utrl_base,
+            expected_utmrl_base: utmrl_base,
+            indos_claimed_hce: false,
+            indos_claimed_queues: false,
+            cap: 0x0100_071F,
+            ver: 0x0000_0210,
+            hce: 0,
+            hcs: 0,
+            utrlba: 0,
+            utrlbau: 0,
+            utrlrsr: 0,
+            utrldbr: 0,
+            utmrlba: 0,
+            utmrlbau: 0,
+            utmrlrsr: 0,
+            utmrldbr: 0,
         }
     }
 
     impl UfsMmioBus for MockUfsBus {
         fn read32(&self, offset: usize) -> u32 {
+            self.mmio_reads.set(self.mmio_reads.get().saturating_add(1));
             let ver = self.regs[REG_VER / 4];
             if ver != 0 && !ufshci_supports_utrlcnr(ver) {
                 assert_ne!(
@@ -1133,6 +1731,7 @@ mod tests {
         }
 
         fn write32(&mut self, offset: usize, val: u32) {
+            self.mmio_writes = self.mmio_writes.saturating_add(1);
             let ver = self.regs[REG_VER / 4];
             if ver != 0 && !ufshci_supports_utrlcnr(ver) {
                 assert_ne!(
@@ -1148,10 +1747,14 @@ mod tests {
                 }
                 self.regs[idx] = val;
             }
-            if offset == REG_UICCMD {
+            if offset == REG_HCE && (val & HCE_ENABLE) != 0 {
+                self.regs[REG_HCS / 4] |= HCS_UTRLRDY | HCS_UTMRLRDY | HCS_UCRDY;
+            } else if offset == REG_UICCMD {
                 self.regs[REG_UICCMDARG2 / 4] = 0;
                 if val == UIC_CMD_DME_GET {
                     self.regs[REG_UICCMDARG3 / 4] = 3; // e.g. HS-G3
+                } else if val == UIC_CMD_DME_LINKSTARTUP {
+                    self.regs[REG_HCS / 4] |= HCS_DP;
                 }
                 self.regs[REG_IS / 4] |= IS_UCCS;
             } else if offset == REG_UTRLDBR && (val & 1) != 0 {
@@ -1207,6 +1810,7 @@ mod tests {
         fn dma_sync_from_device(&self, _phys: u64, _len: usize) {}
 
         fn dma_write_bytes(&mut self, phys: u64, data: &[u8]) {
+            self.dma_writes = self.dma_writes.saturating_add(1);
             let off = (phys - self.dma_base) as usize;
             self.dma[off..off + data.len()].copy_from_slice(data);
         }
@@ -1223,8 +1827,14 @@ mod tests {
         let bus = MockUfsBus::new(dma_base);
         let mut ctrl = UfshciController::new_write_protected(bus, dma_base);
 
+        assert_eq!(
+            ctrl.authorize_ownership(valid_owned_attestation()),
+            Ok(UfsOwnershipVerdict::OwnedCleanForSetup)
+        );
         ctrl.enable_controller().expect("HCE enable");
+        assert_eq!(ctrl.ownership_verdict(), UfsOwnershipVerdict::OwnedReadyForQueues);
         ctrl.configure_lists().expect("UTRL/UTMRL config");
+        assert_eq!(ctrl.ownership_verdict(), UfsOwnershipVerdict::OwnedActiveQueues);
         ctrl.link_startup().expect("DME_LINKSTARTUP");
         assert_eq!(ctrl.dme_get(MIB_PA_TXGEAR, 0).expect("DME_GET"), 3);
 
@@ -1243,7 +1853,7 @@ mod tests {
         ctrl.read_block_4k(0, 0, &mut blk).expect("READ(10) 4KB block");
         assert_eq!(&blk[0..8], b"INDS_GPT");
 
-        let doorbells_before = ctrl.bus.doorbells_rung;
+        let doorbells_before = ctrl.bus_ref().doorbells_rung;
         assert_eq!(ctrl.write_block_guarded(0, 10, &blk), Err(UfsError::WriteProtected));
         let mut write_cdb = [0u8; 16];
         write_cdb[0] = SCSI_OP_WRITE_10;
@@ -1251,7 +1861,7 @@ mod tests {
             encode_scsi_cmd_upiu(0, 9, false, 4096, &write_cdb),
             Err(UfsError::UnsafeOpcodeBlocked)
         );
-        assert_eq!(ctrl.bus.doorbells_rung, doorbells_before, "No doorbell may ever ring for blocked write");
+        assert_eq!(ctrl.bus_ref().doorbells_rung, doorbells_before, "No doorbell may ever ring for blocked write");
         assert!(!is_scsi_opcode_read_only_safe(SCSI_OP_WRITE_10));
         assert!(!is_scsi_opcode_read_only_safe(SCSI_OP_WRITE_16));
         assert!(!is_scsi_opcode_read_only_safe(SCSI_OP_UNMAP));
@@ -1298,17 +1908,310 @@ mod tests {
         let mut bus21 = MockUfsBus::new(0x9000_0000);
         bus21.regs[REG_VER / 4] = 0x0000_0210;
         let mut ctrl21 = UfshciController::new_write_protected(bus21, 0x9000_0000);
+        ctrl21.authorize_ownership(valid_owned_attestation()).expect("auth 2.1");
         ctrl21.enable_controller().expect("enable 2.1");
         assert!(!ctrl21.supports_utrlcnr());
         assert_eq!(ctrl21.read_utrlcnr_if_supported(), None);
-        ctrl21.clear_utrl_completion(1);
+        ctrl21.configure_lists().expect("config 2.1");
+        ctrl21.clear_utrl_completion(1).expect("clear 2.1 IS.UTRCS without 0x64");
 
         let mut bus30 = MockUfsBus::new(0x9000_0000);
         bus30.regs[REG_VER / 4] = UFSHCI_VER_3_0;
         bus30.regs[REG_UTRLCNR / 4] = 0x0000_0005;
         let mut ctrl30 = UfshciController::new_write_protected(bus30, 0x9000_0000);
+        ctrl30.authorize_ownership(valid_owned_attestation()).expect("auth 3.0");
         ctrl30.enable_controller().expect("enable 3.0");
         assert!(ctrl30.supports_utrlcnr());
         assert_eq!(ctrl30.read_utrlcnr_if_supported(), Some(0x0000_0005));
+        ctrl30.configure_lists().expect("config 3.0");
+        ctrl30.clear_utrl_completion(1).expect("clear 3.0");
+    }
+
+    #[test]
+    fn ownership_decision_matrix_covers_all_fail_closed_and_valid_states() {
+        let utrl = 0x9000_0000u64;
+        let utmrl = 0x9000_0400u64;
+
+        // 1. Unknown ownership
+        let mut obs = clean_observation(utrl, utmrl);
+        obs.attestation.origin = OwnershipOriginHint::Unknown;
+        assert_eq!(evaluate_ufs_ownership(&obs), UfsOwnershipVerdict::OwnershipUnknown);
+        assert!(!evaluate_ufs_ownership(&obs).is_owned());
+
+        // 2. Firmware-retained ownership (both HCE=1 and HCE=0)
+        obs = clean_observation(utrl, utmrl);
+        obs.attestation.origin = OwnershipOriginHint::FirmwareRetained;
+        obs.hce = HCE_ENABLE;
+        obs.hcs = HCS_DP | HCS_UTRLRDY | HCS_UTMRLRDY | HCS_UCRDY;
+        assert_eq!(evaluate_ufs_ownership(&obs), UfsOwnershipVerdict::FirmwareRetained);
+        obs.hce = 0;
+        obs.hcs = 0;
+        assert_eq!(evaluate_ufs_ownership(&obs), UfsOwnershipVerdict::FirmwareRetained);
+
+        // 3. Disabled / unready controller or platform
+        obs = clean_observation(utrl, utmrl);
+        obs.attestation.power_domain_on = false;
+        assert_eq!(evaluate_ufs_ownership(&obs), UfsOwnershipVerdict::PlatformNotReady);
+
+        obs = clean_observation(utrl, utmrl);
+        obs.attestation.clocks_active = false;
+        assert_eq!(evaluate_ufs_ownership(&obs), UfsOwnershipVerdict::PlatformNotReady);
+
+        obs = clean_observation(utrl, utmrl);
+        obs.indos_claimed_hce = true;
+        obs.hce = HCE_ENABLE;
+        obs.hcs = HCS_UTMRLRDY | HCS_UCRDY; // UTRLRDY missing
+        assert_eq!(evaluate_ufs_ownership(&obs), UfsOwnershipVerdict::ControllerNotReady);
+
+        // 4. UTRL / UTMRL already configured by firmware (even with DBR == 0!)
+        obs = clean_observation(utrl, utmrl);
+        obs.hce = HCE_ENABLE;
+        obs.hcs = 0x10F;
+        obs.utrlba = 0x9999_1000;
+        obs.utrlrsr = UTRLRSR_EN;
+        assert_eq!(evaluate_ufs_ownership(&obs), UfsOwnershipVerdict::FirmwareQueuesActive);
+
+        obs = clean_observation(utrl, utmrl);
+        obs.hce = HCE_ENABLE;
+        obs.hcs = 0x10F;
+        obs.utmrlba = 0x9999_2000;
+        obs.utmrlrsr = UTMRLRSR_EN;
+        assert_eq!(evaluate_ufs_ownership(&obs), UfsOwnershipVerdict::FirmwareQueuesActive);
+
+        // 5. Transfer doorbell busy
+        obs = clean_observation(utrl, utmrl);
+        obs.hce = HCE_ENABLE;
+        obs.hcs = 0x10F;
+        obs.utrlba = 0x9999_1000;
+        obs.utrlrsr = UTRLRSR_EN;
+        obs.utrldbr = 1;
+        assert_eq!(evaluate_ufs_ownership(&obs), UfsOwnershipVerdict::TransferDoorbellBusy);
+
+        // 6. Task-management queue busy
+        obs = clean_observation(utrl, utmrl);
+        obs.hce = HCE_ENABLE;
+        obs.hcs = 0x10F;
+        obs.utmrlba = 0x9999_2000;
+        obs.utmrlrsr = UTMRLRSR_EN;
+        obs.utmrldbr = 1;
+        assert_eq!(evaluate_ufs_ownership(&obs), UfsOwnershipVerdict::TaskMgmtDoorbellBusy);
+
+        // 7. Contradictory register observations
+        let mut c = clean_observation(utrl, utmrl);
+        c.hce = 0;
+        c.hcs = HCS_DP | HCS_UTRLRDY;
+        assert_eq!(evaluate_ufs_ownership(&c), UfsOwnershipVerdict::ContradictoryRegisters);
+
+        c = clean_observation(utrl, utmrl);
+        c.hce = HCE_ENABLE;
+        c.hcs = 0x10F;
+        c.utrlrsr = UTRLRSR_EN;
+        c.utrlba = 0; // Running on null PA
+        assert_eq!(evaluate_ufs_ownership(&c), UfsOwnershipVerdict::ContradictoryRegisters);
+
+        c = clean_observation(utrl, utmrl);
+        c.hce = HCE_ENABLE;
+        c.hcs = 0x10F;
+        c.utrlba = 0x9999_1004; // Unaligned
+        assert_eq!(evaluate_ufs_ownership(&c), UfsOwnershipVerdict::ContradictoryRegisters);
+
+        c = clean_observation(utrl, utmrl);
+        c.hce = HCE_ENABLE;
+        c.hcs = 0x10F;
+        c.utrldbr = 1; // Doorbell set with stopped queue
+        assert_eq!(evaluate_ufs_ownership(&c), UfsOwnershipVerdict::ContradictoryRegisters);
+
+        c = clean_observation(utrl, utmrl);
+        c.hce = HCE_ENABLE;
+        c.hcs = 0x10F;
+        c.utmrldbr = 1; // TM doorbell set with stopped queue
+        assert_eq!(evaluate_ufs_ownership(&c), UfsOwnershipVerdict::ContradictoryRegisters);
+
+        c = clean_observation(utrl, utmrl);
+        c.cap &= !(1 << 24); // 32-bit only
+        c.utrlbau = 1;
+        assert_eq!(evaluate_ufs_ownership(&c), UfsOwnershipVerdict::ContradictoryRegisters);
+
+        c = clean_observation(utrl, utmrl);
+        c.ver = u32::MAX;
+        assert_eq!(evaluate_ufs_ownership(&c), UfsOwnershipVerdict::ContradictoryRegisters);
+
+        // 8. Incomplete & stale observations
+        let mut inc = clean_observation(utrl, utmrl);
+        inc.attestation.observation_complete = false;
+        assert_eq!(evaluate_ufs_ownership(&inc), UfsOwnershipVerdict::IncompleteObservation);
+
+        inc = clean_observation(utrl, utmrl);
+        inc.ver = 0;
+        assert_eq!(evaluate_ufs_ownership(&inc), UfsOwnershipVerdict::IncompleteObservation);
+
+        inc = clean_observation(utrl, utmrl);
+        inc.attestation.observation_fresh = false;
+        assert_eq!(evaluate_ufs_ownership(&inc), UfsOwnershipVerdict::StaleObservation);
+
+        // 9. Controller ready without proven ownership (DBR == 0 alone MUST fail closed!)
+        obs = clean_observation(utrl, utmrl);
+        obs.hce = HCE_ENABLE;
+        obs.hcs = 0x10F;
+        obs.attestation.origin = OwnershipOriginHint::Unknown;
+        assert_eq!(evaluate_ufs_ownership(&obs), UfsOwnershipVerdict::ControllerReadyUnowned);
+
+        // Even if caller claims handoff, hardware already having HCE=1 before IndOS setup fails closed.
+        obs.attestation.origin = OwnershipOriginHint::IndOsExclusiveHandoff;
+        assert_eq!(evaluate_ufs_ownership(&obs), UfsOwnershipVerdict::ControllerReadyUnowned);
+
+        // IOMMU present or unproven DMA also fails closed.
+        obs = clean_observation(utrl, utmrl);
+        obs.attestation.dt_iommus_present = true;
+        assert_eq!(evaluate_ufs_ownership(&obs), UfsOwnershipVerdict::IommuTranslationUnresolved);
+
+        obs = clean_observation(utrl, utmrl);
+        obs.attestation.indos_dma_proven = false;
+        assert_eq!(evaluate_ufs_ownership(&obs), UfsOwnershipVerdict::DmaNotProven);
+
+        // 10. Valid ownership progression (setup -> ready for queues -> active queues)
+        obs = clean_observation(utrl, utmrl);
+        let v1 = evaluate_ufs_ownership(&obs);
+        assert_eq!(v1, UfsOwnershipVerdict::OwnedCleanForSetup);
+        assert!(v1.can_enable_controller() && !v1.can_configure_lists() && !v1.can_submit_transfers());
+
+        obs.indos_claimed_hce = true;
+        obs.hce = HCE_ENABLE;
+        obs.hcs = HCS_UTRLRDY | HCS_UTMRLRDY | HCS_UCRDY;
+        let v2 = evaluate_ufs_ownership(&obs);
+        assert_eq!(v2, UfsOwnershipVerdict::OwnedReadyForQueues);
+        assert!(v2.can_configure_lists() && v2.can_send_uic() && !v2.can_submit_transfers());
+
+        obs.indos_claimed_queues = true;
+        obs.utrlba = utrl as u32;
+        obs.utrlrsr = UTRLRSR_EN;
+        obs.utmrlba = utmrl as u32;
+        obs.utmrlrsr = UTMRLRSR_EN;
+        let v3 = evaluate_ufs_ownership(&obs);
+        assert_eq!(v3, UfsOwnershipVerdict::OwnedActiveQueues);
+        assert!(v3.can_submit_transfers() && v3.can_send_uic() && !v3.can_configure_lists());
+    }
+
+    #[test]
+    fn bypass_attempts_fail_closed_with_zero_mmio_and_dma_writes() {
+        let dma_base = 0x9000_0000u64;
+
+        // A. Direct calls on an unverified controller perform 0 MMIO reads/writes & 0 DMA writes.
+        let mut unverified = UfshciController::new_write_protected(MockUfsBus::new(dma_base), dma_base);
+        assert_eq!(
+            unverified.enable_controller(),
+            Err(UfsError::OwnershipDenied(UfsOwnershipVerdict::Unverified))
+        );
+        assert_eq!(
+            unverified.configure_lists(),
+            Err(UfsError::OwnershipDenied(UfsOwnershipVerdict::Unverified))
+        );
+        assert_eq!(
+            unverified.send_uic_command(UIC_CMD_DME_GET, 0, 0, 0),
+            Err(UfsError::OwnershipDenied(UfsOwnershipVerdict::Unverified))
+        );
+        assert_eq!(
+            unverified.dme_get(MIB_PA_TXGEAR, 0),
+            Err(UfsError::OwnershipDenied(UfsOwnershipVerdict::Unverified))
+        );
+        assert_eq!(
+            unverified.link_startup(),
+            Err(UfsError::OwnershipDenied(UfsOwnershipVerdict::Unverified))
+        );
+        assert_eq!(
+            unverified.probe_nop(),
+            Err(UfsError::OwnershipDenied(UfsOwnershipVerdict::Unverified))
+        );
+        assert_eq!(
+            unverified.scsi_read_capacity_10(0),
+            Err(UfsError::OwnershipDenied(UfsOwnershipVerdict::Unverified))
+        );
+        let mut blk = [0u8; UFS_BLOCK_SIZE];
+        assert_eq!(
+            unverified.read_block_4k(0, 0, &mut blk),
+            Err(UfsError::OwnershipDenied(UfsOwnershipVerdict::Unverified))
+        );
+        assert_eq!(
+            unverified.clear_utrl_completion(1),
+            Err(UfsError::OwnershipDenied(UfsOwnershipVerdict::Unverified))
+        );
+        assert_eq!(unverified.bus_ref().read_count(), 0);
+        assert_eq!(unverified.bus_ref().mmio_writes, 0);
+        assert_eq!(unverified.bus_ref().dma_writes, 0);
+        assert_eq!(unverified.bus_ref().doorbells_rung, 0);
+
+        // B. Even with IndOsExclusiveHandoff attestation, firmware queues are NEVER overwritten.
+        let mut fw_bus = MockUfsBus::new(dma_base);
+        fw_bus.regs[REG_HCE / 4] = HCE_ENABLE;
+        fw_bus.regs[REG_HCS / 4] = 0x0000_010F;
+        fw_bus.regs[REG_UTRLBA / 4] = 0x9999_1000;
+        fw_bus.regs[REG_UTRLRSR / 4] = UTRLRSR_EN;
+        let mut fw_ctrl = UfshciController::new_write_protected(fw_bus, dma_base);
+        assert_eq!(
+            fw_ctrl.authorize_ownership(valid_owned_attestation()),
+            Err(UfsError::OwnershipDenied(UfsOwnershipVerdict::FirmwareQueuesActive))
+        );
+        assert_eq!(
+            fw_ctrl.configure_lists(),
+            Err(UfsError::OwnershipDenied(UfsOwnershipVerdict::Unverified))
+        );
+        assert_eq!(fw_ctrl.bus_ref().mmio_writes, 0);
+        assert_eq!(fw_ctrl.bus_ref().dma_writes, 0);
+        assert_eq!(fw_ctrl.bus_ref().regs[REG_UTRLBA / 4], 0x9999_1000);
+        assert_eq!(fw_ctrl.bus_ref().regs[REG_UTRLRSR / 4], UTRLRSR_EN);
+
+        // C. Out-of-order setup and post-auth hardware mutation both fail closed.
+        let mut ctrl = UfshciController::new_write_protected(MockUfsBus::new(dma_base), dma_base);
+        ctrl.authorize_ownership(valid_owned_attestation()).expect("clean auth");
+        // Calling configure_lists or link_startup or transfer before enable_controller fails closed!
+        assert_eq!(ctrl.configure_lists(), Err(UfsError::ControllerDisabled));
+        assert_eq!(ctrl.link_startup(), Err(UfsError::ControllerDisabled));
+        assert_eq!(
+            ctrl.probe_nop(),
+            Err(UfsError::OwnershipDenied(UfsOwnershipVerdict::OwnedCleanForSetup))
+        );
+        assert_eq!(ctrl.bus_ref().mmio_writes, 0);
+
+        // Enable HCE=1, then verify transfer still blocked prior to configure_lists().
+        ctrl.enable_controller().expect("enable HCE");
+        let writes_after_enable = ctrl.bus_ref().mmio_writes;
+        assert_eq!(
+            ctrl.probe_nop(),
+            Err(UfsError::OwnershipDenied(UfsOwnershipVerdict::OwnedReadyForQueues))
+        );
+        assert_eq!(ctrl.bus_ref().dma_writes, 0);
+        assert_eq!(ctrl.bus_ref().mmio_writes, writes_after_enable);
+
+        // Configure lists, then ensure double-configure cannot re-zero/overwrite active lists,
+        // and external register mutation revokes submission before doorbell write.
+        ctrl.configure_lists().expect("config lists");
+        let writes_after_cfg = ctrl.bus_ref().mmio_writes;
+        let dma_after_cfg = ctrl.bus_ref().dma_writes;
+        assert_eq!(
+            ctrl.configure_lists(),
+            Err(UfsError::OwnershipDenied(UfsOwnershipVerdict::OwnedActiveQueues))
+        );
+        assert_eq!(ctrl.bus_ref().mmio_writes, writes_after_cfg);
+        assert_eq!(ctrl.bus_ref().dma_writes, dma_after_cfg);
+
+        // Simulate external tampering with UTMRLDBR busy bit -> transfer aborted cleanly before DMA write.
+        ctrl.bus_mut_for_fault_test().regs[REG_UTMRLDBR / 4] = 1;
+        assert_eq!(
+            ctrl.probe_nop(),
+            Err(UfsError::OwnershipDenied(UfsOwnershipVerdict::TaskMgmtDoorbellBusy))
+        );
+        assert_eq!(ctrl.bus_ref().dma_writes, dma_after_cfg);
+        assert_eq!(ctrl.bus_ref().doorbells_rung, 0);
+
+        // D. Gated clock/power attestation causes zero MMIO reads and zero writes.
+        let mut gated_att = valid_owned_attestation();
+        gated_att.clocks_active = false;
+        let mut gated_ctrl = UfshciController::new_write_protected(MockUfsBus::new(dma_base), dma_base);
+        assert_eq!(
+            gated_ctrl.authorize_ownership(gated_att),
+            Err(UfsError::OwnershipDenied(UfsOwnershipVerdict::PlatformNotReady))
+        );
+        assert_eq!(gated_ctrl.bus_ref().read_count(), 0);
+        assert_eq!(gated_ctrl.bus_ref().mmio_writes, 0);
     }
 }
