@@ -18,15 +18,16 @@ use core::sync::atomic::{AtomicBool, Ordering};
 #[cfg(not(test))]
 use crate::drivers::ufshci::{
     evaluate_ufs_ownership, ufshci_supports_utrlcnr, OwnershipOriginHint, PhysDirectUfsBus,
-    UfsCapacityInfo, UfsError, UfsMmioBus, UfsOwnershipAttestation, UfsOwnershipObservation,
-    UfsOwnershipVerdict, UfshciController, HCE_ENABLE, REG_CAP, REG_HCE, REG_HCMID, REG_HCPID,
+    UfsCapacityInfo, UfsDmaProvenance, UfsDtbProvenance, UfsError, UfsIommuProvenance, UfsMmioBus,
+    UfsMmioMappingProvenance, UfsOwnershipObservation, UfsOwnershipVerdict, UfsPlatformProvenance,
+    UfsPowerClockProvenance, UfshciController, HCE_ENABLE, REG_CAP, REG_HCE, REG_HCMID, REG_HCPID,
     REG_HCS, REG_IE, REG_IS, REG_UECDL, REG_UECDME, REG_UECN, REG_UECPA, REG_UECT, REG_UTMRLBA,
     REG_UTMRLBAU, REG_UTMRLDBR, REG_UTMRLRSR, REG_UTRLBA, REG_UTRLBAU, REG_UTRLCNR, REG_UTRLDBR,
     REG_UTRLRSR, REG_VER, REG_VS_UFS_CFG1, REG_VS_UFS_DBG, REG_VS_UFS_SYS1CLK_1US, UTMRLRSR_EN,
     UTRLRSR_EN,
 };
 #[cfg(not(test))]
-use crate::mm::dtb::{DmaAddressResolution, DtbRamBank};
+use crate::mm::dtb::{DmaAddressResolution, DtbRamBank, RamDiscoveryStatus};
 
 #[cfg(test)]
 #[path = "../../drivers/ufshci.rs"]
@@ -34,20 +35,23 @@ mod test_ufshci;
 #[cfg(test)]
 #[allow(unused_imports)]
 use test_ufshci::{
-    evaluate_ufs_ownership, ufshci_supports_utrlcnr, OwnershipOriginHint, PhysDirectUfsBus,
-    UfsCapacityInfo, UfsError, UfsMmioBus, UfsOwnershipAttestation, UfsOwnershipObservation,
-    UfsOwnershipVerdict, UfshciController, HCE_ENABLE, REG_CAP, REG_HCE, REG_HCMID, REG_HCPID,
-    REG_HCS, REG_IE, REG_IS, REG_UECDL, REG_UECDME, REG_UECN, REG_UECPA, REG_UECT, REG_UTMRLBA,
-    REG_UTMRLBAU, REG_UTMRLDBR, REG_UTMRLRSR, REG_UTRLBA, REG_UTRLBAU, REG_UTRLCNR, REG_UTRLDBR,
-    REG_UTRLRSR, REG_VER, REG_VS_UFS_CFG1, REG_VS_UFS_DBG, REG_VS_UFS_SYS1CLK_1US, UTMRLRSR_EN,
-    UTRLRSR_EN,
+    evaluate_ufs_ownership, ufshci_supports_utrlcnr, MmioBusCap, OwnershipOriginHint,
+    PhysDirectUfsBus, UfsCapacityInfo, UfsDmaProvenance, UfsDtbProvenance, UfsError,
+    UfsIommuProvenance, UfsMmioBus, UfsMmioMappingProvenance, UfsOwnershipObservation,
+    UfsOwnershipVerdict, UfsPlatformProvenance, UfsPowerClockProvenance, UfshciController,
+    HCE_ENABLE, REG_CAP, REG_HCE, REG_HCMID, REG_HCPID, REG_HCS, REG_IE, REG_IS, REG_UECDL,
+    REG_UECDME, REG_UECN, REG_UECPA, REG_UECT, REG_UTMRLBA, REG_UTMRLBAU, REG_UTMRLDBR,
+    REG_UTMRLRSR, REG_UTRLBA, REG_UTRLBAU, REG_UTRLCNR, REG_UTRLDBR, REG_UTRLRSR, REG_VER,
+    REG_VS_UFS_CFG1, REG_VS_UFS_DBG, REG_VS_UFS_SYS1CLK_1US, UTMRLRSR_EN, UTRLRSR_EN,
 };
 #[cfg(test)]
 #[path = "../../mm/dtb.rs"]
 mod test_dtb;
 #[cfg(test)]
 #[allow(unused_imports)]
-use test_dtb::{DmaAddressClass, DmaAddressResolution, DtbRamBank, DtbReservedRegion};
+use test_dtb::{
+    DmaAddressClass, DmaAddressResolution, DtbRamBank, DtbReservedRegion, RamDiscoveryStatus,
+};
 
 /// End of IndOS's current TTBR1 `PHYS_DIRECT_MAP` DRAM window (`0x8000_0000..0x8800_0000`).
 pub const INDOS_KERNEL_RAM_LIMIT: u64 = 0x8800_0000;
@@ -279,22 +283,60 @@ pub const fn infer_hanoip_origin(
     }
 }
 
-/// Builds a pure fail-closed ownership observation from a `hanoip` probe report.
+/// Builds a pure fail-closed ownership observation from concrete `hanoip` probe/DTB/memory facts.
+/// Never synthesizes `IndOsExclusiveHandoff` or boolean bypass claims.
 pub const fn build_hanoip_ownership_observation(
     rep: &UfsHanoipReport,
+    dma: UfsDmaProvenance,
     observation_fresh: bool,
-    indos_dma_proven: bool,
-    expected_utrl_base: u64,
-    expected_utmrl_base: u64,
 ) -> UfsOwnershipObservation {
     let observation_complete = match rep.status {
         UfsProbeStatus::NotProbed => false,
         UfsProbeStatus::ReadOnlyVerified => rep.reg_cap != 0 && rep.reg_ver != 0,
         _ => true,
     };
-    let clocks_active = rep.ahb_clk_on
-        && cbcr_is_active(rep.axi_cbcr)
-        && cbcr_is_active(rep.unipro_cbcr);
+    let dtb = if rep.dt_found && rep.dt_status_ok {
+        UfsDtbProvenance::Validated {
+            ram_populated: rep.dt_ram_populated,
+            dt_source_validated: rep.dt_source_validated,
+            hc_mem_base: rep.dt_base,
+            hc_mem_size: rep.dt_hc_mem_size,
+            phy_ready: rep.dt_phy_found && rep.dt_phy_status_ok,
+        }
+    } else if matches!(rep.status, UfsProbeStatus::NotProbed) {
+        UfsDtbProvenance::Unverified
+    } else {
+        UfsDtbProvenance::MissingOrDisabled
+    };
+    let mmio = match rep.status {
+        UfsProbeStatus::NotProbed | UfsProbeStatus::MmioUnmapped | UfsProbeStatus::DtNodeMissingOrDisabled => {
+            UfsMmioMappingProvenance::Unmapped
+        }
+        _ => UfsMmioMappingProvenance::Mapped {
+            mmio_phys: HANOIP_UFS_MEM_BASE,
+            aperture_bytes: 0x3000,
+        },
+    };
+    let power_clock = match rep.status {
+        UfsProbeStatus::PowerDomainGatedByAbl
+        | UfsProbeStatus::AhbClockGatedByAbl
+        | UfsProbeStatus::ReadOnlyVerified => UfsPowerClockProvenance::Sampled {
+            gdsc_reg: rep.gdsc_reg,
+            ahb_cbcr: rep.ahb_cbcr,
+            axi_cbcr: rep.axi_cbcr,
+            unipro_cbcr: rep.unipro_cbcr,
+        },
+        _ => UfsPowerClockProvenance::Unprobed,
+    };
+    let iommu = if !rep.dt_found || !rep.dt_status_ok || !rep.dt_source_validated {
+        UfsIommuProvenance::Unknown
+    } else if rep.dt_iommus_present {
+        UfsIommuProvenance::PresentInDtb
+    } else {
+        UfsIommuProvenance::AbsentInValidatedDtb {
+            hc_iommus_prop_present: false,
+        }
+    };
     let origin = infer_hanoip_origin(
         rep.reg_hce,
         rep.reg_utrlba,
@@ -304,20 +346,23 @@ pub const fn build_hanoip_ownership_observation(
         rep.reg_utmrlbau,
         rep.reg_utmrlrsr,
     );
+    let (expected_utrl_base, expected_utmrl_base) = match dma {
+        UfsDmaProvenance::VerifiedDirectMapArena { arena_phys, .. } => (
+            arena_phys.wrapping_add(0),
+            arena_phys.wrapping_add(0x400),
+        ),
+        _ => (0, 0),
+    };
 
     UfsOwnershipObservation {
-        attestation: UfsOwnershipAttestation {
+        provenance: UfsPlatformProvenance {
             observation_complete,
             observation_fresh,
-            dt_ready: rep.dt_found && rep.dt_status_ok,
-            mmio_mapped: !matches!(
-                rep.status,
-                UfsProbeStatus::NotProbed | UfsProbeStatus::MmioUnmapped
-            ),
-            power_domain_on: rep.gdsc_pwr_on,
-            clocks_active,
-            dt_iommus_present: rep.dt_iommus_present,
-            indos_dma_proven,
+            dtb,
+            mmio,
+            power_clock,
+            iommu,
+            dma,
             origin,
         },
         expected_utrl_base,
@@ -344,7 +389,7 @@ pub const fn classify_hanoip_report_ownership(
     rep: &UfsHanoipReport,
     observation_fresh: bool,
 ) -> (UfsOwnershipVerdict, UfsQueueOwnership) {
-    let obs = build_hanoip_ownership_observation(rep, observation_fresh, false, 0, 0);
+    let obs = build_hanoip_ownership_observation(rep, UfsDmaProvenance::Unproven, observation_fresh);
     let verdict = evaluate_ufs_ownership(&obs);
     (verdict, UfsQueueOwnership::from_verdict(verdict))
 }
@@ -396,7 +441,10 @@ pub struct UfsHanoipReport {
     pub queue_ownership: UfsQueueOwnership,
     pub dt_found: bool,
     pub dt_status_ok: bool,
+    pub dt_ram_populated: bool,
+    pub dt_source_validated: bool,
     pub dt_base: u64,
+    pub dt_hc_mem_size: u64,
     pub dt_irq: u32,
     pub dt_runtime_dtbo_merged: bool,
     pub dt_phy_found: bool,
@@ -488,7 +536,10 @@ impl UfsHanoipReport {
             queue_ownership: UfsQueueOwnership::GatedOrUnprobed,
             dt_found: false,
             dt_status_ok: false,
+            dt_ram_populated: false,
+            dt_source_validated: false,
             dt_base: 0,
+            dt_hc_mem_size: 0,
             dt_irq: 0,
             dt_runtime_dtbo_merged: false,
             dt_phy_found: false,
@@ -650,7 +701,10 @@ pub fn probe_ufs_and_resilience() -> UfsHanoipReport {
         let u = &inv.dtb.ufs;
         rep.dt_found = u.hc_found;
         rep.dt_status_ok = u.hc_status_ok;
+        rep.dt_ram_populated = inv.dtb.ram_status == RamDiscoveryStatus::Populated;
+        rep.dt_source_validated = inv.memory_source == crate::mm::MemoryDiscoverySource::DtbValidated;
         rep.dt_base = u.hc_mem_base;
+        rep.dt_hc_mem_size = u.hc_mem_size;
         rep.dt_irq = u.hc_irq_spi;
         rep.dt_runtime_dtbo_merged = u.is_runtime_dtbo_merged();
         rep.dt_phy_found = u.phy_found;
@@ -884,40 +938,30 @@ impl UfsHanoipBlockDevice {
         self.ownership_verdict
     }
 
-    /// Evaluates fail-closed `hanoip` controller ownership against a live probe snapshot and bus,
-    /// refusing any queue writes or DMA frame setup unless exclusive ownership is genuinely proven.
+    /// Evaluates fail-closed `hanoip` controller ownership against concrete platform provenance.
+    /// Because no production `UfsOwnershipCapability` issuer exists under current architecture,
+    /// queue writes and DMA setup remain unavailable and fail closed without touching hardware.
     pub fn try_init_from_probe_with_bus<B: UfsMmioBus>(
         &mut self,
-        bus: B,
-        dma_phys: u64,
+        _bus: B,
+        dma: UfsDmaProvenance,
         rep: &UfsHanoipReport,
         observation_fresh: bool,
-        indos_dma_proven: bool,
     ) -> Result<UfshciController<B>, UfsError> {
-        let mut ctrl = UfshciController::new_write_protected(bus, dma_phys);
-        let obs = build_hanoip_ownership_observation(
-            rep,
-            observation_fresh,
-            indos_dma_proven,
-            ctrl.utrl_phys(),
-            ctrl.utmrl_phys(),
-        );
+        let obs = build_hanoip_ownership_observation(rep, dma, observation_fresh);
         let verdict = evaluate_ufs_ownership(&obs);
-        self.ownership_verdict = verdict;
-        if !verdict.is_owned() {
-            return Err(UfsError::OwnershipDenied(verdict));
-        }
-        ctrl.authorize_ownership(obs.attestation)?;
-        ctrl.enable_controller()?;
-        ctrl.configure_lists()?;
-        let cap = ctrl.scsi_read_capacity_10(self.lun)?;
-        self.capacity = Some(cap);
-        Ok(ctrl)
+        let denied = if verdict.is_owned() {
+            UfsOwnershipVerdict::Unverified
+        } else {
+            verdict
+        };
+        self.ownership_verdict = denied;
+        Err(UfsError::OwnershipDenied(denied))
     }
 
     /// Fail-closed initialization path for Moto G60 (`hanoip`):
-    /// inspects live probe state read-only and refuses controller/queue takeover unless exclusive
-    /// ownership is established under the current architecture.
+    /// inspects live probe state read-only and refuses controller/queue takeover because no
+    /// exclusive ownership capability is issuable under the current architecture.
     #[cfg(not(test))]
     pub fn init_read_only_hanoip(&mut self) -> Result<UfsCapacityInfo, UfsError> {
         if let Some(cap) = self.capacity {
@@ -928,23 +972,15 @@ impl UfsHanoipBlockDevice {
             return Err(UfsError::UnmappedMmio);
         }
         let rep = probe_ufs_and_resilience();
-        let obs = build_hanoip_ownership_observation(&rep, true, false, 0, 0);
+        let obs = build_hanoip_ownership_observation(&rep, UfsDmaProvenance::Unproven, true);
         let verdict = evaluate_ufs_ownership(&obs);
-        self.ownership_verdict = verdict;
-        if !verdict.is_owned() {
-            return Err(UfsError::OwnershipDenied(verdict));
-        }
-
-        let dma_frame = crate::mm::FRAME_ALLOCATOR
-            .lock()
-            .alloc_frame()
-            .map_err(|_| UfsError::NotInitialized)?;
-        let dma_phys = dma_frame.addr() as u64;
-        let bus = PhysDirectUfsBus::new(HANOIP_UFS_MEM_BASE, crate::mm::PHYS_DIRECT_MAP);
-        let ctrl = self.try_init_from_probe_with_bus(bus, dma_phys, &rep, true, true)?;
-        let cap = self.capacity.ok_or(UfsError::NotInitialized)?;
-        *self.ctrl.lock() = Some(ctrl);
-        Ok(cap)
+        let denied = if verdict.is_owned() {
+            UfsOwnershipVerdict::Unverified
+        } else {
+            verdict
+        };
+        self.ownership_verdict = denied;
+        Err(UfsError::OwnershipDenied(denied))
     }
 
     pub fn read_block(&self, block_idx: u64, buf: &mut [u8; BLOCK_SIZE]) -> Result<(), &'static str> {
@@ -1071,7 +1107,15 @@ mod tests {
         rep.status = UfsProbeStatus::ReadOnlyVerified;
         rep.dt_found = true;
         rep.dt_status_ok = true;
+        rep.dt_ram_populated = true;
+        rep.dt_source_validated = true;
+        rep.dt_base = HANOIP_UFS_MEM_BASE as u64;
+        rep.dt_hc_mem_size = 0x3000;
+        rep.dt_phy_found = true;
+        rep.dt_phy_status_ok = true;
+        rep.gdsc_reg = 0xF822_2000;
         rep.gdsc_pwr_on = true;
+        rep.ahb_cbcr = 1;
         rep.ahb_clk_on = true;
         rep.axi_cbcr = 1;
         rep.unipro_cbcr = 1;
@@ -1147,7 +1191,26 @@ mod tests {
             )
         );
 
-        // Gated / not-ready controller checks.
+        // Invalid provenance (non-validated DTB fallback) must reject cleanly.
+        rep.dt_source_validated = false;
+        assert_eq!(
+            classify_hanoip_report_ownership(&rep, true),
+            (UfsOwnershipVerdict::PlatformNotReady, UfsQueueOwnership::GatedOrUnprobed)
+        );
+        rep.dt_source_validated = true;
+
+        // Runtime DTBO-merged IOMMU presence still stays denied cleanly under fail-closed model.
+        rep.dt_iommus_present = true;
+        assert_eq!(
+            classify_hanoip_report_ownership(&rep, true),
+            (
+                UfsOwnershipVerdict::OwnershipUnknown,
+                UfsQueueOwnership::OwnershipNotProven
+            )
+        );
+        rep.dt_iommus_present = false;
+
+        // Gated / not-ready controller checks (including raw gdsc_reg collapsed).
         rep.reg_hce = 1;
         rep.reg_hcs = 0x0000_0109;
         assert_eq!(
@@ -1155,6 +1218,7 @@ mod tests {
             (UfsOwnershipVerdict::FirmwareRetained, UfsQueueOwnership::FirmwareRetainedNoQueues)
         );
         rep.status = UfsProbeStatus::PowerDomainGatedByAbl;
+        rep.gdsc_reg = 0;
         rep.gdsc_pwr_on = false;
         assert_eq!(
             classify_hanoip_report_ownership(&rep, true),
@@ -1187,7 +1251,7 @@ mod tests {
     }
 
     impl<'a> UfsMmioBus for SpyHanoipBus<'a> {
-        fn read32(&self, offset: usize) -> u32 {
+        fn read32(&self, offset: usize, _cap: &MmioBusCap) -> u32 {
             assert_ne!(
                 offset, REG_UTRLCNR,
                 "Forbidden read of Reserved offset 0x64 (UTRLCNR) on UFSHCI 2.1"
@@ -1202,20 +1266,20 @@ mod tests {
                 _ => 0,
             }
         }
-        fn write32(&mut self, offset: usize, _val: u32) {
+        fn write32(&mut self, offset: usize, _val: u32, _cap: &MmioBusCap) {
             assert_ne!(
                 offset, REG_UTRLCNR,
                 "Forbidden write to Reserved offset 0x64 (UTRLCNR) on UFSHCI 2.1"
             );
             self.writes.set(self.writes.get().saturating_add(1));
         }
-        fn fence(&self) {}
-        fn dma_sync_to_device(&self, _phys: u64, _len: usize) {}
-        fn dma_sync_from_device(&self, _phys: u64, _len: usize) {}
-        fn dma_write_bytes(&mut self, _phys: u64, _data: &[u8]) {
+        fn fence(&self, _cap: &MmioBusCap) {}
+        fn dma_sync_to_device(&self, _phys: u64, _len: usize, _cap: &MmioBusCap) {}
+        fn dma_sync_from_device(&self, _phys: u64, _len: usize, _cap: &MmioBusCap) {}
+        fn dma_write_bytes(&mut self, _phys: u64, _data: &[u8], _cap: &MmioBusCap) {
             self.dma_writes.set(self.dma_writes.get().saturating_add(1));
         }
-        fn dma_read_bytes(&self, _phys: u64, _out: &mut [u8]) {}
+        fn dma_read_bytes(&self, _phys: u64, _out: &mut [u8], _cap: &MmioBusCap) {}
     }
 
     #[test]
@@ -1225,11 +1289,30 @@ mod tests {
         let writes = core::cell::Cell::new(0);
         let dma_writes = core::cell::Cell::new(0);
 
+        let proven_dma = UfsDmaProvenance::VerifiedDirectMapArena {
+            arena_phys: 0x8400_0000,
+            arena_bytes: 0x4000,
+            ram_bank_base: 0x8000_0000,
+            ram_bank_size: 0x0800_0000,
+            allocator_base: 0x8200_0000,
+            allocator_size: 0x0400_0000,
+            direct_map_end: 0x8800_0000,
+            overlaps_reserved_count: 0,
+        };
+
         let mut rep = UfsHanoipReport::empty();
         rep.status = UfsProbeStatus::ReadOnlyVerified;
         rep.dt_found = true;
         rep.dt_status_ok = true;
+        rep.dt_ram_populated = true;
+        rep.dt_source_validated = true;
+        rep.dt_base = HANOIP_UFS_MEM_BASE as u64;
+        rep.dt_hc_mem_size = 0x3000;
+        rep.dt_phy_found = true;
+        rep.dt_phy_status_ok = true;
+        rep.gdsc_reg = 0xF822_2000;
         rep.gdsc_pwr_on = true;
+        rep.ahb_cbcr = 1;
         rep.ahb_clk_on = true;
         rep.axi_cbcr = 1;
         rep.unipro_cbcr = 1;
@@ -1242,7 +1325,7 @@ mod tests {
 
         // 1. Live ABL queue configuration fails closed with 0 MMIO/DMA writes.
         let bus = SpyHanoipBus::new(&writes, &dma_writes, 0x9999_1000, UTRLRSR_EN);
-        let res = dev.try_init_from_probe_with_bus(bus, 0x8400_0000, &rep, true, true);
+        let res = dev.try_init_from_probe_with_bus(bus, proven_dma, &rep, true);
         assert_eq!(
             res.err(),
             Some(UfsError::OwnershipDenied(UfsOwnershipVerdict::FirmwareQueuesActive))
@@ -1252,7 +1335,7 @@ mod tests {
 
         // 2. Stale observation fails closed immediately.
         let bus_stale = SpyHanoipBus::new(&writes, &dma_writes, 0x9999_1000, UTRLRSR_EN);
-        let res_stale = dev.try_init_from_probe_with_bus(bus_stale, 0x8400_0000, &rep, false, true);
+        let res_stale = dev.try_init_from_probe_with_bus(bus_stale, proven_dma, &rep, false);
         assert_eq!(
             res_stale.err(),
             Some(UfsError::OwnershipDenied(UfsOwnershipVerdict::StaleObservation))
@@ -1262,17 +1345,27 @@ mod tests {
         rep.reg_utrlba = 0;
         rep.reg_utrlrsr = 0;
         let bus_idle = SpyHanoipBus::new(&writes, &dma_writes, 0, 0);
-        let res_idle = dev.try_init_from_probe_with_bus(bus_idle, 0x8400_0000, &rep, true, true);
+        let res_idle = dev.try_init_from_probe_with_bus(bus_idle, proven_dma, &rep, true);
         assert_eq!(
             res_idle.err(),
             Some(UfsError::OwnershipDenied(UfsOwnershipVerdict::FirmwareRetained))
         );
         assert_eq!(dev.ownership_verdict(), UfsOwnershipVerdict::FirmwareRetained);
 
-        // 4. Contradictory HCE=0 with HCS=0x10F fails closed immediately.
+        // 4. HCE=0 with unknown provenance on hanoip still stays denied (never IndOsExclusiveHandoff).
         rep.reg_hce = 0;
+        rep.reg_hcs = 0;
+        let bus_unk = SpyHanoipBus::new(&writes, &dma_writes, 0, 0);
+        let res_unk = dev.try_init_from_probe_with_bus(bus_unk, proven_dma, &rep, true);
+        assert_eq!(
+            res_unk.err(),
+            Some(UfsError::OwnershipDenied(UfsOwnershipVerdict::OwnershipUnknown))
+        );
+
+        // 5. Contradictory HCE=0 with HCS=0x10F fails closed immediately.
+        rep.reg_hcs = 0x0000_010F;
         let bus_contra = SpyHanoipBus::new(&writes, &dma_writes, 0, 0);
-        let res_contra = dev.try_init_from_probe_with_bus(bus_contra, 0x8400_0000, &rep, true, true);
+        let res_contra = dev.try_init_from_probe_with_bus(bus_contra, proven_dma, &rep, true);
         assert_eq!(
             res_contra.err(),
             Some(UfsError::OwnershipDenied(UfsOwnershipVerdict::ContradictoryRegisters))
