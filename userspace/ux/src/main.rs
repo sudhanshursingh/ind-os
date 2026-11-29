@@ -169,6 +169,12 @@ pub extern "C" fn indus_el0_daemon_step(phase: u64, resp: &El0Resp, req: &mut El
             if resp.x0 != 0 {
                 return req.set_exit(-37);
             }
+            req.set_time_get()
+        }
+        16 => {
+            if resp.x0 != 0 || req.time_cntfrq_hz() == 0 {
+                return req.set_exit(-38);
+            }
             req.set_write_bytes(b"[EL0:UXD] DEF-001 compositor SHM render, FB/Touch caps & EPERM isolation PASS\n")
         }
         _ => req.set_exit(0),

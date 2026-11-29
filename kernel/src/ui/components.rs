@@ -417,8 +417,10 @@ pub fn format_bytes_hex_buf<'a>(bytes: &[u8], buf: &'a mut [u8; 24]) -> &'a str 
 /// Seamless Zone 1 Status Bar: blends directly with background, clear across punch-hole (`460..620`).
 pub fn draw_status_bar<S: PixelSurface + ?Sized>(
     surf: &mut S,
-    uptime_sec: u32,
-    timer_live: bool,
+    wall_epoch_sec: i64,
+    wall_valid: bool,
+    tz: crate::ui::clock::TimezoneId,
+    clock_24h: bool,
     touch_ready: bool,
     on_home: bool,
     theme_short: &str,
@@ -429,12 +431,13 @@ pub fn draw_status_bar<S: PixelSurface + ?Sized>(
 ) {
     surf.fill_rect(0, 0, HANOIP_WIDTH, STATUS_BAR_H, pal.status_bar_bg);
 
-    let mut clk_buf = [0u8; 8];
+    let mut clk_buf = [0u8; 12];
     let mut cnt_buf = [0u8; 20];
-    let clk = if timer_live {
-        format_mmss(uptime_sec, &mut clk_buf)
+    let clk = if wall_valid {
+        let dt = crate::ui::clock::DateTime::from_unix_sec(wall_epoch_sec, tz.offset_sec());
+        crate::ui::clock::format_time_hhmm(dt, clock_24h, true, &mut clk_buf)
     } else {
-        "00:00"
+        "--:--"
     };
 
     // Left of punch-hole (`x = 36..440`): clock/brand + optional quiet unread notification pill
@@ -444,7 +447,7 @@ pub fn draw_status_bar<S: PixelSurface + ?Sized>(
         180usize
     } else {
         draw_string_aa(surf, SCREEN_MARGIN_X, 18, clk, pal.text0, pal.status_bar_bg, 2);
-        156usize
+        204usize
     };
 
     if unread_notifs > 0 {

@@ -24,6 +24,22 @@ pub const SYS_SPAWN: u64 = 11;
 pub const SYS_FB_INFO: u64 = 12;
 pub const SYS_TOUCH_POLL: u64 = 13;
 pub const SYS_SHM_MAP: u64 = 14;
+pub const SYS_TIME_GET: u64 = 15;
+
+/// Read-only wall-clock and monotonic timer snapshot returned by `SYS_TIME_GET` (`SP-119`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SyscallTimeInfo {
+    pub utc_epoch_sec: i64,
+    pub monotonic_ms: u64,
+    pub cntfrq_hz: u64,
+    pub subsec_ms: u32,
+    pub tz_offset_sec: i32,
+    pub source_kind: u32,
+    pub clock_24h: u8,
+    pub wall_valid: u8,
+    pub _pad: [u8; 2],
+}
 
 /// User-space scanout metadata returned by `SYS_FB_INFO` (`DEBT-01` / `DEF-001`).
 #[repr(C)]
@@ -727,6 +743,33 @@ fn handle_syscall_slow(context: &mut UserContext, syscall_num: u64, has_sched_pr
                 core::arch::asm!("dsb ish", "isb", options(nostack));
             }
             virt_addr as i64
+        }
+
+        SYS_TIME_GET => {
+            // arg0: *mut SyscallTimeInfo in mapped RW user memory (zero-MMIO-privilege read-only snapshot).
+            let out_ptr = arg0 as usize;
+            let map_rc = check_mapped_user_range(out_ptr, core::mem::size_of::<SyscallTimeInfo>());
+            if map_rc != 0 {
+                return context.x[0] = map_rc as u64;
+            }
+            let snap = crate::time::snapshot_now();
+            let (tz_offset_sec, clock_24h) = crate::time::current_tz_and_format();
+            let info = SyscallTimeInfo {
+                utc_epoch_sec: snap.utc_epoch_sec,
+                monotonic_ms: snap.monotonic_ms,
+                cntfrq_hz: snap.cntfrq_hz,
+                subsec_ms: snap.subsec_ms,
+                tz_offset_sec,
+                source_kind: snap.source.code(),
+                clock_24h: if clock_24h { 1 } else { 0 },
+                wall_valid: if snap.source.is_valid_wall_clock() { 1 } else { 0 },
+                _pad: [0; 2],
+            };
+            // SAFETY: check_mapped_user_range verified [out_ptr..out_ptr + size] is valid RW user memory.
+            unsafe {
+                core::ptr::write_unaligned(out_ptr as *mut SyscallTimeInfo, info);
+            }
+            0
         }
 
         _ => {

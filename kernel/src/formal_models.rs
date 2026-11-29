@@ -46,7 +46,7 @@ pub struct AuditModelReport {
 }
 
 /// Global kernel Spinlock domains used to model lock nesting order (SP-117).
-pub const KERNEL_LOCK_COUNT: usize = 13;
+pub const KERNEL_LOCK_COUNT: usize = 14;
 
 pub const LOCK_NAMES: [&str; KERNEL_LOCK_COUNT] = [
     "SCHEDULER",           // 0
@@ -62,6 +62,7 @@ pub const LOCK_NAMES: [&str; KERNEL_LOCK_COUNT] = [
     "HARDWARE_INVENTORY",  // 10
     "FRAME_ALLOCATOR",     // 11
     "UX_INPUT_QUEUE",      // 12
+    "WALL_CLOCK",          // 13
 ];
 
 /// Verified `(outer_lock, inner_lock)` nesting edges present in IndK kernel code.

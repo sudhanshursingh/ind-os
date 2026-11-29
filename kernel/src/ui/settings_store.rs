@@ -7,6 +7,7 @@
 //!   (`INV-UFS-JRN-003` blocks UFS writes during RAM boot).
 //! - `REQ-UX-302`: Consent grants and instant revocation in <= 2 taps inside Settings.
 
+use crate::ui::clock::TimezoneId;
 use crate::ui::tokens::{LocaleId, TextScale, ThemeId, ThemePalette};
 
 pub const CAP_STORE_READ: u64 = 1 << 0;
@@ -187,6 +188,8 @@ pub struct SystemSettingsStore {
     high_contrast: bool,
     magnifier_percent: u16,
     switch_scan_enabled: bool,
+    timezone: TimezoneId,
+    clock_24h: bool,
     consents: [ConsentRecord; 4],
     revision: u32,
     integrity_checksum: u64,
@@ -232,6 +235,8 @@ impl SystemSettingsStore {
             high_contrast: false,
             magnifier_percent: 100,
             switch_scan_enabled: false,
+            timezone: TimezoneId::Ist,
+            clock_24h: true,
             consents: Self::default_consents(),
             revision: 1,
             integrity_checksum: 0,
@@ -251,6 +256,8 @@ impl SystemSettingsStore {
         h = fnv_mix_u64(h, self.high_contrast as u64);
         h = fnv_mix_u64(h, self.magnifier_percent as u64);
         h = fnv_mix_u64(h, self.switch_scan_enabled as u64);
+        h = fnv_mix_u64(h, self.timezone.id_num());
+        h = fnv_mix_u64(h, self.clock_24h as u64);
         h = fnv_mix_u64(h, self.revision as u64);
         let mut i = 0;
         while i < 4 {
@@ -306,6 +313,14 @@ impl SystemSettingsStore {
 
     pub const fn magnifier_percent(&self) -> u16 {
         self.magnifier_percent
+    }
+
+    pub const fn timezone(&self) -> TimezoneId {
+        self.timezone
+    }
+
+    pub const fn clock_24h(&self) -> bool {
+        self.clock_24h
     }
 
     pub const fn switch_scan_enabled(&self) -> bool {
@@ -424,6 +439,20 @@ impl SystemSettingsStore {
         Ok(())
     }
 
+    pub fn set_timezone(&mut self, caps: u64, tz: TimezoneId) -> Result<(), StoreError> {
+        self.begin_write(caps, CAP_STORE_WRITE)?;
+        self.timezone = tz;
+        self.commit();
+        Ok(())
+    }
+
+    pub fn set_clock_24h(&mut self, caps: u64, is_24h: bool) -> Result<(), StoreError> {
+        self.begin_write(caps, CAP_STORE_WRITE)?;
+        self.clock_24h = is_24h;
+        self.commit();
+        Ok(())
+    }
+
     pub fn toggle_consent(
         &mut self,
         caps: u64,
@@ -495,6 +524,19 @@ mod tests {
         let mut store = SystemSettingsStore::new();
         assert!(store.verify_integrity());
         assert_eq!(store.theme(), ThemeId::LightCrisp);
+        assert_eq!(store.timezone(), crate::ui::clock::TimezoneId::Ist);
+        assert!(store.clock_24h());
+        assert_eq!(
+            store.set_timezone(CAP_STORE_READ, crate::ui::clock::TimezoneId::Utc),
+            Err(StoreError::MissingWriteCapability)
+        );
+        store
+            .set_timezone(STORE_ALL_CAPS, crate::ui::clock::TimezoneId::Utc)
+            .unwrap();
+        store.set_clock_24h(STORE_ALL_CAPS, false).unwrap();
+        assert_eq!(store.timezone(), crate::ui::clock::TimezoneId::Utc);
+        assert!(!store.clock_24h());
+
         assert_eq!(store.read_theme(0), Err(StoreError::MissingReadCapability));
         assert_eq!(
             store.set_theme(CAP_STORE_READ, ThemeId::IndigoDark),
@@ -529,6 +571,8 @@ mod tests {
         assert!(rev > 2);
         assert!(store.verify_integrity());
         assert_eq!(store.theme(), ThemeId::LightCrisp);
+        assert_eq!(store.timezone(), crate::ui::clock::TimezoneId::Ist);
+        assert!(store.clock_24h());
         assert!(store.is_consent_granted(ConsentScope::AisAdvisory));
     }
 }

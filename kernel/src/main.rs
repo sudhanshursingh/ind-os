@@ -32,6 +32,7 @@ pub mod sync;
 pub mod syscall;
 pub mod task;
 pub mod telemetry;
+pub mod time;
 #[forbid(unsafe_code)]
 pub mod ui;
 pub mod userspace;
@@ -156,6 +157,7 @@ fn transition_to_higher_half(kernel_root: usize) -> ! {
 /// - "33_GATE_G2_READY"
 #[inline(never)]
 pub extern "C" fn kernel_main_higher_half(kernel_root: usize) -> ! {
+    let _ = time::init_wall_clock();
     // Re-verify watchdog disarm in higher-half direct map
     if PLATFORM == "hanoip" {
         hal::platform::qcom_watchdog::disable();

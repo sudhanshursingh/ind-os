@@ -16,7 +16,7 @@ const FDT_END: u32 = 0x0000_0009;
 
 pub const MAX_RAM_BANKS: usize = 16;
 pub const MAX_RESERVED_REGIONS: usize = 32;
-pub const MAX_MMIO_DEVICES: usize = 96;
+pub const MAX_MMIO_DEVICES: usize = 112;
 pub const MAX_GICR_REGIONS: usize = 4;
 pub const MAX_DTB_CPUS: usize = 16;
 pub const MAX_TIMER_INT_WORDS: usize = 16;
@@ -291,6 +291,7 @@ pub enum MmioCategory {
     PmicSpmi,
     ThermalTsens,
     UsbDwc3,
+    Rtc,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -353,6 +354,9 @@ pub struct DtbInventory {
     pub bus_node_count: usize,
     pub touch_candidates: [DtbTouchCandidate; MAX_DTB_TOUCH_CANDIDATES],
     pub touch_candidate_count: usize,
+    pub bootargs: [u8; 64],
+    pub bootargs_len: u8,
+    pub pmic_rtc_write_enabled: bool,
 }
 
 impl DtbInventory {
@@ -385,7 +389,29 @@ impl DtbInventory {
             bus_node_count: 0,
             touch_candidates: [DtbTouchCandidate::empty(); MAX_DTB_TOUCH_CANDIDATES],
             touch_candidate_count: 0,
+            bootargs: [0; 64],
+            bootargs_len: 0,
+            pmic_rtc_write_enabled: false,
         }
+    }
+
+    pub fn bootargs_str(&self) -> &str {
+        core::str::from_utf8(&self.bootargs[..self.bootargs_len as usize]).unwrap_or("")
+    }
+
+    pub fn bootargs_contains(&self, needle: &str) -> bool {
+        self.bootargs_str().contains(needle)
+    }
+
+    pub fn find_by_category_and_compat(&self, category: MmioCategory, compat: &str) -> Option<&DtbMmioDevice> {
+        let mut i = 0;
+        while i < self.mmio_count {
+            if self.mmio_devices[i].category == category && self.mmio_devices[i].compat_str() == compat {
+                return Some(&self.mmio_devices[i]);
+            }
+            i += 1;
+        }
+        None
     }
 
     pub fn clear(&mut self) {
@@ -527,6 +553,7 @@ struct NodeFrame {
     irq_gpio: u32,
     has_reset_gpio: bool,
     has_irq_gpio: bool,
+    is_chosen: bool,
 }
 
 impl NodeFrame {
@@ -583,6 +610,7 @@ impl NodeFrame {
             irq_gpio: 0,
             has_reset_gpio: false,
             has_irq_gpio: false,
+            is_chosen: false,
         }
     }
 }
@@ -830,6 +858,8 @@ impl<'a> DtbParser<'a> {
                             frame.is_cpus_root = true;
                         } else if parent.is_cpus_root && (name == "cpu" || name.starts_with("cpu@")) {
                             frame.is_cpu_node = true;
+                        } else if parent.is_root && name == "chosen" {
+                            frame.is_chosen = true;
                         } else if (parent.is_root
                             && name != "chosen"
                             && name != "aliases"
@@ -935,7 +965,11 @@ impl<'a> DtbParser<'a> {
                             compat_s,
                             frame.has_compat,
                         ) {
-                            if (frame.has_reg || cat == MmioCategory::Timer) && inv.mmio_count < MAX_MMIO_DEVICES {
+                            if (frame.has_reg
+                                || cat == MmioCategory::Timer
+                                || (cat == MmioCategory::Rtc && compat_s == "qcom,qpnp-rtc"))
+                                && inv.mmio_count < MAX_MMIO_DEVICES
+                            {
                                 let mut dev = DtbMmioDevice::empty();
                                 dev.category = cat;
                                 dev.base = frame.reg_base;
@@ -1151,6 +1185,11 @@ impl<'a> DtbParser<'a> {
                         cur.no_map = true;
                     } else if prop_name == "reusable" {
                         cur.reusable = true;
+                    } else if prop_name == "bootargs" && cur.is_chosen && prop_len > 0 {
+                        let b_end = val.iter().position(|&b| b == 0).unwrap_or(val.len());
+                        copy_bytes(&mut inv.bootargs, &mut inv.bootargs_len, &val[..b_end]);
+                    } else if prop_name == "qcom,qpnp-rtc-write" {
+                        inv.pmic_rtc_write_enabled = true;
                     } else if prop_name == "clock-frequency" && prop_len == 4 {
                         cur.timer_freq = read_be32(val, 0)?;
                     } else if prop_name == "device_type" && cur_idx == 1 {
@@ -1489,6 +1528,9 @@ fn classify_mmio_node(name: &str, compat: &str, has_compat: bool) -> Option<Mmio
         if compat == "snps,dwc3" {
             return Some(MmioCategory::UsbDwc3);
         }
+        if compat == "arm,pl031" || compat == "qcom,qpnp-rtc" {
+            return Some(MmioCategory::Rtc);
+        }
     }
     if name.contains("touch") {
         return Some(MmioCategory::TouchOrBus);
@@ -1809,6 +1851,9 @@ mod tests {
         let dwc3 = inv.find_first_by_category(MmioCategory::UsbDwc3).expect("USB DWC3 controller found");
         assert_eq!(dwc3.base, 0x0A60_0000);
         assert_eq!(dwc3.size, 0xCD00);
+        let rtc = inv.find_by_category_and_compat(MmioCategory::Rtc, "qcom,qpnp-rtc").expect("PM6150 QPNP RTC found");
+        assert!(rtc.status_ok);
+        assert!(inv.pmic_rtc_write_enabled);
         assert!(matches!(parser.discover_memory(), Err(DtbError::MemoryNodeNotFound)));
     }
 

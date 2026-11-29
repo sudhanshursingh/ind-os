@@ -20,6 +20,7 @@ pub const SYS_WAITPID: u64 = 10;
 pub const SYS_FB_INFO: u64 = 12;
 pub const SYS_TOUCH_POLL: u64 = 13;
 pub const SYS_SHM_MAP: u64 = 14;
+pub const SYS_TIME_GET: u64 = 15;
 
 pub const KERNEL_CAP_READ: u64 = 1 << 0;
 pub const KERNEL_CAP_WRITE: u64 = 1 << 1;
@@ -136,6 +137,12 @@ impl El0Req {
         self.set_syscall(SYS_SHM_MAP, mem_cap, user_va, 0, 0, 0)
     }
 
+    pub fn set_time_get(&mut self) -> u64 {
+        self.io_words = [0; 8];
+        let ptr = self.io_words.as_mut_ptr() as u64;
+        self.set_syscall(SYS_TIME_GET, ptr, 0, 0, 0, 0)
+    }
+
     pub fn set_shm_write(&mut self, mapped_va: u64, words: [u32; 8]) -> u64 {
         self.op = EL0_OP_SHM_WRITE;
         self.args = [mapped_va, 0, 0, 0, 0, 0];
@@ -161,6 +168,38 @@ impl El0Req {
 
     pub fn fb_bpp(&self) -> u32 {
         (self.io_words[1] >> 32) as u32
+    }
+
+    pub fn time_utc_epoch_sec(&self) -> i64 {
+        self.io_words[0] as i64
+    }
+
+    pub fn time_monotonic_ms(&self) -> u64 {
+        self.io_words[1]
+    }
+
+    pub fn time_cntfrq_hz(&self) -> u64 {
+        self.io_words[2]
+    }
+
+    pub fn time_subsec_ms(&self) -> u32 {
+        (self.io_words[3] & 0xFFFF_FFFF) as u32
+    }
+
+    pub fn time_tz_offset_sec(&self) -> i32 {
+        (self.io_words[3] >> 32) as u32 as i32
+    }
+
+    pub fn time_source_kind(&self) -> u32 {
+        (self.io_words[4] & 0xFFFF_FFFF) as u32
+    }
+
+    pub fn time_clock_24h(&self) -> bool {
+        ((self.io_words[4] >> 32) & 0xFF) != 0
+    }
+
+    pub fn time_wall_valid(&self) -> bool {
+        ((self.io_words[4] >> 40) & 0xFF) != 0
     }
 }
 

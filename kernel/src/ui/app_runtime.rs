@@ -9,7 +9,7 @@
 //! - `REQ-APP-COMMON-006`: Isolated single-app fault containment + recovery notice.
 //! - `REQ-AI-104`: Why Explorer unified causal explanation timeline & CRC32C Notes app.
 
-pub const MAX_APPS: usize = 8;
+pub const MAX_APPS: usize = 9;
 pub const MAX_WHY_EVENTS: usize = 24;
 pub const NOTES_DOC_COUNT: usize = 3;
 pub const NOTES_BUF_CAP: usize = 128;
@@ -38,6 +38,7 @@ pub enum AppSlot {
     Settings = 5,
     AboutDevice = 6,
     Diagnostics = 7,
+    Clock = 8,
 }
 
 impl AppSlot {
@@ -50,6 +51,7 @@ impl AppSlot {
         AppSlot::Settings,
         AppSlot::AboutDevice,
         AppSlot::Diagnostics,
+        AppSlot::Clock,
     ];
 }
 
@@ -401,6 +403,7 @@ impl AppRuntimeEngine {
                 Self::mk_app(AppSlot::Settings, "ind.sys.settings", "Settings", AppClass::SystemSurface, CAP_APP_LAUNCH, 76),
                 Self::mk_app(AppSlot::AboutDevice, "ind.sys.about", "About Ind OS", AppClass::SystemSurface, CAP_APP_LAUNCH, 48),
                 Self::mk_app(AppSlot::Diagnostics, "ind.sys.diag", "Developer Diagnostics", AppClass::SystemSurface, CAP_APP_LAUNCH, 88),
+                Self::mk_app(AppSlot::Clock, "ind.app.clock", "Clock", AppClass::BuiltinApp, CAP_APP_LAUNCH, 64),
             ],
             active_fg: None,
             why_events: [WhyEvent::empty(); MAX_WHY_EVENTS],

@@ -2364,4 +2364,256 @@ mod ux05_accessibility_and_cross_system_quality {
         let mut fb = alloc_fb();
         render_full(&mut fb, &ui, 42);
     }
+
+    #[test]
+    fn sp119_wall_clock_date_leap_rollover_and_ist() {
+        use crate::ui::clock::{is_leap_year, DateTime, TimezoneId};
+
+        assert!(is_leap_year(2000));
+        assert!(is_leap_year(2024));
+        assert!(!is_leap_year(1900));
+        assert!(!is_leap_year(2025));
+        assert!(!is_leap_year(2100));
+
+        // 2024-02-28 20:00:00 UTC -> +05:30 IST rolls into 2024-02-29 01:30:00
+        let leap_utc = 1_709_150_400i64;
+        let dt_ist_leap = DateTime::from_unix_sec(leap_utc, TimezoneId::Ist.offset_sec());
+        assert_eq!((dt_ist_leap.year, dt_ist_leap.month, dt_ist_leap.day, dt_ist_leap.hour, dt_ist_leap.minute), (2024, 2, 29, 1, 30));
+        assert_eq!(dt_ist_leap.to_unix_sec(TimezoneId::Ist.offset_sec()), leap_utc);
+
+        // Non-leap rollover: 2025-02-28 19:00:00 UTC -> 2025-03-01 00:30:00 IST
+        let non_leap_utc = 1_740_769_200i64;
+        let dt_non_leap = DateTime::from_unix_sec(non_leap_utc, TimezoneId::Ist.offset_sec());
+        assert_eq!((dt_non_leap.year, dt_non_leap.month, dt_non_leap.day, dt_non_leap.hour, dt_non_leap.minute), (2025, 3, 1, 0, 30));
+
+        // Month & year rollover: 2026-12-31 19:00:00 UTC -> 2027-01-01 00:30:00 IST
+        let nye_utc = 1_798_743_600i64;
+        let dt_ny = DateTime::from_unix_sec(nye_utc, TimezoneId::Ist.offset_sec());
+        assert_eq!((dt_ny.year, dt_ny.month, dt_ny.day, dt_ny.hour, dt_ny.minute), (2027, 1, 1, 0, 30));
+    }
+
+    fn render_snap(fb: &mut [u32], ui: &IndosShellState, snap: &crate::ui::SystemSnapshot) {
+        let vp = ui.magnifier_viewport();
+        unsafe {
+            let mut painter =
+                HardwareScreenPainter::from_host_buffer(fb, HANOIP_PANEL_WIDTH, HANOIP_PANEL_HEIGHT);
+            painter.set_viewport(vp.zoom_percent, vp.origin_x, vp.origin_y);
+            render_shell_frame(&mut painter, ui, snap);
+            assert_eq!(painter.oob_attempts, 0, "OOB write at zoom {}%", vp.zoom_percent);
+        }
+    }
+
+    #[test]
+    fn sp119_home_and_status_bar_honest_unset_and_pl031_rendering() {
+        use crate::ui::clock::WallClockSource;
+        use crate::ui::SystemSnapshot;
+
+        reset_telemetry_for_test();
+        let mut ui = IndosShellState::new();
+        let mut harness = KernelTouchControllerHarness::new();
+        let mut fb = alloc_fb();
+
+        // 1. Unset HW RTC + uptime_sec = 325: wall clock must stay Unset (epoch=0, never uptime)
+        let mut snap_unset = SystemSnapshot::empty();
+        snap_unset.timer_live = true;
+        snap_unset.uptime_sec = 325;
+        snap_unset.monotonic_ms = 325_000;
+        snap_unset.pm6150_rtc_status = "BLOCKED:SPMI_DRIVER_ABSENT";
+        ui.sync_time_tick(&snap_unset);
+        assert_eq!(ui.resolve_wall_time(&snap_unset), (0, 0, WallClockSource::UnsetMonotonicOnly));
+        render_snap(&mut fb, &ui, &snap_unset);
+
+        // 2. Active QEMU PL031 RTC: 2026-11-29 06:30:00 UTC = 12:00:00 IST
+        let mut snap_rtc = snap_unset;
+        snap_rtc.wall_source = WallClockSource::QemuPl031Rtc;
+        snap_rtc.wall_epoch_sec = 1_795_933_800;
+        snap_rtc.cntfrq_hz = 62_500_000;
+        ui.sync_time_tick(&snap_rtc);
+        assert_eq!(ui.resolve_wall_time(&snap_rtc), (1_795_933_800, 0, WallClockSource::QemuPl031Rtc));
+
+        let mut fb_rtc = alloc_fb();
+        render_snap(&mut fb_rtc, &ui, &snap_rtc);
+        assert_ne!(fb, fb_rtc, "Live RTC frame must render distinctly from unset frame");
+
+        // Tapping Home Hero Clock surface launches ClockApp
+        let hero_tgt = layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::OpenApp(crate::ui::AppSlot::Clock))
+            .copied()
+            .expect("Home hero clock target");
+        tap_target(&mut harness, &mut ui, hero_tgt);
+        assert_eq!(ui.screen, ShellScreen::ClockApp);
+    }
+
+    #[test]
+    fn sp119_clock_app_tabs_tz_manual_adjust_and_pm6150_honesty() {
+        use crate::ui::clock::{ClockTab, TimezoneId, WallClockSource};
+        use crate::ui::SystemSnapshot;
+
+        reset_telemetry_for_test();
+        let mut ui = IndosShellState::new();
+        let mut harness = KernelTouchControllerHarness::new();
+        let mut fb = alloc_fb();
+
+        let mut snap = SystemSnapshot::empty();
+        snap.timer_live = true;
+        snap.cntfrq_hz = 62_500_000;
+        snap.monotonic_ms = 5_000;
+        snap.pm6150_rtc_status = "BLOCKED:SPMI_DRIVER_ABSENT";
+        ui.sync_time_tick(&snap);
+        ui.navigate_to(ShellScreen::ClockApp);
+
+        // Verify zero overlap & punch-hole safety on all 3 Clock tabs
+        for tab in [ClockTab::Clock, ClockTab::Stopwatch, ClockTab::Timer] {
+            ui.clock_app.tab = tab;
+            let tlist = layout_targets(&ui);
+            let targets = tlist.slice();
+            for (i, &t) in targets.iter().enumerate() {
+                assert!(t.h as usize >= crate::ui::tokens::TOUCH_TARGET_MIN_H, "tap target too short on {:?}", tab);
+                for (j, &o) in targets.iter().enumerate() {
+                    if i != j {
+                        let ov = t.x < o.x + o.w && t.x + t.w > o.x && t.y < o.y + o.h && t.y + t.h > o.y;
+                        assert!(!ov, "overlap {:?} vs {:?} in {:?}", t.label, o.label, tab);
+                    }
+                }
+            }
+            render_snap(&mut fb, &ui, &snap);
+            let bar_bg = ui.settings.effective_palette().status_bar_bg;
+            for py in 12usize..52usize {
+                for px in PUNCH_HOLE_X0..PUNCH_HOLE_X1 {
+                    assert_eq!(fb[py * HANOIP_PANEL_WIDTH + px], bar_bg);
+                }
+            }
+        }
+
+        // Switch back to Clock tab, adjust manually (+1h), cycle TZ IST -> UTC, and attempt Sync RTC
+        ui.clock_app.tab = ClockTab::Clock;
+        let plus1h = layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::AdjustWallTimeSec(3600))
+            .copied()
+            .unwrap();
+        tap_target(&mut harness, &mut ui, plus1h);
+        snap.monotonic_ms = 12_000; // +7s monotonic progression
+        let (ep, _, src) = ui.resolve_wall_time(&snap);
+        assert_eq!(src, WallClockSource::UserConfigured);
+        assert_eq!(ep, 1_795_933_800 + 3600 + 7);
+
+        let tz_btn = layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::CycleTimezone)
+            .copied()
+            .unwrap();
+        tap_target(&mut harness, &mut ui, tz_btn);
+        assert_eq!(ui.settings.timezone(), TimezoneId::Utc);
+
+        let sync_btn = layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::SyncHardwareRtc)
+            .copied()
+            .unwrap();
+        tap_target(&mut harness, &mut ui, sync_btn);
+        // Honest fallback when HW RTC is absent (`PM6150 blocked`): returns to Unset instead of fabricating time
+        assert_eq!(ui.resolve_wall_time(&snap).2, WallClockSource::UnsetMonotonicOnly);
+        assert_eq!(ui.status_banner, "Hardware RTC unavailable");
+    }
+
+    #[test]
+    fn sp119_stopwatch_laps_and_countdown_timer_expiration_notification() {
+        use crate::ui::SystemSnapshot;
+
+        reset_telemetry_for_test();
+        let mut ui = IndosShellState::new();
+        let mut noop = || {};
+        let mut snap = SystemSnapshot::empty();
+        snap.timer_live = true;
+        snap.monotonic_ms = 1_000;
+        ui.sync_time_tick(&snap);
+
+        // Stopwatch: Start -> advance 5420ms -> Lap -> advance 5430ms -> Pause -> Reset
+        crate::ui::shell::execute_ui_action(&mut ui, UiAction::ClockStopwatchToggle, true, &mut noop);
+        snap.monotonic_ms = 6_420;
+        ui.sync_time_tick(&snap);
+        crate::ui::shell::execute_ui_action(&mut ui, UiAction::ClockStopwatchLap, true, &mut noop);
+        assert_eq!(ui.clock_app.stopwatch.lap_count, 1);
+        assert_eq!(ui.clock_app.stopwatch.laps_ms[0], 5_420);
+
+        snap.monotonic_ms = 11_850;
+        ui.sync_time_tick(&snap);
+        crate::ui::shell::execute_ui_action(&mut ui, UiAction::ClockStopwatchToggle, true, &mut noop);
+        assert!(!ui.clock_app.stopwatch.running);
+        assert_eq!(ui.clock_app.stopwatch.elapsed_ms(20_000), 10_850);
+        crate::ui::shell::execute_ui_action(&mut ui, UiAction::ClockStopwatchReset, true, &mut noop);
+        assert_eq!(ui.clock_app.stopwatch.lap_count, 0);
+        assert_eq!(ui.clock_app.stopwatch.elapsed_ms(20_000), 0);
+
+        // Countdown timer: +1m (60+60=120s), -10s (110s) -> Start -> expire -> Notification + Dismiss
+        crate::ui::shell::execute_ui_action(&mut ui, UiAction::ClockTimerAdjustSec(60), true, &mut noop);
+        crate::ui::shell::execute_ui_action(&mut ui, UiAction::ClockTimerAdjustSec(-10), true, &mut noop);
+        assert_eq!(ui.clock_app.timer.configured_sec, 110);
+        crate::ui::shell::execute_ui_action(&mut ui, UiAction::ClockTimerToggle, true, &mut noop);
+        assert!(ui.clock_app.timer.running);
+
+        snap.monotonic_ms = 11_850 + 110_000;
+        snap.uptime_sec = 122;
+        ui.sync_time_tick(&snap);
+        assert!(ui.clock_app.timer.expired);
+        assert!(!ui.clock_app.timer.running);
+        assert!(ui.notifications.unread_visible_count() >= 1);
+        assert_eq!(ui.status_banner, "Timer expired");
+
+        crate::ui::shell::execute_ui_action(&mut ui, UiAction::ClockTimerDismiss, true, &mut noop);
+        assert!(!ui.clock_app.timer.expired);
+        assert_eq!(ui.clock_app.timer.remaining_ms(snap.monotonic_ms), 110_000);
+    }
+
+    #[test]
+    fn sp119_settings_system_timezone_and_24h_persistence_under_checksum() {
+        use crate::ui::clock::TimezoneId;
+
+        reset_telemetry_for_test();
+        let mut ui = IndosShellState::new();
+        let mut harness = KernelTouchControllerHarness::new();
+
+        ui.navigate_to(ShellScreen::Settings);
+        ui.settings_category = SettingsCategory::System;
+        let cs0 = ui.settings.checksum();
+        assert_eq!(ui.settings.timezone(), TimezoneId::Ist);
+        assert!(ui.settings.clock_24h());
+
+        let tz_row = layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::CycleTimezone)
+            .copied()
+            .expect("System Settings Timezone row");
+        tap_target(&mut harness, &mut ui, tz_row);
+        assert_eq!(ui.settings.timezone(), TimezoneId::Utc);
+
+        let h24_row = layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::ToggleClock24h)
+            .copied()
+            .expect("System Settings 24h row");
+        tap_target(&mut harness, &mut ui, h24_row);
+        assert!(!ui.settings.clock_24h());
+        assert!(ui.settings.verify_integrity());
+        assert_ne!(ui.settings.checksum(), cs0);
+
+        let reset_row = layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::ResetSettingsDefaults)
+            .copied()
+            .unwrap();
+        tap_target(&mut harness, &mut ui, reset_row);
+        assert_eq!(ui.settings.timezone(), TimezoneId::Ist);
+        assert!(ui.settings.clock_24h());
+        assert!(ui.settings.verify_integrity());
+    }
 }

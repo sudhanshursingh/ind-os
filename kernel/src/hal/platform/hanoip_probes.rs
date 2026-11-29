@@ -185,13 +185,37 @@ impl UsbDwc3ProbeReport {
     }
 }
 
-/// Consolidated `SP-80` / `SP-82` / `SP-84` read-only observer telemetry report.
+/// Read-only `PM6150` QPNP RTC observer report (SM7150 SPMI SID=0, PID 0x6000/0x6100).
+/// Never issues blind SPMI bus transactions when channel arbiter ownership/bus driver is absent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pm6150RtcProbeReport {
+    pub status: ProbeStatus,
+    pub dtb_present: bool,
+    pub spmi_arb_ready: bool,
+    pub rtc_write_dt_flag: bool,
+    pub spmi_channel_bus_ready: bool,
+}
+
+impl Pm6150RtcProbeReport {
+    pub const fn empty() -> Self {
+        Self {
+            status: ProbeStatus::Unprobed,
+            dtb_present: false,
+            spmi_arb_ready: false,
+            rtc_write_dt_flag: false,
+            spmi_channel_bus_ready: false,
+        }
+    }
+}
+
+/// Consolidated `SP-80` / `SP-82` / `SP-84` + `PM6150` RTC read-only observer telemetry report.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HanoipProbesReport {
     pub executed_on_target: bool,
     pub spmi: SpmiProbeReport,
     pub tsens: TsensProbeReport,
     pub usb_dwc3: UsbDwc3ProbeReport,
+    pub pmic_rtc: Pm6150RtcProbeReport,
 }
 
 impl HanoipProbesReport {
@@ -201,6 +225,7 @@ impl HanoipProbesReport {
             spmi: SpmiProbeReport::empty(),
             tsens: TsensProbeReport::empty(),
             usb_dwc3: UsbDwc3ProbeReport::empty(),
+            pmic_rtc: Pm6150RtcProbeReport::empty(),
         }
     }
 }
@@ -631,9 +656,12 @@ pub fn probe_hanoip_silicon_ro() -> HanoipProbesReport {
     let mut tsens0_dtb = false;
     let mut tsens1_dtb = false;
     let mut dwc3_dtb = false;
+    let mut pmic_rtc_dtb = false;
+    let pmic_rtc_wr_flag;
 
     {
         let inv = crate::mm::HARDWARE_INVENTORY.lock();
+        pmic_rtc_wr_flag = inv.dtb.pmic_rtc_write_enabled;
         for i in 0..inv.dtb.mmio_count {
             let m = &inv.dtb.mmio_devices[i];
             if !m.status_ok {
@@ -647,6 +675,8 @@ pub fn probe_hanoip_silicon_ro() -> HanoipProbesReport {
                 tsens1_dtb = true;
             } else if m.base == HANOIP_SSUSB_DWC3_BASE as u64 {
                 dwc3_dtb = true;
+            } else if m.category == crate::mm::dtb::MmioCategory::Rtc && m.compat_str() == "qcom,qpnp-rtc" {
+                pmic_rtc_dtb = true;
             }
         }
     }
@@ -701,15 +731,47 @@ pub fn probe_hanoip_silicon_ro() -> HanoipProbesReport {
         gsnpsid_raw,
         ghwparams0_raw,
     );
+    let pmic_rtc = evaluate_pm6150_rtc_probe(
+        pmic_rtc_dtb,
+        spmi.status.is_ready(),
+        pmic_rtc_wr_flag,
+        false, // SPMI PMIC Arbiter EE/APID channel transaction driver not yet implemented
+    );
 
     let report = HanoipProbesReport {
         executed_on_target: true,
         spmi,
         tsens,
         usb_dwc3,
+        pmic_rtc,
     };
     *PROBES_REPORT.lock() = report;
     report
+}
+
+/// Pure evaluator for Moto G60 `PM6150` QPNP RTC accessibility across SPMI Arbiter v5.
+pub const fn evaluate_pm6150_rtc_probe(
+    dtb_present: bool,
+    spmi_arb_ready: bool,
+    rtc_write_dt_flag: bool,
+    spmi_channel_bus_ready: bool,
+) -> Pm6150RtcProbeReport {
+    let status = if !dtb_present {
+        ProbeStatus::MissingDtbNode
+    } else if !spmi_arb_ready {
+        ProbeStatus::UnmappedMmio
+    } else if !spmi_channel_bus_ready {
+        ProbeStatus::HardwareDisabled
+    } else {
+        ProbeStatus::ProbedReady
+    };
+    Pm6150RtcProbeReport {
+        status,
+        dtb_present,
+        spmi_arb_ready,
+        rtc_write_dt_flag,
+        spmi_channel_bus_ready,
+    }
 }
 
 #[cfg(test)]
@@ -723,9 +785,18 @@ mod tests {
         assert_eq!(rep.spmi.status, ProbeStatus::Unprobed);
         assert_eq!(rep.tsens.status, ProbeStatus::Unprobed);
         assert_eq!(rep.usb_dwc3.status, ProbeStatus::Unprobed);
+        assert_eq!(rep.pmic_rtc.status, ProbeStatus::Unprobed);
         assert!(!rep.spmi.status.is_ready());
         assert!(rep.tsens.tsens0.temp_deci_c.is_none());
         assert_eq!(rep.usb_dwc3.gsnpsid_raw, 0);
+        assert_eq!(
+            evaluate_pm6150_rtc_probe(false, true, true, false).status,
+            ProbeStatus::MissingDtbNode
+        );
+        assert_eq!(
+            evaluate_pm6150_rtc_probe(true, true, true, false).status,
+            ProbeStatus::HardwareDisabled
+        );
     }
 
     #[test]

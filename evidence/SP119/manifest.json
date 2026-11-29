@@ -1,0 +1,39 @@
+{
+  "sprint": "SP-119",
+  "title": "System Time & Clock Experience",
+  "qemu_log": "evidence/SP119/qemu_sp119_live.log",
+  "qemu_meta": "evidence/SP119/qemu_sp119_live.meta.json",
+  "sp119_clock_line": "[SP119-CLOCK] src=PL031 RTC + CNTPCT utc=1795930876 mono_ms=248 ist=11:11:16 Sun, 29 Nov 2026  -  IST (+05:30) pmic=ABSENT ON QEMU VIRT",
+  "frames": {
+    "home_clock": {
+      "file": "evidence/SP119/qemu_home_clock.png",
+      "width": 540,
+      "height": 1230,
+      "png_bytes": 16920,
+      "rgb_crc32": "0x2c37117a"
+    },
+    "clock_tab": {
+      "file": "evidence/SP119/qemu_clock_tab.png",
+      "width": 540,
+      "height": 1230,
+      "png_bytes": 16436,
+      "rgb_crc32": "0xa0fc9330"
+    },
+    "stopwatch_live": {
+      "file": "evidence/SP119/qemu_stopwatch_live.png",
+      "width": 540,
+      "height": 1230,
+      "png_bytes": 13004,
+      "rgb_crc32": "0xe8cc23eb"
+    },
+    "timer_live": {
+      "file": "evidence/SP119/qemu_timer_live.png",
+      "width": 540,
+      "height": 1230,
+      "png_bytes": 14067,
+      "rgb_crc32": "0xd97f5d3a"
+    }
+  },
+  "checks_passed": 15,
+  "checks_total": 15
+}

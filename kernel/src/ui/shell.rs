@@ -11,16 +11,20 @@ use crate::ui::app_runtime::{
     AppLifecycleState, AppRuntimeEngine, AppSlot, WhyEvent, APP_ALL_CAPS, CAP_APP_NOTES_WRITE,
     MAX_APPS, MAX_WHY_EVENTS,
 };
+use crate::ui::clock::{
+    format_date_and_tz, format_stopwatch_ms, format_time_hhmm, format_time_hhmmss,
+    format_weekday_date, ClockAppState, ClockTab, DateTime, TimezoneId, WallClockSource,
+};
 use crate::ui::components::{
     draw_elevated_card, draw_line_segment, draw_mono_string, draw_navigation_bar,
     draw_pill_badge, draw_pill_button, draw_pointer_reticle, draw_rounded_ring, draw_status_bar,
     draw_string_aa, draw_string_centered_aa, fill_rounded_rect, format_bytes_hex_buf,
-    format_deci_c_buf, format_hex32_buf, format_mmss, format_u64_buf, ButtonRole, PixelSurface,
+    format_deci_c_buf, format_hex32_buf, format_u64_buf, ButtonRole, PixelSurface,
 };
 use crate::ui::font::{draw_app_icon, draw_hero_clock, draw_icon, AppIconKind, IconKind};
 use crate::ui::notifications::{
-    AisSafetyMode, ConsentReceiptEntry, NotificationEntry, NotificationManager, ShadeViewTab,
-    CAP_QUICK_SETTINGS_WRITE, MAX_NOTIFS, MAX_RECEIPTS,
+    AisSafetyMode, ConsentReceiptEntry, NotifPriority, NotificationEntry, NotificationManager,
+    ShadeViewTab, CAP_NOTIFY_POST, CAP_QUICK_SETTINGS_WRITE, MAX_NOTIFS, MAX_RECEIPTS,
 };
 use crate::ui::security::UiSecurityHooks;
 use crate::ui::settings_store::{
@@ -53,6 +57,7 @@ pub enum ShellScreen {
     HardwareDiagnostics,
     DisplayTest,
     TouchTest,
+    ClockApp,
 }
 
 impl ShellScreen {
@@ -70,6 +75,7 @@ impl ShellScreen {
             Self::HardwareDiagnostics => "Diagnostics",
             Self::DisplayTest => "Display",
             Self::TouchTest => "Touch",
+            Self::ClockApp => "Clock",
         }
     }
 
@@ -87,6 +93,7 @@ impl ShellScreen {
             (LocaleId::Hindi, Self::HardwareDiagnostics) => "डेवलपर निदान",
             (LocaleId::Hindi, Self::DisplayTest) => "डिस्प्ले लैब",
             (LocaleId::Hindi, Self::TouchTest) => "स्पर्श कैनवास",
+            (LocaleId::Hindi, Self::ClockApp) => "घड़ी",
             (LocaleId::Tamil, Self::Home) => "முகப்பு",
             (LocaleId::Tamil, Self::AppLauncher) => "செயலிகள்",
             (LocaleId::Tamil, Self::QuickSettings) => "விரைவு",
@@ -99,6 +106,7 @@ impl ShellScreen {
             (LocaleId::Tamil, Self::HardwareDiagnostics) => "வளர்ப்பாளர் ஆய்வு",
             (LocaleId::Tamil, Self::DisplayTest) => "திரை சோதனை",
             (LocaleId::Tamil, Self::TouchTest) => "தொடு களம்",
+            (LocaleId::Tamil, Self::ClockApp) => "கடிகாரம்",
             (_, Self::Home) => "Ind OS",
             (_, Self::AppLauncher) => "Applications",
             (_, Self::QuickSettings) => "Quick Settings",
@@ -111,11 +119,12 @@ impl ShellScreen {
             (_, Self::HardwareDiagnostics) => "Developer Diagnostics",
             (_, Self::DisplayTest) => "Display Lab",
             (_, Self::TouchTest) => "Touch Canvas",
+            (_, Self::ClockApp) => "Clock",
         }
     }
 }
 
-pub const ALL_SHELL_SCREENS: [ShellScreen; 12] = [
+pub const ALL_SHELL_SCREENS: [ShellScreen; 13] = [
     ShellScreen::Home,
     ShellScreen::AppLauncher,
     ShellScreen::QuickSettings,
@@ -128,6 +137,7 @@ pub const ALL_SHELL_SCREENS: [ShellScreen; 12] = [
     ShellScreen::HardwareDiagnostics,
     ShellScreen::DisplayTest,
     ShellScreen::TouchTest,
+    ShellScreen::ClockApp,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -175,6 +185,18 @@ pub enum UiAction {
     PrevDisplayPattern,
     ClearTouchPad,
     TouchCanvasSample,
+    CycleTimezone,
+    ToggleClock24h,
+    SetClockTab(ClockTab),
+    AdjustWallTimeSec(i64),
+    SyncHardwareRtc,
+    ClockStopwatchToggle,
+    ClockStopwatchLap,
+    ClockStopwatchReset,
+    ClockTimerAdjustSec(i32),
+    ClockTimerToggle,
+    ClockTimerReset,
+    ClockTimerDismiss,
     ShowUnavailable(&'static str),
 }
 
@@ -328,6 +350,11 @@ pub struct SystemSnapshot {
     pub usb_dwc3_probed_ok: bool,
     pub usb_dwc3_status_label: &'static str,
     pub usb_dwc3_id: u32,
+    pub wall_epoch_sec: i64,
+    pub wall_subsec_ms: u32,
+    pub wall_source: WallClockSource,
+    pub monotonic_ms: u64,
+    pub pm6150_rtc_status: &'static str,
 }
 
 impl SystemSnapshot {
@@ -389,6 +416,11 @@ impl SystemSnapshot {
             usb_dwc3_probed_ok: false,
             usb_dwc3_status_label: "UNPROBED (HOST)",
             usb_dwc3_id: 0,
+            wall_epoch_sec: 0,
+            wall_subsec_ms: 0,
+            wall_source: WallClockSource::UnsetMonotonicOnly,
+            monotonic_ms: 0,
+            pm6150_rtc_status: "UNPROBED (HOST)",
         }
     }
 }
@@ -447,6 +479,7 @@ pub const fn screen_to_app_slot(screen: ShellScreen) -> Option<AppSlot> {
         ShellScreen::Settings => Some(AppSlot::Settings),
         ShellScreen::AboutDevice => Some(AppSlot::AboutDevice),
         ShellScreen::HardwareDiagnostics => Some(AppSlot::Diagnostics),
+        ShellScreen::ClockApp => Some(AppSlot::Clock),
         ShellScreen::Home | ShellScreen::AppLauncher | ShellScreen::QuickSettings | ShellScreen::Recents => None,
     }
 }
@@ -461,6 +494,7 @@ pub const fn app_slot_to_screen(slot: AppSlot) -> ShellScreen {
         AppSlot::Settings => ShellScreen::Settings,
         AppSlot::AboutDevice => ShellScreen::AboutDevice,
         AppSlot::Diagnostics => ShellScreen::HardwareDiagnostics,
+        AppSlot::Clock => ShellScreen::ClockApp,
     }
 }
 
@@ -498,6 +532,11 @@ pub struct IndosShellState {
     pub security_hooks: UiSecurityHooks,
     pub last_audit_seq: Option<u64>,
     pub security_baseline_synced: bool,
+    pub clock_app: ClockAppState,
+    pub manual_epoch_override: Option<(i64, u64)>,
+    pub last_mono_ms: u64,
+    pub last_hw_epoch_sec: i64,
+    pub last_hw_valid: bool,
 }
 
 impl IndosShellState {
@@ -545,6 +584,43 @@ impl IndosShellState {
             security_hooks,
             last_audit_seq: None,
             security_baseline_synced: false,
+            clock_app: ClockAppState::new(),
+            manual_epoch_override: None,
+            last_mono_ms: 0,
+            last_hw_epoch_sec: 0,
+            last_hw_valid: false,
+        }
+    }
+
+    pub fn resolve_wall_time(&self, snap: &SystemSnapshot) -> (i64, u32, WallClockSource) {
+        if let Some((base_utc, base_mono_ms)) = self.manual_epoch_override {
+            let delta_ms = snap.monotonic_ms.saturating_sub(base_mono_ms);
+            let sec = base_utc.saturating_add((delta_ms / 1000) as i64);
+            let sub = (delta_ms % 1000) as u32;
+            (sec, sub, WallClockSource::UserConfigured)
+        } else {
+            (snap.wall_epoch_sec, snap.wall_subsec_ms, snap.wall_source)
+        }
+    }
+
+    pub fn sync_time_tick(&mut self, snap: &SystemSnapshot) {
+        self.clock_sec = snap.uptime_sec;
+        self.last_mono_ms = snap.monotonic_ms;
+        self.last_hw_epoch_sec = snap.wall_epoch_sec;
+        self.last_hw_valid = snap.wall_source.is_valid_wall_clock();
+        if self.clock_app.timer.tick(snap.monotonic_ms) {
+            let _ = self.notifications.post(
+                CAP_NOTIFY_POST,
+                "indos.clock",
+                "Clock",
+                NotifPriority::High,
+                snap.uptime_sec,
+                "Timer Finished",
+                "Countdown timer reached 00:00",
+                None,
+            );
+            self.status_banner = "Timer expired";
+            self.full_dirty = true;
         }
     }
 
@@ -981,6 +1057,17 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                 });
                 next_id += 1;
             }
+            // Hero Clock surface (`targets[13]`, keeps indices `4..=12` intact)
+            t.push(UiTarget {
+                id: next_id,
+                x: 160,
+                y: 120,
+                w: 760,
+                h: 340,
+                label: "Open Clock",
+                role: UiRole::PrimaryCard,
+                action: UiAction::OpenApp(AppSlot::Clock),
+            });
             let _ = next_id;
         }
         ShellScreen::AppLauncher => {
@@ -1041,11 +1128,23 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                 });
                 next_id += 1;
             }
-            // Row 4 (`targets[13]`): Recents & Task Switcher (`y = 1480`)
+            // Row 4 (`targets[13]`): Clock App (`y = 1480`)
+            t.push(UiTarget {
+                id: next_id,
+                x: gx[0],
+                y: 1480,
+                w: 312,
+                h: 248,
+                label: "Clock",
+                role: UiRole::SecondaryCard,
+                action: UiAction::OpenApp(AppSlot::Clock),
+            });
+            next_id += 1;
+            // Row 5 (`targets[14]`): Recents & Task Switcher (`y = 1780`)
             t.push(UiTarget {
                 id: next_id,
                 x: 48,
-                y: 1480,
+                y: 1780,
                 w: 984,
                 h: 112,
                 label: "Recent Apps & Task Switcher",
@@ -1342,11 +1441,13 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                 }
                 SettingsCategory::System => {
                     let sys_rows = [
-                        (316u32, "Language / Locale", UiAction::CycleLocale),
-                        (428u32, "Verify Integrity Checksum", UiAction::VerifySettingsIntegrity),
-                        (540u32, "Restore Factory Defaults", UiAction::ResetSettingsDefaults),
-                        (652u32, "About Ind OS", UiAction::OpenScreen(ShellScreen::AboutDevice)),
-                        (764u32, "Developer Diagnostics", UiAction::OpenScreen(ShellScreen::HardwareDiagnostics)),
+                        (316u32, "Time Zone", UiAction::CycleTimezone),
+                        (412u32, "24-Hour Clock", UiAction::ToggleClock24h),
+                        (508u32, "Language / Locale", UiAction::CycleLocale),
+                        (604u32, "Verify Integrity Checksum", UiAction::VerifySettingsIntegrity),
+                        (700u32, "Restore Factory Defaults", UiAction::ResetSettingsDefaults),
+                        (796u32, "About Ind OS", UiAction::OpenScreen(ShellScreen::AboutDevice)),
+                        (892u32, "Developer Diagnostics", UiAction::OpenScreen(ShellScreen::HardwareDiagnostics)),
                     ];
                     for &(ry, lbl, act) in sys_rows.iter() {
                         t.push(UiTarget {
@@ -1354,7 +1455,7 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                             x: mx,
                             y: ry,
                             w: cw,
-                            h: 112,
+                            h: 96,
                             label: lbl,
                             role: UiRole::SecondaryCard,
                             action: act,
@@ -1624,6 +1725,150 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
             });
             let _ = next_id;
         }
+        ShellScreen::ClockApp => {
+            // Mode Tabs (`targets[4..=6]`, `y = 228, h = 76`)
+            let tabs = [
+                (48u32, "Clock", ClockTab::Clock),
+                (384u32, "Stopwatch", ClockTab::Stopwatch),
+                (720u32, "Timer", ClockTab::Timer),
+            ];
+            for &(tx, lbl, tab) in tabs.iter() {
+                t.push(UiTarget {
+                    id: next_id,
+                    x: tx,
+                    y: 228,
+                    w: 312,
+                    h: 76,
+                    label: lbl,
+                    role: UiRole::PrimaryCard,
+                    action: UiAction::SetClockTab(tab),
+                });
+                next_id += 1;
+            }
+            match ui.clock_app.tab {
+                ClockTab::Clock => {
+                    t.push(UiTarget {
+                        id: next_id,
+                        x: mx,
+                        y: 732,
+                        w: cw,
+                        h: 116,
+                        label: "Time Zone",
+                        role: UiRole::SecondaryCard,
+                        action: UiAction::CycleTimezone,
+                    });
+                    next_id += 1;
+                    t.push(UiTarget {
+                        id: next_id,
+                        x: mx,
+                        y: 868,
+                        w: cw,
+                        h: 116,
+                        label: "24-Hour Clock",
+                        role: UiRole::SecondaryCard,
+                        action: UiAction::ToggleClock24h,
+                    });
+                    next_id += 1;
+                    let row1 = [
+                        (48u32, 230u32, "-1h", UiAction::AdjustWallTimeSec(-3600)),
+                        (298u32, 230u32, "+1h", UiAction::AdjustWallTimeSec(3600)),
+                        (548u32, 230u32, "-15m", UiAction::AdjustWallTimeSec(-900)),
+                        (798u32, 234u32, "+15m", UiAction::AdjustWallTimeSec(900)),
+                    ];
+                    for &(rx, rw, lbl, act) in row1.iter() {
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: rx,
+                            y: 1024,
+                            w: rw,
+                            h: 96,
+                            label: lbl,
+                            role: UiRole::ActionBtn,
+                            action: act,
+                        });
+                        next_id += 1;
+                    }
+                    let row2 = [
+                        (48u32, "-1 Day", UiAction::AdjustWallTimeSec(-86_400)),
+                        (384u32, "+1 Day", UiAction::AdjustWallTimeSec(86_400)),
+                        (720u32, "Sync RTC", UiAction::SyncHardwareRtc),
+                    ];
+                    for &(rx, lbl, act) in row2.iter() {
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: rx,
+                            y: 1140,
+                            w: 312,
+                            h: 96,
+                            label: lbl,
+                            role: UiRole::ActionBtn,
+                            action: act,
+                        });
+                        next_id += 1;
+                    }
+                }
+                ClockTab::Stopwatch => {
+                    let sw_btns = [
+                        (48u32, if ui.clock_app.stopwatch.running { "Pause" } else { "Start" }, UiAction::ClockStopwatchToggle),
+                        (384u32, "Lap", UiAction::ClockStopwatchLap),
+                        (720u32, "Reset", UiAction::ClockStopwatchReset),
+                    ];
+                    for &(bx, lbl, act) in sw_btns.iter() {
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: bx,
+                            y: 820,
+                            w: 312,
+                            h: 108,
+                            label: lbl,
+                            role: UiRole::ActionBtn,
+                            action: act,
+                        });
+                        next_id += 1;
+                    }
+                }
+                ClockTab::Timer => {
+                    let presets = [
+                        (48u32, 230u32, "-10s", UiAction::ClockTimerAdjustSec(-10)),
+                        (298u32, 230u32, "+10s", UiAction::ClockTimerAdjustSec(10)),
+                        (548u32, 230u32, "+1m", UiAction::ClockTimerAdjustSec(60)),
+                        (798u32, 234u32, "+5m", UiAction::ClockTimerAdjustSec(300)),
+                    ];
+                    for &(rx, rw, lbl, act) in presets.iter() {
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: rx,
+                            y: 780,
+                            w: rw,
+                            h: 96,
+                            label: lbl,
+                            role: UiRole::ActionBtn,
+                            action: act,
+                        });
+                        next_id += 1;
+                    }
+                    let act_btns = [
+                        (48u32, if ui.clock_app.timer.running { "Pause" } else { "Start" }, UiAction::ClockTimerToggle),
+                        (384u32, "Dismiss", UiAction::ClockTimerDismiss),
+                        (720u32, "Reset", UiAction::ClockTimerReset),
+                    ];
+                    for &(bx, lbl, act) in act_btns.iter() {
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: bx,
+                            y: 916,
+                            w: 312,
+                            h: 108,
+                            label: lbl,
+                            role: UiRole::ActionBtn,
+                            action: act,
+                        });
+                        next_id += 1;
+                    }
+                }
+            }
+            let _ = next_id;
+        }
     }
     t
 }
@@ -1721,6 +1966,92 @@ pub fn execute_ui_action(
             let next_l = ui.locale().next();
             let _ = ui.settings.set_locale(STORE_ALL_CAPS, next_l);
             ui.status_banner = ui.locale().name();
+            ui.full_dirty = true;
+        }
+        UiAction::CycleTimezone => {
+            let next_tz = ui.settings.timezone().next();
+            let _ = ui.settings.set_timezone(STORE_ALL_CAPS, next_tz);
+            ui.status_banner = next_tz.label();
+            ui.full_dirty = true;
+        }
+        UiAction::ToggleClock24h => {
+            let next_24h = !ui.settings.clock_24h();
+            let _ = ui.settings.set_clock_24h(STORE_ALL_CAPS, next_24h);
+            ui.status_banner = if next_24h { "24-hour clock" } else { "12-hour clock" };
+            ui.full_dirty = true;
+        }
+        UiAction::SetClockTab(tab) => {
+            ui.clock_app.tab = tab;
+            ui.status_banner = match tab {
+                ClockTab::Clock => "World & System Clock",
+                ClockTab::Stopwatch => "Monotonic Stopwatch",
+                ClockTab::Timer => "Countdown Timer",
+            };
+            ui.full_dirty = true;
+        }
+        UiAction::AdjustWallTimeSec(delta) => {
+            let cur_utc = if let Some((base_utc, base_mono_ms)) = ui.manual_epoch_override {
+                base_utc.saturating_add((ui.last_mono_ms.saturating_sub(base_mono_ms) / 1000) as i64)
+            } else if ui.last_hw_valid {
+                ui.last_hw_epoch_sec
+            } else {
+                // Honest explicit user manual entry anchor (`2026-11-29 06:30:00 UTC` = `12:00:00 IST`)
+                1_795_933_800
+            };
+            ui.manual_epoch_override = Some((cur_utc.saturating_add(delta), ui.last_mono_ms));
+            ui.status_banner = "Manual wall clock adjusted";
+            ui.full_dirty = true;
+        }
+        UiAction::SyncHardwareRtc => {
+            ui.manual_epoch_override = None;
+            ui.status_banner = if ui.last_hw_valid {
+                "Synced to hardware RTC"
+            } else {
+                "Hardware RTC unavailable"
+            };
+            ui.full_dirty = true;
+        }
+        UiAction::ClockStopwatchToggle => {
+            ui.clock_app.stopwatch.start_or_pause(ui.last_mono_ms);
+            ui.status_banner = if ui.clock_app.stopwatch.running {
+                "Stopwatch running"
+            } else {
+                "Stopwatch paused"
+            };
+            ui.full_dirty = true;
+        }
+        UiAction::ClockStopwatchLap => {
+            ui.clock_app.stopwatch.record_lap(ui.last_mono_ms);
+            ui.status_banner = "Stopwatch lap recorded";
+            ui.full_dirty = true;
+        }
+        UiAction::ClockStopwatchReset => {
+            ui.clock_app.stopwatch.reset();
+            ui.status_banner = "Stopwatch reset";
+            ui.full_dirty = true;
+        }
+        UiAction::ClockTimerAdjustSec(delta) => {
+            ui.clock_app.timer.adjust_sec(delta);
+            ui.status_banner = "Timer preset updated";
+            ui.full_dirty = true;
+        }
+        UiAction::ClockTimerToggle => {
+            ui.clock_app.timer.start_or_pause(ui.last_mono_ms);
+            ui.status_banner = if ui.clock_app.timer.running {
+                "Timer running"
+            } else {
+                "Timer paused"
+            };
+            ui.full_dirty = true;
+        }
+        UiAction::ClockTimerReset => {
+            ui.clock_app.timer.reset();
+            ui.status_banner = "Timer reset";
+            ui.full_dirty = true;
+        }
+        UiAction::ClockTimerDismiss => {
+            ui.clock_app.timer.dismiss();
+            ui.status_banner = "Timer alert dismissed";
             ui.full_dirty = true;
         }
         UiAction::ToggleReticle => {
@@ -2398,10 +2729,13 @@ pub fn evaluate_shell_refresh(
     diag_changed: bool,
 ) -> ShellRefreshKind {
     let diag_live = ui.screen == ShellScreen::HardwareDiagnostics && second_changed && diag_changed;
+    let clock_live = ui.screen == ShellScreen::ClockApp
+        && (second_changed || ui.clock_app.stopwatch.running || ui.clock_app.timer.running);
     if first_frame
         || ui.full_dirty
         || timer_changed
         || diag_live
+        || clock_live
         || (ui.settings.magnifier_percent() > 100 && ui.dirty_rect.is_some())
     {
         ui.full_dirty = false;
@@ -2419,12 +2753,12 @@ pub fn evaluate_shell_refresh(
     }
     if second_changed {
         if ui.screen == ShellScreen::Home {
-            // Update Home clock region cleanly every second without redrawing whole frame
+            // Update Home clock & date region cleanly every second without redrawing whole frame
             ui.mark_region_dirty(DirtyRect {
-                x: 240,
-                y: 224,
-                w: 600,
-                h: 148,
+                x: 160,
+                y: 120,
+                w: 760,
+                h: 340,
             });
         } else {
             ui.mark_region_dirty(DirtyRect::STATUS_BAR);
@@ -2473,37 +2807,69 @@ fn render_home_screen<S: PixelSurface + ?Sized>(
     // Soft ambient wallpaper tonal disc below status bar (zero overlap with punch-hole)
     fill_rounded_rect(surf, 160, 120, 760, 340, 170, pal.wallpaper_arc);
 
-    // Calm greeting badge centered in upper canvas
+    let (wall_epoch, _, wall_src) = ui.resolve_wall_time(snap);
+    let tz: TimezoneId = ui.settings.timezone();
+    let is_24h = ui.settings.clock_24h();
+
+    // Calm status badge centered above hero clock (pure ASCII so 8x16 glyph bitmap renders cleanly)
+    let badge_lbl = if ui.clock_app.timer.expired {
+        "Timer Finished!"
+    } else if ui.clock_app.timer.running {
+        "Clock - Timer Active"
+    } else if ui.clock_app.stopwatch.running {
+        "Clock - Stopwatch"
+    } else {
+        "Ind OS - Active"
+    };
+    let badge_x = if badge_lbl.len() > 16 { 384 } else { 408 };
     draw_pill_badge(
         surf,
-        404,
+        badge_x,
         142,
         44,
-        "Ind OS · Active",
-        pal.saffron_soft,
-        pal.saffron,
+        badge_lbl,
+        if ui.clock_app.timer.expired { pal.alert } else { pal.saffron_soft },
+        if ui.clock_app.timer.expired { pal.on_accent } else { pal.saffron },
         2,
     );
 
-    // Sleek smooth-stroke geometric clock (`MM:SS` genuine uptime since boot)
-    let mut clk_buf = [0u8; 8];
-    let clk = if snap.timer_live {
-        format_mmss(snap.uptime_sec, &mut clk_buf)
+    // Genuine hardware/manual wall-clock readout (`HH:MM` or `--:--` when unset — never uptime)
+    if wall_src.is_valid_wall_clock() {
+        let dt = DateTime::from_unix_sec(wall_epoch, tz.offset_sec());
+        let mut clk_buf = [0u8; 12];
+        let clk = format_time_hhmm(dt, is_24h, false, &mut clk_buf);
+        draw_hero_clock(surf, HANOIP_WIDTH / 2, 224, clk, pal.text0, pal.saffron);
+        if !is_24h {
+            let ampm = if dt.hour < 12 { "AM" } else { "PM" };
+            draw_pill_badge(surf, 768, 250, 44, ampm, pal.accent_soft, pal.accent, 2);
+        }
+        let mut date_buf = [0u8; 48];
+        let date_str = format_date_and_tz(dt, tz, &mut date_buf);
+        draw_string_centered_aa(
+            surf,
+            140,
+            378,
+            800,
+            44,
+            date_str,
+            pal.text1,
+            pal.wallpaper_arc,
+            2,
+        );
     } else {
-        "00:00"
-    };
-    draw_hero_clock(surf, HANOIP_WIDTH / 2, 224, clk, pal.text0, pal.saffron);
-    draw_string_centered_aa(
-        surf,
-        140,
-        378,
-        800,
-        44,
-        "Session time  ·  Swipe down for controls",
-        pal.text1,
-        pal.wallpaper_arc,
-        2,
-    );
+        draw_hero_clock(surf, HANOIP_WIDTH / 2, 224, "--:--", pal.text1, pal.warn);
+        draw_string_centered_aa(
+            surf,
+            140,
+            378,
+            800,
+            44,
+            "Time Unset  -  Tap clock to set time",
+            pal.warn,
+            pal.wallpaper_arc,
+            2,
+        );
+    }
 
     let sc = ui.text_scale().body_scale();
     let cap = ui.captured_target_idx;
@@ -2689,7 +3055,7 @@ fn render_app_launcher<S: PixelSurface + ?Sized>(
     targets: &[UiTarget],
     pal: &ThemePalette,
 ) {
-    render_screen_title(surf, ui.screen.title(ui.locale()), Some("9 Ind OS apps & tools ready"), ui, pal);
+    render_screen_title(surf, ui.screen.title(ui.locale()), Some("10 Ind OS apps & tools ready"), ui, pal);
 
     draw_string_aa(surf, 48, 286, "System & Personalization", pal.text1, pal.base0, 2);
     surf.fill_rect(48, 330, CONTENT_W - 24, 1, pal.border_subtle);
@@ -2772,6 +3138,21 @@ fn render_app_launcher<S: PixelSurface + ?Sized>(
         }
         draw_string_centered_aa(
             surf, t.x as usize, iy + 148, t.w as usize, 48, t.label, pal.text0,
+            if pressed { pal.accent_soft } else { pal.base0 }, 2,
+        );
+    }
+
+    if let Some((idx, clk_t)) = find_target_by_action(targets, UiAction::OpenApp(AppSlot::Clock)) {
+        let pressed = cap == Some(idx);
+        let focused = k_focus == Some(idx);
+        if pressed || focused {
+            fill_rounded_rect(surf, clk_t.x as usize, clk_t.y as usize, clk_t.w as usize, clk_t.h as usize, RADIUS_L, pal.accent_soft);
+        }
+        let ix = clk_t.x as usize + (clk_t.w as usize - 132) / 2;
+        let iy = clk_t.y as usize + 22;
+        draw_app_icon(surf, ix, iy, 132, AppIconKind::Clock, pal);
+        draw_string_centered_aa(
+            surf, clk_t.x as usize, iy + 148, clk_t.w as usize, 48, clk_t.label, pal.text0,
             if pressed { pal.accent_soft } else { pal.base0 }, 2,
         );
     }
@@ -3560,10 +3941,13 @@ fn render_settings<S: PixelSurface + ?Sized>(
             }
         }
         SettingsCategory::System => {
-            draw_elevated_card(surf, SCREEN_MARGIN_X, 316, CONTENT_W, 560, RADIUS_L, pal.base1, false, false, pal);
+            draw_elevated_card(surf, SCREEN_MARGIN_X, 316, CONTENT_W, 672, RADIUS_L, pal.base1, false, false, pal);
             let mut rbuf = [0u8; 40];
             let rev_s = format_count_label("Rev #", ui.settings.revision() as usize, "", &mut rbuf);
+            let fmt_s = if ui.settings.clock_24h() { "24-Hour" } else { "12-Hour" };
             for &(act, val, div) in [
+                (UiAction::CycleTimezone, ui.settings.timezone().label(), true),
+                (UiAction::ToggleClock24h, fmt_s, true),
                 (UiAction::CycleLocale, ui.locale().name(), true),
                 (UiAction::VerifySettingsIntegrity, rev_s, true),
                 (UiAction::ResetSettingsDefaults, "Factory safe", true),
@@ -3576,17 +3960,17 @@ fn render_settings<S: PixelSurface + ?Sized>(
             }
 
             // Honest Storage Posture Card (`INV-UFS-JRN-003` + checksum)
-            draw_elevated_card(surf, SCREEN_MARGIN_X, 912, CONTENT_W, 200, RADIUS_L, pal.surface_alt, false, false, pal);
+            draw_elevated_card(surf, SCREEN_MARGIN_X, 1016, CONTENT_W, 196, RADIUS_L, pal.surface_alt, false, false, pal);
             let mut cbuf = [0u8; 20];
             let c_hex = format_u64_buf(ui.settings.checksum(), &mut cbuf);
-            draw_string_aa(surf, SCREEN_MARGIN_X + 30, 944, "Persistence Posture", pal.text0, pal.surface_alt, sc);
-            draw_string_aa(surf, SCREEN_MARGIN_X + 30, 998, PersistencePosture::RamOnlyGuarded.detail_label(), pal.text1, pal.surface_alt, 2);
-            draw_mono_string(surf, SCREEN_MARGIN_X + 30, 1052, "FNV1A:", pal.text1, 2);
-            draw_mono_string(surf, SCREEN_MARGIN_X + 160, 1052, c_hex, pal.accent, 2);
+            draw_string_aa(surf, SCREEN_MARGIN_X + 30, 1044, "Persistence Posture", pal.text0, pal.surface_alt, sc);
+            draw_string_aa(surf, SCREEN_MARGIN_X + 30, 1098, PersistencePosture::RamOnlyGuarded.detail_label(), pal.text1, pal.surface_alt, 2);
+            draw_mono_string(surf, SCREEN_MARGIN_X + 30, 1152, "FNV1A:", pal.text1, 2);
+            draw_mono_string(surf, SCREEN_MARGIN_X + 160, 1152, c_hex, pal.accent, 2);
         }
     }
 
-    draw_string_centered_aa(surf, 100, 1180, 880, 44, ui.status_banner, pal.text1, pal.base0, 2);
+    draw_string_centered_aa(surf, 100, 1244, 880, 44, ui.status_banner, pal.text1, pal.base0, 2);
 }
 
 fn render_about<S: PixelSurface + ?Sized>(
@@ -3802,6 +4186,16 @@ fn render_diagnostics<S: PixelSurface + ?Sized>(
         draw_mono_string(surf, 660, 1676, format_hex32_buf(snap.usb_dwc3_id as u64, &mut b_usb), pal.ok, 2);
     }
 
+    draw_mono_string(surf, 64, 1728, "PM6150RTC:", pal.text1, 2);
+    draw_mono_string(
+        surf,
+        280,
+        1728,
+        snap.pm6150_rtc_status,
+        if snap.wall_source.is_valid_wall_clock() { pal.ok } else { pal.warn },
+        2,
+    );
+
     let sc = ui.text_scale().body_scale();
     let cap = ui.captured_target_idx;
     let k_focus = if ui.pointer_k58 { Some(ui.focus_idx) } else { None };
@@ -3957,6 +4351,283 @@ fn render_touch_test<S: PixelSurface + ?Sized>(
     );
 }
 
+fn format_hms_u32(total_sec: u32, buf: &mut [u8; 10]) -> &str {
+    let h = total_sec / 3600;
+    let m = (total_sec / 60) % 60;
+    let s = total_sec % 60;
+    let mut pos = 0usize;
+    if h > 0 {
+        let hh = h.min(99) as u8;
+        buf[pos] = b'0' + (hh / 10);
+        buf[pos + 1] = b'0' + (hh % 10);
+        buf[pos + 2] = b':';
+        pos += 3;
+    }
+    buf[pos] = b'0' + ((m as u8) / 10);
+    buf[pos + 1] = b'0' + ((m as u8) % 10);
+    buf[pos + 2] = b':';
+    buf[pos + 3] = b'0' + ((s as u8) / 10);
+    buf[pos + 4] = b'0' + ((s as u8) % 10);
+    pos += 5;
+    core::str::from_utf8(&buf[..pos]).unwrap_or("00:00")
+}
+
+fn render_clock_app<S: PixelSurface + ?Sized>(
+    surf: &mut S,
+    ui: &IndosShellState,
+    snap: &SystemSnapshot,
+    targets: &[UiTarget],
+    pal: &ThemePalette,
+) {
+    render_screen_title(
+        surf,
+        "Clock",
+        Some("System wall clock, stopwatch & countdown timer"),
+        ui,
+        pal,
+    );
+
+    let sc = ui.text_scale().body_scale();
+    let cap = ui.captured_target_idx;
+    let k_focus = if ui.pointer_k58 { Some(ui.focus_idx) } else { None };
+
+    // Top mode tabs (`targets[4..=6]`)
+    for idx in 4usize..=6 {
+        let t = targets[idx];
+        let active = match (idx, ui.clock_app.tab) {
+            (4, ClockTab::Clock) | (5, ClockTab::Stopwatch) | (6, ClockTab::Timer) => true,
+            _ => false,
+        };
+        draw_pill_button(
+            surf,
+            t.x as usize,
+            t.y as usize,
+            t.w as usize,
+            t.h as usize,
+            38,
+            t.label,
+            if active { ButtonRole::Primary } else { ButtonRole::Secondary },
+            cap == Some(idx),
+            k_focus == Some(idx),
+            sc,
+            pal,
+        );
+    }
+
+    match ui.clock_app.tab {
+        ClockTab::Clock => {
+            draw_elevated_card(surf, 48, 332, CONTENT_W, 372, RADIUS_L, pal.base1, false, false, pal);
+            let (wall_epoch, _, wall_src) = ui.resolve_wall_time(snap);
+            let tz = ui.settings.timezone();
+            let is_24h = ui.settings.clock_24h();
+            let src_bg = if wall_src.is_valid_wall_clock() { pal.saffron_soft } else { pal.surface_alt };
+            let src_fg = if wall_src.is_valid_wall_clock() { pal.saffron } else { pal.warn };
+            draw_pill_badge(surf, 76, 356, 40, wall_src.label(), src_bg, src_fg, 2);
+
+            if wall_src.is_valid_wall_clock() {
+                let dt = DateTime::from_unix_sec(wall_epoch, tz.offset_sec());
+                let mut hms_buf = [0u8; 16];
+                let hms = format_time_hhmmss(dt, is_24h, &mut hms_buf);
+                let hero_digits = if hms.len() >= 8 { &hms[..8] } else { hms };
+                draw_hero_clock(surf, HANOIP_WIDTH / 2, 424, hero_digits, pal.text0, pal.saffron);
+                if !is_24h {
+                    let ampm = if dt.hour < 12 { "AM" } else { "PM" };
+                    draw_pill_badge(surf, 920, 444, 44, ampm, pal.accent_soft, pal.accent, 2);
+                }
+                let mut wd_buf = [0u8; 24];
+                let wd_str = format_weekday_date(dt, &mut wd_buf);
+                draw_string_centered_aa(surf, 80, 580, 920, 40, wd_str, pal.text0, pal.base1, sc);
+                draw_string_centered_aa(surf, 80, 628, 920, 40, tz.region(), pal.text1, pal.base1, 2);
+            } else {
+                draw_hero_clock(surf, HANOIP_WIDTH / 2, 424, "--:--:--", pal.text1, pal.warn);
+                draw_string_centered_aa(
+                    surf,
+                    80,
+                    588,
+                    920,
+                    40,
+                    "Hardware RTC unavailable - tap +/- below to set manually",
+                    pal.warn,
+                    pal.base1,
+                    2,
+                );
+            }
+
+            if let Some((idx, t)) = find_target_by_action(targets, UiAction::CycleTimezone) {
+                render_grouped_row(surf, t, tz.label(), cap == Some(idx), k_focus == Some(idx), true, sc, pal);
+            }
+            let fmt_val = if is_24h { "24-Hour" } else { "12-Hour" };
+            if let Some((idx, t)) = find_target_by_action(targets, UiAction::ToggleClock24h) {
+                render_grouped_row(surf, t, fmt_val, cap == Some(idx), k_focus == Some(idx), false, sc, pal);
+            }
+
+            for idx in 9usize..targets.len() {
+                let t = targets[idx];
+                let role = if matches!(t.action, UiAction::SyncHardwareRtc) {
+                    ButtonRole::Primary
+                } else {
+                    ButtonRole::Secondary
+                };
+                draw_pill_button(
+                    surf,
+                    t.x as usize,
+                    t.y as usize,
+                    t.w as usize,
+                    t.h as usize,
+                    32,
+                    t.label,
+                    role,
+                    cap == Some(idx),
+                    k_focus == Some(idx),
+                    2,
+                    pal,
+                );
+            }
+
+            // Hardware Provenance Card (`y = 1276..1580`)
+            draw_elevated_card(surf, 48, 1276, CONTENT_W, 300, RADIUS_L, pal.surface_alt, false, false, pal);
+            draw_string_aa(surf, 76, 1308, "Hardware Time Source & Policy", pal.text0, pal.surface_alt, sc);
+            let mut fq_buf = [0u8; 20];
+            draw_mono_string(surf, 76, 1364, "SOURCE:", pal.text1, 2);
+            draw_mono_string(surf, 240, 1364, wall_src.label(), pal.accent, 2);
+            draw_mono_string(surf, 76, 1412, "CNTFRQ:", pal.text1, 2);
+            draw_mono_string(surf, 240, 1412, format_u64_buf(snap.cntfrq_hz, &mut fq_buf), pal.text0, 2);
+            draw_mono_string(surf, 520, 1412, "HZ", pal.text1, 2);
+            draw_mono_string(surf, 76, 1460, "HANOIP:", pal.text1, 2);
+            draw_mono_string(surf, 240, 1460, snap.pm6150_rtc_status, pal.warn, 2);
+            draw_string_aa(
+                surf,
+                76,
+                1514,
+                "Monotonic CNTPCT_EL0 ticks continuously with zero synthetic RTC",
+                pal.text1,
+                pal.surface_alt,
+                2,
+            );
+        }
+        ClockTab::Stopwatch => {
+            draw_elevated_card(surf, 48, 332, CONTENT_W, 448, RADIUS_L, pal.base1, false, false, pal);
+            let elapsed_ms = ui.clock_app.stopwatch.elapsed_ms(snap.monotonic_ms);
+            let state_lbl = if ui.clock_app.stopwatch.running {
+                "Running (CNTPCT_EL0)"
+            } else if elapsed_ms > 0 {
+                "Paused"
+            } else {
+                "Ready"
+            };
+            draw_pill_badge(
+                surf,
+                76,
+                356,
+                40,
+                state_lbl,
+                if ui.clock_app.stopwatch.running { pal.accent_soft } else { pal.surface_alt },
+                if ui.clock_app.stopwatch.running { pal.ok } else { pal.text1 },
+                2,
+            );
+
+            let mut sw_buf = [0u8; 16];
+            let sw_str = format_stopwatch_ms(elapsed_ms, &mut sw_buf);
+            let hero_mmss = if sw_str.len() >= 5 { &sw_str[..5] } else { "00:00" };
+            draw_hero_clock(surf, HANOIP_WIDTH / 2, 424, hero_mmss, pal.text0, pal.saffron);
+            draw_string_centered_aa(surf, 120, 594, 840, 64, sw_str, pal.accent, pal.base1, 4);
+
+            for idx in 7usize..=9 {
+                if idx < targets.len() {
+                    let t = targets[idx];
+                    let role = if idx == 7 { ButtonRole::Primary } else { ButtonRole::Secondary };
+                    draw_pill_button(
+                        surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, 40, t.label,
+                        role, cap == Some(idx), k_focus == Some(idx), sc, pal,
+                    );
+                }
+            }
+
+            draw_elevated_card(surf, 48, 972, CONTENT_W, 420, RADIUS_L, pal.surface_alt, false, false, pal);
+            draw_string_aa(surf, 76, 1004, "Recorded Laps (Most Recent First)", pal.text0, pal.surface_alt, sc);
+            if ui.clock_app.stopwatch.lap_count == 0 {
+                draw_string_aa(surf, 76, 1076, "No laps recorded yet - tap Lap while running", pal.text1, pal.surface_alt, 2);
+            } else {
+                for li in 0..(ui.clock_app.stopwatch.lap_count as usize).min(4) {
+                    let ly = 1072 + li * 72;
+                    let mut lb = [b'L', b'a', b'p', b' ', b'1', b':'];
+                    lb[4] = b'1' + (li as u8);
+                    let lap_lbl = core::str::from_utf8(&lb).unwrap_or("Lap:");
+                    let mut lms_b = [0u8; 16];
+                    let lms_s = format_stopwatch_ms(ui.clock_app.stopwatch.laps_ms[li], &mut lms_b);
+                    draw_mono_string(surf, 76, ly, lap_lbl, pal.text1, 3);
+                    draw_mono_string(surf, 260, ly, lms_s, pal.text0, 3);
+                }
+            }
+        }
+        ClockTab::Timer => {
+            draw_elevated_card(surf, 48, 332, CONTENT_W, 408, RADIUS_L, pal.base1, false, false, pal);
+            let rem_ms = ui.clock_app.timer.remaining_ms(snap.monotonic_ms);
+            let rem_sec = if ui.clock_app.timer.running && rem_ms > 0 {
+                ((rem_ms + 999) / 1000) as u32
+            } else {
+                (rem_ms / 1000) as u32
+            };
+            let badge_s = if ui.clock_app.timer.expired {
+                "EXPIRED - Timer Reached 00:00"
+            } else if ui.clock_app.timer.running {
+                "Counting Down"
+            } else {
+                "Ready"
+            };
+            draw_pill_badge(
+                surf,
+                76,
+                356,
+                40,
+                badge_s,
+                if ui.clock_app.timer.expired { pal.alert } else { pal.saffron_soft },
+                if ui.clock_app.timer.expired { pal.on_accent } else { pal.saffron },
+                2,
+            );
+            let mut rem_b = [0u8; 10];
+            let rem_s = format_hms_u32(rem_sec, &mut rem_b);
+            draw_hero_clock(surf, HANOIP_WIDTH / 2, 424, rem_s, pal.text0, pal.saffron);
+
+            let mut pre_b = [0u8; 10];
+            let pre_s = format_hms_u32(ui.clock_app.timer.configured_sec, &mut pre_b);
+            draw_string_aa(surf, 360, 614, "Configured:", pal.text1, pal.base1, 2);
+            draw_mono_string(surf, 560, 614, pre_s, pal.accent, 2);
+
+            for idx in 7usize..targets.len() {
+                let t = targets[idx];
+                let role = if matches!(t.action, UiAction::ClockTimerToggle) {
+                    ButtonRole::Primary
+                } else {
+                    ButtonRole::Secondary
+                };
+                draw_pill_button(
+                    surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, 36, t.label,
+                    role, cap == Some(idx), k_focus == Some(idx), 2, pal,
+                );
+            }
+
+            draw_elevated_card(surf, 48, 1068, CONTENT_W, 200, RADIUS_L, pal.surface_alt, false, false, pal);
+            draw_string_aa(surf, 76, 1104, "Countdown Engine", pal.text0, pal.surface_alt, sc);
+            draw_string_aa(
+                surf,
+                76,
+                1162,
+                if ui.clock_app.timer.expired {
+                    "Notification posted to system shade - tap Dismiss or Reset"
+                } else {
+                    "Driven by ARM64 CNTPCT_EL0 monotonic counter (sleep-free)"
+                },
+                if ui.clock_app.timer.expired { pal.alert } else { pal.text1 },
+                pal.surface_alt,
+                2,
+            );
+        }
+    }
+
+    draw_string_centered_aa(surf, 100, 1620, 880, 44, ui.status_banner, pal.text1, pal.base0, 2);
+}
+
 /// Renders active Ind OS Shell screen via pure `PixelSurface` (`zero unsafe`).
 pub fn render_shell_frame<S: PixelSurface + ?Sized>(
     surf: &mut S,
@@ -3983,6 +4654,7 @@ pub fn render_shell_frame<S: PixelSurface + ?Sized>(
         ShellScreen::HardwareDiagnostics => render_diagnostics(surf, ui, snap, t_slice, &pal),
         ShellScreen::DisplayTest => render_display_test(surf, ui, t_slice, &pal),
         ShellScreen::TouchTest => render_touch_test(surf, ui, t_slice, &pal),
+        ShellScreen::ClockApp => render_clock_app(surf, ui, snap, t_slice, &pal),
     }
 
     let captured_nav = match ui.captured_target_idx {
@@ -4025,10 +4697,13 @@ pub fn render_status_only<S: PixelSurface + ?Sized>(
     snap: &SystemSnapshot,
 ) {
     let pal = ui.settings.effective_palette();
+    let (wall_epoch, _, wall_src) = ui.resolve_wall_time(snap);
     draw_status_bar(
         surf,
-        snap.uptime_sec,
-        snap.timer_live,
+        wall_epoch,
+        wall_src.is_valid_wall_clock(),
+        ui.settings.timezone(),
+        ui.settings.clock_24h(),
         snap.touch_ap_ready,
         ui.screen == ShellScreen::Home,
         ui.theme().short_label(),

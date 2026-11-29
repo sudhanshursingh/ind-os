@@ -743,6 +743,7 @@ pub fn draw_hero_clock<S: PixelSurface + ?Sized>(
             b'7' => 0b0000_111,
             b'8' => 0b1111_111,
             b'9' => 0b1101_111,
+            b'-' => 0b1000_000,
             _ => 0,
         };
         let half_h = (dh - thick) / 2;
@@ -790,6 +791,7 @@ pub enum AppIconKind {
     Notes,
     WhyExplorer,
     Recents,
+    Clock,
 }
 
 /// Renders rich rounded-squircle App Icons with coordinated inner geometric glyphs.
@@ -815,6 +817,7 @@ pub fn draw_app_icon<S: PixelSurface + ?Sized>(
         AppIconKind::Notes => (0xFFD9_8A16, 0xFFFF_FFFF, 0xFFFF_EECC),
         AppIconKind::WhyExplorer => (0xFF22_6B9E, 0xFFFF_FFFF, 0xFF9E_EAFF),
         AppIconKind::Recents => (0xFF4B_3FA3, 0xFFFF_FFFF, pal.saffron),
+        AppIconKind::Clock => (0xFF1E_2C4A, 0xFFFF_FFFF, pal.saffron),
     };
 
     fill_rounded_rect(surf, x, y, size, size, rad, bg);
@@ -920,6 +923,24 @@ pub fn draw_app_icon<S: PixelSurface + ?Sized>(
             let ch = (inner * 3) / 4;
             fill_rounded_rect(surf, ix, iy, cw, ch, 12, hi);
             fill_rounded_rect(surf, ix + inner - cw, iy + inner - ch, cw, ch, 12, fg);
+        }
+        AppIconKind::Clock => {
+            let ring_t = (inner / 7).max(6);
+            fill_rounded_rect(surf, ix, iy, inner, inner, inner / 2, fg);
+            fill_rounded_rect(
+                surf,
+                ix + ring_t,
+                iy + ring_t,
+                inner - ring_t * 2,
+                inner - ring_t * 2,
+                (inner - ring_t * 2) / 2,
+                bg,
+            );
+            let cx = x + size / 2;
+            let cy = y + size / 2;
+            let hand_t = (inner / 10).max(5);
+            fill_rounded_rect(surf, cx - hand_t / 2, iy + ring_t + 6, hand_t, (cy - (iy + ring_t + 6)) + hand_t / 2, 2, fg);
+            fill_rounded_rect(surf, cx - hand_t / 2, cy - hand_t / 2, inner / 3, hand_t, 2, hi);
         }
     }
 }

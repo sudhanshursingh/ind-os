@@ -2106,6 +2106,7 @@ pub fn collect_system_snapshot(uptime_sec: u32, timer_live: bool) -> crate::ui::
     let (k58, vol_down, vol_up) = unsafe { get_key_levels() };
     let (cap_irq, cap_poll, _k58_cnt, _) = unsafe { get_event_source_counts() };
     let low_samples = super::ilitek_tddi::count_int9_low_samples(&tp.int9_samples);
+    let ts = crate::time::snapshot_now();
 
     crate::ui::SystemSnapshot {
         build_hash: option_env!("INDK_GIT_HASH").unwrap_or("29E34AD4"),
@@ -2164,6 +2165,11 @@ pub fn collect_system_snapshot(uptime_sec: u32, timer_live: bool) -> crate::ui::
         usb_dwc3_probed_ok: probes.usb_dwc3.status.is_ready(),
         usb_dwc3_status_label: probes.usb_dwc3.status.as_label(),
         usb_dwc3_id: probes.usb_dwc3.gsnpsid_raw,
+        wall_epoch_sec: ts.utc_epoch_sec,
+        wall_subsec_ms: ts.subsec_ms,
+        wall_source: ts.source,
+        monotonic_ms: ts.monotonic_ms,
+        pm6150_rtc_status: ts.pm6150_rtc_status,
     }
 }
 
@@ -2228,6 +2234,11 @@ pub fn collect_system_snapshot(uptime_sec: u32, timer_live: bool) -> crate::ui::
         usb_dwc3_probed_ok: false,
         usb_dwc3_status_label: "UNPROBED (HOST)",
         usb_dwc3_id: 0,
+        wall_epoch_sec: 0,
+        wall_subsec_ms: 0,
+        wall_source: crate::ui::clock::WallClockSource::UnsetMonotonicOnly,
+        monotonic_ms: (uptime_sec as u64).saturating_mul(1000),
+        pm6150_rtc_status: "UNPROBED (HOST)",
     }
 }
 
@@ -2292,9 +2303,13 @@ pub unsafe fn render_dashboard(
     let mut ui = crate::ui::IndosShellState::with_security_hooks(
         crate::consent::KERNEL_UI_SECURITY_HOOKS,
     );
-    ui.clock_sec = uptime_sec;
     ui.sync_security_baseline();
     let snap = collect_system_snapshot(uptime_sec, false);
+    ui.sync_time_tick(&snap);
+    crate::time::set_tz_and_format(
+        ui.settings.timezone().offset_sec(),
+        ui.settings.clock_24h(),
+    );
     crate::ui::shell::render_shell_frame(painter, &ui, &snap);
 }
 
@@ -2384,19 +2399,23 @@ pub fn run_interactive_display_loop() -> ! {
             }
         }
 
-        ui_state.clock_sec = current_second as u32;
+        let snap = collect_system_snapshot(current_second as u32, timer_live);
+        ui_state.sync_time_tick(&snap);
+        crate::time::set_tz_and_format(
+            ui_state.settings.timezone().offset_sec(),
+            ui_state.settings.clock_24h(),
+        );
         if hw_initialized {
-            let boot_snap = collect_system_snapshot(current_second as u32, timer_live);
             let before_cnt = ui_state.notifications.visible_count();
             ui_state.notifications.sync_real_system_state(
-                boot_snap.touch_ap_ready,
-                boot_snap.display_verified,
-                boot_snap.ufs_ro_guard,
+                snap.touch_ap_ready,
+                snap.display_verified,
+                snap.ufs_ro_guard,
                 current_second as u32,
             );
             ui_state.runtime.sync_boot_causes(
-                boot_snap.touch_ap_ready,
-                boot_snap.ufs_ro_guard,
+                snap.touch_ap_ready,
+                snap.ufs_ro_guard,
                 current_second as u32,
             );
             if ui_state.notifications.visible_count() != before_cnt {
@@ -2429,7 +2448,6 @@ pub fn run_interactive_display_loop() -> ! {
                 last_timer_live = timer_live;
                 last_keys = keys;
                 last_tp_sig = tp_sig;
-                let snap = collect_system_snapshot(current_second as u32, timer_live);
                 let vp = ui_state.magnifier_viewport();
                 for &fb_addr in &[HANOIP_SPLASH_FB_PRIMARY, HANOIP_SPLASH_FB_SECONDARY] {
                     pet_watchdog();
@@ -2443,7 +2461,6 @@ pub fn run_interactive_display_loop() -> ! {
                 last_second = current_second;
                 last_keys = keys;
                 last_tp_sig = tp_sig;
-                let snap = collect_system_snapshot(current_second as u32, timer_live);
                 let vp = ui_state.magnifier_viewport();
                 for &fb_addr in &[HANOIP_SPLASH_FB_PRIMARY, HANOIP_SPLASH_FB_SECONDARY] {
                     pet_watchdog();

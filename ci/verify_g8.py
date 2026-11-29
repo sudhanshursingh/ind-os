@@ -71,36 +71,42 @@ def main():
     else:
         check("manifest_live.json present (skipping contents)", False)
 
-    # 3. Host UX tests: 131 passed
+    # 3. Host UX tests
     print("\n[3] Host UX tests (cargo test --lib)")
     rc, out = run("cargo test --manifest-path userspace/ux/Cargo.toml --lib 2>&1")
-    m = re.search(r"(\d+) passed", out)
-    count = int(m.group(1)) if m else 0
-    check(f"UX host tests: {count}/131 passed", count >= 131, f"exit={rc}")
+    m = re.search(r"(\d+) passed;\s*(\d+) failed", out)
+    passed3 = int(m.group(1)) if m else 0
+    failed3 = int(m.group(2)) if m else -1
+    tot3 = passed3 + failed3 if m else 0
+    check(f"UX host tests: {passed3}/{tot3} passed", rc == 0 and failed3 == 0 and passed3 >= 131, f"exit={rc}")
 
-    # 4. Emulator UI tests: 42 passed
+    # 4. Emulator UI tests
     print("\n[4] Emulator UI tests")
     with tempfile.TemporaryDirectory() as td:
         rc1, o1 = run(f"rustc --edition 2021 --test {REPO}/tools/emulator_ui_test.rs -o {td}/emulator_ui_test 2>&1")
         if rc1 == 0:
-            rc2, o2 = run(f"{td}/emulator_ui_test 2>&1")
-            m2 = re.search(r"(\d+) passed", o2)
-            cnt2 = int(m2.group(1)) if m2 else 0
-            check(f"Emulator UI tests: {cnt2}/42 passed", cnt2 >= 42, f"compile_exit={rc1} run_exit={rc2}")
+            rc2, o2 = run(f"{td}/emulator_ui_test --test-threads=1 2>&1")
+            m2 = re.search(r"(\d+) passed;\s*(\d+) failed", o2)
+            p2 = int(m2.group(1)) if m2 else 0
+            f2 = int(m2.group(2)) if m2 else -1
+            t2 = p2 + f2 if m2 else 0
+            check(f"Emulator UI tests: {p2}/{t2} passed", rc2 == 0 and f2 == 0 and p2 >= 42, f"compile_exit={rc1} run_exit={rc2}")
         else:
             check("Emulator UI tests compiled", False, f"exit={rc1}")
 
-    # 5. Security spine UI tests: 11 passed
+    # 5. Security spine UI tests
     print("\n[5] Security spine UI tests")
     with tempfile.TemporaryDirectory() as td:
         rc1, o1 = run(
             f"rustc --edition 2021 --test {REPO}/tools/security_spine_ui_test.rs -o {td}/sec_spine_test 2>&1"
         )
         if rc1 == 0:
-            rc2, o2 = run(f"{td}/sec_spine_test 2>&1")
-            m2 = re.search(r"(\d+) passed", o2)
-            cnt2 = int(m2.group(1)) if m2 else 0
-            check(f"Security spine tests: {cnt2}/11 passed", cnt2 >= 11, f"compile_exit={rc1} run_exit={rc2}")
+            rc2, o2 = run(f"{td}/sec_spine_test --test-threads=1 2>&1")
+            m2 = re.search(r"(\d+) passed;\s*(\d+) failed", o2)
+            p2 = int(m2.group(1)) if m2 else 0
+            f2 = int(m2.group(2)) if m2 else -1
+            t2 = p2 + f2 if m2 else 0
+            check(f"Security spine tests: {p2}/{t2} passed", rc2 == 0 and f2 == 0 and p2 >= 11, f"compile_exit={rc1} run_exit={rc2}")
         else:
             check("Security spine tests compiled", False, f"exit={rc1}")
 

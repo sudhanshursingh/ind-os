@@ -249,6 +249,7 @@ pub fn run_early_bootstrap(dtb_addr: usize) -> (usize, arch::aarch64::CpuFeature
         // SP-80/82/84: Strictly read-only silicon observer MMIO apertures (SPMI Core, TSENS0/1 SROT+TM, USB DWC3)
         let _ = crate::hal::platform::hanoip_probes::map_hanoip_probe_apertures(&mut kernel_pt_mgr);
     }
+    let _ = crate::time::map_wall_clock_mmio(&mut kernel_pt_mgr);
 
     // Test 16KB Kernel Page Mapping
     let test_virt_kernel = 0xFFFF_8000_3FFC_0000;
@@ -3011,4 +3012,270 @@ pub fn run_verification_stages(kernel_root: usize) {
 
     // Stage 154: Phase 9.5 Live Statistical CNTPCT_EL0 Profiler (QEMU_VIRT ONLY)
     crate::telemetry::profiler::run_g95_kernel_profiler("G9.5 LIVE KERNEL PROFILE");
+
+    // Stage 157: SP-119 Live System Wall Clock, PL031 RTC, CNTPCT_EL0 & Clock UI Verification
+    run_sp119_live_clock_verification();
+}
+
+struct Sp119BandSurface<'a> {
+    y_offset: usize,
+    band_h: usize,
+    buf: &'a mut [u32],
+}
+
+impl<'a> crate::ui::PixelSurface for Sp119BandSurface<'a> {
+    fn width(&self) -> usize {
+        crate::ui::HANOIP_WIDTH
+    }
+
+    fn height(&self) -> usize {
+        crate::ui::HANOIP_HEIGHT
+    }
+
+    fn fill_rect(&mut self, x: usize, y: usize, w: usize, h: usize, color: u32) {
+        let band_end = self.y_offset + self.band_h;
+        let x0 = x.min(crate::ui::HANOIP_WIDTH);
+        let x1 = x.saturating_add(w).min(crate::ui::HANOIP_WIDTH);
+        let y0 = y.max(self.y_offset).min(band_end);
+        let y1 = y.saturating_add(h).min(band_end);
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        let rgb = color & 0x00FF_FFFF;
+        for py in y0..y1 {
+            let row_off = (py - self.y_offset) * crate::ui::HANOIP_WIDTH;
+            self.buf[row_off + x0..row_off + x1].fill(rgb);
+        }
+    }
+
+    fn draw_char(&mut self, x: usize, y: usize, c: u8, color: u32, scale: usize) {
+        if scale == 0 || x >= crate::ui::HANOIP_WIDTH {
+            return;
+        }
+        let band_end = self.y_offset + self.band_h;
+        let gh = 16usize.saturating_mul(scale);
+        if y.saturating_add(gh) <= self.y_offset || y >= band_end {
+            return;
+        }
+        let glyph = crate::ui::font::glyph_bitmap(c);
+        for (row, &byte) in glyph.iter().enumerate() {
+            if byte == 0 {
+                continue;
+            }
+            let mut col = 0usize;
+            while col < 8 {
+                if (byte & (0x80 >> col)) != 0 {
+                    let run_start = col;
+                    while col < 8 && (byte & (0x80 >> col)) != 0 {
+                        col += 1;
+                    }
+                    self.fill_rect(
+                        x + run_start * scale,
+                        y + row * scale,
+                        (col - run_start) * scale,
+                        scale,
+                        color,
+                    );
+                } else {
+                    col += 1;
+                }
+            }
+        }
+    }
+}
+
+fn dump_sp119_live_frame_rle(
+    name: &str,
+    ui: &crate::ui::IndosShellState,
+    snap: &crate::ui::shell::SystemSnapshot,
+    band_buf: &mut [u32],
+) {
+    const BAND_H: usize = 82;
+    const BANDS: usize = crate::ui::HANOIP_HEIGHT / BAND_H; // 30 * 82 = 2460
+    const OUT_W: usize = crate::ui::HANOIP_WIDTH / 2; // 540
+    const OUT_H: usize = crate::ui::HANOIP_HEIGHT / 2; // 1230
+
+    println!("[SP119_FB:{}:{}x{}]", name, OUT_W, OUT_H);
+    let mut line_runs = 0usize;
+    let mut cur_rgb: u32 = 0;
+    let mut cur_cnt: u32 = 0;
+
+    for b in 0..BANDS {
+        let y_off = b * BAND_H;
+        band_buf.fill(0);
+        {
+            let mut surf = Sp119BandSurface {
+                y_offset: y_off,
+                band_h: BAND_H,
+                buf: band_buf,
+            };
+            crate::ui::shell::render_shell_frame(&mut surf, ui, snap);
+        }
+        for dy in 0..(BAND_H / 2) {
+            let r0 = (dy * 2) * crate::ui::HANOIP_WIDTH;
+            let r1 = r0 + crate::ui::HANOIP_WIDTH;
+            for dx in 0..OUT_W {
+                let sx = dx * 2;
+                let p00 = band_buf[r0 + sx];
+                let p01 = band_buf[r0 + sx + 1];
+                let p10 = band_buf[r1 + sx];
+                let p11 = band_buf[r1 + sx + 1];
+                let r = (((p00 >> 16) & 0xFF) + ((p01 >> 16) & 0xFF) + ((p10 >> 16) & 0xFF) + ((p11 >> 16) & 0xFF)) >> 2;
+                let g = (((p00 >> 8) & 0xFF) + ((p01 >> 8) & 0xFF) + ((p10 >> 8) & 0xFF) + ((p11 >> 8) & 0xFF)) >> 2;
+                let bl = ((p00 & 0xFF) + (p01 & 0xFF) + (p10 & 0xFF) + (p11 & 0xFF)) >> 2;
+                let avg = (r << 16) | (g << 8) | bl;
+                if cur_cnt == 0 {
+                    cur_rgb = avg;
+                    cur_cnt = 1;
+                } else if avg == cur_rgb {
+                    cur_cnt += 1;
+                } else {
+                    crate::print!("{}x{:06X} ", cur_cnt, cur_rgb);
+                    line_runs += 1;
+                    if line_runs >= 48 {
+                        println!("");
+                        line_runs = 0;
+                    }
+                    cur_rgb = avg;
+                    cur_cnt = 1;
+                }
+            }
+        }
+    }
+    if cur_cnt > 0 {
+        println!("{}x{:06X}", cur_cnt, cur_rgb);
+    } else if line_runs > 0 {
+        println!("");
+    }
+    println!("[SP119_FB_END:{}]", name);
+}
+
+fn run_sp119_live_clock_verification() {
+    use crate::ui::app_runtime::AppSlot;
+    use crate::ui::clock::{format_date_and_tz, format_time_hhmmss, ClockTab, DateTime, TimezoneId, WallClockSource};
+    use crate::ui::settings_store::{SystemSettingsStore, STORE_ALL_CAPS};
+    use crate::ui::shell::{execute_ui_action, IndosShellState, SystemSnapshot, UiAction};
+
+    let t0 = crate::time::snapshot_now();
+    assert!(t0.cntfrq_hz > 0, "CNTFRQ_EL0 must be non-zero");
+
+    // Verify ARMv8 monotonic counter progression with CPU ticks
+    let c0 = drivers::timer::read_count_serialized();
+    for _ in 0..40_000 {
+        core::hint::spin_loop();
+    }
+    let c1 = drivers::timer::read_count_serialized();
+    assert!(c1 > c0, "CNTPCT_EL0 must strictly advance");
+    let t1 = crate::time::snapshot_now();
+    assert!(t1.monotonic_ms >= t0.monotonic_ms, "Monotonic ms regressed");
+
+    // Verify PL031 QEMU RTC vs honest Hanoip unset boundary
+    if PLATFORM != "hanoip" {
+        assert_eq!(t0.source, WallClockSource::QemuPl031Rtc, "QEMU virt must ground wall clock on PL031 RTC");
+        assert!(t0.pl031_present, "DTB PL031 must be verified");
+        assert!(t0.utc_epoch_sec > 1_700_000_000, "PL031 epoch must be real post-2023 UTC time");
+    } else {
+        assert!(!t0.source.is_valid_wall_clock(), "Hanoip must remain unset until SPMI/user configured");
+    }
+
+    // Leap-year & timezone rollover sanity on live target
+    let leap_day = DateTime::from_unix_sec(1_709_164_800, 0); // 2024-02-29 00:00:00 UTC
+    assert_eq!((leap_day.year, leap_day.month, leap_day.day), (2024, 2, 29));
+    let non_leap = DateTime::from_unix_sec(1_740_787_200, 0); // 2025-03-01 00:00:00 UTC
+    assert_eq!((non_leap.year, non_leap.month, non_leap.day), (2025, 3, 1));
+    let ist_roll = DateTime::from_unix_sec(1_795_978_800, TimezoneId::Ist.offset_sec()); // 2026-11-29 19:00 UTC
+    assert_eq!((ist_roll.year, ist_roll.month, ist_roll.day, ist_roll.hour, ist_roll.minute), (2026, 11, 30, 0, 30));
+
+    // Verify SettingsStore timezone & 24h persistence checksum
+    let mut store = SystemSettingsStore::new();
+    assert_eq!(store.timezone(), TimezoneId::Ist);
+    assert!(store.clock_24h());
+    let cs0 = store.checksum();
+    assert!(store.set_timezone(STORE_ALL_CAPS, TimezoneId::Utc).is_ok());
+    assert!(store.set_clock_24h(STORE_ALL_CAPS, false).is_ok());
+    assert_ne!(store.checksum(), cs0);
+    assert!(store.set_timezone(STORE_ALL_CAPS, TimezoneId::Ist).is_ok());
+    assert!(store.set_clock_24h(STORE_ALL_CAPS, true).is_ok());
+
+    let dt_ist = DateTime::from_unix_sec(t1.utc_epoch_sec, TimezoneId::Ist.offset_sec());
+    let mut hms_buf = [0u8; 16];
+    let mut date_buf = [0u8; 48];
+    let hms_s = format_time_hhmmss(dt_ist, true, &mut hms_buf);
+    let date_s = format_date_and_tz(dt_ist, TimezoneId::Ist, &mut date_buf);
+
+    println!(
+        " [SP119-CLOCK] src={} utc={} mono_ms={} ist={} {} pmic={}",
+        t1.source.label(),
+        t1.utc_epoch_sec,
+        t1.monotonic_ms,
+        hms_s,
+        date_s,
+        t1.pm6150_rtc_status
+    );
+
+    // Build live shell snapshot & verify Clock App / Stopwatch / Timer flow on real monotonic time
+    let mut snap = SystemSnapshot::empty();
+    snap.timer_live = true;
+    snap.uptime_sec = (t1.monotonic_ms / 1000) as u32;
+    snap.cntfrq_hz = t1.cntfrq_hz;
+    snap.wall_epoch_sec = t1.utc_epoch_sec;
+    snap.wall_subsec_ms = t1.subsec_ms;
+    snap.wall_source = t1.source;
+    snap.monotonic_ms = t1.monotonic_ms;
+    snap.pm6150_rtc_status = t1.pm6150_rtc_status;
+
+    let mut ui = IndosShellState::with_security_hooks(crate::consent::KERNEL_UI_SECURITY_HOOKS);
+    ui.sync_security_baseline();
+    ui.sync_time_tick(&snap);
+
+    let dump_fb = crate::time::dtb_bootargs_contains("sp119_fb_dump");
+    let mut band_buf = if dump_fb {
+        alloc::vec![0u32; crate::ui::HANOIP_WIDTH * 82]
+    } else {
+        Vec::new()
+    };
+
+    if dump_fb {
+        dump_sp119_live_frame_rle("home_clock", &ui, &snap, &mut band_buf);
+    }
+
+    let mut noop = || {};
+    execute_ui_action(&mut ui, UiAction::OpenApp(AppSlot::Clock), true, &mut noop);
+    if dump_fb {
+        dump_sp119_live_frame_rle("clock_tab", &ui, &snap, &mut band_buf);
+    }
+
+    // Exercise Stopwatch with genuine CNTPCT_EL0 advancement (>= 25 real ms)
+    execute_ui_action(&mut ui, UiAction::SetClockTab(ClockTab::Stopwatch), true, &mut noop);
+    execute_ui_action(&mut ui, UiAction::ClockStopwatchToggle, true, &mut noop);
+    let sw_target_ms = snap.monotonic_ms.saturating_add(25);
+    let mut t_lap = crate::time::snapshot_now();
+    while t_lap.monotonic_ms < sw_target_ms {
+        core::hint::spin_loop();
+        t_lap = crate::time::snapshot_now();
+    }
+    snap.monotonic_ms = t_lap.monotonic_ms;
+    snap.wall_epoch_sec = t_lap.utc_epoch_sec;
+    snap.wall_subsec_ms = t_lap.subsec_ms;
+    ui.sync_time_tick(&snap);
+    execute_ui_action(&mut ui, UiAction::ClockStopwatchLap, true, &mut noop);
+    assert_eq!(ui.clock_app.stopwatch.lap_count, 1);
+    assert!(ui.clock_app.stopwatch.laps_ms[0] >= 25);
+    if dump_fb {
+        dump_sp119_live_frame_rle("stopwatch_live", &ui, &snap, &mut band_buf);
+    }
+
+    // Exercise Timer preset & UI state
+    execute_ui_action(&mut ui, UiAction::SetClockTab(ClockTab::Timer), true, &mut noop);
+    execute_ui_action(&mut ui, UiAction::ClockTimerAdjustSec(60), true, &mut noop);
+    execute_ui_action(&mut ui, UiAction::ClockTimerToggle, true, &mut noop);
+    assert!(ui.clock_app.timer.running);
+    if dump_fb {
+        dump_sp119_live_frame_rle("timer_live", &ui, &snap, &mut band_buf);
+    }
+
+    stage_marker!(
+        "157_SP119_TIME_CLOCK_LIVE",
+        "Wall-clock PL031 RTC + CNTPCT_EL0 + IST + Clock UI live verified"
+    );
 }

@@ -35,6 +35,7 @@ LOCK_RANK = {
     "HARDWARE_INVENTORY": 10,
     "FRAME_ALLOCATOR": 11,
     "UX_INPUT_QUEUE": 12,
+    "WALL_CLOCK": 13,
 }
 
 # Declared nested edges `(outer, inner)` encoded in kernel/src/formal_models.rs
@@ -198,7 +199,7 @@ def main():
             log_txt = f.read()
 
     record("[SP-116] CapRights lattice & depth-6 revocation verified in QEMU", "[SP-116]" in log_txt and "anti-ABA=true" in log_txt)
-    record("[SP-117] Spinlock DAG acyclicity verified in QEMU", "[SP-117]" in log_txt and "visited=13" in log_txt and "cyclic_inversions_caught=10" in log_txt)
+    record("[SP-117] Spinlock DAG acyclicity verified in QEMU", "[SP-117]" in log_txt and "visited=14" in log_txt and "cyclic_inversions_caught=10" in log_txt)
     record("[SP-118] AuditLog 128-entry SHA-256 chain & reserve verified in QEMU", "[SP-118]" in log_txt and "chain=128/128" in log_txt and "seal=true" in log_txt)
     record("[STAGE:156_G10_INTERNAL_MODELS_PASS] marker present", "STAGE:156_G10_INTERNAL_MODELS_PASS" in log_txt)
 
