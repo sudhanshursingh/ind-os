@@ -15,7 +15,17 @@
 
 pub const HANOIP_SPMI_ARB_CORE_BASE: usize = 0x0C44_0000;
 pub const HANOIP_SPMI_ARB_CORE_MAP_SIZE: usize = 0x4000;
+pub const HANOIP_SPMI_ARB_CNFG_BASE: usize = 0x0C40_A000;
+pub const HANOIP_SPMI_ARB_CNFG_MAP_BASE: usize = 0x0C40_8000;
+pub const HANOIP_SPMI_ARB_CNFG_MAP_SIZE: usize = 0x4000;
+pub const HANOIP_SPMI_ARB_OBSRVR_BASE: usize = 0x0E60_0000;
+pub const HANOIP_SPMI_ARB_OBSRVR_EE0_MAP_SIZE: usize = 0x1_0000;
 pub const SPMI_REG_ARB_VERSION: usize = 0x0000;
+pub const SPMI_REG_ARB_FEATURES: usize = 0x0004;
+pub const SPMI_REG_APID_MAP_BASE: usize = 0x0900;
+pub const SPMI_REG_OWNERSHIP_BASE: usize = 0x0700;
+pub const SPMI_PPID_PM6150_RTC_RW: u16 = 0x0060;
+pub const SPMI_PPID_PM6150L_WLED_CTRL: u16 = 0x05D8;
 
 pub const HANOIP_TSENS_SROT_MAP_BASE: usize = 0x0C22_0000;
 pub const HANOIP_TSENS_SROT_MAP_SIZE: usize = 0x4000;
@@ -85,10 +95,19 @@ pub struct SpmiProbeReport {
     pub status: ProbeStatus,
     pub dtb_present: bool,
     pub mmio_mapped: bool,
+    pub cnfg_mapped: bool,
+    pub obsrvr_mapped: bool,
     pub arb_version_raw: u32,
+    pub features_raw: u32,
     pub major: u8,
     pub minor: u16,
     pub step: u16,
+    pub max_periphs: u16,
+    pub mapped_apids: u16,
+    pub rtc_apid: Option<u16>,
+    pub rtc_owner_ee: Option<u8>,
+    pub wled_ctrl_apid: Option<u16>,
+    pub wled_ctrl_owner_ee: Option<u8>,
 }
 
 impl SpmiProbeReport {
@@ -97,10 +116,19 @@ impl SpmiProbeReport {
             status: ProbeStatus::Unprobed,
             dtb_present: false,
             mmio_mapped: false,
+            cnfg_mapped: false,
+            obsrvr_mapped: false,
             arb_version_raw: 0,
+            features_raw: 0,
             major: 0,
             minor: 0,
             step: 0,
+            max_periphs: 0,
+            mapped_apids: 0,
+            rtc_apid: None,
+            rtc_owner_ee: None,
+            wled_ctrl_apid: None,
+            wled_ctrl_owner_ee: None,
         }
     }
 }
@@ -372,6 +400,8 @@ impl HanoipProbesReport {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProbeApertureMapResult {
     pub spmi_core_mapped: bool,
+    pub spmi_cnfg_mapped: bool,
+    pub spmi_obsrvr_mapped: bool,
     pub tsens_srot_mapped: bool,
     pub tsens_tm_mapped: bool,
     pub usb_dwc3_mapped: bool,
@@ -381,6 +411,8 @@ impl ProbeApertureMapResult {
     pub const fn unmapped() -> Self {
         Self {
             spmi_core_mapped: false,
+            spmi_cnfg_mapped: false,
+            spmi_obsrvr_mapped: false,
             tsens_srot_mapped: false,
             tsens_tm_mapped: false,
             usb_dwc3_mapped: false,
@@ -427,50 +459,96 @@ pub const fn evaluate_spmi_probe(
     mmio_mapped: bool,
     arb_version_raw: u32,
 ) -> SpmiProbeReport {
+    evaluate_spmi_v5_tables(
+        dtb_present,
+        mmio_mapped,
+        false,
+        false,
+        arb_version_raw,
+        0,
+        0,
+        None,
+        None,
+        None,
+        None,
+    )
+}
+
+/// Pure decoder: evaluate full `SP-80` SPMI v5 arbiter + APID ownership discovery snapshot.
+pub const fn evaluate_spmi_v5_tables(
+    dtb_present: bool,
+    core_mapped: bool,
+    cnfg_mapped: bool,
+    obsrvr_mapped: bool,
+    arb_version_raw: u32,
+    features_raw: u32,
+    mapped_apids: u16,
+    rtc_apid: Option<u16>,
+    rtc_owner_ee: Option<u8>,
+    wled_ctrl_apid: Option<u16>,
+    wled_ctrl_owner_ee: Option<u8>,
+) -> SpmiProbeReport {
     if !dtb_present {
         return SpmiProbeReport {
             status: ProbeStatus::MissingDtbNode,
             dtb_present: false,
-            mmio_mapped,
-            arb_version_raw: 0,
-            major: 0,
-            minor: 0,
-            step: 0,
+            mmio_mapped: core_mapped,
+            cnfg_mapped,
+            obsrvr_mapped,
+            ..SpmiProbeReport::empty()
         };
     }
-    if !mmio_mapped {
+    if !core_mapped {
         return SpmiProbeReport {
             status: ProbeStatus::UnmappedMmio,
             dtb_present: true,
             mmio_mapped: false,
-            arb_version_raw: 0,
-            major: 0,
-            minor: 0,
-            step: 0,
+            cnfg_mapped,
+            obsrvr_mapped,
+            ..SpmiProbeReport::empty()
         };
     }
     let major = ((arb_version_raw >> 28) & 0x0F) as u8;
     let minor = ((arb_version_raw >> 16) & 0x0FFF) as u16;
     let step = (arb_version_raw & 0xFFFF) as u16;
-    if arb_version_raw == 0 || arb_version_raw == 0xFFFF_FFFF || major == 0 {
+    let max_periphs = (features_raw & 0x07FF) as u16;
+    if arb_version_raw == 0 || arb_version_raw == 0xFFFF_FFFF || major < 5 {
         return SpmiProbeReport {
             status: ProbeStatus::HardwareDisabled,
             dtb_present: true,
             mmio_mapped: true,
+            cnfg_mapped,
+            obsrvr_mapped,
             arb_version_raw,
+            features_raw,
             major,
             minor,
             step,
+            max_periphs,
+            mapped_apids,
+            rtc_apid,
+            rtc_owner_ee,
+            wled_ctrl_apid,
+            wled_ctrl_owner_ee,
         };
     }
     SpmiProbeReport {
         status: ProbeStatus::ProbedReady,
         dtb_present: true,
         mmio_mapped: true,
+        cnfg_mapped,
+        obsrvr_mapped,
         arb_version_raw,
+        features_raw,
         major,
         minor,
         step,
+        max_periphs,
+        mapped_apids,
+        rtc_apid,
+        rtc_owner_ee,
+        wled_ctrl_apid,
+        wled_ctrl_owner_ee,
     }
 }
 
@@ -703,6 +781,12 @@ pub fn map_hanoip_probe_apertures(
     let spmi_core_mapped = pt_mgr
         .map_device_mmio_region(HANOIP_SPMI_ARB_CORE_BASE, HANOIP_SPMI_ARB_CORE_MAP_SIZE)
         .is_ok();
+    let spmi_cnfg_mapped = pt_mgr
+        .map_device_mmio_region(HANOIP_SPMI_ARB_CNFG_MAP_BASE, HANOIP_SPMI_ARB_CNFG_MAP_SIZE)
+        .is_ok();
+    let spmi_obsrvr_mapped = pt_mgr
+        .map_device_mmio_region(HANOIP_SPMI_ARB_OBSRVR_BASE, HANOIP_SPMI_ARB_OBSRVR_EE0_MAP_SIZE)
+        .is_ok();
     let tsens_srot_mapped = pt_mgr
         .map_device_mmio_region(HANOIP_TSENS_SROT_MAP_BASE, HANOIP_TSENS_SROT_MAP_SIZE)
         .is_ok();
@@ -715,6 +799,8 @@ pub fn map_hanoip_probe_apertures(
 
     let res = ProbeApertureMapResult {
         spmi_core_mapped,
+        spmi_cnfg_mapped,
+        spmi_obsrvr_mapped,
         tsens_srot_mapped,
         tsens_tm_mapped,
         usb_dwc3_mapped,
@@ -828,13 +914,68 @@ pub fn probe_hanoip_silicon_ro() -> HanoipProbesReport {
 
     let maps = probe_aperture_map_status();
 
-    // SP-80: Read-only PMIC Arbiter core ID (never issue chnls/obsrvr SPMI transactions).
-    let spmi_arb_ver = if spmi_dtb && maps.spmi_core_mapped {
-        unsafe { mmio_read_ro(HANOIP_SPMI_ARB_CORE_BASE + SPMI_REG_ARB_VERSION) }
-    } else {
-        0
-    };
-    let spmi = evaluate_spmi_probe(spmi_dtb, maps.spmi_core_mapped, spmi_arb_ver);
+    // SP-80: Passive read-only PMIC Arbiter core ID, FEATURES, APID_MAP & CNFG Ownership scan.
+    let (spmi_arb_ver, spmi_features, mapped_apids, rtc_apid, rtc_owner_ee, wled_ctrl_apid, wled_ctrl_owner_ee) =
+        if spmi_dtb && maps.spmi_core_mapped {
+            // SAFETY: `spmi_core_mapped` verifies TTBR1 DEVICE_MMIO covers `0x0C44_0000..0x0C44_4000`.
+            let ver = unsafe { mmio_read_ro(HANOIP_SPMI_ARB_CORE_BASE + SPMI_REG_ARB_VERSION) };
+            // SAFETY: Offset `0x0004` lies inside mapped 16 KiB `spmi_core` window.
+            let feat = unsafe { mmio_read_ro(HANOIP_SPMI_ARB_CORE_BASE + SPMI_REG_ARB_FEATURES) };
+            let mut count = 0u16;
+            let mut r_apid = None;
+            let mut r_ee = None;
+            let mut w_apid = None;
+            let mut w_ee = None;
+            let major = ((ver >> 28) & 0x0F) as u8;
+            if ver != 0xFFFF_FFFF && major >= 5 {
+                let raw_max = (feat & 0x07FF) as usize;
+                let scan_limit = if raw_max == 0 || raw_max > 512 { 512 } else { raw_max };
+                for apid in 0..scan_limit {
+                    // SAFETY: `apid < 512` keeps `0x0900 + 4*apid < 0x1100` inside mapped `spmi_core`.
+                    let map_v = unsafe {
+                        mmio_read_ro(HANOIP_SPMI_ARB_CORE_BASE + SPMI_REG_APID_MAP_BASE + 4 * apid)
+                    };
+                    let ppid = ((map_v >> 8) & 0x0FFF) as u16;
+                    if ppid != 0 {
+                        count = count.saturating_add(1);
+                        let owner = if maps.spmi_cnfg_mapped {
+                            // SAFETY: `spmi_cnfg_mapped` maps `0x0C40_8000..0x0C40_C000`, covering `0x0C40_A700..0x0C40_AF00`.
+                            let own_raw = unsafe {
+                                mmio_read_ro(
+                                    HANOIP_SPMI_ARB_CNFG_BASE + SPMI_REG_OWNERSHIP_BASE + 4 * apid,
+                                )
+                            };
+                            Some((own_raw & 0x07) as u8)
+                        } else {
+                            None
+                        };
+                        if ppid == SPMI_PPID_PM6150_RTC_RW {
+                            r_apid = Some(apid as u16);
+                            r_ee = owner;
+                        } else if ppid == SPMI_PPID_PM6150L_WLED_CTRL {
+                            w_apid = Some(apid as u16);
+                            w_ee = owner;
+                        }
+                    }
+                }
+            }
+            (ver, feat, count, r_apid, r_ee, w_apid, w_ee)
+        } else {
+            (0, 0, 0, None, None, None, None)
+        };
+    let spmi = evaluate_spmi_v5_tables(
+        spmi_dtb,
+        maps.spmi_core_mapped,
+        maps.spmi_cnfg_mapped,
+        maps.spmi_obsrvr_mapped,
+        spmi_arb_ver,
+        spmi_features,
+        mapped_apids,
+        rtc_apid,
+        rtc_owner_ee,
+        wled_ctrl_apid,
+        wled_ctrl_owner_ee,
+    );
 
     // SP-82: TSENS0 + TSENS1 dual thermal observer.
     let tsens_mapped = maps.tsens_srot_mapped && maps.tsens_tm_mapped;
@@ -1086,6 +1227,28 @@ mod tests {
         assert_eq!(ok.major, 5);
         assert_eq!(ok.minor, 1);
         assert_eq!(ok.step, 0);
+
+        let v5 = evaluate_spmi_v5_tables(
+            true,
+            true,
+            true,
+            true,
+            0x5000_0000,
+            512,
+            128,
+            Some(1),
+            Some(0),
+            Some(4),
+            Some(0),
+        );
+        assert_eq!(v5.status, ProbeStatus::ProbedReady);
+        assert!(v5.cnfg_mapped && v5.obsrvr_mapped);
+        assert_eq!(v5.max_periphs, 512);
+        assert_eq!(v5.mapped_apids, 128);
+        assert_eq!(v5.rtc_apid, Some(1));
+        assert_eq!(v5.rtc_owner_ee, Some(0));
+        assert_eq!(v5.wled_ctrl_apid, Some(4));
+        assert_eq!(v5.wled_ctrl_owner_ee, Some(0));
     }
 
     #[test]

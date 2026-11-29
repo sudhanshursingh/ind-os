@@ -3,6 +3,7 @@
 pub mod gicv2;
 pub mod gicv3;
 pub mod pl011;
+pub mod spmi;
 pub mod timer;
 pub mod ufshci;
 pub mod ufs_queue_lifecycle;

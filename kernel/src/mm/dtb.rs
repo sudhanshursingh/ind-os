@@ -549,6 +549,61 @@ impl DtbAudioInfo {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DtbSpmiInfo {
+    pub arb_found: bool,
+    pub arb_status_ok: bool,
+    pub core_base: u64,
+    pub core_size: u64,
+    pub chnls_base: u64,
+    pub chnls_size: u64,
+    pub obsrvr_base: u64,
+    pub obsrvr_size: u64,
+    pub intr_base: u64,
+    pub intr_size: u64,
+    pub cnfg_base: u64,
+    pub cnfg_size: u64,
+    pub ee: u32,
+    pub has_ee: bool,
+    pub channel: u32,
+    pub has_channel: bool,
+    pub irq_spi: u32,
+    pub pm6150_sid0_found: bool,
+    pub pm6150_sid1_found: bool,
+    pub pm6150l_sid4_found: bool,
+    pub pm6150l_sid5_found: bool,
+    pub pmic_rtc_found: bool,
+}
+
+impl DtbSpmiInfo {
+    pub const fn empty() -> Self {
+        Self {
+            arb_found: false,
+            arb_status_ok: false,
+            core_base: 0,
+            core_size: 0,
+            chnls_base: 0,
+            chnls_size: 0,
+            obsrvr_base: 0,
+            obsrvr_size: 0,
+            intr_base: 0,
+            intr_size: 0,
+            cnfg_base: 0,
+            cnfg_size: 0,
+            ee: 0,
+            has_ee: false,
+            channel: 0,
+            has_channel: false,
+            irq_spi: 0,
+            pm6150_sid0_found: false,
+            pm6150_sid1_found: false,
+            pm6150l_sid4_found: false,
+            pm6150l_sid5_found: false,
+            pmic_rtc_found: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct DtbInventory {
     pub totalsize: usize,
@@ -594,6 +649,7 @@ pub struct DtbInventory {
     pub wifi: DtbWifiInfo,
     pub bt: DtbBtInfo,
     pub audio: DtbAudioInfo,
+    pub spmi: DtbSpmiInfo,
 }
 
 impl DtbInventory {
@@ -642,6 +698,7 @@ impl DtbInventory {
             wifi: DtbWifiInfo::empty(),
             bt: DtbBtInfo::empty(),
             audio: DtbAudioInfo::empty(),
+            spmi: DtbSpmiInfo::empty(),
         }
     }
 
@@ -912,6 +969,10 @@ struct NodeFrame {
     has_vdd_hba_supply: bool,
     has_vdda_phy_supply: bool,
     has_vdda_pll_supply: bool,
+    qcom_ee: u32,
+    has_qcom_ee: bool,
+    qcom_channel: u32,
+    has_qcom_channel: bool,
 }
 
 impl NodeFrame {
@@ -975,6 +1036,10 @@ impl NodeFrame {
             has_vdd_hba_supply: false,
             has_vdda_phy_supply: false,
             has_vdda_pll_supply: false,
+            qcom_ee: 0,
+            has_qcom_ee: false,
+            qcom_channel: 0,
+            has_qcom_channel: false,
         }
     }
 }
@@ -1454,6 +1519,46 @@ impl<'a> DtbParser<'a> {
                         }
 
                         if !frame.is_pinctrl_subtree
+                            && ((frame.has_compat && compat_s == "qcom,spmi-pmic-arb")
+                                || name_s == "qcom,spmi@c440000")
+                            && !inv.spmi.arb_found
+                        {
+                            inv.spmi.arb_found = true;
+                            inv.spmi.arb_status_ok = frame.status_ok;
+                            inv.spmi.ee = frame.qcom_ee;
+                            inv.spmi.has_ee = frame.has_qcom_ee;
+                            inv.spmi.channel = frame.qcom_channel;
+                            inv.spmi.has_channel = frame.has_qcom_channel;
+                            inv.spmi.irq_spi = if frame.timer_word_count >= 2 {
+                                frame.timer_words[1]
+                            } else {
+                                0
+                            };
+                            if frame.reg_bytes_len > 0 {
+                                let reg_slice = &self.data[frame.reg_bytes_offset
+                                    ..frame.reg_bytes_offset + frame.reg_bytes_len];
+                                let _ = parse_spmi_reg_tuples(
+                                    reg_slice,
+                                    frame.self_addr_cells,
+                                    frame.self_size_cells,
+                                    &mut inv.spmi,
+                                );
+                            }
+                        }
+                        if frame.has_compat && compat_s == "qcom,spmi-pmic" && frame.has_reg {
+                            match frame.reg_base {
+                                0 => inv.spmi.pm6150_sid0_found = true,
+                                1 => inv.spmi.pm6150_sid1_found = true,
+                                4 => inv.spmi.pm6150l_sid4_found = true,
+                                5 => inv.spmi.pm6150l_sid5_found = true,
+                                _ => {}
+                            }
+                        }
+                        if frame.has_compat && compat_s == "qcom,qpnp-rtc" {
+                            inv.spmi.pmic_rtc_found = true;
+                        }
+
+                        if !frame.is_pinctrl_subtree
                             && ((frame.has_compat && compat_s == "qcom,ufshc")
                                 || name_s == "ufshc@1d84000")
                         {
@@ -1757,6 +1862,12 @@ impl<'a> DtbParser<'a> {
                     } else if prop_name == "vdda-pll-supply" {
                         // Only present in merged DTBO, never in base hanoip.dts.
                         cur.has_vdda_pll_supply = true;
+                    } else if prop_name == "qcom,ee" && prop_len == 4 {
+                        cur.qcom_ee = read_be32(val, 0)?;
+                        cur.has_qcom_ee = true;
+                    } else if prop_name == "qcom,channel" && prop_len == 4 {
+                        cur.qcom_channel = read_be32(val, 0)?;
+                        cur.has_qcom_channel = true;
                     } else if prop_name == "bootargs" && cur.is_chosen && prop_len > 0 {
                         let b_end = val.iter().position(|&b| b == 0).unwrap_or(val.len());
                         copy_bytes(&mut inv.bootargs, &mut inv.bootargs_len, &val[..b_end]);
@@ -2051,6 +2162,45 @@ fn parse_gic_reg_tuples(
     gic.gicd_size = gicd_size;
     gic.gicr_regions = regions;
     gic.gicr_region_count = expected_regions;
+    Ok(())
+}
+
+fn parse_spmi_reg_tuples(
+    val: &[u8],
+    addr_cells: u32,
+    size_cells: u32,
+    spmi: &mut DtbSpmiInfo,
+) -> Result<(), DtbError> {
+    if addr_cells == 0 || addr_cells > 2 || size_cells == 0 || size_cells > 2 {
+        return Err(DtbError::InvalidMemoryRegion);
+    }
+    let stride = ((addr_cells + size_cells) as usize) * 4;
+    if val.len() < stride || val.len() % stride != 0 {
+        return Err(DtbError::InvalidMemoryRegion);
+    }
+    let tuple_count = val.len() / stride;
+    let pairs = [
+        (&mut spmi.core_base, &mut spmi.core_size),
+        (&mut spmi.chnls_base, &mut spmi.chnls_size),
+        (&mut spmi.obsrvr_base, &mut spmi.obsrvr_size),
+        (&mut spmi.intr_base, &mut spmi.intr_size),
+        (&mut spmi.cnfg_base, &mut spmi.cnfg_size),
+    ];
+    let limit = core::cmp::min(tuple_count, pairs.len());
+    let mut idx = 0usize;
+    for (out_base, out_size) in pairs.into_iter().take(limit) {
+        let off = idx * stride;
+        let base = parse_cells_u64(val, off, addr_cells).ok_or(DtbError::InvalidMemoryRegion)?;
+        let size = parse_cells_u64(val, off + (addr_cells as usize) * 4, size_cells)
+            .ok_or(DtbError::InvalidMemoryRegion)?;
+        if base == 0 || size == 0 {
+            return Err(DtbError::InvalidMemoryRegion);
+        }
+        let _ = base.checked_add(size).ok_or(DtbError::ArithmeticOverflow)?;
+        *out_base = base;
+        *out_size = size;
+        idx += 1;
+    }
     Ok(())
 }
 
@@ -3330,5 +3480,35 @@ mod tests {
                 .err(),
             Some(DtbError::ArithmeticOverflow)
         );
+    }
+
+    #[test]
+    fn sp80_spmi_arbiter_multi_aperture_and_hanoip_asset_discovery() {
+        let bytes = include_bytes!("../../../tools/hanoip_assets/hanoip.dtb");
+        let inv = DtbParser::from_bytes(bytes)
+            .unwrap()
+            .discover_inventory()
+            .unwrap();
+        assert!(inv.spmi.arb_found);
+        assert!(inv.spmi.arb_status_ok);
+        assert_eq!(inv.spmi.core_base, 0x0C44_0000);
+        assert_eq!(inv.spmi.core_size, 0x1100);
+        assert_eq!(inv.spmi.chnls_base, 0x0C60_0000);
+        assert_eq!(inv.spmi.chnls_size, 0x0200_0000);
+        assert_eq!(inv.spmi.obsrvr_base, 0x0E60_0000);
+        assert_eq!(inv.spmi.obsrvr_size, 0x0010_0000);
+        assert_eq!(inv.spmi.intr_base, 0x0E70_0000);
+        assert_eq!(inv.spmi.intr_size, 0x000A_0000);
+        assert_eq!(inv.spmi.cnfg_base, 0x0C40_A000);
+        assert_eq!(inv.spmi.cnfg_size, 0x0002_6000);
+        assert!(inv.spmi.has_ee);
+        assert_eq!(inv.spmi.ee, 0);
+        assert!(inv.spmi.has_channel);
+        assert_eq!(inv.spmi.channel, 0);
+        assert!(inv.spmi.pm6150_sid0_found);
+        assert!(inv.spmi.pm6150_sid1_found);
+        assert!(inv.spmi.pm6150l_sid4_found);
+        assert!(inv.spmi.pm6150l_sid5_found);
+        assert!(inv.spmi.pmic_rtc_found);
     }
 }
