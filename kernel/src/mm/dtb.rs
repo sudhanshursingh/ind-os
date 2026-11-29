@@ -357,6 +357,14 @@ pub struct DtbInventory {
     pub bootargs: [u8; 64],
     pub bootargs_len: u8,
     pub pmic_rtc_write_enabled: bool,
+    pub wled_found: bool,
+    pub wled_status_ok: bool,
+    pub wled_cabc_enabled: bool,
+    pub dsi_bl_is_dcs: bool,
+    pub dsi_bl_is_wled: bool,
+    pub dsi_bl_max_level: u32,
+    pub dsi_bl_2bytes: bool,
+    pub dispcc_found: bool,
 }
 
 impl DtbInventory {
@@ -392,6 +400,14 @@ impl DtbInventory {
             bootargs: [0; 64],
             bootargs_len: 0,
             pmic_rtc_write_enabled: false,
+            wled_found: false,
+            wled_status_ok: false,
+            wled_cabc_enabled: false,
+            dsi_bl_is_dcs: false,
+            dsi_bl_is_wled: false,
+            dsi_bl_max_level: 0,
+            dsi_bl_2bytes: false,
+            dispcc_found: false,
         }
     }
 
@@ -989,6 +1005,22 @@ impl<'a> DtbParser<'a> {
                             }
                         }
 
+                        if frame.has_compat
+                            && (compat_s == "qcom,pm6150l-spmi-wled"
+                                || compat_s.contains("qpnp-wled"))
+                        {
+                            inv.wled_found = true;
+                            if frame.status_ok {
+                                inv.wled_status_ok = true;
+                            }
+                        }
+                        if frame.status_ok
+                            && ((frame.has_compat && compat_s.starts_with("qcom,dispcc"))
+                                || (frame.has_reg && frame.reg_base == 0x0AF0_0000))
+                        {
+                            inv.dispcc_found = true;
+                        }
+
                         if !frame.is_pinctrl_subtree
                             && frame.has_compat
                             && (compat_s == "qcom,i2c-geni"
@@ -1190,6 +1222,21 @@ impl<'a> DtbParser<'a> {
                         copy_bytes(&mut inv.bootargs, &mut inv.bootargs_len, &val[..b_end]);
                     } else if prop_name == "qcom,qpnp-rtc-write" {
                         inv.pmic_rtc_write_enabled = true;
+                    } else if prop_name == "qcom,mdss-dsi-bl-pmic-control-type" && prop_len > 0 {
+                        let b_end = val.iter().position(|&b| b == 0).unwrap_or(val.len());
+                        if let Ok(kind) = core::str::from_utf8(&val[..b_end]) {
+                            if kind == "bl_ctrl_dcs" {
+                                inv.dsi_bl_is_dcs = true;
+                            } else if kind == "bl_ctrl_wled" {
+                                inv.dsi_bl_is_wled = true;
+                            }
+                        }
+                    } else if prop_name == "qcom,mdss-dsi-bl-max-level" && prop_len == 4 {
+                        inv.dsi_bl_max_level = read_be32(val, 0)?;
+                    } else if prop_name == "qcom,mdss-dsi-bl-2bytes-enable" {
+                        inv.dsi_bl_2bytes = prop_len == 0 || read_be32(val, 0)? != 0;
+                    } else if prop_name == "qcom,enable-cabc" || prop_name == "qcom,cabc" {
+                        inv.wled_cabc_enabled = true;
                     } else if prop_name == "clock-frequency" && prop_len == 4 {
                         cur.timer_freq = read_be32(val, 0)?;
                     } else if prop_name == "device_type" && cur_idx == 1 {
@@ -2310,5 +2357,47 @@ mod tests {
         assert_eq!(ts.reset_gpio, 8);
         assert!(ts.has_irq_gpio);
         assert_eq!(ts.irq_gpio, 9);
+    }
+
+    #[test]
+    fn dtb_runtime_backlight_and_dispcc_discovery() {
+        let mut b = FdtBuilder::new();
+        b.begin_node("");
+        b.prop_u32("#address-cells", 2);
+        b.prop_u32("#size-cells", 2);
+
+        b.begin_node("soc");
+        b.prop_u32("#address-cells", 2);
+        b.prop_u32("#size-cells", 2);
+
+        b.begin_node("qcom,dispcc@af00000");
+        b.prop_str("compatible", "qcom,dispcc-sm7150");
+        b.prop_str("status", "okay");
+        b.prop_u32_pairs("reg", &[(0x0AF0_0000, 0x2_0000)]);
+        b.end_node();
+
+        b.begin_node("qcom,wled@d800");
+        b.prop_str("compatible", "qcom,pm6150l-spmi-wled");
+        b.prop_str("status", "okay");
+        b.prop_bytes("qcom,cabc", &[]);
+        b.end_node();
+
+        b.begin_node("qcom,dsi-display@0");
+        b.prop_str("compatible", "qcom,dsi-display");
+        b.prop_str("qcom,mdss-dsi-bl-pmic-control-type", "bl_ctrl_dcs");
+        b.prop_u32("qcom,mdss-dsi-bl-max-level", 255);
+        b.end_node();
+
+        b.end_node();
+        b.end_node();
+
+        let inv = DtbParser::from_bytes(&b.build(true, true))
+            .unwrap()
+            .discover_inventory()
+            .unwrap();
+        assert!(inv.dispcc_found);
+        assert!(inv.wled_found && inv.wled_status_ok && inv.wled_cabc_enabled);
+        assert!(inv.dsi_bl_is_dcs && !inv.dsi_bl_is_wled);
+        assert_eq!(inv.dsi_bl_max_level, 255);
     }
 }

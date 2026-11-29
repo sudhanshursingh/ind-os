@@ -566,6 +566,11 @@ impl SystemSettingsStore {
         Ok(clamped)
     }
 
+    pub fn adjust_brightness_percent(&mut self, caps: u64, delta: i16) -> Result<u8, StoreError> {
+        let next = (self.brightness_percent as i16 + delta).clamp(10, 100) as u8;
+        self.set_brightness_percent(caps, next)
+    }
+
     pub fn toggle_consent(
         &mut self,
         caps: u64,
@@ -807,6 +812,8 @@ mod tests {
         src.set_clock_24h(STORE_ALL_CAPS, false).unwrap();
         src.toggle_silent_mode(STORE_ALL_CAPS).unwrap();
         src.set_volume_percent(STORE_ALL_CAPS, 40).unwrap();
+        assert_eq!(src.adjust_brightness_percent(STORE_ALL_CAPS, -100).unwrap(), 10);
+        assert_eq!(src.adjust_brightness_percent(STORE_ALL_CAPS, 45).unwrap(), 55);
         src.toggle_consent(STORE_ALL_CAPS, ConsentScope::AisAdvisory, 44).unwrap();
 
         let mut blk = [0u8; SETTINGS_BLOCK_BYTES];
@@ -821,6 +828,7 @@ mod tests {
         assert!(!dst.clock_24h());
         assert!(dst.silent_mode());
         assert_eq!(dst.volume_percent(), 40);
+        assert_eq!(dst.brightness_percent(), 55);
         assert!(!dst.is_consent_granted(ConsentScope::AisAdvisory));
         assert!(dst.verify_integrity());
 

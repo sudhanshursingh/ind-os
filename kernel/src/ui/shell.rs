@@ -261,6 +261,8 @@ pub enum UiAction {
     SetShadeExpanded(bool),
     ToggleSilentMode,
     StepVolume(i8),
+    StepBrightness(i8),
+    ApplyBrightnessBar,
     ShowUnavailable(&'static str),
 }
 
@@ -638,6 +640,8 @@ pub struct SystemSnapshot {
     pub wall_source: WallClockSource,
     pub monotonic_ms: u64,
     pub pm6150_rtc_status: &'static str,
+    pub backlight_mode_label: &'static str,
+    pub backlight_hw_label: &'static str,
 }
 
 impl SystemSnapshot {
@@ -704,6 +708,8 @@ impl SystemSnapshot {
             wall_source: WallClockSource::UnsetMonotonicOnly,
             monotonic_ms: 0,
             pm6150_rtc_status: "UNPROBED (HOST)",
+            backlight_mode_label: "DTBO Pending",
+            backlight_hw_label: "Pref Saved (Driver Pending)",
         }
     }
 }
@@ -1386,6 +1392,33 @@ fn push_receipt_list_targets(
     }
 }
 
+fn push_brightness_slider_targets(
+    t: &mut TargetList,
+    next_id: &mut u8,
+    mx: u32,
+    bar_y: u32,
+    bar_h: u32,
+) {
+    let controls = [
+        (mx + 24, 104u32, "Bright -", UiAction::StepBrightness(-10)),
+        (mx + 144, 720u32, "Brightness Slider", UiAction::ApplyBrightnessBar),
+        (mx + 880, 104u32, "Bright +", UiAction::StepBrightness(10)),
+    ];
+    for &(x, w, label, action) in controls.iter() {
+        t.push(UiTarget {
+            id: *next_id,
+            x,
+            y: bar_y,
+            w,
+            h: bar_h,
+            label,
+            role: UiRole::ActionBtn,
+            action,
+        });
+        *next_id += 1;
+    }
+}
+
 /// Authoritative single-source interactive layout table shared by rendering & touch routing.
 pub fn layout_targets(ui: &IndosShellState) -> TargetList {
     let mut t = TargetList::new();
@@ -1953,18 +1986,8 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                     next_id += 1;
 
                     if ui.shade_expanded {
-                        // Expanded Control Center: Brightness card + Volume Stepper + Honest Vibrate + Footer
-                        t.push(UiTarget {
-                            id: next_id,
-                            x: mx,
-                            y: 956,
-                            w: cw,
-                            h: 176,
-                            label: "Display Brightness",
-                            role: UiRole::UnavailableBtn,
-                            action: UiAction::ShowUnavailable("Brightness control requires panel backlight driver"),
-                        });
-                        next_id += 1;
+                        // Expanded Control Center: Brightness Slider + Volume Stepper + Honest Vibrate + Footer
+                        push_brightness_slider_targets(&mut t, &mut next_id, mx, 1020, 68);
                         t.push(UiTarget {
                             id: next_id,
                             x: mx,
@@ -2021,18 +2044,8 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                         });
                         let _ = next_id;
                     } else {
-                        // Compact shade: Brightness strip + More Controls + All Settings
-                        t.push(UiTarget {
-                            id: next_id,
-                            x: mx,
-                            y: 956,
-                            w: cw,
-                            h: 112,
-                            label: "Display Brightness",
-                            role: UiRole::UnavailableBtn,
-                            action: UiAction::ShowUnavailable("Brightness control requires panel backlight driver"),
-                        });
-                        next_id += 1;
+                        // Compact shade: Interactive Brightness Slider + Full Controls + All Settings
+                        push_brightness_slider_targets(&mut t, &mut next_id, mx, 1004, 64);
                         t.push(UiTarget {
                             id: next_id,
                             x: mx,
@@ -2167,6 +2180,7 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                         });
                         next_id += 1;
                     }
+                    push_brightness_slider_targets(&mut t, &mut next_id, mx, 1000, 68);
                 }
                 SettingsCategory::Navigation => {
                     let nav_rows = [
@@ -4047,11 +4061,48 @@ pub fn execute_ui_action(
             }
             ui.full_dirty = true;
         }
+        UiAction::StepBrightness(delta) => {
+            if let Ok(pct) = ui.settings.adjust_brightness_percent(STORE_ALL_CAPS, delta as i16) {
+                record_brightness_update(ui, pct);
+            }
+        }
+        UiAction::ApplyBrightnessBar => {
+            let cur = ui.settings.brightness_percent();
+            let next = if cur >= 100 { 10 } else { cur.saturating_add(10).min(100) };
+            set_brightness_pref(ui, next);
+        }
         UiAction::ShowUnavailable(msg) => {
             ui.status_banner = msg;
             ui.full_dirty = true;
         }
     }
+}
+
+fn record_brightness_update(ui: &mut IndosShellState, pct: u8) {
+    ui.persist_dirty_flags |= PERSIST_DIRTY_SETTINGS;
+    ui.status_banner = if pct <= 10 {
+        "Brightness pref at 10% floor (BL driver pending)"
+    } else if pct >= 100 {
+        "Brightness pref at 100% (BL driver pending)"
+    } else {
+        "Brightness pref saved (10-100%; BL driver pending)"
+    };
+    ui.full_dirty = true;
+}
+
+fn set_brightness_pref(ui: &mut IndosShellState, target_pct: u8) {
+    if let Ok(pct) = ui.settings.set_brightness_percent(STORE_ALL_CAPS, target_pct) {
+        record_brightness_update(ui, pct);
+    }
+}
+
+fn apply_brightness_bar_x(ui: &mut IndosShellState, tgt: UiTarget, px: u32) {
+    let pad = 16u32;
+    let x0 = tgt.x.saturating_add(pad);
+    let span = tgt.w.saturating_sub(pad.saturating_mul(2)).max(1);
+    let rel = px.clamp(x0, x0.saturating_add(span)).saturating_sub(x0);
+    let pct = 10u8 + (((rel * 90) + (span / 2)) / span) as u8;
+    set_brightness_pref(ui, pct);
 }
 
 fn gesture_drag_distance(ui: &IndosShellState) -> u32 {
@@ -4113,6 +4164,7 @@ fn classify_gesture_on_down(
 ) -> ActiveGestureKind {
     let on_touch_canvas = ui.screen == ShellScreen::TouchTest
         && cap_tgt.map_or(false, |t| t.role == UiRole::CanvasSurface);
+    let on_slider_bar = cap_tgt.map_or(false, |t| t.action == UiAction::ApplyBrightnessBar);
     let edge_w = if ui.screen == ShellScreen::TouchTest {
         24u32
     } else {
@@ -4124,7 +4176,12 @@ fn classify_gesture_on_down(
     let in_right_edge = in_content_y && px >= (HANOIP_WIDTH as u32).saturating_sub(edge_w);
     let in_bottom_zone = py >= (NAV_BAR_Y as u32).saturating_sub(24);
 
-    if on_touch_canvas && !in_left_edge && !in_right_edge && !in_bottom_zone && !in_top_zone {
+    if (on_touch_canvas || on_slider_bar)
+        && !in_left_edge
+        && !in_right_edge
+        && !in_bottom_zone
+        && !in_top_zone
+    {
         return ActiveGestureKind::SurfaceControl;
     }
     if in_top_zone {
@@ -4276,7 +4333,10 @@ pub fn handle_pointer_input(
                 let tgt = t_slice[idx];
                 ui.focus_idx = idx;
                 ui.mark_region_dirty(target_dirty_rect(tgt));
-                if ui.screen == ShellScreen::TouchTest && tgt.role == UiRole::CanvasSurface {
+                if tgt.action == UiAction::ApplyBrightnessBar {
+                    ui.active_stroke_open = false;
+                    apply_brightness_bar_x(ui, tgt, px);
+                } else if ui.screen == ShellScreen::TouchTest && tgt.role == UiRole::CanvasSurface {
                     ui.active_stroke_open = true;
                     ui.record_trace_point(px, py, is_real_finger, false);
                     ui.mark_region_dirty(target_dirty_rect(tgt));
@@ -4307,6 +4367,12 @@ pub fn handle_pointer_input(
             let moved_far = gesture_drag_distance(ui) > TAP_DRAG_SLOP_PX;
             if let Some(cap_idx) = ui.captured_target_idx {
                 let cap_tgt = t_slice[cap_idx];
+                if cap_tgt.action == UiAction::ApplyBrightnessBar
+                    && ui.active_gesture == ActiveGestureKind::SurfaceControl
+                {
+                    apply_brightness_bar_x(ui, cap_tgt, px);
+                    return;
+                }
                 if moved_far
                     && (!cap_tgt.contains(px, py)
                         || !matches!(
@@ -4473,7 +4539,9 @@ pub fn handle_pointer_input(
                 ActiveGestureKind::SurfaceControl => {
                     if let Some(cap_idx) = cap_opt {
                         let tgt = t_slice[cap_idx];
-                        if tgt.role != UiRole::CanvasSurface && tgt.contains(px, py) {
+                        if tgt.action == UiAction::ApplyBrightnessBar {
+                            apply_brightness_bar_x(ui, tgt, px);
+                        } else if tgt.role != UiRole::CanvasSurface && tgt.contains(px, py) {
                             execute_ui_action(ui, tgt.action, is_real_finger, on_reprobe_touch);
                         }
                     }
@@ -5834,10 +5902,148 @@ fn render_notifications_screen<S: PixelSurface + ?Sized>(
     render_notif_panel(surf, ui, targets, 304, pal);
 }
 
+fn render_brightness_slider_card<S: PixelSurface + ?Sized>(
+    surf: &mut S,
+    ui: &IndosShellState,
+    snap: &SystemSnapshot,
+    targets: &[UiTarget],
+    card_y: usize,
+    compact: bool,
+    pal: &ThemePalette,
+) {
+    let sc = ui.text_scale().body_scale();
+    let cap = ui.captured_target_idx;
+    let k_focus = if ui.pointer_k58 { Some(ui.focus_idx) } else { None };
+    let card_h = if compact { 120 } else { 180 };
+    draw_elevated_card(
+        surf,
+        SCREEN_MARGIN_X,
+        card_y,
+        CONTENT_W,
+        card_h,
+        RADIUS_L,
+        pal.base1,
+        false,
+        false,
+        pal,
+    );
+
+    let pct = ui.settings.brightness_percent().clamp(10, 100);
+    let mut bbuf = [0u8; 40];
+    let title_lbl = format_count_label("Brightness: ", pct as usize, "%", &mut bbuf);
+    let icon_y = if compact { card_y + 12 } else { card_y + 20 };
+    let icon_sz = if compact { 28 } else { 34 };
+    draw_icon(surf, SCREEN_MARGIN_X + 24, icon_y, icon_sz, IconKind::BrightnessSun, pal.accent);
+    draw_string_aa(
+        surf,
+        SCREEN_MARGIN_X + 24 + icon_sz + 10,
+        icon_y + 2,
+        title_lbl,
+        pal.text0,
+        pal.base1,
+        if compact { 2 } else { sc },
+    );
+
+    let badge_txt = snap.backlight_hw_label;
+    let badge_h = if compact { 32 } else { 36 };
+    let badge_y = if compact { card_y + 10 } else { card_y + 16 };
+    let badge_w = crate::ui::font::measure_str_px(badge_txt, 2) + 32;
+    let badge_x = (SCREEN_MARGIN_X + CONTENT_W - 24).saturating_sub(badge_w);
+    draw_pill_badge(surf, badge_x, badge_y, badge_h, badge_txt, pal.surface_alt, pal.text1, 2);
+
+    if let Some((idx, bm)) = find_target_by_action(targets, UiAction::StepBrightness(-10)) {
+        draw_pill_button(
+            surf,
+            bm.x as usize,
+            bm.y as usize,
+            bm.w as usize,
+            bm.h as usize,
+            RADIUS_M,
+            "-",
+            ButtonRole::Secondary,
+            cap == Some(idx),
+            k_focus == Some(idx),
+            sc,
+            pal,
+        );
+    }
+    if let Some((idx, bp)) = find_target_by_action(targets, UiAction::StepBrightness(10)) {
+        draw_pill_button(
+            surf,
+            bp.x as usize,
+            bp.y as usize,
+            bp.w as usize,
+            bp.h as usize,
+            RADIUS_M,
+            "+",
+            ButtonRole::Secondary,
+            cap == Some(idx),
+            k_focus == Some(idx),
+            sc,
+            pal,
+        );
+    }
+    if let Some((idx, bar)) = find_target_by_action(targets, UiAction::ApplyBrightnessBar) {
+        let track_h = if compact { 18usize } else { 24usize };
+        let track_y = bar.y as usize + (bar.h as usize).saturating_sub(track_h) / 2;
+        fill_rounded_rect(
+            surf,
+            bar.x as usize,
+            track_y,
+            bar.w as usize,
+            track_h,
+            track_h / 2,
+            pal.surface_alt,
+        );
+        let pad = 16usize;
+        let usable = (bar.w as usize).saturating_sub(pad * 2).max(1);
+        let knob_cx = bar.x as usize + pad + (usable * (pct as usize - 10)) / 90;
+        let fill_w = (knob_cx.saturating_sub(bar.x as usize) + track_h / 2).min(bar.w as usize);
+        fill_rounded_rect(surf, bar.x as usize, track_y, fill_w, track_h, track_h / 2, pal.accent);
+        let knob_d = if compact { 36usize } else { 42usize };
+        let knob_x = knob_cx.saturating_sub(knob_d / 2);
+        let knob_y = bar.y as usize + (bar.h as usize).saturating_sub(knob_d) / 2;
+        let ring_col = if cap == Some(idx) || k_focus == Some(idx) {
+            pal.border_focus
+        } else {
+            pal.accent
+        };
+        fill_rounded_rect(surf, knob_x, knob_y, knob_d, knob_d, knob_d / 2, ring_col);
+        fill_rounded_rect(
+            surf,
+            knob_x + 5,
+            knob_y + 5,
+            knob_d - 10,
+            knob_d - 10,
+            (knob_d - 10) / 2,
+            pal.base1,
+        );
+    }
+
+    if !compact {
+        let mut mbuf = [0u8; 72];
+        let mut mpos = 0usize;
+        push_ascii_slice(&mut mbuf, &mut mpos, "Path: ");
+        push_ascii_slice(&mut mbuf, &mut mpos, snap.backlight_mode_label);
+        push_ascii_slice(&mut mbuf, &mut mpos, " | Safe 10-100% floor");
+        if let Ok(mode_line) = core::str::from_utf8(&mbuf[..mpos]) {
+            draw_string_aa(
+                surf,
+                SCREEN_MARGIN_X + 24,
+                card_y + 142,
+                mode_line,
+                pal.text1,
+                pal.base1,
+                2,
+            );
+        }
+    }
+}
+
 fn render_quick_settings<S: PixelSurface + ?Sized>(
     surf: &mut S,
     ui: &IndosShellState,
-    _snap: &SystemSnapshot,
+    snap: &SystemSnapshot,
     targets: &[UiTarget],
     pal: &ThemePalette,
 ) {
@@ -6028,20 +6234,8 @@ fn render_quick_settings<S: PixelSurface + ?Sized>(
     }
 
     if ui.shade_expanded {
-        // Expanded Control Center: Brightness card + Volume Stepper + Honest Vibrate + Footer
-        if let Some((idx, br)) = find_target_by_action(targets, UiAction::ShowUnavailable("Brightness control requires panel backlight driver")) {
-            draw_elevated_card(
-                surf, br.x as usize, br.y as usize, br.w as usize, br.h as usize, RADIUS_L, pal.base1,
-                cap == Some(idx), k_focus == Some(idx), pal,
-            );
-            draw_icon(surf, br.x as usize + 28, br.y as usize + 22, 34, IconKind::BrightnessSun, pal.disabled_fg);
-            draw_string_aa(surf, br.x as usize + 74, br.y as usize + 24, "Display Brightness", pal.text0, pal.base1, sc);
-            draw_pill_badge(surf, br.x as usize + 724, br.y as usize + 20, 40, "Driver Pending", pal.surface_alt, pal.text1, 2);
-            fill_rounded_rect(surf, br.x as usize + 28, br.y as usize + 82, 952, 36, 18, pal.disabled_bg);
-            let fill_w = ((952usize * ui.settings.brightness_percent() as usize) / 100).max(36);
-            fill_rounded_rect(surf, br.x as usize + 28, br.y as usize + 82, fill_w, 36, 18, pal.border_subtle);
-            draw_string_aa(surf, br.x as usize + 28, br.y as usize + 134, "Panel backlight driver pending (Sprint 8 hardware link)", pal.text1, pal.base1, 2);
-        }
+        // Expanded Control Center: Brightness Slider + Volume Stepper + Honest Vibrate + Footer
+        render_brightness_slider_card(surf, ui, snap, targets, 956, false, pal);
 
         // Volume Control Card (`Vol -`, `Media Volume`, `Vol +`)
         let vol_card_y = 1152usize;
@@ -6100,17 +6294,7 @@ fn render_quick_settings<S: PixelSurface + ?Sized>(
         draw_string_centered_aa(surf, 120, 1484, 840, 36, "Swipe up to collapse Control Center", pal.text1, pal.base0, 2);
     } else {
         // Compact shade brightness strip + full-control expander
-        if let Some((idx, br)) = find_target_by_action(targets, UiAction::ShowUnavailable("Brightness control requires panel backlight driver")) {
-            draw_elevated_card(
-                surf, br.x as usize, br.y as usize, br.w as usize, br.h as usize, RADIUS_L, pal.base1,
-                cap == Some(idx), k_focus == Some(idx), pal,
-            );
-            draw_icon(surf, br.x as usize + 28, br.y as usize + 18, 30, IconKind::BrightnessSun, pal.disabled_fg);
-            draw_string_aa(surf, br.x as usize + 68, br.y as usize + 18, "Display Brightness", pal.text0, pal.base1, sc);
-            draw_pill_badge(surf, br.x as usize + 740, br.y as usize + 14, 36, "Driver Pending", pal.surface_alt, pal.text1, 2);
-            fill_rounded_rect(surf, br.x as usize + 28, br.y as usize + 68, 952, 24, 12, pal.disabled_bg);
-            fill_rounded_rect(surf, br.x as usize + 34, br.y as usize + 72, 16, 16, 8, pal.disabled_fg);
-        }
+        render_brightness_slider_card(surf, ui, snap, targets, 956, true, pal);
         if let Some((idx, full_btn)) = targets.iter().enumerate().find(|(_, t)| t.label == "Full Controls") {
             draw_pill_button(
                 surf, full_btn.x as usize, full_btn.y as usize, full_btn.w as usize, full_btn.h as usize, RADIUS_M,
@@ -6159,6 +6343,7 @@ fn render_grouped_row<S: PixelSurface + ?Sized>(
 fn render_settings<S: PixelSurface + ?Sized>(
     surf: &mut S,
     ui: &IndosShellState,
+    snap: &SystemSnapshot,
     targets: &[UiTarget],
     pal: &ThemePalette,
 ) {
@@ -6254,6 +6439,7 @@ fn render_settings<S: PixelSurface + ?Sized>(
                     render_grouped_row(surf, t, val, cap == Some(idx), k_focus == Some(idx), div, sc, pal);
                 }
             }
+            render_brightness_slider_card(surf, ui, snap, targets, 936, false, pal);
         }
         SettingsCategory::Navigation => {
             draw_elevated_card(surf, SCREEN_MARGIN_X, 316, CONTENT_W, 336, RADIUS_L, pal.base1, false, false, pal);
@@ -7925,7 +8111,7 @@ pub fn render_shell_frame<S: PixelSurface + ?Sized>(
         ShellScreen::AppLauncher => render_app_launcher(surf, ui, t_slice, &pal),
         ShellScreen::QuickSettings => render_quick_settings(surf, ui, snap, t_slice, &pal),
         ShellScreen::Notifications => render_notifications_screen(surf, ui, t_slice, &pal),
-        ShellScreen::Settings => render_settings(surf, ui, t_slice, &pal),
+        ShellScreen::Settings => render_settings(surf, ui, snap, t_slice, &pal),
         ShellScreen::Recents => render_recents(surf, ui, t_slice, &pal),
         ShellScreen::NotesApp => render_notes_app(surf, ui, t_slice, &pal),
         ShellScreen::WhyExplorer => render_why_explorer(surf, ui, t_slice, &pal),

@@ -1963,6 +1963,27 @@ mod ux05_accessibility_and_cross_system_quality {
 
     const FB_PIXELS: usize = HANOIP_PANEL_WIDTH * HANOIP_PANEL_HEIGHT;
 
+    fn inject_pts(
+        harness: &mut KernelTouchControllerHarness,
+        ui: &mut IndosShellState,
+        seq: &[(u32, u32, KernelTouchAction)],
+    ) {
+        for &(x, y, action) in seq {
+            harness
+                .post_event(KernelTouchPoint {
+                    id: SIMULATED_TOUCH_ID,
+                    x,
+                    y,
+                    pressure: if action == KernelTouchAction::Up { 0 } else { 128 },
+                    action,
+                })
+                .expect("post event");
+        }
+        while let Some(ev) = harness.pop_event() {
+            let _ = dispatch_shell_harness_event(ui, ev);
+        }
+    }
+
     fn alloc_fb() -> Vec<u32> {
         vec![0u32; FB_PIXELS]
     }
@@ -3235,27 +3256,6 @@ mod ux05_accessibility_and_cross_system_quality {
         };
         use crate::ui::{AppSlot, CalView, CalcKey, UiRole, HANOIP_WIDTH, NAV_BAR_Y};
 
-        fn inject_pts(
-            harness: &mut KernelTouchControllerHarness,
-            ui: &mut IndosShellState,
-            seq: &[(u32, u32, KernelTouchAction)],
-        ) {
-            for &(x, y, action) in seq {
-                harness
-                    .post_event(KernelTouchPoint {
-                        id: SIMULATED_TOUCH_ID,
-                        x,
-                        y,
-                        pressure: if action == KernelTouchAction::Up { 0 } else { 128 },
-                        action,
-                    })
-                    .expect("post event");
-            }
-            while let Some(ev) = harness.pop_event() {
-                let _ = dispatch_shell_harness_event(ui, ev);
-            }
-        }
-
         reset_telemetry_for_test();
         let mut harness = KernelTouchControllerHarness::new();
         let mut ui = IndosShellState::new();
@@ -3518,12 +3518,16 @@ mod ux05_accessibility_and_cross_system_quality {
         assert!(ui.settings.silent_mode());
         assert!(ui.status_banner.contains("WCD9385"));
 
-        // Honest unavailable checks for Wi-Fi, Bluetooth, Brightness, Vibrate
-        for lbl in ["Wi-Fi", "Bluetooth", "Display Brightness", "Vibrate"] {
+        // Honest unavailable checks for Wi-Fi, Bluetooth, Vibrate (Brightness upgraded to interactive slider)
+        for lbl in ["Wi-Fi", "Bluetooth", "Vibrate"] {
             let tgt = exp_t.slice().iter().find(|t| t.label == lbl).copied().expect(lbl);
             tap_target(&mut harness, &mut ui, tgt);
             assert!(ui.status_banner.contains("driver") || ui.status_banner.contains("pending"));
         }
+        assert!(
+            exp_t.slice().iter().any(|t| t.action == UiAction::ApplyBrightnessBar),
+            "Expanded Control Center must expose interactive Brightness Slider"
+        );
         render_snap(&mut fb, &ui, &snap);
 
         // Serialization round-trip preserves Silent Mode & Volume policy
@@ -3541,6 +3545,107 @@ mod ux05_accessibility_and_cross_system_quality {
         ui.settings_category = SettingsCategory::Navigation;
         let nav_t = layout_targets(&ui);
         assert!(nav_t.slice().iter().any(|t| t.action == UiAction::ToggleReticle));
+        let _ = STORE_ALL_CAPS;
+    }
+
+    #[test]
+    fn sprint8_brightness_slider_clamp_drag_settings_and_persistence() {
+        use crate::ui::shell::{layout_targets, PERSIST_DIRTY_SETTINGS};
+        use crate::ui::TOUCH_TARGET_MIN_H;
+
+        reset_telemetry_for_test();
+        let mut harness = KernelTouchControllerHarness::new();
+        let mut ui = IndosShellState::new();
+        let mut fb = alloc_fb();
+        let snap = collect_system_snapshot(25, true);
+
+        // Honest host/hardware telemetry labels (must never fake active BL HW driver)
+        assert_eq!(snap.backlight_mode_label, "DTBO Pending");
+        assert_eq!(snap.backlight_hw_label, "Pref Saved (Host / No HW)");
+        let def_pct = ui.settings.brightness_percent();
+        assert!((10..=100).contains(&def_pct));
+
+        // 1. Compact Quick Settings exposes Bright -, Brightness Slider, Bright + (>= 64px)
+        ui.navigate_to(ShellScreen::QuickSettings);
+        assert!(!ui.shade_expanded);
+        let cmp_t = layout_targets(&ui);
+        for act in [
+            UiAction::StepBrightness(-10),
+            UiAction::ApplyBrightnessBar,
+            UiAction::StepBrightness(10),
+        ] {
+            let tgt = cmp_t.slice().iter().find(|t| t.action == act).copied().expect("compact brightness target");
+            assert!(tgt.h as usize >= TOUCH_TARGET_MIN_H);
+        }
+        render_snap(&mut fb, &ui, &snap);
+
+        // 2. Expand Control Center -> verify steppers + 10% non-blanking safety floor + 100% cap
+        let exp_btn = cmp_t.slice().iter().find(|t| t.action == UiAction::SetShadeExpanded(true)).copied().expect("Full Controls");
+        tap_target(&mut harness, &mut ui, exp_btn);
+        assert!(ui.shade_expanded);
+        let exp_t = layout_targets(&ui);
+        let br_dn = exp_t.slice().iter().find(|t| t.action == UiAction::StepBrightness(-10)).copied().expect("Bright -");
+        let br_up = exp_t.slice().iter().find(|t| t.action == UiAction::StepBrightness(10)).copied().expect("Bright +");
+        let bar = exp_t.slice().iter().find(|t| t.action == UiAction::ApplyBrightnessBar).copied().expect("Brightness Slider");
+        assert!(bar.h as usize >= TOUCH_TARGET_MIN_H);
+
+        for _ in 0..12 {
+            tap_target(&mut harness, &mut ui, br_dn);
+        }
+        assert_eq!(ui.settings.brightness_percent(), 10, "Non-blanking safety floor must clamp at 10%");
+        assert!(ui.status_banner.contains("10%"));
+
+        // 3. Scrub slider horizontally across center (55%) to right edge (100%) with slight Y drift:
+        // must lock onto SurfaceControl, never trigger PanelDismiss, and reach 100% cleanly.
+        let bar_cy = bar.y + bar.h / 2;
+        inject_pts(
+            &mut harness,
+            &mut ui,
+            &[
+                (bar.x + 16, bar_cy, KernelTouchAction::Down),
+                (bar.x + bar.w / 2, bar_cy.saturating_sub(24), KernelTouchAction::Move),
+                (bar.x + bar.w - 16, bar_cy + 20, KernelTouchAction::Up),
+            ],
+        );
+        assert_eq!(ui.screen, ShellScreen::QuickSettings, "Slider horizontal scrub must not dismiss shade");
+        assert!(ui.shade_expanded, "Slider horizontal scrub must not collapse Control Center");
+        assert_eq!(ui.settings.brightness_percent(), 100);
+        tap_target(&mut harness, &mut ui, br_up);
+        assert_eq!(ui.settings.brightness_percent(), 100);
+
+        // Center tap yields 55%, then render Expanded Control Center
+        let mid_px = bar.x + bar.w / 2;
+        inject_pts(
+            &mut harness,
+            &mut ui,
+            &[
+                (mid_px, bar_cy, KernelTouchAction::Down),
+                (mid_px, bar_cy, KernelTouchAction::Up),
+            ],
+        );
+        assert_eq!(ui.settings.brightness_percent(), 55);
+        assert!((ui.persist_dirty_flags & PERSIST_DIRTY_SETTINGS) != 0);
+        render_snap(&mut fb, &ui, &snap);
+
+        // 4. Settings -> Appearance exposes synchronized slider & steppers
+        let set_btn = exp_t.slice().iter().find(|t| t.action == UiAction::OpenScreen(ShellScreen::Settings)).copied().expect("All Settings");
+        tap_target(&mut harness, &mut ui, set_btn);
+        assert_eq!(ui.screen, ShellScreen::Settings);
+        ui.settings_category = SettingsCategory::Appearance;
+        let app_t = layout_targets(&ui);
+        let app_bp = app_t.slice().iter().find(|t| t.action == UiAction::StepBrightness(10)).copied().expect("Appearance Bright +");
+        let app_bar = app_t.slice().iter().find(|t| t.action == UiAction::ApplyBrightnessBar).copied().expect("Appearance Brightness Slider");
+        assert!(app_bar.h as usize >= TOUCH_TARGET_MIN_H);
+        tap_target(&mut harness, &mut ui, app_bp);
+        assert_eq!(ui.settings.brightness_percent(), 65);
+        render_snap(&mut fb, &ui, &snap);
+
+        // 5. Persistence round-trip preserves 65%
+        let mut blk = [0u8; 4096];
+        ui.settings.serialize_block(&mut blk);
+        let mut restored = crate::ui::SystemSettingsStore::new();
+        restored.deserialize_block(&blk).expect("settings round-trip");
+        assert_eq!(restored.brightness_percent(), 65);
         let _ = STORE_ALL_CAPS;
     }
 }

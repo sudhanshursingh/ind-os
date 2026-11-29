@@ -562,6 +562,17 @@ fn telemetry_display_panel() -> (bool, &'static str) {
 }
 
 #[cfg(not(test))]
+fn telemetry_backlight() -> (&'static str, &'static str) {
+    let dr = super::display_panel::display_panel_report();
+    (dr.backlight_mode.as_str(), dr.backlight_hw_status.as_label())
+}
+
+#[cfg(test)]
+fn telemetry_backlight() -> (&'static str, &'static str) {
+    ("DTBO Pending", "Pref Saved (Host / No HW)")
+}
+
+#[cfg(not(test))]
 #[inline(always)]
 fn pet_watchdog() {
     crate::hal::platform::qcom_watchdog::pet();
@@ -2102,6 +2113,7 @@ pub fn collect_system_snapshot(uptime_sec: u32, timer_live: bool) -> crate::ui::
     let tp = super::ilitek_tddi::get_report();
     let probes = super::hanoip_probes::hanoip_probes_report();
     let (disp_ok, dsi_mode) = telemetry_display_panel();
+    let (backlight_mode_label, backlight_hw_label) = telemetry_backlight();
     let (irq_ticks, gic_live) = telemetry_irq_ticks_and_gic();
     let (k58, vol_down, vol_up) = unsafe { get_key_levels() };
     let (cap_irq, cap_poll, _k58_cnt, _) = unsafe { get_event_source_counts() };
@@ -2170,6 +2182,8 @@ pub fn collect_system_snapshot(uptime_sec: u32, timer_live: bool) -> crate::ui::
         wall_source: ts.source,
         monotonic_ms: ts.monotonic_ms,
         pm6150_rtc_status: ts.pm6150_rtc_status,
+        backlight_mode_label,
+        backlight_hw_label,
     }
 }
 
@@ -2177,6 +2191,8 @@ pub fn collect_system_snapshot(uptime_sec: u32, timer_live: bool) -> crate::ui::
 pub fn collect_system_snapshot(uptime_sec: u32, timer_live: bool) -> crate::ui::SystemSnapshot {
     let tp = super::ilitek_tddi::get_report();
     let (cap_irq, cap_poll, _k58_cnt, _) = unsafe { get_event_source_counts() };
+    let (disp_ok, dsi_mode) = telemetry_display_panel();
+    let (backlight_mode_label, backlight_hw_label) = telemetry_backlight();
     crate::ui::SystemSnapshot {
         build_hash: option_env!("INDK_GIT_HASH").unwrap_or("HOST-TEST"),
         fw_sha_short: "3C73387B",
@@ -2186,8 +2202,8 @@ pub fn collect_system_snapshot(uptime_sec: u32, timer_live: bool) -> crate::ui::
         total_ram_mb: telemetry_total_ram_mb(),
         irq_ticks: 0,
         gic_live: false,
-        display_verified: false,
-        dsi_mode: "UNAVAILABLE (HOST)",
+        display_verified: disp_ok,
+        dsi_mode,
         ufs_probed_ok: false,
         ufs_ro_guard: true,
         touch_ap_ready: tp.ap_ready,
@@ -2239,6 +2255,8 @@ pub fn collect_system_snapshot(uptime_sec: u32, timer_live: bool) -> crate::ui::
         wall_source: crate::ui::clock::WallClockSource::UnsetMonotonicOnly,
         monotonic_ms: (uptime_sec as u64).saturating_mul(1000),
         pm6150_rtc_status: "UNPROBED (HOST)",
+        backlight_mode_label,
+        backlight_hw_label,
     }
 }
 
