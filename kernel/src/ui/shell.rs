@@ -1505,7 +1505,7 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
             });
             next_id += 1;
 
-            // Band 5: Pinned Everyday Essentials Row (`y = 1076..1312`, 4 clean squircles)
+            // Band 5: Pinned Everyday Essentials Row (`y = 1100..1336`, 4 clean squircles)
             let row_xs = [36u32, 294, 552, 810];
             let row_apps = [
                 ("Notes", UiAction::OpenApp(AppSlot::Notes)),
@@ -1517,7 +1517,7 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                 t.push(UiTarget {
                     id: next_id,
                     x: row_xs[i],
-                    y: 1076,
+                    y: 1100,
                     w: 234,
                     h: 236,
                     label: lbl,
@@ -1527,13 +1527,13 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                 next_id += 1;
             }
 
-            // Band 6: Appearance Theme Swatch + Recent Apps Switcher (`y = 1352..1528`)
+            // Band 6: Appearance Theme Swatch + Recent Apps Switcher (`y = 1384..1572`)
             t.push(UiTarget {
                 id: next_id,
                 x: mx,
-                y: 1352,
+                y: 1384,
                 w: col_w,
-                h: 176,
+                h: 188,
                 label: "Appearance",
                 role: UiRole::SecondaryCard,
                 action: UiAction::CycleTheme,
@@ -1542,29 +1542,29 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
             t.push(UiTarget {
                 id: next_id,
                 x: col2_x,
-                y: 1352,
+                y: 1384,
                 w: col_w,
-                h: 176,
+                h: 188,
                 label: "Recent Apps",
                 role: UiRole::SecondaryCard,
                 action: UiAction::OpenScreen(ShellScreen::Recents),
             });
             next_id += 1;
 
-            // Band 7: Quiet Privacy & System Overview Strip (`y = 1560..1700`)
+            // Band 7: Quiet Privacy & System Overview Strip (`y = 1612..1764`)
             t.push(UiTarget {
                 id: next_id,
                 x: mx,
-                y: 1560,
+                y: 1612,
                 w: cw,
-                h: 140,
+                h: 152,
                 label: "Privacy & System",
                 role: UiRole::SecondaryCard,
                 action: UiAction::OpenScreen(ShellScreen::Settings),
             });
             next_id += 1;
 
-            // Band 8: Floating Consumer Dock Capsule (`y = 1888..2124`, 4 core daily apps — zero dev tools)
+            // Band 8: Floating Consumer Dock Capsule (`y = 1968..2212`, 4 core daily apps — zero dev tools)
             let dock_xs = [56u32, 300, 544, 788];
             let dock_apps = [
                 ("Calendar", UiAction::OpenApp(AppSlot::Calendar)),
@@ -1576,9 +1576,9 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                 t.push(UiTarget {
                     id: next_id,
                     x: dock_xs[i],
-                    y: 1900,
+                    y: 1982,
                     w: 236,
-                    h: 212,
+                    h: 216,
                     label: lbl,
                     role: UiRole::PrimaryCard,
                     action: act,
@@ -1654,23 +1654,23 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                 && !ui.launcher_search_open;
 
             if default_sectioned {
-                // Section 1: Everyday (4 columns, `y = 482`)
+                // Section 1: Everyday (4 columns, `y = 508`)
                 let row4_xs = [36u32, 294, 552, 810];
                 for i in 0..4 {
                     let e = LAUNCHER_CATALOG[i];
                     t.push(UiTarget {
                         id: next_id,
                         x: row4_xs[i],
-                        y: 482,
+                        y: 508,
                         w: 234,
-                        h: 224,
+                        h: 232,
                         label: e.short_label,
                         role: UiRole::PrimaryCard,
                         action: e.action,
                     });
                     next_id += 1;
                 }
-                // Section 2: System & Intelligence (3 columns x 2 rows, `y = 786` and `y = 1018`)
+                // Section 2: System & Intelligence (3 columns x 2 rows, `y = 836` and `y = 1074`)
                 let row3_xs = [36u32, 380, 724];
                 for slot in 0..6 {
                     let e = LAUNCHER_CATALOG[4 + slot];
@@ -1679,30 +1679,53 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                     t.push(UiTarget {
                         id: next_id,
                         x: row3_xs[c],
-                        y: 786 + (r as u32) * 232,
+                        y: 836 + (r as u32) * 238,
                         w: 320,
-                        h: 212,
+                        h: 220,
                         label: e.short_label,
                         role: UiRole::SecondaryCard,
                         action: e.action,
                     });
                     next_id += 1;
                 }
-                // Section 3: Device Utilities (3 columns inside muted utilities band, `y = 1358`)
+                // Section 3: Device Utilities (3 columns inside muted utilities band, `y = 1424 < 1700`)
                 for slot in 0..3 {
                     let e = LAUNCHER_CATALOG[10 + slot];
                     t.push(UiTarget {
                         id: next_id,
                         x: row3_xs[slot],
-                        y: 1358,
+                        y: 1424,
                         w: 320,
-                        h: 212,
+                        h: 216,
                         label: e.short_label,
                         role: UiRole::SecondaryCard,
                         action: e.action,
                     });
                     next_id += 1;
                 }
+                // Lower Quick Switch & Control Center Jump Cards (`y = 1768 >= 1700`)
+                t.push(UiTarget {
+                    id: next_id,
+                    x: mx,
+                    y: 1768,
+                    w: col_w,
+                    h: 156,
+                    label: "Switch Apps",
+                    role: UiRole::SecondaryCard,
+                    action: UiAction::OpenScreen(ShellScreen::Recents),
+                });
+                next_id += 1;
+                t.push(UiTarget {
+                    id: next_id,
+                    x: col2_x,
+                    y: 1768,
+                    w: col_w,
+                    h: 156,
+                    label: "Control Center",
+                    role: UiRole::SecondaryCard,
+                    action: UiAction::OpenScreen(ShellScreen::QuickSettings),
+                });
+                next_id += 1;
             } else if m_cnt == 0 {
                 // Empty search state clear filter CTA
                 t.push(UiTarget {
@@ -1737,7 +1760,7 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
             }
 
             if ui.launcher_search_open {
-                // Touch QWERTY keyboard tray (`y = 1720..2248`, cleanly above NAV_BAR_Y = 2332)
+                // Touch QWERTY keyboard tray (`y = 1720..2248`, keys strictly `[36, 1044)` bezel-safe)
                 let row1: [(&str, u8); 10] = [
                     ("Q", b'q'), ("W", b'w'), ("E", b'e'), ("R", b'r'), ("T", b't'),
                     ("Y", b'y'), ("U", b'u'), ("I", b'i'), ("O", b'o'), ("P", b'p'),
@@ -1745,9 +1768,9 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                 for (i, &(lbl, ch)) in row1.iter().enumerate() {
                     t.push(UiTarget {
                         id: next_id,
-                        x: 34 + (i as u32) * 102,
+                        x: 36 + (i as u32) * 102,
                         y: 1744,
-                        w: 92,
+                        w: 90,
                         h: 108,
                         label: lbl,
                         role: UiRole::ActionBtn,
@@ -4801,7 +4824,14 @@ fn render_home_screen<S: PixelSurface + ?Sized>(
 
         if today_ev_cnt == 0 {
             draw_string_aa(surf, t_ag.x as usize + 50, t_ag.y as usize + 96, "Nothing scheduled today", pal.text1, ag_bg, 2);
-            draw_string_aa(surf, t_ag.x as usize + 50, t_ag.y as usize + 144, "Tap to plan events or check upcoming dates in Calendar", pal.text1, ag_bg, 2);
+            let total_ev = ui.calendar.active_count();
+            if total_ev > 0 {
+                let mut ub = [0u8; 40];
+                let u_lbl = format_count_label("", total_ev, " event(s) in Calendar  -  Tap to view", &mut ub);
+                draw_string_aa(surf, t_ag.x as usize + 50, t_ag.y as usize + 144, u_lbl, pal.accent, ag_bg, 2);
+            } else {
+                draw_string_aa(surf, t_ag.x as usize + 50, t_ag.y as usize + 144, "Tap to plan events or check upcoming dates in Calendar", pal.text1, ag_bg, 2);
+            }
         } else {
             let show = today_ev_cnt.min(2);
             for i in 0..show {
@@ -4856,16 +4886,18 @@ fn render_home_screen<S: PixelSurface + ?Sized>(
         let line1 = if ui.notifications.ais_mode == AisSafetyMode::Killed {
             "AI Off  -  Tap to restore"
         } else if ui.notifications.dnd_enabled {
-            "Do Not Disturb On"
+            "Do Not Disturb Active"
+        } else if ui.settings.silent_mode() {
+            "Silent Mode  -  Ring Off"
         } else {
-            "Alerts & System Active"
+            "Ring Policy & Controls Ready"
         };
         draw_string_aa(surf, qx, qy + 74, line1, pal.text1, bg, 2);
         let mut nbuf = [0u8; 40];
         let line2 = if ui.notifications.unread_visible_count() > 0 {
             format_count_label("", ui.notifications.unread_visible_count(), " unread alerts", &mut nbuf)
         } else {
-            "Tap for controls & shade"
+            "Swipe down or tap Control Center"
         };
         draw_string_aa(surf, qx, qy + 114, line2, pal.accent, bg, 2);
     }
@@ -4882,8 +4914,8 @@ fn render_home_screen<S: PixelSurface + ?Sized>(
     }
 
     // 6. Pinned Everyday Essentials (`targets[10..=13]`)
-    draw_string_aa(surf, SCREEN_MARGIN_X + 6, 1020, "Pinned Apps", pal.text1, pal.base0, 2);
-    surf.fill_rect(SCREEN_MARGIN_X + 6, 1058, CONTENT_W - 12, 1, pal.border_subtle);
+    draw_string_aa(surf, SCREEN_MARGIN_X + 6, 1044, "Pinned Apps", pal.text1, pal.base0, 2);
+    surf.fill_rect(SCREEN_MARGIN_X + 6, 1082, CONTENT_W - 12, 1, pal.border_subtle);
 
     let pinned_icons = [
         (AppIconKind::Notes, "Notes"),
@@ -4973,8 +5005,11 @@ fn render_home_screen<S: PixelSurface + ?Sized>(
         draw_icon(surf, w_priv.x as usize + w_priv.w as usize - 54, w_priv.y as usize + 56, 26, IconKind::ChevronRight, pal.text1);
     }
 
+    // Subtle gesture hint strip gently bridging Home cards to floating Dock
+    draw_string_centered_aa(surf, 140, 1906, 800, 36, "Swipe bottom for Home  -  Hold for Recents", pal.text1, pal.base0, 2);
+
     // 9. Floating Consumer Dock Capsule (`targets[17..=20]`, pure consumer apps + Launcher)
-    draw_elevated_card(surf, 36, 1888, 1008, 236, 40, pal.base1, false, false, pal);
+    draw_elevated_card(surf, 36, 1968, 1008, 244, 40, pal.base1, false, false, pal);
     let dock_icons = [
         (AppIconKind::Calendar, "Calendar"),
         (AppIconKind::Clock, "Clock"),
@@ -5005,7 +5040,7 @@ fn render_home_screen<S: PixelSurface + ?Sized>(
             || ui.status_banner.contains("Timer")
             || ui.status_banner.contains("reminder"))
     {
-        draw_pill_badge(surf, 240, 2170, 44, ui.status_banner, pal.saffron_soft, pal.saffron, 2);
+        draw_pill_badge(surf, 240, 2236, 44, ui.status_banner, pal.saffron_soft, pal.saffron, 2);
     }
 }
 
@@ -5170,40 +5205,68 @@ fn render_app_launcher<S: PixelSurface + ?Sized>(
         && !ui.launcher_search_open;
 
     if default_sectioned {
-        draw_string_aa(surf, SCREEN_MARGIN_X + 6, 438, "Everyday", pal.text1, pal.base0, 2);
-        surf.fill_rect(SCREEN_MARGIN_X + 6, 472, CONTENT_W - 12, 1, pal.border_subtle);
+        draw_string_aa(surf, SCREEN_MARGIN_X + 6, 456, "Everyday", pal.text1, pal.base0, 2);
+        surf.fill_rect(SCREEN_MARGIN_X + 6, 492, CONTENT_W - 12, 1, pal.border_subtle);
         for e in &LAUNCHER_CATALOG[..4] {
             if let Some((idx, t)) = find_launcher_body_target(targets, e.action) {
-                render_launcher_tile(surf, e, t, cap == Some(idx), k_focus == Some(idx), pal.base0, 128, ui, pal);
+                render_launcher_tile(surf, e, t, cap == Some(idx), k_focus == Some(idx), pal.base0, 132, ui, pal);
             }
         }
 
-        draw_string_aa(surf, SCREEN_MARGIN_X + 6, 734, "System & Intelligence", pal.text1, pal.base0, 2);
-        surf.fill_rect(SCREEN_MARGIN_X + 6, 768, CONTENT_W - 12, 1, pal.border_subtle);
+        draw_string_aa(surf, SCREEN_MARGIN_X + 6, 780, "System & Intelligence", pal.text1, pal.base0, 2);
+        surf.fill_rect(SCREEN_MARGIN_X + 6, 816, CONTENT_W - 12, 1, pal.border_subtle);
         for e in &LAUNCHER_CATALOG[4..10] {
             if let Some((idx, t)) = find_launcher_body_target(targets, e.action) {
-                render_launcher_tile(surf, e, t, cap == Some(idx), k_focus == Some(idx), pal.base0, 118, ui, pal);
+                render_launcher_tile(surf, e, t, cap == Some(idx), k_focus == Some(idx), pal.base0, 122, ui, pal);
             }
         }
 
         // Subtle warm stone container cleanly setting Device Utilities apart from daily apps
-        fill_rounded_rect(surf, SCREEN_MARGIN_X, 1282, CONTENT_W, 316, RADIUS_L, pal.surface_alt);
-        draw_string_aa(surf, SCREEN_MARGIN_X + 24, 1308, "Device Utilities", pal.text1, pal.surface_alt, 2);
+        fill_rounded_rect(surf, SCREEN_MARGIN_X, 1348, CONTENT_W, 340, RADIUS_L, pal.surface_alt);
+        draw_string_aa(surf, SCREEN_MARGIN_X + 24, 1374, "Device Utilities", pal.text1, pal.surface_alt, 2);
         for e in &LAUNCHER_CATALOG[10..13] {
             if let Some((idx, t)) = find_launcher_body_target(targets, e.action) {
-                render_launcher_tile(surf, e, t, cap == Some(idx), k_focus == Some(idx), pal.surface_alt, 110, ui, pal);
+                render_launcher_tile(surf, e, t, cap == Some(idx), k_focus == Some(idx), pal.surface_alt, 114, ui, pal);
             }
         }
 
-        // Calm footer summary card (`y = 1634`)
-        let rcnt = ui.runtime.recents_count();
-        fill_rounded_rect(surf, SCREEN_MARGIN_X, 1634, CONTENT_W, 120, RADIUS_L, pal.wallpaper_arc);
-        let tip = if rcnt > 0 {
-            "Tap Recents above to resume or pin open applications"
-        } else {
-            "All applications run isolated & offline-first by default"
-        };
-        draw_string_centered_aa(surf, SCREEN_MARGIN_X + 20, 1634, CONTENT_W - 40, 120, tip, pal.text1, pal.wallpaper_arc, 2);
+        // Lower Quick Switch & Control Center Jump Cards (`y = 1768..1924`)
+        draw_string_aa(surf, SCREEN_MARGIN_X + 6, 1720, "Quick Access", pal.text1, pal.base0, 2);
+        surf.fill_rect(SCREEN_MARGIN_X + 6, 1752, CONTENT_W - 12, 1, pal.border_subtle);
+        if let Some((idx, sw)) = targets.iter().enumerate().find(|(_, t)| t.label == "Switch Apps") {
+            let pressed = cap == Some(idx);
+            let bg = if pressed { pal.accent_soft } else { pal.base1 };
+            draw_elevated_card(surf, sw.x as usize, sw.y as usize, sw.w as usize, sw.h as usize, RADIUS_L, pal.base1, pressed, k_focus == Some(idx), pal);
+            draw_app_icon(surf, sw.x as usize + 22, sw.y as usize + 38, 64, AppIconKind::Recents, pal);
+            let mut rb = [0u8; 40];
+            let r_sub = if ui.runtime.recents_count() == 0 {
+                "No open tasks"
+            } else {
+                format_count_label("", ui.runtime.recents_count(), " running apps", &mut rb)
+            };
+            draw_string_aa(surf, sw.x as usize + 106, sw.y as usize + 40, "Recent Apps", pal.text0, bg, sc);
+            draw_string_aa(surf, sw.x as usize + 106, sw.y as usize + 90, r_sub, pal.text1, bg, 2);
+        }
+        if let Some((idx, cc)) = targets.iter().enumerate().find(|(_, t)| t.label == "Control Center") {
+            let pressed = cap == Some(idx);
+            let bg = if pressed { pal.accent_soft } else { pal.base1 };
+            draw_elevated_card(surf, cc.x as usize, cc.y as usize, cc.w as usize, cc.h as usize, RADIUS_L, pal.base1, pressed, k_focus == Some(idx), pal);
+            draw_app_icon(surf, cc.x as usize + 22, cc.y as usize + 38, 64, AppIconKind::QuickSettings, pal);
+            let cc_sub = if ui.notifications.dnd_enabled {
+                "DND On  -  Theme & Sound"
+            } else if ui.settings.silent_mode() {
+                "Silent  -  Theme & Alerts"
+            } else {
+                "Sound, Theme & AIS"
+            };
+            draw_string_aa(surf, cc.x as usize + 106, cc.y as usize + 40, "Control Center", pal.text0, bg, sc);
+            draw_string_aa(surf, cc.x as usize + 106, cc.y as usize + 90, cc_sub, pal.text1, bg, 2);
+        }
+
+        // Calm footer summary card (`y = 1968..2108`, balances bottom canvas cleanly)
+        fill_rounded_rect(surf, SCREEN_MARGIN_X, 1968, CONTENT_W, 136, RADIUS_L, pal.wallpaper_arc);
+        draw_string_centered_aa(surf, SCREEN_MARGIN_X + 20, 1994, CONTENT_W - 40, 40, "Sandboxed & offline-first  -  Zero hidden background services", pal.text0, pal.wallpaper_arc, 2);
+        draw_string_centered_aa(surf, SCREEN_MARGIN_X + 20, 2042, CONTENT_W - 40, 36, "Swipe up from bottom for Home  |  Hold for Recents", pal.text1, pal.wallpaper_arc, 2);
     } else if m_cnt == 0 {
         draw_elevated_card(surf, SCREEN_MARGIN_X, 468, CONTENT_W, 320, RADIUS_L, pal.base1, false, false, pal);
         draw_string_centered_aa(surf, SCREEN_MARGIN_X + 24, 518, CONTENT_W - 48, 48, "No matching applications", pal.text0, pal.base1, sc);
@@ -5230,6 +5293,17 @@ fn render_app_launcher<S: PixelSurface + ?Sized>(
             draw_app_icon(surf, card.x as usize + 22, card.y as usize + 20, 76, e.icon, pal);
             draw_string_aa(surf, card.x as usize + 122, card.y as usize + 22, e.title, pal.text0, bg, sc);
             draw_string_aa(surf, card.x as usize + 122, card.y as usize + 68, e.subtitle, pal.text1, bg, 2);
+            let badge_w = measure_str_px(e.category.label(), 2) + 32;
+            draw_pill_badge(
+                surf,
+                (card.x as usize + card.w as usize).saturating_sub(badge_w + 68),
+                card.y as usize + 36,
+                40,
+                e.category.label(),
+                pal.surface_alt,
+                pal.text1,
+                2,
+            );
             draw_icon(surf, card.x as usize + card.w as usize - 54, card.y as usize + 44, 26, IconKind::ChevronRight, pal.accent);
         }
     }
