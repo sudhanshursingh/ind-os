@@ -4,6 +4,8 @@ pub mod geni_uart;
 pub mod gicv2;
 pub mod gicv3;
 pub mod pl011;
+pub mod qcom_ipc;
+pub mod rpmh;
 pub mod spmi;
 pub mod timer;
 pub mod ufshci;

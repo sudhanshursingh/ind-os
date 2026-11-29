@@ -1438,6 +1438,137 @@ impl BlockDevice for UfsHanoipBlockDevice {
     }
 }
 
+#[cfg(not(test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RoFirmwarePartition {
+    pub lun: u8,
+    pub first_lba: u64,
+    pub block_count: u64,
+    pub name: [u8; 36],
+    pub name_len: u8,
+}
+
+#[cfg(not(test))]
+fn ascii_eq_ignore_case(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0usize;
+    while i < a.len() {
+        if a[i].to_ascii_lowercase() != b[i].to_ascii_lowercase() {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Strictly read-only GPT scanner locating stock QTI firmware partitions (`bt_firmware_a`, `modem_a`, etc.).
+/// Never alters write-protection state or `flash_guard`.
+#[cfg(not(test))]
+pub fn find_ro_firmware_partition(candidates: &[&str]) -> Option<RoFirmwarePartition> {
+    let dev = UFS_HANOIP_PERSIST_DEVICE.lock();
+    let mut guard_ctrl = dev.ctrl.lock();
+    let ctrl = guard_ctrl.as_mut()?;
+
+    let mut sector = [0u8; BLOCK_SIZE];
+    for lun in 0..=5u8 {
+        if ctrl.scsi_test_unit_ready(lun).is_err() {
+            continue;
+        }
+        let Ok(lun_cap) = ctrl.scsi_read_capacity_10(lun) else {
+            continue;
+        };
+        if lun_cap.block_size != BLOCK_SIZE as u32 || lun_cap.block_count < 34 {
+            continue;
+        }
+        if ctrl.read_block_4k(lun, 1, &mut sector).is_err() {
+            continue;
+        }
+        let Ok(gpt_hdr) = parse_gpt_header(&sector) else {
+            continue;
+        };
+        let entry_sz = (gpt_hdr.part_entry_size as usize).max(128);
+        if entry_sz > BLOCK_SIZE || (BLOCK_SIZE % entry_sz) != 0 {
+            continue;
+        }
+        let entries_per_blk = BLOCK_SIZE / entry_sz;
+        let total_entries = (gpt_hdr.num_part_entries as usize).min(256);
+        let num_blks = total_entries.div_ceil(entries_per_blk);
+        let mut parsed_entries = 0usize;
+        for blk_off in 0..num_blks {
+            let Some(lba) = gpt_hdr.part_entry_lba.checked_add(blk_off as u64) else {
+                break;
+            };
+            if lba > (u32::MAX as u64) || ctrl.read_block_4k(lun, lba as u32, &mut sector).is_err() {
+                break;
+            }
+            for slot in 0..entries_per_blk {
+                if parsed_entries >= total_entries {
+                    break;
+                }
+                parsed_entries += 1;
+                let start = slot * entry_sz;
+                let Some(part) = parse_gpt_entry(&sector[start..start + entry_sz]) else {
+                    continue;
+                };
+                if part.last_lba < part.first_lba || part.last_lba >= lun_cap.block_count {
+                    continue;
+                }
+                let blocks = part.last_lba - part.first_lba + 1;
+                for &cand in candidates {
+                    if ascii_eq_ignore_case(&part.name_ascii[..part.name_len], cand.as_bytes()) {
+                        let mut nm = [0u8; 36];
+                        let n = part.name_len.min(36);
+                        nm[..n].copy_from_slice(&part.name_ascii[..n]);
+                        return Some(RoFirmwarePartition {
+                            lun,
+                            first_lba: part.first_lba,
+                            block_count: blocks,
+                            name: nm,
+                            name_len: n as u8,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(not(test))]
+pub struct UfsRoFirmwareReader {
+    pub part: RoFirmwarePartition,
+}
+
+#[cfg(not(test))]
+impl crate::fs::vfat_ro::RoBlockReader for UfsRoFirmwareReader {
+    fn total_blocks_4k(&self) -> u64 {
+        self.part.block_count
+    }
+
+    fn read_block_4k(&mut self, block_idx: u64, out: &mut [u8; BLOCK_SIZE]) -> Result<(), &'static str> {
+        if block_idx >= self.part.block_count {
+            return Err("EINVAL: RO firmware partition read OOB");
+        }
+        let abs = self
+            .part
+            .first_lba
+            .checked_add(block_idx)
+            .ok_or("EINVAL: LBA overflow")?;
+        if abs > (u32::MAX as u64) {
+            return Err("EINVAL: LBA exceeds u32");
+        }
+        let dev = UFS_HANOIP_PERSIST_DEVICE.lock();
+        let mut guard_ctrl = dev.ctrl.lock();
+        let ctrl = guard_ctrl
+            .as_mut()
+            .ok_or("ENODEV: Hanoip UFS controller unavailable")?;
+        ctrl.read_block_4k(self.part.lun, abs as u32, out)
+            .map_err(|e| e.as_errno_str())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -8,6 +8,7 @@ pub mod indfs;
 pub mod journal;
 pub mod persist;
 pub mod tmpfs;
+pub mod vfat_ro;
 
 pub use block::{BlockDevice, MemBlockDevice, BLOCK_SIZE};
 pub use crc32::crc32c;

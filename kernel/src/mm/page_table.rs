@@ -95,6 +95,7 @@ pub fn phys_to_kernel_ptr<T>(phys: usize) -> *mut T {
 pub const PAGE_SIZE_4K: usize = 4096;
 pub const PAGE_SIZE_16K: usize = 16384;
 pub const BLOCK_SIZE_32M: usize = 32 * 1024 * 1024; // 32MB L2 Block for 16KB Granule
+pub const NOMAP_SHMEM_VA_BASE: usize = 0xFFFF_A000_0000_0000;
 
 /// Page Table Entry Descriptor Masks and Flags
 pub const PTE_VALID: u64        = 1 << 0;  // Entry is present and valid
@@ -705,6 +706,81 @@ impl PageTableManager16K {
             }
         }
 
+        Ok(mapped_pages)
+    }
+
+    /// Map a DTB-declared `no-map` shared carveout (e.g., SMEM `@0x8600_0000` or CMD-DB/AOP shared memory)
+    /// into TTBR1_EL1 under dedicated `NOMAP_SHMEM_VA_BASE` (`0xFFFF_A000_...`) as Normal Non-Cacheable,
+    /// PXN=1, UXN=1, Kernel RW without aliasing active kernel DRAM or colliding with `PHYS_DIRECT_MAP`.
+    pub fn map_nomap_shared_region(&mut self, phys_base: usize, size: usize) -> Result<usize, MmioMapError> {
+        self.map_nomap_shared_region_checked(phys_base, size, Self::current_plan_opt().as_ref())
+    }
+
+    pub fn map_nomap_shared_region_checked(
+        &mut self,
+        phys_base: usize,
+        size: usize,
+        plan_opt: Option<&KernelMemoryPlan>,
+    ) -> Result<usize, MmioMapError> {
+        if phys_base == 0 || size == 0 {
+            return Err(MmioMapError::EmptyOrZeroRange);
+        }
+        if phys_base % PAGE_SIZE_16K != 0 || size % PAGE_SIZE_16K != 0 {
+            return Err(MmioMapError::Unaligned16K);
+        }
+        let phys_end = phys_base.checked_add(size).ok_or(MmioMapError::AddressOverflow)?;
+        if phys_end > 0x0001_0000_0000_0000 {
+            return Err(MmioMapError::AddressOverflow);
+        }
+        let Some(plan) = plan_opt else {
+            return Err(MmioMapError::DisallowedDramAlias);
+        };
+        let s64 = phys_base as u64;
+        let e64 = phys_end as u64;
+        let mut covered_by_nomap = false;
+        let mut idx = 0usize;
+        while idx < plan.no_map_count {
+            let r = plan.no_map_ranges[idx];
+            if r.no_map {
+                if let Some(r_end) = r.end() {
+                    if s64 >= r.base && e64 <= r_end {
+                        covered_by_nomap = true;
+                        break;
+                    }
+                }
+            }
+            idx += 1;
+        }
+        let overlaps_kernel = plan.kernel_end > plan.kernel_start
+            && s64 < plan.kernel_end as u64
+            && e64 > plan.kernel_start as u64;
+        let overlaps_dtb = plan.dtb_end > plan.dtb_start
+            && s64 < plan.dtb_end as u64
+            && e64 > plan.dtb_start as u64;
+        if !covered_by_nomap || overlaps_kernel || overlaps_dtb || plan.overlaps_framebuffer(s64, e64) {
+            return Err(MmioMapError::DisallowedDramAlias);
+        }
+
+        let virt_base = NOMAP_SHMEM_VA_BASE
+            .checked_add(phys_base)
+            .ok_or(MmioMapError::AddressOverflow)?;
+
+        let mut off = 0usize;
+        while off < size {
+            if self.translate(virt_base + off).is_some() {
+                return Err(MmioMapError::MappingConflict);
+            }
+            off += PAGE_SIZE_16K;
+        }
+
+        off = 0;
+        let mut mapped_pages = 0usize;
+        while off < size {
+            self.map_page(virt_base + off, phys_base + off, PageTableFlags::FRAMEBUFFER_PAGE_16K)
+                .map_err(MmioMapError::AllocationError)?;
+            mapped_pages += 1;
+            off += PAGE_SIZE_16K;
+        }
         Ok(mapped_pages)
     }
 
@@ -1740,6 +1816,26 @@ mod tests {
         assert_eq!(
             pt16.map_device_mmio_region_checked(0x01D8_4000, 0x1_4000, Some(&plan)),
             Ok(5)
+        );
+        // DTB `no-map` reserved carveout (e.g. hyp_region @ 0x8570_0000 and smem @ 0x8600_0000) maps cleanly
+        // under dedicated `NOMAP_SHMEM_VA_BASE` while keeping `PHYS_DIRECT_MAP + phys` unmapped!
+        assert_eq!(
+            pt16.map_nomap_shared_region_checked(0x8570_0000, 0x1_0000, Some(&plan)),
+            Ok(4)
+        );
+        assert!(pt16.translate(PHYS_DIRECT_MAP + 0x8570_0000).is_none());
+        assert_eq!(
+            pt16.translate(NOMAP_SHMEM_VA_BASE + 0x8570_0000).map(|x| x.0),
+            Some(0x8570_0000)
+        );
+        assert_eq!(
+            pt16.map_nomap_shared_region_checked(0x8600_0000, 0x20_0000, Some(&plan)),
+            Ok(128)
+        );
+        // Active kernel DRAM rejected for nomap helper too
+        assert_eq!(
+            pt16.map_nomap_shared_region_checked(0x8200_0000, 0x4000, Some(&plan)),
+            Err(MmioMapError::DisallowedDramAlias)
         );
     }
 
