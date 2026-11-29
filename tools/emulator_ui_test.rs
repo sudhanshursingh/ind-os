@@ -2765,4 +2765,228 @@ mod ux05_accessibility_and_cross_system_quality {
         tap_target(&mut harness, &mut ui, clr_hist);
         assert_eq!(ui.calculator.history_count, 0);
     }
+
+    #[test]
+    fn sp158_calendar_launcher_views_dates_and_non_overlap() {
+        use crate::ui::calendar::{CalView, CivilDate};
+        use crate::ui::clock::WallClockSource;
+        use crate::ui::{AppSlot, SystemSnapshot};
+
+        reset_telemetry_for_test();
+        let mut ui = IndosShellState::new();
+        let mut harness = KernelTouchControllerHarness::new();
+        let mut fb = alloc_fb();
+
+        // Sync live wall time so Today is `2026-11-29` IST
+        let mut snap = SystemSnapshot::empty();
+        snap.timer_live = true;
+        snap.wall_source = WallClockSource::QemuPl031Rtc;
+        snap.wall_epoch_sec = 1_795_933_800; // 2026-11-29 12:00:00 IST
+        snap.monotonic_ms = 5_000;
+        ui.sync_time_tick(&snap);
+        assert_eq!(ui.calendar.selected_date, CivilDate::new(2026, 11, 29));
+
+        // 1. Launch Calendar from App Launcher & verify AppRuntime foreground tracking
+        ui.navigate_to(ShellScreen::AppLauncher);
+        let cal_icon = layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::OpenApp(AppSlot::Calendar))
+            .copied()
+            .expect("Calendar launcher icon");
+        tap_target(&mut harness, &mut ui, cal_icon);
+        assert_eq!(ui.screen, ShellScreen::CalendarApp);
+        assert_eq!(ui.runtime.active_foreground(), Some(AppSlot::Calendar));
+
+        // 2. Verify geometry, touch min height & punch-hole safety across Month, Week, Day, Agenda, Editor
+        for view in [CalView::Month, CalView::Week, CalView::Day, CalView::Agenda] {
+            ui.calendar.view = view;
+            let tlist = layout_targets(&ui);
+            let targets = tlist.slice();
+            for (i, &t) in targets.iter().enumerate() {
+                assert!(t.h as usize >= crate::ui::tokens::TOUCH_TARGET_MIN_H, "short target {:?} on {:?}", t.label, view);
+                for (j, &o) in targets.iter().enumerate() {
+                    if i != j {
+                        let ov = t.x < o.x + o.w && t.x + t.w > o.x && t.y < o.y + o.h && t.y + t.h > o.y;
+                        assert!(!ov, "overlap {:?} vs {:?} in {:?}", t.label, o.label, view);
+                    }
+                }
+            }
+            render_snap(&mut fb, &ui, &snap);
+            let bar_bg = ui.settings.effective_palette().status_bar_bg;
+            for py in 12usize..52usize {
+                for px in PUNCH_HOLE_X0..PUNCH_HOLE_X1 {
+                    assert_eq!(fb[py * HANOIP_PANEL_WIDTH + px], bar_bg);
+                }
+            }
+        }
+
+        // 3. Test Next/Prev Month & Today shortcut via UI taps
+        ui.calendar.view = CalView::Month;
+        let next_btn = layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::CalStepPeriod(1))
+            .copied()
+            .unwrap();
+        tap_target(&mut harness, &mut ui, next_btn);
+        assert_eq!(ui.calendar.selected_date, CivilDate::new(2026, 12, 29));
+
+        let today_btn = layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::CalGoToday)
+            .copied()
+            .unwrap();
+        tap_target(&mut harness, &mut ui, today_btn);
+        assert_eq!(ui.calendar.selected_date, CivilDate::new(2026, 11, 29));
+
+        // 4. Select Nov 15 directly from Month grid
+        let nov15 = layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::CalSelectDate(CivilDate::new(2026, 11, 15)))
+            .copied()
+            .expect("Nov 15 day cell");
+        tap_target(&mut harness, &mut ui, nov15);
+        assert_eq!(ui.calendar.selected_date, CivilDate::new(2026, 11, 15));
+    }
+
+    #[test]
+    fn sp158_calendar_event_crud_midnight_validation_reminders_and_persistence() {
+        use crate::ui::calendar::{CalEditorField, CalView, CivilDate, CAL_BLOCK_BYTES};
+        use crate::ui::clock::{TimezoneId, WallClockSource};
+        use crate::ui::{AppSlot, SystemSnapshot};
+
+        reset_telemetry_for_test();
+        let mut ui = IndosShellState::new();
+        let mut harness = KernelTouchControllerHarness::new();
+        let mut fb = alloc_fb();
+
+        let tz = TimezoneId::Ist.offset_sec();
+        let mut snap = SystemSnapshot::empty();
+        snap.timer_live = true;
+        snap.wall_source = WallClockSource::QemuPl031Rtc;
+        snap.wall_epoch_sec = CivilDate::new(2026, 11, 29).at_local_hm_to_utc(20, 0, tz);
+        snap.monotonic_ms = 2_000;
+        ui.sync_time_tick(&snap);
+
+        ui.navigate_to(ShellScreen::AppLauncher);
+        let cal_icon = layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::OpenApp(AppSlot::Calendar))
+            .copied()
+            .unwrap();
+        tap_target(&mut harness, &mut ui, cal_icon);
+
+        // 1. Open Event Editor via `+ New`
+        let new_btn = layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::CalNewEvent)
+            .copied()
+            .unwrap();
+        tap_target(&mut harness, &mut ui, new_btn);
+        assert_eq!(ui.calendar.view, CalView::Editor);
+
+        // Validate Editor targets non-overlapping
+        let tlist = layout_targets(&ui);
+        for (i, &t) in tlist.slice().iter().enumerate() {
+            for (j, &o) in tlist.slice().iter().enumerate() {
+                if i != j {
+                    let ov = t.x < o.x + o.w && t.x + t.w > o.x && t.y < o.y + o.h && t.y + t.h > o.y;
+                    assert!(!ov, "editor overlap {:?} vs {:?}", t.label, o.label);
+                }
+            }
+        }
+
+        // Saving blank title must be rejected cleanly
+        let save_btn = tlist.slice().iter().find(|t| t.action == UiAction::CalEditorSave).copied().unwrap();
+        tap_target(&mut harness, &mut ui, save_btn);
+        assert_eq!(ui.status_banner, "Title is required");
+        assert_eq!(ui.calendar.active_count(), 0);
+
+        // Compose Title ("Team Sync"), Location ("Office"), and create invalid End <= Start first
+        for act in [
+            UiAction::CalEditorAppend("Team Sync"),
+            UiAction::CalSetEditorField(CalEditorField::Location),
+            UiAction::CalEditorAppend("Office"),
+            UiAction::CalEditorShiftEndSec(-3600), // 09:00..09:00 invalid
+            UiAction::CalEditorSave,
+        ] {
+            let t = layout_targets(&ui).slice().iter().find(|x| x.action == act).copied().unwrap();
+            tap_target(&mut harness, &mut ui, t);
+        }
+        assert_eq!(ui.status_banner, "End must be after start");
+        assert_eq!(ui.calendar.active_count(), 0);
+
+        // Set midnight-crossing range: 22:00 Nov 29 -> 01:00 Nov 30 via real +1h UI button taps
+        let plus_start_1h = layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|x| x.action == UiAction::CalEditorShiftStartSec(3600))
+            .copied()
+            .unwrap();
+        let plus_end_1h = layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|x| x.action == UiAction::CalEditorShiftEndSec(3600))
+            .copied()
+            .unwrap();
+        for _ in 0..13 {
+            tap_target(&mut harness, &mut ui, plus_start_1h);
+        }
+        for _ in 0..16 {
+            tap_target(&mut harness, &mut ui, plus_end_1h);
+        }
+        let save_ok = layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|x| x.action == UiAction::CalEditorSave)
+            .copied()
+            .unwrap();
+        tap_target(&mut harness, &mut ui, save_ok);
+        assert_eq!(ui.calendar.active_count(), 1);
+        assert!(ui.calendar.has_events_on_date(CivilDate::new(2026, 11, 29), tz));
+        assert!(ui.calendar.has_events_on_date(CivilDate::new(2026, 11, 30), tz));
+
+        // Render Month, Week, Day, Agenda with real midnight-crossing event populated
+        for view in [CalView::Month, CalView::Week, CalView::Day, CalView::Agenda] {
+            ui.calendar.view = view;
+            render_snap(&mut fb, &ui, &snap);
+        }
+
+        // Navigate away to Home & Clock and return -> events remain intact (`INV-APP-001`)
+        ui.navigate_home();
+        ui.navigate_to(ShellScreen::ClockApp);
+        ui.navigate_to(ShellScreen::CalendarApp);
+        assert_eq!(ui.calendar.active_count(), 1);
+
+        // Reminder triggers real Notification at 21:50 IST (`22:00 - 10m`)
+        snap.wall_epoch_sec = CivilDate::new(2026, 11, 29).at_local_hm_to_utc(21, 50, tz);
+        snap.uptime_sec = 6600;
+        ui.sync_time_tick(&snap);
+        assert!(ui.notifications.unread_visible_count() >= 1);
+        assert_eq!(ui.status_banner, "Calendar reminder");
+
+        // Verify 4KB CRC32C block serialization persistence across fresh shell instance
+        let mut blk = [0u8; CAL_BLOCK_BYTES];
+        ui.calendar.serialize_block(&mut blk);
+        let mut reloaded = IndosShellState::new();
+        assert_eq!(reloaded.calendar.deserialize_block(&blk).unwrap(), 1);
+
+        // Open event Detail and Delete it via UI buttons -> returns to empty state cleanly
+        let eid = ui.calendar.events[0].id;
+        ui.calendar.view = CalView::Detail(eid);
+        render_snap(&mut fb, &ui, &snap);
+        let del_btn = layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::CalDeleteEvent(eid))
+            .copied()
+            .unwrap();
+        tap_target(&mut harness, &mut ui, del_btn);
+        assert_eq!(ui.calendar.active_count(), 0);
+    }
 }

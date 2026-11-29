@@ -12,6 +12,10 @@ use crate::ui::app_runtime::{
     MAX_APPS, MAX_WHY_EVENTS,
 };
 use crate::ui::calculator::{CalcKey, CalcTab, CalculatorState};
+use crate::ui::calendar::{
+    format_civil_date, format_local_hm, month_grid_info, CalEditorField, CalView, CalendarEvent,
+    CalendarState, CivilDate, MAX_CAL_EVENTS,
+};
 use crate::ui::clock::{
     format_date_and_tz, format_stopwatch_ms, format_time_hhmm, format_time_hhmmss,
     format_weekday_date, ClockAppState, ClockTab, DateTime, TimezoneId, WallClockSource,
@@ -38,7 +42,7 @@ use crate::ui::tokens::{
     SCREEN_MARGIN_X, STATUS_BAR_H,
 };
 
-pub const MAX_UI_TARGETS: usize = 40;
+pub const MAX_UI_TARGETS: usize = 52;
 pub const NAV_STACK_DEPTH: usize = 16;
 pub const TOUCH_TRACE_CAP: usize = 48;
 pub const UX_SWIPE_THRESHOLD_PX: u32 = 96;
@@ -60,6 +64,7 @@ pub enum ShellScreen {
     TouchTest,
     ClockApp,
     CalculatorApp,
+    CalendarApp,
 }
 
 impl ShellScreen {
@@ -79,6 +84,7 @@ impl ShellScreen {
             Self::TouchTest => "Touch",
             Self::ClockApp => "Clock",
             Self::CalculatorApp => "Calc",
+            Self::CalendarApp => "Cal",
         }
     }
 
@@ -98,6 +104,7 @@ impl ShellScreen {
             (LocaleId::Hindi, Self::TouchTest) => "स्पर्श कैनवास",
             (LocaleId::Hindi, Self::ClockApp) => "घड़ी",
             (LocaleId::Hindi, Self::CalculatorApp) => "कैलकुलेटर",
+            (LocaleId::Hindi, Self::CalendarApp) => "कैलेंडर",
             (LocaleId::Tamil, Self::Home) => "முகப்பு",
             (LocaleId::Tamil, Self::AppLauncher) => "செயலிகள்",
             (LocaleId::Tamil, Self::QuickSettings) => "விரைவு",
@@ -112,6 +119,7 @@ impl ShellScreen {
             (LocaleId::Tamil, Self::TouchTest) => "தொடு களம்",
             (LocaleId::Tamil, Self::ClockApp) => "கடிகாரம்",
             (LocaleId::Tamil, Self::CalculatorApp) => "கணிப்பான்",
+            (LocaleId::Tamil, Self::CalendarApp) => "நாட்காட்டி",
             (_, Self::Home) => "Ind OS",
             (_, Self::AppLauncher) => "Applications",
             (_, Self::QuickSettings) => "Quick Settings",
@@ -126,11 +134,12 @@ impl ShellScreen {
             (_, Self::TouchTest) => "Touch Canvas",
             (_, Self::ClockApp) => "Clock",
             (_, Self::CalculatorApp) => "Calculator",
+            (_, Self::CalendarApp) => "Calendar",
         }
     }
 }
 
-pub const ALL_SHELL_SCREENS: [ShellScreen; 14] = [
+pub const ALL_SHELL_SCREENS: [ShellScreen; 15] = [
     ShellScreen::Home,
     ShellScreen::AppLauncher,
     ShellScreen::QuickSettings,
@@ -145,6 +154,7 @@ pub const ALL_SHELL_SCREENS: [ShellScreen; 14] = [
     ShellScreen::TouchTest,
     ShellScreen::ClockApp,
     ShellScreen::CalculatorApp,
+    ShellScreen::CalendarApp,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -207,6 +217,23 @@ pub enum UiAction {
     SetCalcTab(CalcTab),
     CalcPress(CalcKey),
     CalcClearHistory,
+    SetCalView(CalView),
+    CalStepPeriod(i32),
+    CalSelectDate(CivilDate),
+    CalGoToday,
+    CalNewEvent,
+    CalOpenDetail(u32),
+    CalEditEvent(u32),
+    CalDeleteEvent(u32),
+    CalSetEditorField(CalEditorField),
+    CalEditorAppend(&'static str),
+    CalEditorBackspace,
+    CalEditorClearField,
+    CalEditorShiftStartSec(i64),
+    CalEditorShiftEndSec(i64),
+    CalEditorCycleReminder,
+    CalEditorSave,
+    CalEditorCancel,
     ShowUnavailable(&'static str),
 }
 
@@ -491,6 +518,7 @@ pub const fn screen_to_app_slot(screen: ShellScreen) -> Option<AppSlot> {
         ShellScreen::HardwareDiagnostics => Some(AppSlot::Diagnostics),
         ShellScreen::ClockApp => Some(AppSlot::Clock),
         ShellScreen::CalculatorApp => Some(AppSlot::Calculator),
+        ShellScreen::CalendarApp => Some(AppSlot::Calendar),
         ShellScreen::Home | ShellScreen::AppLauncher | ShellScreen::QuickSettings | ShellScreen::Recents => None,
     }
 }
@@ -507,6 +535,7 @@ pub const fn app_slot_to_screen(slot: AppSlot) -> ShellScreen {
         AppSlot::Diagnostics => ShellScreen::HardwareDiagnostics,
         AppSlot::Clock => ShellScreen::ClockApp,
         AppSlot::Calculator => ShellScreen::CalculatorApp,
+        AppSlot::Calendar => ShellScreen::CalendarApp,
     }
 }
 
@@ -550,6 +579,9 @@ pub struct IndosShellState {
     pub last_hw_epoch_sec: i64,
     pub last_hw_valid: bool,
     pub calculator: CalculatorState,
+    pub calendar: CalendarState,
+    pub today_utc_sec: i64,
+    pub today_valid: bool,
 }
 
 impl IndosShellState {
@@ -603,6 +635,9 @@ impl IndosShellState {
             last_hw_epoch_sec: 0,
             last_hw_valid: false,
             calculator: CalculatorState::new(),
+            calendar: CalendarState::new(),
+            today_utc_sec: 0,
+            today_valid: false,
         }
     }
 
@@ -622,6 +657,44 @@ impl IndosShellState {
         self.last_mono_ms = snap.monotonic_ms;
         self.last_hw_epoch_sec = snap.wall_epoch_sec;
         self.last_hw_valid = snap.wall_source.is_valid_wall_clock();
+        let (wall_epoch, _, wall_src) = self.resolve_wall_time(snap);
+        let wall_valid = wall_src.is_valid_wall_clock();
+        self.today_utc_sec = wall_epoch;
+        self.today_valid = wall_valid;
+        self.calendar.sync_initial_today(
+            wall_epoch,
+            wall_valid,
+            self.settings.timezone().offset_sec(),
+        );
+        let mut due_ids = [0u32; MAX_CAL_EVENTS];
+        let due_cnt = self
+            .calendar
+            .poll_due_reminders(wall_epoch, wall_valid, &mut due_ids);
+        for &eid in &due_ids[..due_cnt] {
+            if let Some(ev) = self.calendar.find_by_id(eid) {
+                let mut tbuf = [0u8; 40];
+                let mut r_pos = 0usize;
+                for &b in ev.title_str().as_bytes() {
+                    if r_pos < tbuf.len() {
+                        tbuf[r_pos] = b;
+                        r_pos += 1;
+                    }
+                }
+                let body = core::str::from_utf8(&tbuf[..r_pos]).unwrap_or("Upcoming event");
+                let _ = self.notifications.post(
+                    CAP_NOTIFY_POST,
+                    "indos.calendar",
+                    "Calendar",
+                    NotifPriority::High,
+                    snap.uptime_sec,
+                    "Calendar Reminder",
+                    body,
+                    None,
+                );
+                self.status_banner = "Calendar reminder";
+                self.full_dirty = true;
+            }
+        }
         if self.clock_app.timer.tick(snap.monotonic_ms) {
             let _ = self.notifications.post(
                 CAP_NOTIFY_POST,
@@ -1142,7 +1215,7 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                 });
                 next_id += 1;
             }
-            // Row 4 (`targets[13..=14]`): Clock & Calculator (`y = 1480`)
+            // Row 4 (`targets[13..=15]`): Clock, Calculator, Calendar (`y = 1480`)
             t.push(UiTarget {
                 id: next_id,
                 x: gx[0],
@@ -1165,7 +1238,18 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                 action: UiAction::OpenApp(AppSlot::Calculator),
             });
             next_id += 1;
-            // Row 5 (`targets[15]`): Recents & Task Switcher (`y = 1780`)
+            t.push(UiTarget {
+                id: next_id,
+                x: gx[2],
+                y: 1480,
+                w: 312,
+                h: 248,
+                label: "Calendar",
+                role: UiRole::SecondaryCard,
+                action: UiAction::OpenApp(AppSlot::Calendar),
+            });
+            next_id += 1;
+            // Row 5 (`targets[16]`): Recents & Task Switcher (`y = 1780`)
             t.push(UiTarget {
                 id: next_id,
                 x: 48,
@@ -2012,6 +2096,370 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
             }
             let _ = next_id;
         }
+        ShellScreen::CalendarApp => {
+            let tz_off = ui.settings.timezone().offset_sec();
+            match ui.calendar.view {
+                CalView::Month | CalView::Week | CalView::Day | CalView::Agenda => {
+                    // View Tabs (`targets[4..=7]`, `y = 220, h = 72`)
+                    let views = [
+                        (48u32, "Month", CalView::Month),
+                        (298u32, "Week", CalView::Week),
+                        (548u32, "Day", CalView::Day),
+                        (798u32, "Agenda", CalView::Agenda),
+                    ];
+                    for &(vx, lbl, v) in views.iter() {
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: vx,
+                            y: 220,
+                            w: 234,
+                            h: 72,
+                            label: lbl,
+                            role: UiRole::PrimaryCard,
+                            action: UiAction::SetCalView(v),
+                        });
+                        next_id += 1;
+                    }
+                    // Header Action Bar (`y = 312, h = 76`)
+                    if !matches!(ui.calendar.view, CalView::Agenda) {
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: 48,
+                            y: 312,
+                            w: 120,
+                            h: 76,
+                            label: "<",
+                            role: UiRole::ActionBtn,
+                            action: UiAction::CalStepPeriod(-1),
+                        });
+                        next_id += 1;
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: 548,
+                            y: 312,
+                            w: 148,
+                            h: 76,
+                            label: "Today",
+                            role: UiRole::ActionBtn,
+                            action: UiAction::CalGoToday,
+                        });
+                        next_id += 1;
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: 708,
+                            y: 312,
+                            w: 120,
+                            h: 76,
+                            label: ">",
+                            role: UiRole::ActionBtn,
+                            action: UiAction::CalStepPeriod(1),
+                        });
+                        next_id += 1;
+                    } else {
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: 676,
+                            y: 312,
+                            w: 156,
+                            h: 76,
+                            label: "Today",
+                            role: UiRole::ActionBtn,
+                            action: UiAction::CalGoToday,
+                        });
+                        next_id += 1;
+                    }
+                    t.push(UiTarget {
+                        id: next_id,
+                        x: 844,
+                        y: 312,
+                        w: 188,
+                        h: 76,
+                        label: "+ New",
+                        role: UiRole::PrimaryCard,
+                        action: UiAction::CalNewEvent,
+                    });
+                    next_id += 1;
+
+                    let mut idxs = [0usize; MAX_CAL_EVENTS];
+                    match ui.calendar.view {
+                        CalView::Month => {
+                            let sel = ui.calendar.selected_date;
+                            let (first_wd, dim, _) = month_grid_info(sel.year, sel.month);
+                            for day in 1..=dim {
+                                let cell = (first_wd as usize) + ((day - 1) as usize);
+                                let row = (cell / 7) as u32;
+                                let col = (cell % 7) as u32;
+                                t.push(UiTarget {
+                                    id: next_id,
+                                    x: 48 + col * 142,
+                                    y: 456 + row * 98,
+                                    w: 132,
+                                    h: 88,
+                                    label: "Select Date",
+                                    role: UiRole::SecondaryCard,
+                                    action: UiAction::CalSelectDate(CivilDate::new(sel.year, sel.month, day)),
+                                });
+                                next_id += 1;
+                            }
+                            let cnt = ui.calendar.events_for_date(sel, tz_off, &mut idxs).min(3);
+                            for i in 0..cnt {
+                                let ev = ui.calendar.events[idxs[i]];
+                                t.push(UiTarget {
+                                    id: next_id,
+                                    x: mx,
+                                    y: 1136 + (i as u32) * 136,
+                                    w: cw,
+                                    h: 116,
+                                    label: "Open Event",
+                                    role: UiRole::SecondaryCard,
+                                    action: UiAction::CalOpenDetail(ev.id),
+                                });
+                                next_id += 1;
+                            }
+                        }
+                        CalView::Week => {
+                            let wk_start = ui.calendar.selected_date.week_start_sunday();
+                            for col in 0..7u32 {
+                                let d = wk_start.add_days(col as i32);
+                                t.push(UiTarget {
+                                    id: next_id,
+                                    x: 48 + col * 142,
+                                    y: 416,
+                                    w: 132,
+                                    h: 104,
+                                    label: "Select Day",
+                                    role: UiRole::SecondaryCard,
+                                    action: UiAction::CalSelectDate(d),
+                                });
+                                next_id += 1;
+                            }
+                            let cnt = ui.calendar.events_in_range(wk_start, 7, tz_off, &mut idxs).min(6);
+                            for i in 0..cnt {
+                                let ev = ui.calendar.events[idxs[i]];
+                                t.push(UiTarget {
+                                    id: next_id,
+                                    x: mx,
+                                    y: 604 + (i as u32) * 136,
+                                    w: cw,
+                                    h: 118,
+                                    label: "Open Event",
+                                    role: UiRole::SecondaryCard,
+                                    action: UiAction::CalOpenDetail(ev.id),
+                                });
+                                next_id += 1;
+                            }
+                        }
+                        CalView::Day => {
+                            let cnt = ui.calendar.events_for_date(ui.calendar.selected_date, tz_off, &mut idxs).min(7);
+                            for i in 0..cnt {
+                                let ev = ui.calendar.events[idxs[i]];
+                                t.push(UiTarget {
+                                    id: next_id,
+                                    x: mx,
+                                    y: 524 + (i as u32) * 136,
+                                    w: cw,
+                                    h: 120,
+                                    label: "Open Event",
+                                    role: UiRole::SecondaryCard,
+                                    action: UiAction::CalOpenDetail(ev.id),
+                                });
+                                next_id += 1;
+                            }
+                        }
+                        CalView::Agenda => {
+                            let anchor = ui.calendar.selected_date.at_local_hm_to_utc(0, 0, tz_off);
+                            let cnt = ui.calendar.upcoming_events(anchor, &mut idxs).min(8);
+                            for i in 0..cnt {
+                                let ev = ui.calendar.events[idxs[i]];
+                                t.push(UiTarget {
+                                    id: next_id,
+                                    x: mx,
+                                    y: 416 + (i as u32) * 136,
+                                    w: cw,
+                                    h: 120,
+                                    label: "Open Event",
+                                    role: UiRole::SecondaryCard,
+                                    action: UiAction::CalOpenDetail(ev.id),
+                                });
+                                next_id += 1;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                CalView::Detail(eid) => {
+                    let btns = [
+                        (48u32, "Edit", UiAction::CalEditEvent(eid)),
+                        (384u32, "Delete", UiAction::CalDeleteEvent(eid)),
+                        (720u32, "Back", UiAction::CalEditorCancel),
+                    ];
+                    for &(bx, lbl, act) in btns.iter() {
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: bx,
+                            y: 816,
+                            w: 312,
+                            h: 104,
+                            label: lbl,
+                            role: UiRole::ActionBtn,
+                            action: act,
+                        });
+                        next_id += 1;
+                    }
+                }
+                CalView::Editor => {
+                    // Field Tabs (`targets[4..=6]`, `y = 220, h = 72`)
+                    let ftabs = [
+                        (48u32, "Title*", CalEditorField::Title),
+                        (384u32, "Location", CalEditorField::Location),
+                        (720u32, "Notes", CalEditorField::Notes),
+                    ];
+                    for &(fx, lbl, fld) in ftabs.iter() {
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: fx,
+                            y: 220,
+                            w: 312,
+                            h: 72,
+                            label: lbl,
+                            role: UiRole::PrimaryCard,
+                            action: UiAction::CalSetEditorField(fld),
+                        });
+                        next_id += 1;
+                    }
+                    // Phrase Chips Row 1 (`y = 508, h = 72`, 4 chips)
+                    let row1: [&'static str; 4] = match ui.calendar.draft.active_field {
+                        CalEditorField::Title => ["Team Sync", "Doctor", "Lunch", "Flight"],
+                        CalEditorField::Location => ["Office", "Home", "Clinic", "Lab"],
+                        CalEditorField::Notes => ["Bring ID", "Slides", "Priority", "Verify"],
+                    };
+                    let xs1 = [48u32, 300, 552, 804];
+                    for (i, &lbl) in row1.iter().enumerate() {
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: xs1[i],
+                            y: 508,
+                            w: 228,
+                            h: 72,
+                            label: lbl,
+                            role: UiRole::ActionBtn,
+                            action: UiAction::CalEditorAppend(lbl),
+                        });
+                        next_id += 1;
+                    }
+                    // Phrase + Edit Chips Row 2 (`y = 594, h = 72`, 5 chips)
+                    let row2: [(&'static str, UiAction); 5] = match ui.calendar.draft.active_field {
+                        CalEditorField::Title => [
+                            ("Review", UiAction::CalEditorAppend("Review")),
+                            ("Release", UiAction::CalEditorAppend("Release")),
+                            ("Dinner", UiAction::CalEditorAppend("Dinner")),
+                            ("<-", UiAction::CalEditorBackspace),
+                            ("Clr", UiAction::CalEditorClearField),
+                        ],
+                        CalEditorField::Location => [
+                            ("Room 2", UiAction::CalEditorAppend("Room 2")),
+                            ("City", UiAction::CalEditorAppend("Bengaluru")),
+                            ("Remote", UiAction::CalEditorAppend("Remote")),
+                            ("<-", UiAction::CalEditorBackspace),
+                            ("Clr", UiAction::CalEditorClearField),
+                        ],
+                        CalEditorField::Notes => [
+                            ("Agenda", UiAction::CalEditorAppend("Agenda")),
+                            ("Ready", UiAction::CalEditorAppend("Ready")),
+                            ("Urgent", UiAction::CalEditorAppend("Urgent")),
+                            ("<-", UiAction::CalEditorBackspace),
+                            ("Clr", UiAction::CalEditorClearField),
+                        ],
+                    };
+                    let xs2 = [48u32, 248, 448, 648, 848];
+                    for (i, &(lbl, act)) in row2.iter().enumerate() {
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: xs2[i],
+                            y: 594,
+                            w: 184,
+                            h: 72,
+                            label: lbl,
+                            role: UiRole::ActionBtn,
+                            action: act,
+                        });
+                        next_id += 1;
+                    }
+                    // Start Date/Time Adjusters (`y = 752, h = 76`, 6 chips)
+                    let steps = [
+                        ("-1d", -86_400i64),
+                        ("+1d", 86_400),
+                        ("-1h", -3600),
+                        ("+1h", 3600),
+                        ("-15m", -900),
+                        ("+15m", 900),
+                    ];
+                    for (i, &(lbl, delta)) in steps.iter().enumerate() {
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: 48 + (i as u32) * 166,
+                            y: 752,
+                            w: 154,
+                            h: 76,
+                            label: lbl,
+                            role: UiRole::ActionBtn,
+                            action: UiAction::CalEditorShiftStartSec(delta),
+                        });
+                        next_id += 1;
+                    }
+                    // End Date/Time Adjusters (`y = 918, h = 76`, 6 chips)
+                    for (i, &(lbl, delta)) in steps.iter().enumerate() {
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: 48 + (i as u32) * 166,
+                            y: 918,
+                            w: 154,
+                            h: 76,
+                            label: lbl,
+                            role: UiRole::ActionBtn,
+                            action: UiAction::CalEditorShiftEndSec(delta),
+                        });
+                        next_id += 1;
+                    }
+                    // Reminder Selector (`y = 1030, h = 88`)
+                    t.push(UiTarget {
+                        id: next_id,
+                        x: mx,
+                        y: 1030,
+                        w: cw,
+                        h: 88,
+                        label: "Reminder Alert",
+                        role: UiRole::SecondaryCard,
+                        action: UiAction::CalEditorCycleReminder,
+                    });
+                    next_id += 1;
+                    // Footer Cancel / Save (`y = 1200, h = 104`)
+                    t.push(UiTarget {
+                        id: next_id,
+                        x: 48,
+                        y: 1200,
+                        w: 476,
+                        h: 104,
+                        label: "Cancel",
+                        role: UiRole::ActionBtn,
+                        action: UiAction::CalEditorCancel,
+                    });
+                    next_id += 1;
+                    t.push(UiTarget {
+                        id: next_id,
+                        x: 556,
+                        y: 1200,
+                        w: 476,
+                        h: 104,
+                        label: "Save Event",
+                        role: UiRole::ActionBtn,
+                        action: UiAction::CalEditorSave,
+                    });
+                    next_id += 1;
+                }
+            }
+            let _ = next_id;
+        }
     }
     t
 }
@@ -2226,6 +2674,136 @@ pub fn execute_ui_action(
         UiAction::CalcClearHistory => {
             ui.calculator.clear_history();
             ui.status_banner = "History cleared";
+            ui.full_dirty = true;
+        }
+        UiAction::SetCalView(v) => {
+            if !matches!(v, CalView::Detail(_) | CalView::Editor) {
+                ui.calendar.return_view = v;
+            }
+            ui.calendar.view = v;
+            ui.status_banner = match v {
+                CalView::Month => "Month view",
+                CalView::Week => "Week view",
+                CalView::Day => "Day view",
+                CalView::Agenda => "Agenda view",
+                CalView::Detail(_) => "Event details",
+                CalView::Editor => "Edit event",
+            };
+            ui.full_dirty = true;
+        }
+        UiAction::CalStepPeriod(delta) => {
+            let sel = ui.calendar.selected_date;
+            ui.calendar.selected_date = match ui.calendar.view {
+                CalView::Month => sel.add_months(delta),
+                CalView::Week => sel.add_days(delta * 7),
+                _ => sel.add_days(delta),
+            };
+            ui.status_banner = if delta < 0 { "Previous period" } else { "Next period" };
+            ui.full_dirty = true;
+        }
+        UiAction::CalSelectDate(d) => {
+            ui.calendar.selected_date = d;
+            ui.status_banner = "Date selected";
+            ui.full_dirty = true;
+        }
+        UiAction::CalGoToday => {
+            if ui.today_valid {
+                let tz_off = ui.settings.timezone().offset_sec();
+                ui.calendar.selected_date = CivilDate::from_utc_epoch(ui.today_utc_sec, tz_off);
+                ui.status_banner = "Jumped to today";
+            } else {
+                ui.status_banner = "Wall clock unset - set Clock to anchor Today";
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::CalNewEvent => {
+            let tz_off = ui.settings.timezone().offset_sec();
+            ui.calendar.open_new_draft(tz_off);
+            ui.status_banner = "New calendar event";
+            ui.full_dirty = true;
+        }
+        UiAction::CalOpenDetail(eid) => {
+            if !matches!(ui.calendar.view, CalView::Detail(_) | CalView::Editor) {
+                ui.calendar.return_view = ui.calendar.view;
+            }
+            ui.calendar.view = CalView::Detail(eid);
+            ui.status_banner = "Event details";
+            ui.full_dirty = true;
+        }
+        UiAction::CalEditEvent(eid) => {
+            if ui.calendar.open_edit_draft(eid).is_ok() {
+                ui.status_banner = "Editing event";
+            } else {
+                ui.status_banner = "Event not found";
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::CalDeleteEvent(eid) => {
+            if ui.calendar.delete_event(eid).is_ok() {
+                ui.calendar.view = ui.calendar.return_view;
+                ui.status_banner = "Event deleted";
+            } else {
+                ui.status_banner = "Event not found";
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::CalSetEditorField(f) => {
+            ui.calendar.draft.active_field = f;
+            ui.status_banner = match f {
+                CalEditorField::Title => "Editing title",
+                CalEditorField::Location => "Editing location",
+                CalEditorField::Notes => "Editing notes",
+            };
+            ui.full_dirty = true;
+        }
+        UiAction::CalEditorAppend(txt) => {
+            ui.calendar.draft.append_active_text(txt);
+            ui.status_banner = txt;
+            ui.full_dirty = true;
+        }
+        UiAction::CalEditorBackspace => {
+            ui.calendar.draft.backspace_active();
+            ui.status_banner = "Character removed";
+            ui.full_dirty = true;
+        }
+        UiAction::CalEditorClearField => {
+            ui.calendar.draft.clear_active();
+            ui.status_banner = "Field cleared";
+            ui.full_dirty = true;
+        }
+        UiAction::CalEditorShiftStartSec(delta) => {
+            ui.calendar.draft.error = None;
+            ui.calendar.draft.start_utc_sec = ui.calendar.draft.start_utc_sec.saturating_add(delta);
+            ui.status_banner = "Start time updated";
+            ui.full_dirty = true;
+        }
+        UiAction::CalEditorShiftEndSec(delta) => {
+            ui.calendar.draft.error = None;
+            ui.calendar.draft.end_utc_sec = ui.calendar.draft.end_utc_sec.saturating_add(delta);
+            ui.status_banner = "End time updated";
+            ui.full_dirty = true;
+        }
+        UiAction::CalEditorCycleReminder => {
+            ui.calendar.draft.reminder_mins = CalendarEvent::next_reminder_preset(ui.calendar.draft.reminder_mins);
+            ui.status_banner = CalendarEvent::reminder_label(ui.calendar.draft.reminder_mins);
+            ui.full_dirty = true;
+        }
+        UiAction::CalEditorSave => {
+            let tz_off = ui.settings.timezone().offset_sec();
+            match ui.calendar.save_draft() {
+                Ok(_) => {
+                    ui.calendar.selected_date = CivilDate::from_utc_epoch(ui.calendar.draft.start_utc_sec, tz_off);
+                    ui.status_banner = "Event saved cleanly";
+                }
+                Err(e) => {
+                    ui.status_banner = e.label();
+                }
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::CalEditorCancel => {
+            ui.calendar.view = ui.calendar.return_view;
+            ui.status_banner = "Cancelled";
             ui.full_dirty = true;
         }
         UiAction::ToggleReticle => {
@@ -3229,7 +3807,7 @@ fn render_app_launcher<S: PixelSurface + ?Sized>(
     targets: &[UiTarget],
     pal: &ThemePalette,
 ) {
-    render_screen_title(surf, ui.screen.title(ui.locale()), Some("11 Ind OS apps & tools ready"), ui, pal);
+    render_screen_title(surf, ui.screen.title(ui.locale()), Some("12 Ind OS apps & tools ready"), ui, pal);
 
     draw_string_aa(surf, 48, 286, "System & Personalization", pal.text1, pal.base0, 2);
     surf.fill_rect(48, 330, CONTENT_W - 24, 1, pal.border_subtle);
@@ -3316,34 +3894,25 @@ fn render_app_launcher<S: PixelSurface + ?Sized>(
         );
     }
 
-    if let Some((idx, clk_t)) = find_target_by_action(targets, UiAction::OpenApp(AppSlot::Clock)) {
-        let pressed = cap == Some(idx);
-        let focused = k_focus == Some(idx);
-        if pressed || focused {
-            fill_rounded_rect(surf, clk_t.x as usize, clk_t.y as usize, clk_t.w as usize, clk_t.h as usize, RADIUS_L, pal.accent_soft);
+    for &(slot, icon) in &[
+        (AppSlot::Clock, AppIconKind::Clock),
+        (AppSlot::Calculator, AppIconKind::Calculator),
+        (AppSlot::Calendar, AppIconKind::Calendar),
+    ] {
+        if let Some((idx, card)) = find_target_by_action(targets, UiAction::OpenApp(slot)) {
+            let pressed = cap == Some(idx);
+            let focused = k_focus == Some(idx);
+            if pressed || focused {
+                fill_rounded_rect(surf, card.x as usize, card.y as usize, card.w as usize, card.h as usize, RADIUS_L, pal.accent_soft);
+            }
+            let ix = card.x as usize + (card.w as usize - 132) / 2;
+            let iy = card.y as usize + 22;
+            draw_app_icon(surf, ix, iy, 132, icon, pal);
+            draw_string_centered_aa(
+                surf, card.x as usize, iy + 148, card.w as usize, 48, card.label, pal.text0,
+                if pressed { pal.accent_soft } else { pal.base0 }, 2,
+            );
         }
-        let ix = clk_t.x as usize + (clk_t.w as usize - 132) / 2;
-        let iy = clk_t.y as usize + 22;
-        draw_app_icon(surf, ix, iy, 132, AppIconKind::Clock, pal);
-        draw_string_centered_aa(
-            surf, clk_t.x as usize, iy + 148, clk_t.w as usize, 48, clk_t.label, pal.text0,
-            if pressed { pal.accent_soft } else { pal.base0 }, 2,
-        );
-    }
-
-    if let Some((idx, calc_t)) = find_target_by_action(targets, UiAction::OpenApp(AppSlot::Calculator)) {
-        let pressed = cap == Some(idx);
-        let focused = k_focus == Some(idx);
-        if pressed || focused {
-            fill_rounded_rect(surf, calc_t.x as usize, calc_t.y as usize, calc_t.w as usize, calc_t.h as usize, RADIUS_L, pal.accent_soft);
-        }
-        let ix = calc_t.x as usize + (calc_t.w as usize - 132) / 2;
-        let iy = calc_t.y as usize + 22;
-        draw_app_icon(surf, ix, iy, 132, AppIconKind::Calculator, pal);
-        draw_string_centered_aa(
-            surf, calc_t.x as usize, iy + 148, calc_t.w as usize, 48, calc_t.label, pal.text0,
-            if pressed { pal.accent_soft } else { pal.base0 }, 2,
-        );
     }
 
     if let Some((idx, rec)) = find_target_by_action(targets, UiAction::OpenScreen(ShellScreen::Recents)) {
@@ -5137,6 +5706,507 @@ fn render_calculator_app<S: PixelSurface + ?Sized>(
     draw_string_centered_aa(surf, 100, 1624, 880, 44, ui.status_banner, pal.text1, pal.base0, 2);
 }
 
+fn push_ascii_slice(buf: &mut [u8], pos: &mut usize, s: &str) {
+    for &b in s.as_bytes() {
+        if *pos < buf.len() {
+            buf[*pos] = b;
+            *pos += 1;
+        }
+    }
+}
+
+fn format_day_num<'a>(d: u8, buf: &'a mut [u8; 4]) -> &'a str {
+    let mut pos = 0usize;
+    if d >= 10 {
+        buf[pos] = b'0' + (d / 10);
+        pos += 1;
+    }
+    buf[pos] = b'0' + (d % 10);
+    pos += 1;
+    core::str::from_utf8(&buf[..pos]).unwrap_or("1")
+}
+
+fn format_month_year<'a>(d: CivilDate, buf: &'a mut [u8; 24]) -> &'a str {
+    let mut pos = 0usize;
+    push_ascii_slice(buf, &mut pos, d.month_name());
+    push_ascii_slice(buf, &mut pos, " ");
+    let mut yb = [0u8; 20];
+    let ys = format_u64_buf(d.year.max(0) as u64, &mut yb);
+    push_ascii_slice(buf, &mut pos, ys);
+    core::str::from_utf8(&buf[..pos]).unwrap_or("")
+}
+
+fn format_date_and_hm<'a>(utc_sec: i64, tz_off: i32, buf: &'a mut [u8; 32]) -> &'a str {
+    let d = CivilDate::from_utc_epoch(utc_sec, tz_off);
+    let mut db = [0u8; 24];
+    let mut hb = [0u8; 8];
+    let mut pos = 0usize;
+    push_ascii_slice(buf, &mut pos, format_civil_date(d, &mut db));
+    push_ascii_slice(buf, &mut pos, "  ");
+    push_ascii_slice(buf, &mut pos, format_local_hm(utc_sec, tz_off, &mut hb));
+    core::str::from_utf8(&buf[..pos]).unwrap_or("")
+}
+
+fn format_event_time_span<'a>(ev: &CalendarEvent, tz_off: i32, show_date: bool, buf: &'a mut [u8; 48]) -> &'a str {
+    let mut pos = 0usize;
+    let mut b1 = [0u8; 8];
+    let mut b2 = [0u8; 8];
+    if show_date {
+        let sd = CivilDate::from_utc_epoch(ev.start_utc_sec, tz_off);
+        let mut db = [0u8; 24];
+        push_ascii_slice(buf, &mut pos, format_civil_date(sd, &mut db));
+        push_ascii_slice(buf, &mut pos, "  ");
+    }
+    push_ascii_slice(buf, &mut pos, format_local_hm(ev.start_utc_sec, tz_off, &mut b1));
+    push_ascii_slice(buf, &mut pos, " - ");
+    push_ascii_slice(buf, &mut pos, format_local_hm(ev.end_utc_sec, tz_off, &mut b2));
+    if ev.crosses_midnight(tz_off) {
+        push_ascii_slice(buf, &mut pos, " (+1d)");
+    }
+    core::str::from_utf8(&buf[..pos]).unwrap_or("")
+}
+
+fn render_cal_event_card<S: PixelSurface + ?Sized>(
+    surf: &mut S,
+    t: UiTarget,
+    ev: &CalendarEvent,
+    tz_off: i32,
+    show_date: bool,
+    pressed: bool,
+    focused: bool,
+    sc: usize,
+    pal: &ThemePalette,
+) {
+    let bg = if pressed { pal.accent_soft } else { pal.base1 };
+    draw_elevated_card(surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_L, pal.base1, pressed, focused, pal);
+    // Accent bar on left edge of event card
+    let bar_col = if ev.crosses_midnight(tz_off) { pal.saffron } else { pal.accent };
+    fill_rounded_rect(surf, t.x as usize + 12, t.y as usize + 18, 8, t.h as usize - 36, 4, bar_col);
+
+    let mut span_b = [0u8; 48];
+    let span_s = format_event_time_span(ev, tz_off, show_date, &mut span_b);
+    draw_string_aa(surf, t.x as usize + 36, t.y as usize + 18, ev.title_str(), pal.text0, bg, sc);
+    draw_string_aa(surf, t.x as usize + 36, t.y as usize + 66, span_s, pal.text1, bg, 2);
+
+    if ev.location_len > 0 {
+        draw_right_aligned_str(
+            surf,
+            t.x as usize + t.w as usize - 54,
+            t.y as usize + 22,
+            320,
+            ev.location_str(),
+            pal.accent,
+            bg,
+            2,
+        );
+    }
+    if let Some(_) = ev.reminder_mins {
+        let r_txt = if ev.reminder_fired { "Notified" } else { CalendarEvent::reminder_label(ev.reminder_mins) };
+        draw_right_aligned_str(
+            surf,
+            t.x as usize + t.w as usize - 54,
+            t.y as usize + 66,
+            260,
+            r_txt,
+            if ev.reminder_fired { pal.ok } else { pal.saffron },
+            bg,
+            2,
+        );
+    }
+    draw_icon(surf, t.x as usize + t.w as usize - 40, t.y as usize + (t.h as usize / 2).saturating_sub(12), 24, IconKind::ChevronRight, pal.text1);
+}
+
+fn render_calendar_app<S: PixelSurface + ?Sized>(
+    surf: &mut S,
+    ui: &IndosShellState,
+    targets: &[UiTarget],
+    pal: &ThemePalette,
+) {
+    let tz = ui.settings.timezone();
+    let tz_off = tz.offset_sec();
+    let today_opt = if ui.today_valid {
+        Some(CivilDate::from_utc_epoch(ui.today_utc_sec, tz_off))
+    } else {
+        None
+    };
+    let sc = ui.text_scale().body_scale();
+    let cap = ui.captured_target_idx;
+    let k_focus = if ui.pointer_k58 { Some(ui.focus_idx) } else { None };
+
+    let subtitle = if ui.today_valid {
+        PersistencePosture::RamOnlyGuarded.detail_label()
+    } else {
+        "Wall clock unset - set Clock to anchor Today & reminders"
+    };
+    render_screen_title(surf, ui.screen.title(ui.locale()), Some(subtitle), ui, pal);
+
+    match ui.calendar.view {
+        CalView::Month | CalView::Week | CalView::Day | CalView::Agenda => {
+            // Top View Switcher Tabs (`targets[4..=7]`)
+            for idx in 4usize..=7 {
+                let t = targets[idx];
+                let active = match (idx, ui.calendar.view) {
+                    (4, CalView::Month)
+                    | (5, CalView::Week)
+                    | (6, CalView::Day)
+                    | (7, CalView::Agenda) => true,
+                    _ => false,
+                };
+                draw_pill_button(
+                    surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, 36, t.label,
+                    if active { ButtonRole::Primary } else { ButtonRole::Secondary },
+                    cap == Some(idx), k_focus == Some(idx), 2, pal,
+                );
+            }
+
+            // Header Action Buttons
+            for (idx, &t) in targets.iter().enumerate() {
+                if matches!(
+                    t.action,
+                    UiAction::CalStepPeriod(_) | UiAction::CalGoToday | UiAction::CalNewEvent
+                ) {
+                    let role = if matches!(t.action, UiAction::CalNewEvent) {
+                        ButtonRole::Primary
+                    } else {
+                        ButtonRole::Secondary
+                    };
+                    draw_pill_button(
+                        surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, 36, t.label,
+                        role, cap == Some(idx), k_focus == Some(idx), 2, pal,
+                    );
+                }
+            }
+
+            let sel = ui.calendar.selected_date;
+            match ui.calendar.view {
+                CalView::Month => {
+                    let mut my_b = [0u8; 24];
+                    let my_s = format_month_year(sel, &mut my_b);
+                    draw_string_centered_aa(surf, 176, 326, 364, 48, my_s, pal.text0, pal.base0, sc);
+
+                    let wd_names = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+                    for (col, &wn) in wd_names.iter().enumerate() {
+                        draw_string_centered_aa(surf, 48 + col * 142, 412, 132, 32, wn, pal.text1, pal.base0, 2);
+                    }
+
+                    for (idx, &t) in targets.iter().enumerate() {
+                        if let UiAction::CalSelectDate(d) = t.action {
+                            let is_sel = d == sel;
+                            let is_today = today_opt == Some(d);
+                            let has_ev = ui.calendar.has_events_on_date(d, tz_off);
+                            let bg = if is_sel {
+                                pal.accent
+                            } else if is_today {
+                                pal.saffron_soft
+                            } else if cap == Some(idx) {
+                                pal.accent_soft
+                            } else {
+                                pal.base1
+                            };
+                            let fg = if is_sel {
+                                pal.on_accent
+                            } else if is_today {
+                                pal.saffron
+                            } else {
+                                pal.text0
+                            };
+                            fill_rounded_rect(surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_M, bg);
+                            if is_today && !is_sel {
+                                draw_rounded_ring(surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_M, 2, pal.saffron);
+                            } else if k_focus == Some(idx) {
+                                draw_rounded_ring(surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_M, 3, pal.border_focus);
+                            }
+                            let mut db = [0u8; 4];
+                            let d_s = format_day_num(d.day, &mut db);
+                            draw_string_centered_aa(surf, t.x as usize, t.y as usize + 16, t.w as usize, 40, d_s, fg, bg, sc);
+                            if has_ev {
+                                let dot_c = if is_sel { pal.saffron } else { pal.accent };
+                                fill_rounded_rect(surf, t.x as usize + (t.w as usize / 2) - 10, t.y as usize + 66, 20, 8, 4, dot_c);
+                            }
+                        }
+                    }
+
+                    let mut sd_b = [0u8; 24];
+                    let sd_s = format_civil_date(sel, &mut sd_b);
+                    draw_string_aa(surf, 48, 1080, sd_s, pal.text0, pal.base0, sc);
+                    if today_opt == Some(sel) {
+                        draw_pill_badge(surf, 440, 1076, 36, "Today", pal.saffron_soft, pal.saffron, 2);
+                    }
+
+                    let mut idxs = [0usize; MAX_CAL_EVENTS];
+                    let cnt = ui.calendar.events_for_date(sel, tz_off, &mut idxs);
+                    if cnt == 0 {
+                        draw_elevated_card(surf, 48, 1136, CONTENT_W, 180, RADIUS_L, pal.surface_alt, false, false, pal);
+                        draw_string_aa(surf, 76, 1172, "No events on selected date", pal.text0, pal.surface_alt, sc);
+                        draw_string_aa(surf, 76, 1232, "Tap + New above to add an event with reminder", pal.text1, pal.surface_alt, 2);
+                    } else {
+                        for (idx, &t) in targets.iter().enumerate() {
+                            if let UiAction::CalOpenDetail(eid) = t.action {
+                                if let Some(ev) = ui.calendar.find_by_id(eid) {
+                                    render_cal_event_card(surf, t, ev, tz_off, false, cap == Some(idx), k_focus == Some(idx), sc, pal);
+                                }
+                            }
+                        }
+                    }
+                }
+                CalView::Week => {
+                    let wk_start = sel.week_start_sunday();
+                    let mut wb = [0u8; 24];
+                    draw_string_centered_aa(surf, 176, 326, 364, 48, format_civil_date(wk_start, &mut wb), pal.text0, pal.base0, 2);
+
+                    for (idx, &t) in targets.iter().enumerate() {
+                        if let UiAction::CalSelectDate(d) = t.action {
+                            let is_sel = d == sel;
+                            let is_today = today_opt == Some(d);
+                            let has_ev = ui.calendar.has_events_on_date(d, tz_off);
+                            let bg = if is_sel {
+                                pal.accent
+                            } else if is_today {
+                                pal.saffron_soft
+                            } else {
+                                pal.base1
+                            };
+                            let fg = if is_sel { pal.on_accent } else { pal.text0 };
+                            fill_rounded_rect(surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_M, bg);
+                            draw_string_centered_aa(surf, t.x as usize, t.y as usize + 14, t.w as usize, 28, d.weekday_short(), fg, bg, 2);
+                            let mut db = [0u8; 4];
+                            draw_string_centered_aa(surf, t.x as usize, t.y as usize + 46, t.w as usize, 36, format_day_num(d.day, &mut db), fg, bg, sc);
+                            if has_ev {
+                                fill_rounded_rect(surf, t.x as usize + (t.w as usize / 2) - 10, t.y as usize + 86, 20, 8, 4, if is_sel { pal.saffron } else { pal.accent });
+                            }
+                            if k_focus == Some(idx) {
+                                draw_rounded_ring(surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_M, 3, pal.border_focus);
+                            }
+                        }
+                    }
+
+                    draw_string_aa(surf, 48, 548, "Week Schedule", pal.text0, pal.base0, sc);
+                    let mut idxs = [0usize; MAX_CAL_EVENTS];
+                    let cnt = ui.calendar.events_in_range(wk_start, 7, tz_off, &mut idxs);
+                    if cnt == 0 {
+                        draw_elevated_card(surf, 48, 604, CONTENT_W, 180, RADIUS_L, pal.surface_alt, false, false, pal);
+                        draw_string_aa(surf, 76, 642, "No events scheduled this week", pal.text0, pal.surface_alt, sc);
+                        draw_string_aa(surf, 76, 700, "Select any day above or tap + New", pal.text1, pal.surface_alt, 2);
+                    } else {
+                        for (idx, &t) in targets.iter().enumerate() {
+                            if let UiAction::CalOpenDetail(eid) = t.action {
+                                if let Some(ev) = ui.calendar.find_by_id(eid) {
+                                    render_cal_event_card(surf, t, ev, tz_off, true, cap == Some(idx), k_focus == Some(idx), sc, pal);
+                                }
+                            }
+                        }
+                    }
+                }
+                CalView::Day => {
+                    let mut db = [0u8; 24];
+                    let d_s = format_civil_date(sel, &mut db);
+                    draw_string_centered_aa(surf, 176, 326, 364, 48, sel.month_short(), pal.text0, pal.base0, sc);
+                    draw_elevated_card(surf, 48, 412, CONTENT_W, 92, RADIUS_L, pal.surface_alt, false, false, pal);
+                    draw_string_aa(surf, 76, 440, d_s, pal.text0, pal.surface_alt, sc);
+                    let mut cnt_b = [0u8; 40];
+                    let mut idxs = [0usize; MAX_CAL_EVENTS];
+                    let cnt = ui.calendar.events_for_date(sel, tz_off, &mut idxs);
+                    let cnt_s = format_count_label("", cnt, " events", &mut cnt_b);
+                    draw_pill_badge(surf, 780, 438, 40, cnt_s, pal.accent_soft, pal.accent, 2);
+
+                    if cnt == 0 {
+                        draw_elevated_card(surf, 48, 528, CONTENT_W, 196, RADIUS_L, pal.base1, false, false, pal);
+                        draw_string_aa(surf, 76, 568, "No events on this day", pal.text0, pal.base1, sc);
+                        draw_string_aa(surf, 76, 628, "Tap + New to create a timed or midnight-crossing event", pal.text1, pal.base1, 2);
+                    } else {
+                        for (idx, &t) in targets.iter().enumerate() {
+                            if let UiAction::CalOpenDetail(eid) = t.action {
+                                if let Some(ev) = ui.calendar.find_by_id(eid) {
+                                    render_cal_event_card(surf, t, ev, tz_off, false, cap == Some(idx), k_focus == Some(idx), sc, pal);
+                                }
+                            }
+                        }
+                    }
+                }
+                CalView::Agenda => {
+                    draw_string_aa(surf, 48, 330, "Upcoming Schedule", pal.text0, pal.base0, sc);
+                    let anchor = sel.at_local_hm_to_utc(0, 0, tz_off);
+                    let mut idxs = [0usize; MAX_CAL_EVENTS];
+                    let cnt = ui.calendar.upcoming_events(anchor, &mut idxs);
+                    if cnt == 0 {
+                        draw_elevated_card(surf, 48, 416, CONTENT_W, 196, RADIUS_L, pal.base1, false, false, pal);
+                        draw_string_aa(surf, 76, 456, "Agenda is clear", pal.text0, pal.base1, sc);
+                        draw_string_aa(surf, 76, 514, "No events from selected date onward - tap + New", pal.text1, pal.base1, 2);
+                    } else {
+                        for (idx, &t) in targets.iter().enumerate() {
+                            if let UiAction::CalOpenDetail(eid) = t.action {
+                                if let Some(ev) = ui.calendar.find_by_id(eid) {
+                                    render_cal_event_card(surf, t, ev, tz_off, true, cap == Some(idx), k_focus == Some(idx), sc, pal);
+                                }
+                            }
+                        }
+                    }
+
+                    // Honest Persistence & Reminder Boundary Card (`y = 1512..1644`)
+                    draw_elevated_card(surf, 48, 1512, CONTENT_W, 132, RADIUS_L, pal.surface_alt, false, false, pal);
+                    let mut cb = [0u8; 10];
+                    let c_hex = format_hex32_buf(ui.calendar.saved_crc32c as u64, &mut cb);
+                    draw_string_aa(surf, 76, 1536, "Storage: RAM Session + CRC32C (UFS Write-Locked)", pal.text0, pal.surface_alt, 2);
+                    draw_mono_string(surf, 76, 1584, "CRC32C:", pal.text1, 2);
+                    draw_mono_string(surf, 212, 1584, c_hex, pal.accent, 2);
+                    draw_string_aa(
+                        surf,
+                        440,
+                        1584,
+                        if ui.today_valid { "Reminders: Live while active" } else { "Reminders: Wall clock unset" },
+                        if ui.today_valid { pal.ok } else { pal.warn },
+                        pal.surface_alt,
+                        2,
+                    );
+                }
+                _ => {}
+            }
+        }
+        CalView::Detail(eid) => {
+            draw_elevated_card(surf, 48, 228, CONTENT_W, 552, RADIUS_L, pal.base1, false, false, pal);
+            if let Some(ev) = ui.calendar.find_by_id(eid) {
+                draw_string_aa(surf, 76, 260, ev.title_str(), pal.text0, pal.base1, 4);
+                if ev.crosses_midnight(tz_off) {
+                    draw_pill_badge(surf, 76, 326, 40, "Crosses Midnight", pal.saffron_soft, pal.saffron, 2);
+                }
+                let mut sb = [0u8; 32];
+                let mut eb = [0u8; 32];
+                draw_string_aa(surf, 76, 396, "Start:", pal.text1, pal.base1, 2);
+                draw_string_aa(surf, 240, 396, format_date_and_hm(ev.start_utc_sec, tz_off, &mut sb), pal.text0, pal.base1, 2);
+                draw_string_aa(surf, 76, 452, "End:", pal.text1, pal.base1, 2);
+                draw_string_aa(surf, 240, 452, format_date_and_hm(ev.end_utc_sec, tz_off, &mut eb), pal.text0, pal.base1, 2);
+                draw_string_aa(surf, 76, 512, "Location:", pal.text1, pal.base1, 2);
+                draw_string_aa(
+                    surf, 240, 512,
+                    if ev.location_len > 0 { ev.location_str() } else { "None" },
+                    pal.text0, pal.base1, 2,
+                );
+                draw_string_aa(surf, 76, 572, "Notes:", pal.text1, pal.base1, 2);
+                draw_string_aa(
+                    surf, 240, 572,
+                    if ev.notes_len > 0 { ev.notes_str() } else { "None" },
+                    pal.text0, pal.base1, 2,
+                );
+                draw_string_aa(surf, 76, 636, "Reminder:", pal.text1, pal.base1, 2);
+                let rem_status = if ev.reminder_mins.is_none() {
+                    "Off"
+                } else if ev.reminder_fired {
+                    "Fired in current session"
+                } else if ui.today_valid {
+                    CalendarEvent::reminder_label(ev.reminder_mins)
+                } else {
+                    "Pending wall clock (Time Unset)"
+                };
+                draw_string_aa(surf, 240, 636, rem_status, pal.accent, pal.base1, 2);
+                draw_string_aa(surf, 76, 704, tz.label(), pal.text1, pal.base1, 2);
+            } else {
+                draw_string_aa(surf, 76, 300, "Event no longer exists", pal.alert, pal.base1, sc);
+            }
+
+            for idx in 4usize..targets.len() {
+                let t = targets[idx];
+                let role = match t.action {
+                    UiAction::CalEditEvent(_) => ButtonRole::Primary,
+                    UiAction::CalDeleteEvent(_) => ButtonRole::Destructive,
+                    _ => ButtonRole::Secondary,
+                };
+                draw_pill_button(
+                    surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, 38, t.label,
+                    role, cap == Some(idx), k_focus == Some(idx), sc, pal,
+                );
+            }
+        }
+        CalView::Editor => {
+            // Active Field Tabs (`targets[4..=6]`)
+            for idx in 4usize..=6 {
+                let t = targets[idx];
+                let active = matches!(
+                    (idx, ui.calendar.draft.active_field),
+                    (4, CalEditorField::Title)
+                        | (5, CalEditorField::Location)
+                        | (6, CalEditorField::Notes)
+                );
+                draw_pill_button(
+                    surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, 36, t.label,
+                    if active { ButtonRole::Primary } else { ButtonRole::Secondary },
+                    cap == Some(idx), k_focus == Some(idx), 2, pal,
+                );
+            }
+
+            // Draft Text Card (`y = 308..490`)
+            draw_elevated_card(surf, 48, 308, CONTENT_W, 182, RADIUS_L, pal.base1, false, false, pal);
+            draw_string_aa(surf, 76, 326, "Title:", pal.text1, pal.base1, 2);
+            draw_string_aa(
+                surf, 240, 326,
+                if ui.calendar.draft.title_len > 0 { ui.calendar.draft.title_str() } else { "(tap chip below)" },
+                if ui.calendar.draft.title_len > 0 { pal.text0 } else { pal.warn },
+                pal.base1, 2,
+            );
+            draw_string_aa(surf, 76, 380, "Location:", pal.text1, pal.base1, 2);
+            draw_string_aa(
+                surf, 240, 380,
+                if ui.calendar.draft.location_len > 0 { ui.calendar.draft.location_str() } else { "Optional" },
+                pal.text0, pal.base1, 2,
+            );
+            draw_string_aa(surf, 76, 434, "Notes:", pal.text1, pal.base1, 2);
+            draw_string_aa(
+                surf, 240, 434,
+                if ui.calendar.draft.notes_len > 0 { ui.calendar.draft.notes_str() } else { "Optional" },
+                pal.text0, pal.base1, 2,
+            );
+
+            // Start & End Readouts
+            let mut sb = [0u8; 32];
+            let mut eb = [0u8; 32];
+            draw_string_aa(surf, 48, 702, "Start:", pal.text1, pal.base0, 2);
+            draw_string_aa(surf, 180, 702, format_date_and_hm(ui.calendar.draft.start_utc_sec, tz_off, &mut sb), pal.text0, pal.base0, 2);
+
+            draw_string_aa(surf, 48, 868, "End:", pal.text1, pal.base0, 2);
+            let bad_range = ui.calendar.draft.end_utc_sec <= ui.calendar.draft.start_utc_sec;
+            draw_string_aa(
+                surf, 180, 868,
+                format_date_and_hm(ui.calendar.draft.end_utc_sec, tz_off, &mut eb),
+                if bad_range { pal.alert } else { pal.text0 },
+                pal.base0, 2,
+            );
+            if bad_range {
+                draw_pill_badge(surf, 720, 862, 36, "End <= Start!", pal.alert, pal.on_accent, 2);
+            }
+
+            // Render Editor Buttons (`targets[7..]`)
+            for idx in 7usize..targets.len() {
+                let t = targets[idx];
+                if matches!(t.action, UiAction::CalEditorCycleReminder) {
+                    draw_elevated_card(surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_L, pal.base1, cap == Some(idx), k_focus == Some(idx), pal);
+                    draw_string_aa(surf, t.x as usize + 28, t.y as usize + 26, "Reminder Alert", pal.text0, pal.base1, sc);
+                    draw_right_aligned_str(
+                        surf, t.x as usize + t.w as usize - 28, t.y as usize + 26, 360,
+                        CalendarEvent::reminder_label(ui.calendar.draft.reminder_mins),
+                        pal.accent, pal.base1, sc,
+                    );
+                } else {
+                    let role = match t.action {
+                        UiAction::CalEditorSave => ButtonRole::Primary,
+                        UiAction::CalEditorBackspace | UiAction::CalEditorClearField => ButtonRole::Destructive,
+                        UiAction::CalEditorAppend(_) => ButtonRole::Secondary,
+                        _ => ButtonRole::Chip,
+                    };
+                    draw_pill_button(
+                        surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, 32, t.label,
+                        role, cap == Some(idx), k_focus == Some(idx), 2, pal,
+                    );
+                }
+            }
+
+            if let Some(err) = ui.calendar.draft.error {
+                draw_string_centered_aa(surf, 64, 1142, 952, 40, err.label(), pal.alert, pal.base0, 2);
+            }
+        }
+    }
+
+    draw_string_centered_aa(surf, 100, 1666, 880, 44, ui.status_banner, pal.text1, pal.base0, 2);
+}
+
 /// Renders active Ind OS Shell screen via pure `PixelSurface` (`zero unsafe`).
 pub fn render_shell_frame<S: PixelSurface + ?Sized>(
     surf: &mut S,
@@ -5165,6 +6235,7 @@ pub fn render_shell_frame<S: PixelSurface + ?Sized>(
         ShellScreen::TouchTest => render_touch_test(surf, ui, t_slice, &pal),
         ShellScreen::ClockApp => render_clock_app(surf, ui, snap, t_slice, &pal),
         ShellScreen::CalculatorApp => render_calculator_app(surf, ui, t_slice, &pal),
+        ShellScreen::CalendarApp => render_calendar_app(surf, ui, t_slice, &pal),
     }
 
     let captured_nav = match ui.captured_target_idx {

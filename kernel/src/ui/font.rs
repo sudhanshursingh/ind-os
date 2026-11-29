@@ -793,6 +793,7 @@ pub enum AppIconKind {
     Recents,
     Clock,
     Calculator,
+    Calendar,
 }
 
 /// Renders rich rounded-squircle App Icons with coordinated inner geometric glyphs.
@@ -820,6 +821,7 @@ pub fn draw_app_icon<S: PixelSurface + ?Sized>(
         AppIconKind::Recents => (0xFF4B_3FA3, 0xFFFF_FFFF, pal.saffron),
         AppIconKind::Clock => (0xFF1E_2C4A, 0xFFFF_FFFF, pal.saffron),
         AppIconKind::Calculator => (0xFF1A_5E54, 0xFFFF_FFFF, pal.saffron),
+        AppIconKind::Calendar => (0xFFB5_3B2A, 0xFFFF_FFFF, pal.saffron),
     };
 
     fill_rounded_rect(surf, x, y, size, size, rad, bg);
@@ -957,6 +959,21 @@ pub fn draw_app_icon<S: PixelSurface + ?Sized>(
             fill_rounded_rect(surf, ix + kw + gap, k_y0, kw - 2, kh, 6, fg);
             fill_rounded_rect(surf, ix + 2, k_y0 + kh + gap, kw - 2, kh, 6, fg);
             fill_rounded_rect(surf, ix + kw + gap, k_y0 + kh + gap, kw - 2, kh, 6, hi);
+        }
+        AppIconKind::Calendar => {
+            // Calendar top binder bar + clean 2x2 date cell grid inside page sheet
+            let top_h = (inner / 4).max(12);
+            fill_rounded_rect(surf, ix + 2, iy + 2, inner - 4, inner - 4, 10, fg);
+            fill_rounded_rect(surf, ix + 2, iy + 2, inner - 4, top_h, 8, hi);
+            let k_y0 = iy + top_h + (inner / 8).max(8);
+            let avail_h = inner.saturating_sub(top_h + (inner / 8).max(8) + 6);
+            let gap = (inner / 10).max(5);
+            let kw = (inner.saturating_sub(gap + 14) / 2).max(8);
+            let kh = (avail_h.saturating_sub(gap) / 2).max(8);
+            fill_rounded_rect(surf, ix + 7, k_y0, kw, kh, 4, bg);
+            fill_rounded_rect(surf, ix + 7 + kw + gap, k_y0, kw, kh, 4, bg);
+            fill_rounded_rect(surf, ix + 7, k_y0 + kh + gap, kw, kh, 4, bg);
+            fill_rounded_rect(surf, ix + 7 + kw + gap, k_y0 + kh + gap, kw, kh, 4, hi);
         }
     }
 }
@@ -1186,6 +1203,7 @@ mod tests {
             AppIconKind::Recents,
             AppIconKind::Clock,
             AppIconKind::Calculator,
+            AppIconKind::Calendar,
         ];
         for a in app_icons {
             let mut canvas = TestCanvas {

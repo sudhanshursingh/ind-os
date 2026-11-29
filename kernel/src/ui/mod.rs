@@ -12,6 +12,7 @@
 pub mod a11y;
 pub mod app_runtime;
 pub mod calculator;
+pub mod calendar;
 pub mod clock;
 pub mod components;
 pub mod font;
@@ -34,6 +35,7 @@ pub use app_runtime::{
     CAP_APP_WHY_READ, MAX_APPS, MAX_WHY_EVENTS,
 };
 pub use calculator::{CalcError, CalcHistoryEntry, CalcKey, CalcTab, CalculatorState};
+pub use calendar::{CalEditorField, CalView, CalendarEditorDraft, CalendarError, CalendarEvent, CalendarState, CivilDate};
 pub use clock::{ClockAppState, ClockTab, DateTime, TimezoneId, WallClockSource};
 
 pub use components::PixelSurface;

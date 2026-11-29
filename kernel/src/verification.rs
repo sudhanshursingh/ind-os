@@ -3018,6 +3018,9 @@ pub fn run_verification_stages(kernel_root: usize) {
 
     // Stage 158: SP-143 Live System Calculator Engine, Scientific Ops & History Verification
     run_sp143_live_calculator_verification();
+
+    // Stage 159: SP-158 Live System Calendar, Midnight Events, Reminders & IndFS Persistence Verification
+    run_sp158_live_calendar_verification();
 }
 
 struct BandPixelSurface<'a> {
@@ -3394,5 +3397,119 @@ fn run_sp143_live_calculator_verification() {
     stage_marker!(
         "158_SP143_CALCULATOR_LIVE",
         "Standard arithmetic, scientific DEG/RAD, errors & rolling history live verified"
+    );
+}
+
+fn run_sp158_live_calendar_verification() {
+    use crate::ui::app_runtime::AppSlot;
+    use crate::ui::calendar::{CalEditorField, CalView, CivilDate, CAL_BLOCK_BYTES};
+    use crate::ui::shell::{execute_ui_action, IndosShellState, SystemSnapshot, UiAction};
+
+    let t = crate::time::snapshot_now();
+    let mut snap = SystemSnapshot::empty();
+    snap.timer_live = true;
+    snap.uptime_sec = (t.monotonic_ms / 1000) as u32;
+    snap.cntfrq_hz = t.cntfrq_hz;
+    snap.wall_epoch_sec = t.utc_epoch_sec;
+    snap.wall_subsec_ms = t.subsec_ms;
+    snap.wall_source = t.source;
+    snap.monotonic_ms = t.monotonic_ms;
+    snap.pm6150_rtc_status = t.pm6150_rtc_status;
+
+    let mut ui = IndosShellState::with_security_hooks(crate::consent::KERNEL_UI_SECURITY_HOOKS);
+    ui.sync_security_baseline();
+    ui.sync_time_tick(&snap);
+
+    let tz_off = ui.settings.timezone().offset_sec();
+    let today = if ui.today_valid {
+        CivilDate::from_utc_epoch(ui.today_utc_sec, tz_off)
+    } else {
+        CivilDate::new(2026, 11, 29)
+    };
+
+    let mut noop = || {};
+    execute_ui_action(&mut ui, UiAction::OpenApp(AppSlot::Calendar), true, &mut noop);
+    assert_eq!(ui.calendar.selected_date, today);
+
+    // 1. Create daytime event + midnight-crossing event using UI actions & editor draft
+    execute_ui_action(&mut ui, UiAction::CalNewEvent, true, &mut noop);
+    execute_ui_action(&mut ui, UiAction::CalEditorAppend("Team Sync"), true, &mut noop);
+    execute_ui_action(&mut ui, UiAction::CalSetEditorField(CalEditorField::Location), true, &mut noop);
+    execute_ui_action(&mut ui, UiAction::CalEditorAppend("Office"), true, &mut noop);
+    execute_ui_action(&mut ui, UiAction::CalSetEditorField(CalEditorField::Notes), true, &mut noop);
+    execute_ui_action(&mut ui, UiAction::CalEditorAppend("Checklist"), true, &mut noop);
+    execute_ui_action(&mut ui, UiAction::CalEditorSave, true, &mut noop);
+
+    // Midnight-crossing event today 22:30 -> tomorrow 01:30 (`Reminder: 10 min before`)
+    execute_ui_action(&mut ui, UiAction::CalNewEvent, true, &mut noop);
+    execute_ui_action(&mut ui, UiAction::CalEditorAppend("Release"), true, &mut noop);
+    execute_ui_action(&mut ui, UiAction::CalSetEditorField(CalEditorField::Location), true, &mut noop);
+    execute_ui_action(&mut ui, UiAction::CalEditorAppend("Lab"), true, &mut noop);
+    execute_ui_action(&mut ui, UiAction::CalEditorShiftStartSec(13 * 3600 + 1800), true, &mut noop); // 09:00 -> 22:30
+    execute_ui_action(&mut ui, UiAction::CalEditorShiftEndSec(15 * 3600 + 1800), true, &mut noop);   // 10:00 -> 01:30 (+1d)
+    execute_ui_action(&mut ui, UiAction::CalEditorSave, true, &mut noop);
+    assert_eq!(ui.calendar.active_count(), 2);
+    assert!(ui.calendar.has_events_on_date(today, tz_off));
+    assert!(ui.calendar.has_events_on_date(today.add_days(1), tz_off));
+
+    // 2. Test genuine IndFs WAL 4KB block persistence across unmount/remount on MEM_BLOCK_DEVICE (`INV-FS-002`)
+    let mut blk = alloc::boxed::Box::new([0u8; CAL_BLOCK_BYTES]);
+    ui.calendar.serialize_block(&mut blk);
+    let mut read_blk = alloc::boxed::Box::new([0u8; CAL_BLOCK_BYTES]);
+    {
+        let mut mem_dev = crate::fs::block::MEM_BLOCK_DEVICE.lock();
+        let ino = {
+            let mut indfs = crate::fs::IndFs::format(&mut mem_dev).expect("IndFs format");
+            let ino = indfs.create_file(&mut mem_dev, "calendar.db").expect("IndFs create");
+            let written = indfs.write_file(&mut mem_dev, ino, 0, &*blk).expect("IndFs WAL write");
+            assert_eq!(written, CAL_BLOCK_BYTES);
+            indfs.unmount(&mut mem_dev).expect("IndFs unmount");
+            ino
+        };
+        let mounted = crate::fs::IndFs::mount(&mut mem_dev).expect("IndFs remount");
+        let n_read = mounted.read_file(&mem_dev, ino, 0, &mut *read_blk).expect("IndFs read");
+        assert_eq!(n_read, CAL_BLOCK_BYTES);
+    }
+    let mut restored_cal = crate::ui::calendar::CalendarState::new();
+    let loaded_n = restored_cal.deserialize_block(&read_blk).expect("Calendar CRC32C verify");
+    assert_eq!(loaded_n, 2);
+
+    // 3. Test live Reminder notification firing into NotificationManager when wall time hits trigger window
+    let rel_trig = ui.calendar.events[1].trigger_utc_sec().expect("reminder");
+    snap.wall_epoch_sec = rel_trig;
+    ui.sync_time_tick(&snap);
+    assert!(ui.notifications.unread_visible_count() >= 1);
+    assert!(ui.calendar.events[1].reminder_fired);
+
+    // Reset wall_epoch_sec to live PL031 time for authentic frame dumps
+    snap.wall_epoch_sec = t.utc_epoch_sec;
+    ui.today_utc_sec = t.utc_epoch_sec;
+
+    let dump_fb = crate::time::dtb_bootargs_contains("sp158_fb_dump");
+    let mut band_buf = if dump_fb {
+        alloc::vec![0u32; crate::ui::HANOIP_WIDTH * 82]
+    } else {
+        Vec::new()
+    };
+
+    if dump_fb {
+        ui.calendar.view = CalView::Month;
+        dump_live_frame_rle("SP158_FB", "cal_month", &ui, &snap, &mut band_buf);
+        ui.calendar.view = CalView::Week;
+        dump_live_frame_rle("SP158_FB", "cal_week", &ui, &snap, &mut band_buf);
+        ui.calendar.view = CalView::Day;
+        dump_live_frame_rle("SP158_FB", "cal_day", &ui, &snap, &mut band_buf);
+        ui.calendar.view = CalView::Agenda;
+        dump_live_frame_rle("SP158_FB", "cal_agenda", &ui, &snap, &mut band_buf);
+    }
+
+    println!(
+        " [SP158-CAL] events=2 midnight_span=ok indfs_wal=ok crc=0x{:08x} reminder_notified={}",
+        ui.calendar.saved_crc32c,
+        ui.notifications.unread_visible_count()
+    );
+    stage_marker!(
+        "159_SP158_CALENDAR_LIVE",
+        "Calendar Month/Week/Day/Agenda, CRUD, midnight span, reminders & IndFS WAL verified"
     );
 }
