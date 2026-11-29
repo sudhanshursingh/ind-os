@@ -1,0 +1,120 @@
+{
+  "gate": "GATE-G9.5",
+  "phase": "Phase 9.5 \u2014 Performance & Usability Pass (SP-110..115) & SP-96 NEON",
+  "timestamp_utc": "2026-11-29T03:20:52Z",
+  "verdict": "SCRIPT_HOST_EMULATOR_VERIFIED_GATE_PARTIAL (PHYSICAL MOTO G60 PERF METRICS PENDING)",
+  "environment_scope": "QEMU virt (indos-qemu Docker / QEMU 11.0.3) and host CPU only \u2014 NOT physical Moto G60.",
+  "qemu_metrics_ticks": {
+    "timer_read_serialized": {
+      "n": 64,
+      "freq_hz": 62500000,
+      "min": 15,
+      "mean": 39,
+      "p50": 18,
+      "p95": 21,
+      "p99": 333,
+      "max": 1112
+    },
+    "fs_crc32c_4k": {
+      "n": 64,
+      "freq_hz": 62500000,
+      "min": 596,
+      "mean": 649,
+      "p50": 602,
+      "p95": 630,
+      "p99": 1471,
+      "max": 2581
+    },
+    "fs_memblock_32k_rw_crc": {
+      "n": 64,
+      "freq_hz": 62500000,
+      "min": 9214,
+      "mean": 9385,
+      "p50": 9242,
+      "p95": 9552,
+      "p99": 9852,
+      "max": 15911
+    },
+    "ipc_rendezvous_x64": {
+      "n": 64,
+      "freq_hz": 62500000,
+      "min": 1359,
+      "mean": 1393,
+      "p50": 1370,
+      "p95": 1427,
+      "p99": 1682,
+      "max": 2171
+    },
+    "kobject_lookup_x256": {
+      "n": 64,
+      "freq_hz": 62500000,
+      "min": 184,
+      "mean": 245,
+      "p50": 187,
+      "p95": 188,
+      "p99": 193,
+      "max": 3925
+    },
+    "syscall_getpid_x64": {
+      "n": 64,
+      "freq_hz": 62500000,
+      "min": 369,
+      "mean": 420,
+      "p50": 375,
+      "p95": 420,
+      "p99": 652,
+      "max": 2552
+    },
+    "mmu_4k_map_trans_unmap": {
+      "n": 64,
+      "freq_hz": 62500000,
+      "min": 85,
+      "mean": 110,
+      "p50": 89,
+      "p95": 91,
+      "p99": 109,
+      "max": 1482
+    }
+  },
+  "explicit_open_items": [
+    "REQ-PERF-107 cold-boot-to-interactive on physical Moto G60 (hanoip) unmeasured",
+    "Physical 1080x2460 simplefb FPS & ILI7807S touch-to-frame latency on hanoip unmeasured",
+    "Physical device SP-96 thermal ceiling unmeasured (PEN-008 model weights also absent)",
+    "SP-114 external human cohort usability trial (SP-68) and Founder G9.5 sign-off open"
+  ],
+  "frozen_touchscreen_diff": "EMPTY (29e34ad intact)",
+  "files": {
+    "docs/evidence/G9.5-baseline-measurements.md": {
+      "bytes": 4024,
+      "sha256": "4873682148cb781b5106e482e7a29dd7b98eee9fad4b5c4333bfa07e365c9503"
+    },
+    "docs/evidence/G9.5-live-revalidation.md": {
+      "bytes": 4234,
+      "sha256": "d18823ff7a35d66c867426fc93aaa6851bebbaa5fa80fa45ea9a337582f3cc07"
+    },
+    "kernel/src/telemetry/profiler.rs": {
+      "bytes": 8596,
+      "sha256": "d97ccb0b5e1ac02ea2d2fa0f05a359616b8f0accab06328117407134a5911b45"
+    },
+    "kernel/src/fs/crc32.rs": {
+      "bytes": 3554,
+      "sha256": "4e25063ba7337c6dd7129adba399b4ad8564ee028936b123ab11033387d0629c"
+    },
+    "kernel/src/drivers/timer.rs": {
+      "bytes": 3713,
+      "sha256": "8e5ba8a0df4d8b01bb6e9dfcf99fb99f021305a59de954976bd078316e0cbec5"
+    },
+    "userspace/ais/src/arm64_runtime.rs": {
+      "bytes": 8562,
+      "sha256": "b4b78a366c90cad25cba996757ed5bfcb68979f7b3eb45ecdb9dabe51d40b103"
+    },
+    "userspace/testsuite/el0_neon.s": {
+      "bytes": 6653,
+      "sha256": "0c796ed5bbea591e99db0df95f384038a209c7b2f5c2d91e98db3fa2e54527b4"
+    },
+    "tools/bench_g9_5_compositor.rs": {
+      "bytes": 4813,
+      "sha256": "653048a97b93dace09f0e520aab48a647612e145dba1f2689f3242540e082fc8"
+    }
+  }
+}

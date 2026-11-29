@@ -162,7 +162,7 @@ pub fn handle_syscall(context: &mut UserContext) {
     let arg4 = context.x[4];
 
     // Check per-process syscall permission bitmap (Bible §8.8 / SP-13 pre-capability scaffolding)
-    let (has_perm, pid) = {
+    let (has_perm, has_sched_proc, pid) = {
         let sched = SCHEDULER.lock();
         if let Some(proc) = sched.current_process() {
             let allowed = if syscall_num < 64 {
@@ -170,9 +170,9 @@ pub fn handle_syscall(context: &mut UserContext) {
             } else {
                 false
             };
-            (allowed, proc.pid)
+            (allowed, true, proc.pid)
         } else {
-            (true, 0)
+            (true, false, 0)
         }
     };
 
@@ -240,10 +240,11 @@ pub fn handle_syscall(context: &mut UserContext) {
         }
 
         SYS_GETPID => {
-            let pid = SCHEDULER.lock().current_process().map(|p| p.pid).or_else(|| {
-                CURRENT_PROCESS.lock().as_ref().map(|p| p.pid)
-            }).unwrap_or(0);
-            pid as i64
+            if has_sched_proc {
+                pid as i64
+            } else {
+                CURRENT_PROCESS.lock().as_ref().map(|p| p.pid).unwrap_or(0) as i64
+            }
         }
 
         SYS_SCHED_HINT => {

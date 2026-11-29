@@ -279,9 +279,23 @@ impl HardwareScreenPainter {
             if byte == 0 {
                 continue;
             }
-            for col in 0..8 {
+            let mut col = 0usize;
+            while col < 8 {
                 if (byte & (0x80 >> col)) != 0 {
-                    self.fill_rect(x + col * scale, y + row * scale, scale, scale, color);
+                    let start = col;
+                    col += 1;
+                    while col < 8 && (byte & (0x80 >> col)) != 0 {
+                        col += 1;
+                    }
+                    self.fill_rect(
+                        x + start * scale,
+                        y + row * scale,
+                        (col - start) * scale,
+                        scale,
+                        color,
+                    );
+                } else {
+                    col += 1;
                 }
             }
         }

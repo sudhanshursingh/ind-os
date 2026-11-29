@@ -1,11 +1,11 @@
 {
   "gate": "GATE-G5",
   "phase": "Phase 5 \u2014 Userspace & the Developer OS (Live EL0 Revalidation)",
-  "timestamp_utc": "2026-11-29T03:11:10Z",
+  "timestamp_utc": "2026-11-29T03:21:25Z",
   "status": "LIVE_QEMU_EL0_VERIFIED",
   "milestone": "DEVELOPER OS v0.1",
   "purged_efe308b_note": "Historical manifest.json preserved; deleted SP-32..40-validation.md and ci/verify_sp*.py remain unrestored (DEBT-10).",
-  "packaging_seconds": 1.301,
+  "packaging_seconds": 0.668,
   "files": {
     "docs/evidence/gate-g5-audit-report.md": {
       "bytes": 5349,
@@ -20,12 +20,12 @@
       "sha256": "ca888a02d8156b1a14326a41f4a894f4247885245e48125b9a624a7f4366d1b9"
     },
     "evidence/G5/qemu_g5_live.log": {
-      "bytes": 73290,
-      "sha256": "45208c5844008892033ec4ab96e2ccfc5350010c179e4ec9443b249b6b1c1858"
+      "bytes": 73111,
+      "sha256": "5e2eda387204fe9d1586fd7edd3b29f18d786463a4bd736c38be45423fb09210"
     },
     "evidence/G5/qemu_g5_live.meta.json": {
       "bytes": 642,
-      "sha256": "16921de7f679827b7500aad1d578fe9a601f564ba6ab0bcd00186547a342688a"
+      "sha256": "315a49130964a2eb2a6d138b35a40a6c438de04d21b14c68a128c91e5f7d96e7"
     },
     "target/el0/testsuite.indbin": {
       "bytes": 26535,
