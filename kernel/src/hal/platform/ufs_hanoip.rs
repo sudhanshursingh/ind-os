@@ -645,12 +645,13 @@ pub fn probe_ufs_and_resilience() -> UfsHanoipReport {
             rep.status = UfsProbeStatus::ReadOnlyVerified;
             {
                 let inv = crate::mm::HARDWARE_INVENTORY.lock();
+                let direct_map_limit = inv.direct_map_dram_end as u64;
                 rep.utrl_resolution = inv.dtb.resolve_dma_address(
                     rep.utrl_addr64(),
                     (rep.caps.transfer_slots as u64).saturating_mul(32),
                     rep.alloc_window_base,
                     rep.alloc_window_size,
-                    INDOS_KERNEL_RAM_LIMIT,
+                    direct_map_limit,
                     rep.dt_iommus_present,
                 );
                 rep.utmrl_resolution = inv.dtb.resolve_dma_address(
@@ -658,7 +659,7 @@ pub fn probe_ufs_and_resilience() -> UfsHanoipReport {
                     (rep.caps.task_mgmt_slots as u64).saturating_mul(80),
                     rep.alloc_window_base,
                     rep.alloc_window_size,
-                    INDOS_KERNEL_RAM_LIMIT,
+                    direct_map_limit,
                     rep.dt_iommus_present,
                 );
             }

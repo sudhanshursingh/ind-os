@@ -62,6 +62,17 @@ pub fn run_early_bootstrap(dtb_addr: usize) -> (usize, arch::aarch64::CpuFeature
         );
     }
     log_info!("mm", "Allocator window base: 0x{:08x}, size: {} MB", mem_region.base, mem_region.size / (1024 * 1024));
+    {
+        let inv = mm::HARDWARE_INVENTORY.lock();
+        assert!(
+            inv.direct_map_covers_allocator,
+            "Allocator window must match TTBR1 direct-map window"
+        );
+        assert!(
+            inv.memory_plan.direct_map_covers_allocator(),
+            "KernelMemoryPlan direct-map invariant failed"
+        );
+    }
 
     // Stage 07: Page Frame Allocator Initialization & Self-Test
     stage_marker!("07_FRAME_ALLOCATOR", "Page frame allocator initialized with bitmap");
@@ -80,6 +91,15 @@ pub fn run_early_bootstrap(dtb_addr: usize) -> (usize, arch::aarch64::CpuFeature
         assert!(f1.addr() % mm::PAGE_SIZE == 0, "Frame 1 must be 16KB aligned");
         assert!(f2.addr() % mm::PAGE_SIZE == 0, "Frame 2 must be 16KB aligned");
         assert!(f1.addr() != f2.addr(), "Allocated frames must be distinct");
+        {
+            let inv = mm::HARDWARE_INVENTORY.lock();
+            inv.memory_plan
+                .validate_kernel_accessible_range(f1.addr() as u64, mm::PAGE_SIZE)
+                .expect("Allocated frame 1 must stay inside validated accessible RAM");
+            inv.memory_plan
+                .validate_kernel_accessible_range(f2.addr() as u64, mm::PAGE_SIZE)
+                .expect("Allocated frame 2 must stay inside validated accessible RAM");
+        }
 
         allocator.free_frame(f1).expect("Failed to free test frame 1");
         allocator.free_frame(f2).expect("Failed to free test frame 2");
@@ -299,6 +319,33 @@ pub fn run_early_bootstrap(dtb_addr: usize) -> (usize, arch::aarch64::CpuFeature
     assert!(kdata_flags.contains(mm::PTE_UXN), "Kernel data MUST have UXN=1 (Unprivileged Execute-Never)");
     assert!(kdata_flags.is_writable(), "Kernel data MUST be writable");
     log_info!("mmu", "Kernel W^X permissions verified: text(PXN=0, UXN=1, RO), data(PXN=1, UXN=1, RW)");
+    {
+        let inv = mm::HARDWARE_INVENTORY.lock();
+        assert!(
+            kernel_pt_mgr.translate(mm::PHYS_DIRECT_MAP + inv.heap_base).is_some(),
+            "Kernel heap must be direct-mapped in TTBR1"
+        );
+        for i in 0..inv.memory_plan.no_map_count {
+            let r = inv.memory_plan.no_map_ranges[i];
+            if let Some(r_end) = r.end() {
+                if r.base >= (inv.direct_map_dram_base as u64)
+                    && r.base < (inv.direct_map_dram_end as u64)
+                    && r.base <= usize::MAX as u64
+                {
+                    let aligned_page = (r.base as usize) & !(mm::PAGE_SIZE_16K - 1);
+                    if aligned_page >= inv.direct_map_dram_base
+                        && aligned_page < inv.direct_map_dram_end
+                    {
+                        assert!(
+                            kernel_pt_mgr.translate(mm::PHYS_DIRECT_MAP + aligned_page).is_none(),
+                            "Firmware no-map page must remain unmapped in TTBR1"
+                        );
+                    }
+                    let _ = r_end;
+                }
+            }
+        }
+    }
 
     // Mask interrupts during MMU bootstrap and translation regime handover
     crate::interrupts::disable_interrupts();

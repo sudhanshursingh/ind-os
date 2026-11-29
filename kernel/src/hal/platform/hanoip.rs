@@ -295,7 +295,9 @@ pub fn verify_sp73_kernel_core() -> Sp73KernelCoreReport {
         let inv = crate::mm::HARDWARE_INVENTORY.lock();
         rep.dram_mb = (inv.dtb.total_ram_bytes / (1024 * 1024)) as usize;
         rep.dram_banks = inv.dtb.ram_bank_count;
-        rep.alloc_locked_256mb = inv.allocator_window_size == 256 * 1024 * 1024;
+        rep.alloc_locked_256mb = inv.allocator_window_size > 0
+            && inv.allocator_window_size <= crate::mm::MAX_MANAGED_DRAM_WINDOW_BYTES
+            && inv.direct_map_covers_allocator;
         for i in 0..inv.dtb.bus_node_count {
             let n = &inv.dtb.bus_nodes[i];
             if n.base == HANOIP_UART_ACTIVE_BASE {

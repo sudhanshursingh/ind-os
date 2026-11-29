@@ -7,14 +7,63 @@
 //! - Cross-Granule Shared Memory: 1x 16KB Kernel buffer <-> 4x 4KB Userspace pages
 //! - Invariants Enforced: INV-MEM-001 (NULL trap), INV-MEM-002 (PXN/UXN), INV-MEM-003, INV-MEM-004
 
+#[cfg(not(test))]
 use core::arch::asm;
+#[cfg(not(test))]
 use crate::arch::aarch64::cpu::CpuFeatures;
+#[cfg(not(test))]
 use crate::mm::address_space::PHYS_DIRECT_MAP;
+#[cfg(not(test))]
 use crate::mm::frame::MemoryError;
+#[cfg(not(test))]
+use crate::mm::layout::{
+    align_down_16k, align_up_16k, BLOCK_SIZE_2M, KernelMemoryPlan,
+};
+#[cfg(not(test))]
 use crate::mm::slab::SLAB_ALLOCATOR;
-use crate::mm::FRAME_ALLOCATOR;
+#[cfg(not(test))]
+use crate::mm::{FRAME_ALLOCATOR, HARDWARE_INVENTORY};
+
+#[cfg(test)]
+#[path = "frame.rs"]
+mod test_frame;
+#[cfg(test)]
+#[path = "layout.rs"]
+mod test_layout;
+#[cfg(test)]
+use test_frame::{MemoryError, PageFrameAllocator};
+#[cfg(test)]
+use test_layout::{align_down_16k, align_up_16k, BLOCK_SIZE_2M, KernelMemoryPlan};
+#[cfg(test)]
+const PHYS_DIRECT_MAP: usize = 0xFFFF_8000_0000_0000;
+
+#[cfg(test)]
+mod host_test_alloc {
+    use std::alloc::{alloc_zeroed, Layout};
+
+    pub fn alloc_16k_frame() -> Result<usize, super::MemoryError> {
+        let layout = Layout::from_size_align(16384, 16384).unwrap();
+        let ptr = unsafe { alloc_zeroed(layout) };
+        if ptr.is_null() {
+            Err(super::MemoryError::OutOfMemory)
+        } else {
+            Ok(ptr as usize)
+        }
+    }
+
+    pub fn alloc_4k_frame() -> Result<usize, super::MemoryError> {
+        let layout = Layout::from_size_align(4096, 4096).unwrap();
+        let ptr = unsafe { alloc_zeroed(layout) };
+        if ptr.is_null() {
+            Err(super::MemoryError::OutOfMemory)
+        } else {
+            Ok(ptr as usize)
+        }
+    }
+}
 
 /// Check if the AArch64 hardware MMU is enabled in SCTLR_EL1
+#[cfg(not(test))]
 #[inline(always)]
 pub fn is_mmu_enabled() -> bool {
     let sctlr: u64;
@@ -22,6 +71,12 @@ pub fn is_mmu_enabled() -> bool {
         asm!("mrs {}, sctlr_el1", out(reg) sctlr, options(nostack));
     }
     (sctlr & 1) != 0
+}
+
+#[cfg(test)]
+#[inline(always)]
+pub fn is_mmu_enabled() -> bool {
+    false
 }
 
 /// Convert a physical address to a pointer safe for kernel access:
@@ -88,6 +143,8 @@ impl PageTableFlags {
     pub const DEVICE_BLOCK_32M: Self = Self(PTE_VALID | PTE_BLOCK | PTE_ATTR_DEVICE | PTE_AP_RW_KERNEL | PTE_AF | PTE_PXN | PTE_UXN);
     pub const FRAMEBUFFER_BLOCK_32M: Self = Self(PTE_VALID | PTE_BLOCK | PTE_ATTR_NORMAL_NC | PTE_AP_RW_KERNEL | PTE_SH_INNER | PTE_AF | PTE_PXN | PTE_UXN);
     pub const FRAMEBUFFER_BLOCK_2M: Self = Self(PTE_VALID | PTE_BLOCK | PTE_ATTR_NORMAL_NC | PTE_AP_RW_KERNEL | PTE_SH_INNER | PTE_AF | PTE_PXN | PTE_UXN);
+    pub const FRAMEBUFFER_PAGE_16K: Self = Self(PTE_VALID | PTE_PAGE | PTE_ATTR_NORMAL_NC | PTE_AP_RW_KERNEL | PTE_SH_INNER | PTE_AF | PTE_PXN | PTE_UXN);
+    pub const FRAMEBUFFER_PAGE_4K: Self = Self(PTE_VALID | PTE_PAGE | PTE_ATTR_NORMAL_NC | PTE_AP_RW_KERNEL | PTE_SH_INNER | PTE_AF | PTE_PXN | PTE_UXN);
 
     pub const USER_CODE: Self = Self(PTE_VALID | PTE_PAGE | PTE_ATTR_NORMAL | PTE_AP_RO_USER | PTE_SH_INNER | PTE_AF | PTE_NG | PTE_PXN);
     pub const USER_DATA: Self = Self(PTE_VALID | PTE_PAGE | PTE_ATTR_NORMAL | PTE_AP_RW_USER | PTE_SH_INNER | PTE_AF | PTE_NG | PTE_PXN | PTE_UXN);
@@ -242,9 +299,7 @@ impl PageTableManager16K {
 
     /// Allocates a new 16KB L0 root page table
     pub fn create_new() -> Result<Self, MemoryError> {
-        let mut allocator = FRAME_ALLOCATOR.lock();
-        let frame = allocator.alloc_frame()?;
-        let phys = frame.addr();
+        let phys = Self::alloc_16k_frame_phys()?;
 
         // SAFETY: The allocated frame is dedicated to the new page table and zeroed.
         unsafe {
@@ -253,6 +308,17 @@ impl PageTableManager16K {
         }
 
         Ok(Self { root_phys: phys })
+    }
+
+    #[cfg(not(test))]
+    fn alloc_16k_frame_phys() -> Result<usize, MemoryError> {
+        let mut allocator = FRAME_ALLOCATOR.lock();
+        Ok(allocator.alloc_frame()?.addr())
+    }
+
+    #[cfg(test)]
+    fn alloc_16k_frame_phys() -> Result<usize, MemoryError> {
+        host_test_alloc::alloc_16k_frame()
     }
 
     pub fn root_address(&self) -> usize {
@@ -306,6 +372,9 @@ impl PageTableManager16K {
         let l2_phys = Self::get_or_create_next_level_16k(&mut l1_table.entries[l1_idx])?;
 
         let l2_table = Self::get_table_mut(l2_phys);
+        if l2_table.entries[l2_idx].is_valid() {
+            return Err(MemoryError::PermissionDenied);
+        }
         l2_table.entries[l2_idx].set_block_32m(phys, flags);
 
         self.invalidate_tlb_page(virt);
@@ -393,9 +462,11 @@ impl PageTableManager16K {
         Some((entry.phys_addr_16k() + offset, entry.flags()))
     }
 
-    /// Map kernel higher-half direct map regions into TTBR1_EL1.
-    /// Strictly populates the canonical higher-half (PHYS_DIRECT_MAP: 0xFFFF_8000_0000_0000..).
-    /// Does not insert lower-half identity addresses into TTBR1_EL1, preventing L0 entry 0 alias pollution.
+    /// Map kernel higher-half direct map regions into TTBR1_EL1 using the validated `KernelMemoryPlan`.
+    /// Strictly populates the canonical higher-half (`PHYS_DIRECT_MAP`) without mapping `no-map` or
+    /// `/memreserve/` firmware regions, without crossing holes/W^X/NC boundaries with 32 MiB blocks,
+    /// and without inserting lower-half identity aliases into TTBR1_EL1.
+    #[cfg(not(test))]
     pub fn map_kernel_identity(&mut self) -> Result<(), MemoryError> {
         extern "C" {
             static __text_start: u8;
@@ -404,11 +475,24 @@ impl PageTableManager16K {
             static __rodata_end: u8;
         }
 
+        let plan = HARDWARE_INVENTORY.lock().memory_plan;
         let text_start = core::ptr::addr_of!(__text_start) as usize;
         let text_end = core::ptr::addr_of!(__text_end) as usize;
         let rodata_start = core::ptr::addr_of!(__rodata_start) as usize;
         let rodata_end = core::ptr::addr_of!(__rodata_end) as usize;
 
+        self.map_kernel_identity_with_plan(&plan, text_start, text_end, rodata_start, rodata_end)
+    }
+
+    /// Maps the validated `KernelMemoryPlan` into TTBR1_EL1 (shared by bare-metal boot and host tests).
+    pub fn map_kernel_identity_with_plan(
+        &mut self,
+        plan: &KernelMemoryPlan,
+        text_start: usize,
+        text_end: usize,
+        rodata_start: usize,
+        rodata_end: usize,
+    ) -> Result<(), MemoryError> {
         let get_flags = |addr: usize| -> PageTableFlags {
             if addr >= text_start && addr < text_end {
                 PageTableFlags::KERNEL_CODE
@@ -419,83 +503,137 @@ impl PageTableManager16K {
             }
         };
 
-        // 1. Lower RAM / QEMU Virt DRAM: 0x4000_0000 .. 0x4200_0000 (32 MB)
-        let mut addr = 0x4000_0000;
-        while addr < 0x4200_0000 {
-            self.map_page(PHYS_DIRECT_MAP + addr, addr, get_flags(addr))?;
-            addr += PAGE_SIZE_16K;
+        // 1. Validated Kernel / Allocator DRAM Window (unified with `FRAME_ALLOCATOR`):
+        //    - Uses 32 MiB L2 blocks ONLY when aligned, fully inside DRAM bounds, free of
+        //      `no-map` / `/memreserve/` holes, free of `Normal NC` FB aliases, and clear of W^X.
+        //    - Otherwise splits cleanly to 16 KiB L3 pages and omits any `no-map` / FB pages.
+        let wx_start = text_start;
+        let wx_end = rodata_end;
+        let mut cursor = plan.direct_map_dram_base;
+        let dram_end = plan.direct_map_dram_end;
+        while cursor < dram_end {
+            if (cursor % BLOCK_SIZE_32M) == 0 && plan.can_use_block_32m(cursor, wx_start, wx_end) {
+                self.map_block_32m(
+                    PHYS_DIRECT_MAP + cursor,
+                    cursor,
+                    PageTableFlags::KERNEL_BLOCK_32M,
+                )?;
+                cursor += BLOCK_SIZE_32M;
+                continue;
+            }
+            let blk_base = cursor & !(BLOCK_SIZE_32M - 1);
+            let next_blk = blk_base.checked_add(BLOCK_SIZE_32M).unwrap_or(dram_end);
+            let chunk_end = core::cmp::min(dram_end, next_blk);
+            while cursor < chunk_end {
+                if plan.should_direct_map_dram_page_16k(cursor) {
+                    self.map_page(PHYS_DIRECT_MAP + cursor, cursor, get_flags(cursor))?;
+                }
+                cursor += PAGE_SIZE_16K;
+            }
         }
 
-        // 2. DTB: 0x4800_0000 .. 0x4810_0000 (1 MB)
-        addr = 0x4800_0000;
-        while addr < 0x4810_0000 {
-            self.map_page(PHYS_DIRECT_MAP + addr, addr, PageTableFlags::KERNEL_DATA)?;
-            addr += PAGE_SIZE_16K;
+        // 2. If the active DTB resides outside `direct_map_dram` and is safe from `no-map` / FB, map it RO/RW data.
+        if plan.dtb_end > plan.dtb_start {
+            let dtb_a_start = align_down_16k(plan.dtb_start);
+            let dtb_a_end = align_up_16k(plan.dtb_end).unwrap_or(plan.dtb_end);
+            let mut p = dtb_a_start;
+            while p < dtb_a_end {
+                if !plan.should_direct_map_dram_page_16k(p) && plan.is_safe_external_dtb_page_16k(p) {
+                    self.map_page(PHYS_DIRECT_MAP + p, p, PageTableFlags::KERNEL_DATA)?;
+                }
+                p += PAGE_SIZE_16K;
+            }
         }
 
-        // 3. UART MMIO (0x0900_0000)
-        self.map_page(PHYS_DIRECT_MAP + 0x0900_0000, 0x0900_0000, PageTableFlags::DEVICE_MMIO)?;
+        // 3. Static SoC / QEMU MMIO apertures (guarded against DRAM / no-map / FB aliasing)
+        self.map_safe_mmio_span_16k(plan, 0x0900_0000, 0x0900_4000)?; // QEMU PL011 UART
+        self.map_safe_mmio_span_16k(plan, 0x0800_0000, 0x0800_4000)?; // QEMU GICD
+        self.map_safe_mmio_span_16k(plan, 0x0801_0000, 0x0801_4000)?; // QEMU GICC
+        self.map_safe_mmio_span_16k(plan, 0x0A00_0000, 0x0A00_4000)?; // QEMU VirtIO-MMIO
+        self.map_safe_mmio_span_16k(plan, 0x0010_0000, 0x0016_0000)?; // SM7150 GCC
+        self.map_safe_mmio_span_16k(plan, 0x00A8_0000, 0x00B0_0000)?; // SM7150 QUPv3 SE6
+        self.map_safe_mmio_span_16k(plan, 0x0340_0000, 0x03A0_0000)?; // SM7150 TLMM
+        self.map_safe_mmio_span_16k(plan, 0x17C1_0000, 0x17C1_4000)?; // SM7150 APCS WDT
 
-        // 4. GIC MMIO (0x0800_0000 and 0x0801_0000)
-        self.map_page(PHYS_DIRECT_MAP + 0x0800_0000, 0x0800_0000, PageTableFlags::DEVICE_MMIO)?;
-        self.map_page(PHYS_DIRECT_MAP + 0x0801_0000, 0x0801_0000, PageTableFlags::DEVICE_MMIO)?;
-
-        // 4b. QEMU virt VirtIO-MMIO transport aperture (0x0A00_0000 .. 0x0A00_4000, 32 x 512B slots)
-        self.map_page(PHYS_DIRECT_MAP + 0x0a00_0000, 0x0a00_0000, PageTableFlags::DEVICE_MMIO)?;
-
-        // 5. Qualcomm SM7150 DRAM (0x8000_0000 .. 0x8800_0000: 128 MB)
-        // Block 0 (0x8000_0000 .. 0x8200_0000: 32MB): Mapped via 16KB pages with strict W^X
-        // (.text has PXN=0/UXN=1/RO, .rodata has PXN=1/UXN=1/RO, data/stack/heap has PXN=1/UXN=1/RW)
-        let mut dram_p0 = 0x8000_0000;
-        while dram_p0 < 0x8200_0000 {
-            self.map_page(PHYS_DIRECT_MAP + dram_p0, dram_p0, get_flags(dram_p0))?;
-            dram_p0 += PAGE_SIZE_16K;
+        // 4. Framebuffer scanout aperture (Normal Non-Cacheable, attr index 2).
+        // Never collides with Normal WB DRAM or `no-map` holes.
+        if plan.fb_end > plan.fb_start {
+            let mut fb_cur = align_down_16k(plan.fb_start);
+            let fb_end = align_up_16k(plan.fb_end).unwrap_or(plan.fb_end);
+            while fb_cur < fb_end {
+                if (fb_cur % BLOCK_SIZE_32M) == 0 && plan.can_use_fb_block_32m(fb_cur) {
+                    self.map_block_32m(
+                        PHYS_DIRECT_MAP + fb_cur,
+                        fb_cur,
+                        PageTableFlags::FRAMEBUFFER_BLOCK_32M,
+                    )?;
+                    fb_cur += BLOCK_SIZE_32M;
+                    continue;
+                }
+                let blk_base = fb_cur & !(BLOCK_SIZE_32M - 1);
+                let next_blk = blk_base.checked_add(BLOCK_SIZE_32M).unwrap_or(fb_end);
+                let chunk_end = core::cmp::min(fb_end, next_blk);
+                while fb_cur < chunk_end {
+                    let s64 = fb_cur as u64;
+                    let e64 = (fb_cur + PAGE_SIZE_16K) as u64;
+                    if !plan.overlaps_no_map(s64, e64) && !plan.overlaps_dram_window(s64, e64) {
+                        self.map_page(
+                            PHYS_DIRECT_MAP + fb_cur,
+                            fb_cur,
+                            PageTableFlags::FRAMEBUFFER_PAGE_16K,
+                        )?;
+                    }
+                    fb_cur += PAGE_SIZE_16K;
+                }
+            }
         }
-
-        // Blocks 1..3 (0x8200_0000 .. 0x8800_0000: 96MB): Mapped via 32MB L2 Blocks (PXN=1, UXN=1, RW)
-        let mut dram_block = 0x8200_0000;
-        while dram_block < 0x8800_0000 {
-            self.map_block_32m(PHYS_DIRECT_MAP + dram_block, dram_block, PageTableFlags::KERNEL_BLOCK_32M)?;
-            dram_block += BLOCK_SIZE_32M;
-        }
-
-        // 6. Qualcomm SM7150 MMIO apertures (16KB page-aligned)
-        // GCC MMIO aperture: 0x0010_0000 .. 0x0016_0000
-        let mut gcc_addr = 0x0010_0000;
-        while gcc_addr < 0x0016_0000 {
-            self.map_page(PHYS_DIRECT_MAP + gcc_addr, gcc_addr, PageTableFlags::DEVICE_MMIO)?;
-            gcc_addr += PAGE_SIZE_16K;
-        }
-
-        // QUPv3 SE6 aperture: 0x00A8_0000 .. 0x00B0_0000
-        let mut qup_addr = 0x00A8_0000;
-        while qup_addr < 0x00B0_0000 {
-            self.map_page(PHYS_DIRECT_MAP + qup_addr, qup_addr, PageTableFlags::DEVICE_MMIO)?;
-            qup_addr += PAGE_SIZE_16K;
-        }
-
-        // TLMM aperture: 0x0340_0000 .. 0x03A0_0000
-        let mut tlmm_addr = 0x0340_0000;
-        while tlmm_addr < 0x03A0_0000 {
-            self.map_page(PHYS_DIRECT_MAP + tlmm_addr, tlmm_addr, PageTableFlags::DEVICE_MMIO)?;
-            tlmm_addr += PAGE_SIZE_16K;
-        }
-
-        // Qualcomm APCS Watchdog MMIO aperture: 0x17C1_0000 (1x 16KB page)
-        self.map_page(PHYS_DIRECT_MAP + 0x17C1_0000, 0x17C1_0000, PageTableFlags::DEVICE_MMIO)?;
-
-        // Framebuffer scanout aperture (0x9C00_0000: 32MB via 1x 32MB L2 Block)
-        // Memory type: Normal Non-Cacheable (MAIR Attr 2: 0x44).
-        // Provides high throughput and unaligned access support for CPU drawing routines
-        // while guaranteeing the DPU display controller's DMA engine reads coherent pixels directly from DRAM.
-        self.map_block_32m(PHYS_DIRECT_MAP + 0x9C00_0000, 0x9C00_0000, PageTableFlags::FRAMEBUFFER_BLOCK_32M)?;
 
         Ok(())
     }
 
+    fn map_safe_mmio_span_16k(
+        &mut self,
+        plan: &KernelMemoryPlan,
+        phys_start: usize,
+        phys_end: usize,
+    ) -> Result<(), MemoryError> {
+        let mut addr = phys_start;
+        while addr < phys_end {
+            let s64 = addr as u64;
+            let e64 = (addr + PAGE_SIZE_16K) as u64;
+            if !plan.overlaps_dram_window(s64, e64)
+                && !plan.overlaps_no_map(s64, e64)
+                && !plan.overlaps_framebuffer(s64, e64)
+            {
+                self.map_page(PHYS_DIRECT_MAP + addr, addr, PageTableFlags::DEVICE_MMIO)?;
+            }
+            addr += PAGE_SIZE_16K;
+        }
+        Ok(())
+    }
+
     /// Map a runtime-validated physical MMIO range into TTBR1_EL1 using 16 KB DEVICE_MMIO pages.
-    /// Enforces 16 KB alignment, checked arithmetic, non-DRAM aliasing, and conflict/alias detection.
+    /// Enforces 16 KB alignment, checked arithmetic, non-DRAM/non-reserved aliasing, and conflict checks.
     pub fn map_device_mmio_region(&mut self, phys_base: usize, size: usize) -> Result<usize, MmioMapError> {
+        self.map_device_mmio_region_checked(phys_base, size, Self::current_plan_opt().as_ref())
+    }
+
+    #[cfg(not(test))]
+    fn current_plan_opt() -> Option<KernelMemoryPlan> {
+        Some(HARDWARE_INVENTORY.lock().memory_plan)
+    }
+
+    #[cfg(test)]
+    fn current_plan_opt() -> Option<KernelMemoryPlan> {
+        None
+    }
+
+    pub fn map_device_mmio_region_checked(
+        &mut self,
+        phys_base: usize,
+        size: usize,
+        plan_opt: Option<&KernelMemoryPlan>,
+    ) -> Result<usize, MmioMapError> {
         if phys_base == 0 || size == 0 {
             return Err(MmioMapError::EmptyOrZeroRange);
         }
@@ -506,12 +644,22 @@ impl PageTableManager16K {
         if phys_end > PHYS_DIRECT_MAP {
             return Err(MmioMapError::AddressOverflow);
         }
-        // Reject aliasing physical DRAM or framebuffer regions as DEVICE_MMIO.
+        // Reject aliasing static platform DRAM/FB windows or runtime-discovered RAM / `no-map` holes.
         if phys_base < 0xA000_0000 && phys_end > 0x8000_0000 {
             return Err(MmioMapError::DisallowedDramAlias);
         }
         if phys_base < 0x4820_0000 && phys_end > 0x4000_0000 {
             return Err(MmioMapError::DisallowedDramAlias);
+        }
+        if let Some(plan) = plan_opt {
+            let s64 = phys_base as u64;
+            let e64 = phys_end as u64;
+            if plan.overlaps_dram_window(s64, e64)
+                || plan.overlaps_no_map(s64, e64)
+                || plan.overlaps_framebuffer(s64, e64)
+            {
+                return Err(MmioMapError::DisallowedDramAlias);
+            }
         }
 
         let virt_base = PHYS_DIRECT_MAP
@@ -567,10 +715,7 @@ impl PageTableManager16K {
         if !flags.is_cow() {
             return Err(MemoryError::PermissionDenied);
         }
-        let mut allocator = FRAME_ALLOCATOR.lock();
-        let frame = allocator.alloc_frame()?;
-        let new_phys = frame.addr();
-        drop(allocator);
+        let new_phys = Self::alloc_16k_frame_phys()?;
 
         unsafe {
             let src = phys_to_kernel_ptr::<u8>(old_phys & !(PAGE_SIZE_16K - 1));
@@ -584,12 +729,13 @@ impl PageTableManager16K {
     }
 
     fn get_or_create_next_level_16k(entry: &mut PageTableEntry) -> Result<usize, MemoryError> {
+        if entry.is_block() {
+            return Err(MemoryError::PermissionDenied);
+        }
         if entry.is_valid() {
             Ok(entry.phys_addr_16k())
         } else {
-            let mut allocator = FRAME_ALLOCATOR.lock();
-            let frame = allocator.alloc_frame()?;
-            let phys = frame.addr();
+            let phys = Self::alloc_16k_frame_phys()?;
 
             unsafe {
                 let ptr = phys_to_kernel_ptr::<PageTable16K>(phys);
@@ -611,6 +757,7 @@ impl PageTableManager16K {
         unsafe { &mut *(phys_to_kernel_ptr::<PageTable16K>(phys)) }
     }
 
+    #[cfg(not(test))]
     #[inline(always)]
     fn invalidate_tlb_page(&self, virt: usize) {
         let va = virt >> 12;
@@ -625,6 +772,10 @@ impl PageTableManager16K {
             );
         }
     }
+
+    #[cfg(test)]
+    #[inline(always)]
+    fn invalidate_tlb_page(&self, _virt: usize) {}
 }
 
 // =============================================================================
@@ -663,8 +814,7 @@ impl PageTableManager4K {
 
     /// Allocates a new 4KB L0 root page table from the sub-page slab allocator
     pub fn create_new() -> Result<Self, MemoryError> {
-        let mut slab = SLAB_ALLOCATOR.lock();
-        let phys = slab.alloc_4k_table()?;
+        let phys = Self::alloc_4k_table_phys()?;
 
         unsafe {
             let ptr = phys_to_kernel_ptr::<PageTable4K>(phys);
@@ -673,6 +823,26 @@ impl PageTableManager4K {
 
         Ok(Self { root_phys: phys })
     }
+
+    #[cfg(not(test))]
+    fn alloc_4k_table_phys() -> Result<usize, MemoryError> {
+        let mut slab = SLAB_ALLOCATOR.lock();
+        slab.alloc_4k_table()
+    }
+
+    #[cfg(test)]
+    fn alloc_4k_table_phys() -> Result<usize, MemoryError> {
+        host_test_alloc::alloc_4k_frame()
+    }
+
+    #[cfg(not(test))]
+    fn free_4k_table_phys(phys: usize) {
+        let mut slab = SLAB_ALLOCATOR.lock();
+        let _ = slab.free_4k_table(phys);
+    }
+
+    #[cfg(test)]
+    fn free_4k_table_phys(_phys: usize) {}
 
     pub fn root_address(&self) -> usize {
         self.root_phys
@@ -698,25 +868,22 @@ impl PageTableManager4K {
                             if l2_entry.is_valid() && l2_entry.is_table() {
                                 let l3_phys = l2_entry.phys_addr_4k();
                                 l2_entry.clear();
-                                let mut slab = SLAB_ALLOCATOR.lock();
-                                let _ = slab.free_4k_table(l3_phys);
+                                Self::free_4k_table_phys(l3_phys);
                             }
                         }
                         l1_entry.clear();
-                        let mut slab = SLAB_ALLOCATOR.lock();
-                        let _ = slab.free_4k_table(l2_phys);
+                        Self::free_4k_table_phys(l2_phys);
                     }
                 }
                 l0_entry.clear();
-                let mut slab = SLAB_ALLOCATOR.lock();
-                let _ = slab.free_4k_table(l1_phys);
+                Self::free_4k_table_phys(l1_phys);
             }
         }
 
         let root_to_free = self.root_phys;
         self.root_phys = 0;
-        let mut slab = SLAB_ALLOCATOR.lock();
-        slab.free_4k_table(root_to_free)
+        Self::free_4k_table_phys(root_to_free);
+        Ok(())
     }
 
     /// Map a 2MB L2 Block directly in userspace/bootstrap translation regime
@@ -735,6 +902,9 @@ impl PageTableManager4K {
         let l2_phys = Self::get_or_create_next_level_4k(&mut l1_table.entries[l1_idx])?;
 
         let l2_table = Self::get_table_mut(l2_phys);
+        if l2_table.entries[l2_idx].is_valid() {
+            return Err(MemoryError::PermissionDenied);
+        }
         l2_table.entries[l2_idx].0 = (phys as u64 & 0x0000_FFFF_FFE0_0000)
             | (flags.0 & !PTE_PAGE)
             | PTE_VALID
@@ -744,46 +914,105 @@ impl PageTableManager4K {
         Ok(())
     }
 
-    /// Map bootstrap identity regions into TTBR0_EL1 (4KB granule).
-    /// Used exclusively during early MMU bring-up before the trampoline to higher-half.
-    /// Maps kernel physical RAM, DTB, UART, GIC, and physical display buffer to guarantee
-    /// zero translation gap when SCTLR_EL1.M is enabled.
+    /// Map bootstrap identity regions into TTBR0_EL1 (4KB granule) using the validated `KernelMemoryPlan`.
+    /// Splits any 2 MiB block intersecting `no-map`, `/memreserve/`, or `Normal NC` framebuffer
+    /// into 4 KiB pages and skips `no-map` holes cleanly.
+    #[cfg(not(test))]
     pub fn map_bootstrap_identity(&mut self) -> Result<(), MemoryError> {
-        // 1. Lower RAM / Kernel Image & Stack: 0x4000_0000 .. 0x4200_0000 (32 MB via 2MB blocks)
-        let mut addr = 0x4000_0000;
-        while addr < 0x4200_0000 {
-            self.map_block_2m(addr, addr, PageTableFlags::KERNEL_BOOT)?;
-            addr += 2 * 1024 * 1024;
+        let plan = HARDWARE_INVENTORY.lock().memory_plan;
+        self.map_bootstrap_identity_with_plan(&plan)
+    }
+
+    pub fn map_bootstrap_identity_with_plan(&mut self, plan: &KernelMemoryPlan) -> Result<(), MemoryError> {
+        // 1. Managed DRAM identity map (`TTBR0_EL1` early transition window)
+        let mut cursor = plan.direct_map_dram_base;
+        let dram_end = plan.direct_map_dram_end;
+        while cursor < dram_end {
+            if (cursor % BLOCK_SIZE_2M) == 0 && plan.can_use_bootstrap_block_2m(cursor) {
+                self.map_block_2m(cursor, cursor, PageTableFlags::KERNEL_BOOT)?;
+                cursor += BLOCK_SIZE_2M;
+                continue;
+            }
+            let blk_base = cursor & !(BLOCK_SIZE_2M - 1);
+            let next_blk = blk_base.checked_add(BLOCK_SIZE_2M).unwrap_or(dram_end);
+            let chunk_end = core::cmp::min(dram_end, next_blk);
+            while cursor < chunk_end {
+                if plan.should_bootstrap_map_dram_page_4k(cursor) {
+                    self.map_page_4k(cursor, cursor, PageTableFlags::KERNEL_BOOT)?;
+                }
+                cursor += PAGE_SIZE_4K;
+            }
         }
 
-        // 2. DTB aperture: 0x4800_0000 .. 0x4820_0000 (2 MB via 1x 2MB Block)
-        self.map_block_2m(0x4800_0000, 0x4800_0000, PageTableFlags::KERNEL_BOOT)?;
-
-        // 3. UART MMIO (0x0900_0000)
-        self.map_page_4k(0x0900_0000, 0x0900_0000, PageTableFlags::DEVICE_MMIO)?;
-
-        // 4. GIC MMIO (0x0800_0000 and 0x0801_0000)
-        self.map_page_4k(0x0800_0000, 0x0800_0000, PageTableFlags::DEVICE_MMIO)?;
-        self.map_page_4k(0x0801_0000, 0x0801_0000, PageTableFlags::DEVICE_MMIO)?;
-
-        // Qualcomm APCS Watchdog MMIO (0x17C1_0000: 4KB page)
-        self.map_page_4k(0x17C1_0000, 0x17C1_0000, PageTableFlags::DEVICE_MMIO)?;
-
-        // 5. Qualcomm SM7150 DRAM (0x8000_0000 .. 0x8800_0000: 128 MB via 64x 2MB Blocks)
-        let mut dram_block = 0x8000_0000;
-        while dram_block < 0x8800_0000 {
-            self.map_block_2m(dram_block, dram_block, PageTableFlags::KERNEL_BOOT)?;
-            dram_block += 2 * 1024 * 1024;
+        // 2. External DTB aperture if outside `direct_map_dram` and clear of `no-map` / FB
+        if plan.dtb_end > plan.dtb_start {
+            let dtb_a_start = plan.dtb_start & !(PAGE_SIZE_4K - 1);
+            let dtb_a_end = (plan.dtb_end.saturating_add(PAGE_SIZE_4K - 1)) & !(PAGE_SIZE_4K - 1);
+            let mut p = dtb_a_start;
+            while p < dtb_a_end {
+                let s64 = p as u64;
+                let e64 = (p + PAGE_SIZE_4K) as u64;
+                if !plan.should_bootstrap_map_dram_page_4k(p)
+                    && !plan.overlaps_no_map(s64, e64)
+                    && !plan.overlaps_framebuffer(s64, e64)
+                {
+                    self.map_page_4k(p, p, PageTableFlags::KERNEL_BOOT)?;
+                }
+                p += PAGE_SIZE_4K;
+            }
         }
 
-        // 6. Framebuffer scanout aperture (0x9C00_0000 .. 0x9E00_0000: 32MB via 16x 2MB Blocks)
-        // Memory type: Normal Non-Cacheable (MAIR Attr 2: 0x44)
-        let mut fb_block = 0x9C00_0000;
-        while fb_block < 0x9E00_0000 {
-            self.map_block_2m(fb_block, fb_block, PageTableFlags::FRAMEBUFFER_BLOCK_2M)?;
-            fb_block += 2 * 1024 * 1024;
+        // 3. Minimal SoC / QEMU MMIO apertures needed before higher-half jump
+        self.map_safe_mmio_span_4k(plan, 0x0900_0000, 0x0900_1000)?; // UART
+        self.map_safe_mmio_span_4k(plan, 0x0800_0000, 0x0800_1000)?; // GICD
+        self.map_safe_mmio_span_4k(plan, 0x0801_0000, 0x0801_1000)?; // GICC
+        self.map_safe_mmio_span_4k(plan, 0x17C1_0000, 0x17C1_1000)?; // Qualcomm APCS Watchdog
+
+        // 4. Framebuffer scanout aperture (Normal Non-Cacheable, skipping any `no-map` holes)
+        if plan.fb_end > plan.fb_start {
+            let mut fb_cur = plan.fb_start & !(PAGE_SIZE_4K - 1);
+            let fb_end = (plan.fb_end.saturating_add(PAGE_SIZE_4K - 1)) & !(PAGE_SIZE_4K - 1);
+            while fb_cur < fb_end {
+                if (fb_cur % BLOCK_SIZE_2M) == 0 && plan.can_use_fb_block_2m(fb_cur) {
+                    self.map_block_2m(fb_cur, fb_cur, PageTableFlags::FRAMEBUFFER_BLOCK_2M)?;
+                    fb_cur += BLOCK_SIZE_2M;
+                    continue;
+                }
+                let blk_base = fb_cur & !(BLOCK_SIZE_2M - 1);
+                let next_blk = blk_base.checked_add(BLOCK_SIZE_2M).unwrap_or(fb_end);
+                let chunk_end = core::cmp::min(fb_end, next_blk);
+                while fb_cur < chunk_end {
+                    let s64 = fb_cur as u64;
+                    let e64 = (fb_cur + PAGE_SIZE_4K) as u64;
+                    if !plan.overlaps_no_map(s64, e64) && !plan.overlaps_dram_window(s64, e64) {
+                        self.map_page_4k(fb_cur, fb_cur, PageTableFlags::FRAMEBUFFER_PAGE_4K)?;
+                    }
+                    fb_cur += PAGE_SIZE_4K;
+                }
+            }
         }
 
+        Ok(())
+    }
+
+    fn map_safe_mmio_span_4k(
+        &mut self,
+        plan: &KernelMemoryPlan,
+        phys_start: usize,
+        phys_end: usize,
+    ) -> Result<(), MemoryError> {
+        let mut addr = phys_start;
+        while addr < phys_end {
+            let s64 = addr as u64;
+            let e64 = (addr + PAGE_SIZE_4K) as u64;
+            if !plan.overlaps_dram_window(s64, e64)
+                && !plan.overlaps_no_map(s64, e64)
+                && !plan.overlaps_framebuffer(s64, e64)
+            {
+                self.map_page_4k(addr, addr, PageTableFlags::DEVICE_MMIO)?;
+            }
+            addr += PAGE_SIZE_4K;
+        }
         Ok(())
     }
 
@@ -861,26 +1090,32 @@ impl PageTableManager4K {
         l3_table.entries[l3_idx].clear();
 
         // Architectural barrier and TLB invalidation
-        if asid != 0 {
-            let asid_va = ((asid as u64) << 48) | ((virt as u64 >> 12) & 0x0000_0FFF_FFFF_FFFF);
-            unsafe {
-                asm!(
-                    "dsb ishst",
-                    "tlbi vae1is, {}",
-                    "dsb ish",
-                    "isb",
-                    in(reg) asid_va,
-                    options(nostack)
-                );
+        #[cfg(not(test))]
+        {
+            if asid != 0 {
+                let asid_va = ((asid as u64) << 48) | ((virt as u64 >> 12) & 0x0000_0FFF_FFFF_FFFF);
+                unsafe {
+                    asm!(
+                        "dsb ishst",
+                        "tlbi vae1is, {}",
+                        "dsb ish",
+                        "isb",
+                        in(reg) asid_va,
+                        options(nostack)
+                    );
+                }
+            } else {
+                self.invalidate_tlb_page(virt);
             }
-        } else {
-            self.invalidate_tlb_page(virt);
         }
+        #[cfg(test)]
+        let _ = asid;
 
         Ok(phys)
     }
 
     /// Remaps a 4KB virtual page to a new physical frame using Break-Before-Make (BBM)
+    #[cfg(not(test))]
     pub fn remap_page_4k(&mut self, virt: usize, new_phys: usize, new_flags: PageTableFlags, asid: u16) -> Result<(), MemoryError> {
         assert!(virt % PAGE_SIZE_4K == 0, "Virtual address must be 4KB aligned");
         assert!(new_phys % PAGE_SIZE_4K == 0, "Physical address must be 4KB aligned");
@@ -939,6 +1174,7 @@ impl PageTableManager4K {
     }
 
     /// Changes permissions of an existing 4KB page using Break-Before-Make (BBM)
+    #[cfg(not(test))]
     pub fn change_permission_4k(&mut self, virt: usize, new_flags: PageTableFlags, asid: u16) -> Result<(), MemoryError> {
         assert!(virt % PAGE_SIZE_4K == 0, "Virtual address must be 4KB aligned");
 
@@ -1049,6 +1285,7 @@ impl PageTableManager4K {
     }
 
     /// Handles Copy-on-Write for a 4KB user page
+    #[cfg(not(test))]
     pub fn handle_cow_fault_4k(&mut self, virt: usize) -> Result<(), MemoryError> {
         let page_virt = virt & !(PAGE_SIZE_4K - 1);
         let (old_phys, flags) = self.translate_4k(page_virt).ok_or(MemoryError::PageNotMapped)?;
@@ -1078,17 +1315,20 @@ impl PageTableManager4K {
         Ok(())
     }
 
+    #[cfg(not(test))]
     #[inline(always)]
     pub fn handle_cow_fault(&mut self, virt: usize) -> Result<(), MemoryError> {
         self.handle_cow_fault_4k(virt)
     }
 
     fn get_or_create_next_level_4k(entry: &mut PageTableEntry) -> Result<usize, MemoryError> {
+        if entry.is_block() {
+            return Err(MemoryError::PermissionDenied);
+        }
         if entry.is_valid() {
             Ok(entry.phys_addr_4k())
         } else {
-            let mut slab = SLAB_ALLOCATOR.lock();
-            let phys = slab.alloc_4k_table()?;
+            let phys = Self::alloc_4k_table_phys()?;
 
             unsafe {
                 let ptr = phys_to_kernel_ptr::<PageTable4K>(phys);
@@ -1110,6 +1350,7 @@ impl PageTableManager4K {
         unsafe { &mut *(phys_to_kernel_ptr::<PageTable4K>(phys)) }
     }
 
+    #[cfg(not(test))]
     #[inline(always)]
     fn invalidate_tlb_page(&self, virt: usize) {
         let va = virt >> 12;
@@ -1124,6 +1365,10 @@ impl PageTableManager4K {
             );
         }
     }
+
+    #[cfg(test)]
+    #[inline(always)]
+    fn invalidate_tlb_page(&self, _virt: usize) {}
 }
 
 // Backward compatibility alias for existing code
@@ -1170,6 +1415,7 @@ pub fn map_cross_granule_shared(
     }
 
     // Memory barriers to ensure ordering and visibility
+    #[cfg(not(test))]
     unsafe {
         asm!("dsb ish", "isb", options(nostack));
     }
@@ -1182,6 +1428,7 @@ pub fn map_cross_granule_shared(
 /// - Unmaps all 4x 4KB pages from Userspace regime (TTBR0_EL1)
 /// - Performs canonical TLB invalidation in both regimes
 /// - Reclaims the physical 16KB buffer frame back to the allocator exactly once
+#[cfg(not(test))]
 pub fn teardown_cross_granule_shared(
     kernel_mgr: &mut PageTableManager16K,
     user_mgr: &mut PageTableManager4K,
@@ -1219,6 +1466,7 @@ pub fn teardown_cross_granule_shared(
 /// - Kernel Translation: TTBR1_EL1, 16KB Granule (TCR_EL1.TG1 = 0b01)
 /// - Userspace/Bootstrap Translation: TTBR0_EL1, 4KB Granule (TCR_EL1.TG0 = 0b00)
 /// - Static MMU configuration post-boot; no runtime per-process TG0 switching
+#[cfg(not(test))]
 #[inline(always)]
 pub fn enable_dual_granule_mmu(
     kernel_root_phys: usize,
@@ -1315,7 +1563,291 @@ pub fn enable_dual_granule_mmu(
 }
 
 /// Fallback / backward-compatible MMU enable (uses default probed features)
+#[cfg(not(test))]
 pub fn enable_mmu() {
     let features = CpuFeatures::probe();
     enable_dual_granule_mmu(0, 0, &features);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use test_layout::test_dtb::{DtbParser, DtbRamBank, RamDiscoveryStatus};
+    use test_layout::{
+        build_conservative_fallback_plan, try_build_dtb_memory_plan, MemoryPlanSource,
+        PhysicalRange64, HANOIP_FB_PHYS_BASE, HANOIP_FB_PHYS_SIZE,
+    };
+
+    fn allocator_from_plan(plan: &KernelMemoryPlan) -> PageFrameAllocator {
+        let mut alloc = PageFrameAllocator::new();
+        alloc.init(plan.allocator_window.base, plan.allocator_window.size);
+        if plan.allocator_window.base < plan.kernel_start {
+            alloc.mark_reserved(
+                plan.allocator_window.base,
+                plan.kernel_start - plan.allocator_window.base,
+            );
+        }
+        if plan.kernel_end > plan.kernel_start {
+            alloc.mark_reserved(plan.kernel_start, plan.kernel_end - plan.kernel_start);
+        }
+        if plan.dtb_end > plan.dtb_start {
+            alloc.mark_reserved(plan.dtb_start, plan.dtb_end - plan.dtb_start);
+        }
+        if plan.fb_end > plan.fb_start {
+            alloc.mark_reserved(plan.fb_start, plan.fb_end - plan.fb_start);
+        }
+        for i in 0..plan.all_reserved_count {
+            let r = plan.all_reserved_ranges[i];
+            if r.size > 0 && r.base <= usize::MAX as u64 {
+                alloc.mark_reserved(r.base as usize, r.size as usize);
+            }
+        }
+        alloc
+    }
+
+    #[test]
+    fn test_real_hanoip_ttbr1_and_ttbr0_exclude_nomap_preserve_wx_and_fb() {
+        let dtb = include_bytes!("../../../tools/hanoip_assets/hanoip.dtb");
+        let mut inv = DtbParser::from_bytes(dtb)
+            .unwrap()
+            .discover_inventory()
+            .unwrap();
+        inv.ram_banks[0] = DtbRamBank {
+            base: 0x8000_0000,
+            size: 0x1_0000_0000,
+        };
+        inv.ram_bank_count = 1;
+        inv.ram_status = RamDiscoveryStatus::Populated;
+
+        let text_start = 0x8008_0000;
+        let text_end = 0x8014_0000;
+        let rodata_start = 0x8014_0000;
+        let rodata_end = 0x801C_0000;
+        let kernel_end = 0x8040_0000;
+
+        let plan = try_build_dtb_memory_plan(
+            &inv,
+            text_start,
+            kernel_end,
+            0x81F0_0000,
+            dtb.len(),
+            Some((HANOIP_FB_PHYS_BASE, HANOIP_FB_PHYS_SIZE)),
+        )
+        .expect("real hanoip.dtb plan");
+
+        let mut pt16 = PageTableManager16K::create_new().expect("create 16K PT");
+        pt16.map_kernel_identity_with_plan(&plan, text_start, text_end, rodata_start, rodata_end)
+            .expect("map kernel identity with SM7150 hanoip plan");
+
+        let mut pt4 = PageTableManager4K::create_new().expect("create 4K PT");
+        pt4.map_bootstrap_identity_with_plan(&plan)
+            .expect("map bootstrap identity with SM7150 hanoip plan");
+
+        // 1. W^X check on kernel .text, .rodata, .data
+        let (p_text, f_text) = pt16.translate(PHYS_DIRECT_MAP + 0x8008_0000).unwrap();
+        assert_eq!(p_text, 0x8008_0000);
+        assert!(!f_text.is_writable() && !f_text.contains(PTE_PXN) && f_text.contains(PTE_UXN));
+
+        let (p_ro, f_ro) = pt16.translate(PHYS_DIRECT_MAP + 0x8014_0000).unwrap();
+        assert_eq!(p_ro, 0x8014_0000);
+        assert!(!f_ro.is_writable() && f_ro.contains(PTE_PXN) && f_ro.contains(PTE_UXN));
+
+        let (p_data, f_data) = pt16.translate(PHYS_DIRECT_MAP + 0x8020_0000).unwrap();
+        assert_eq!(p_data, 0x8020_0000);
+        assert!(f_data.is_writable() && f_data.contains(PTE_PXN) && f_data.contains(PTE_UXN));
+
+        // 2. Clean 32 MiB block at 0x8200_0000..0x8400_0000
+        let (p_blk, f_blk) = pt16.translate(PHYS_DIRECT_MAP + 0x8240_4000).unwrap();
+        assert_eq!(p_blk, 0x8240_4000);
+        assert_eq!(f_blk.0 & (0b111 << 2), PTE_ATTR_NORMAL);
+
+        // 3. Block 0x8400_0000..0x8600_0000 split around hyp_region@85700000, xbl_aop_mem@85e00000, sec_apps@85fff000!
+        assert!(pt16.translate(PHYS_DIRECT_MAP + 0x856F_C000).is_some());
+        for &forbidden in &[
+            0x8570_0000usize, // hyp_region start
+            0x85CF_C000,      // hyp_region end
+            0x85E0_0000,      // xbl_aop_mem
+            0x85FF_C000,      // 16K page enclosing 4K sec_apps_region@85fff000
+            0x8600_0000,      // smem
+            0x8620_0000,      // removed_region
+            0x87FF_C000,      // inside removed_region
+            0x8AB0_0000,      // camera_region
+            0x8B00_0000,      // modem_region
+            0x8FFF_C000,      // inside modem_region tail
+        ] {
+            assert_eq!(
+                pt16.translate(PHYS_DIRECT_MAP + forbidden),
+                None,
+                "TTBR1 MUST NOT map firmware no-map address 0x{:08x}",
+                forbidden
+            );
+            assert_eq!(
+                pt4.translate_4k(forbidden),
+                None,
+                "TTBR0 bootstrap MUST NOT map firmware no-map address 0x{:08x}",
+                forbidden
+            );
+        }
+        assert_eq!(pt4.translate_4k(0x85FF_F000), None);
+        // Unreserved 0x85D0_0000 gap and 0x8A30_0000 gap are validly mapped
+        assert!(pt16.translate(PHYS_DIRECT_MAP + 0x85D0_0000).is_some());
+        assert!(pt16.translate(PHYS_DIRECT_MAP + 0x8A30_0000).is_some());
+
+        // 4. Framebuffer 0x9C00_0000..0x9E00_0000 mapped Normal Non-Cacheable
+        let (p_fb1, f_fb1) = pt16.translate(PHYS_DIRECT_MAP + 0x9C00_0000).unwrap();
+        let (p_fb2, f_fb2) = pt16.translate(PHYS_DIRECT_MAP + 0x9D00_0000).unwrap();
+        assert_eq!(p_fb1, 0x9C00_0000);
+        assert_eq!(p_fb2, 0x9D00_0000);
+        assert_eq!(f_fb1.0 & (0b111 << 2), PTE_ATTR_NORMAL_NC);
+        assert_eq!(f_fb2.0 & (0b111 << 2), PTE_ATTR_NORMAL_NC);
+        assert!(pt4.translate_4k(0x9C00_0000).is_some());
+
+        // 5. Allocator-to-direct-map exhaustive invariant:
+        //    Every frame allocatable by PageFrameAllocator MUST translate via TTBR1 Normal WB!
+        let mut alloc = allocator_from_plan(&plan);
+        assert!(!alloc.is_range_allocatable(0x8008_0000, 16384)); // kernel
+        assert!(!alloc.is_range_allocatable(0x81F0_0000, 16384)); // DTB
+        assert!(!alloc.is_range_allocatable(0x8570_0000, 16384)); // hyp no-map
+        assert!(!alloc.is_range_allocatable(0x85FF_C000, 16384)); // sec_apps 4K in 16K
+        assert!(!alloc.is_range_allocatable(0x8600_0000, 16384)); // smem
+        let mut checked = 0usize;
+        while let Ok(frame) = alloc.alloc_frame() {
+            let p = frame.addr();
+            let (t_phys, t_flags) = pt16
+                .translate(PHYS_DIRECT_MAP + p)
+                .expect("Every allocatable frame MUST be direct-mapped in TTBR1");
+            assert_eq!(t_phys, p);
+            assert_eq!(t_flags.0 & (0b111 << 2), PTE_ATTR_NORMAL);
+            assert!(plan.validate_kernel_accessible_range(p as u64, 16384).is_ok());
+            checked += 1;
+        }
+        assert!(checked > 1000);
+
+        // 6. MMIO alias guard rejects mapping DRAM, FB, or no-map regions as DEVICE_MMIO
+        assert_eq!(
+            pt16.map_device_mmio_region_checked(0x8200_0000, 16384, Some(&plan)),
+            Err(MmioMapError::DisallowedDramAlias)
+        );
+        assert_eq!(
+            pt16.map_device_mmio_region_checked(0x8570_0000, 16384, Some(&plan)),
+            Err(MmioMapError::DisallowedDramAlias)
+        );
+        assert_eq!(
+            pt16.map_device_mmio_region_checked(0x9C00_0000, 16384, Some(&plan)),
+            Err(MmioMapError::DisallowedDramAlias)
+        );
+        // Real unmapped SoC MMIO succeeds
+        assert_eq!(
+            pt16.map_device_mmio_region_checked(0x01D8_4000, 0x1_4000, Some(&plan)),
+            Ok(5)
+        );
+    }
+
+    #[test]
+    fn test_small_bank_external_dtb_and_fb_nomap_split() {
+        let mut plan = KernelMemoryPlan::empty();
+        plan.source = test_layout::MemoryPlanSource::DtbValidatedBank;
+        plan.allocator_window.base = 0x4000_0000;
+        plan.allocator_window.size = 64 * 1024 * 1024; // 64 MiB: 0x4000_0000..0x4400_0000
+        plan.direct_map_dram_base = 0x4000_0000;
+        plan.direct_map_dram_end = 0x4400_0000;
+        plan.kernel_start = 0x4008_0000;
+        plan.kernel_end = 0x4020_0000;
+        // Out-of-window DTB at 0x4800_0000
+        plan.dtb_start = 0x4800_0000;
+        plan.dtb_end = 0x4802_0000;
+        // Framebuffer 0x9C00_0000..0x9E00_0000 with a no-map hole at 0x9DE0_0000..0x9DE1_0000
+        plan.fb_start = HANOIP_FB_PHYS_BASE;
+        plan.fb_end = HANOIP_FB_PHYS_BASE + HANOIP_FB_PHYS_SIZE;
+        plan.no_map_ranges[0] = PhysicalRange64 {
+            base: 0x4250_0000,
+            size: 0x1_0000,
+            no_map: true,
+            from_memreserve: true,
+        };
+        plan.no_map_ranges[1] = PhysicalRange64 {
+            base: 0x9DE0_0000,
+            size: 0x1_0000,
+            no_map: true,
+            from_memreserve: false,
+        };
+        plan.no_map_count = 2;
+
+        let mut pt16 = PageTableManager16K::create_new().unwrap();
+        pt16.map_kernel_identity_with_plan(&plan, 0x4008_0000, 0x4010_0000, 0x4010_0000, 0x4014_0000)
+            .unwrap();
+
+        // /memreserve/ inside 0x4200_0000..0x4400_0000 splits block and remains unmapped
+        assert!(pt16.translate(PHYS_DIRECT_MAP + 0x424F_C000).is_some());
+        assert_eq!(pt16.translate(PHYS_DIRECT_MAP + 0x4250_0000), None);
+        assert!(pt16.translate(PHYS_DIRECT_MAP + 0x4251_0000).is_some());
+        // Beyond 64 MiB bank must remain unmapped (except explicit external DTB)
+        assert_eq!(pt16.translate(PHYS_DIRECT_MAP + 0x4400_0000), None);
+        assert!(pt16.translate(PHYS_DIRECT_MAP + 0x4800_0000).is_some());
+        // Framebuffer splits around no-map hole at 0x9DE0_0000 while keeping Normal NC elsewhere
+        let (_, fb_ok) = pt16.translate(PHYS_DIRECT_MAP + 0x9C00_0000).unwrap();
+        assert_eq!(fb_ok.0 & (0b111 << 2), PTE_ATTR_NORMAL_NC);
+        assert_eq!(pt16.translate(PHYS_DIRECT_MAP + 0x9DE0_0000), None);
+        assert!(pt16.translate(PHYS_DIRECT_MAP + 0x9DE1_0000).is_some());
+
+        // Attempting to map a 32 MiB block over an existing L3 table slot must fail cleanly
+        assert_eq!(
+            pt16.map_block_32m(PHYS_DIRECT_MAP + 0x4200_0000, 0x4200_0000, PageTableFlags::KERNEL_BLOCK_32M),
+            Err(MemoryError::PermissionDenied)
+        );
+    }
+
+    #[test]
+    fn test_fallback_plan_and_split_multibank_hole_in_page_tables() {
+        // 1. Multi-bank DTB where ABL trimmed Bank 0 at 0x8570_0000 (87 MiB) instead of reserving
+        let mut inv = test_layout::test_dtb::DtbInventory::empty();
+        inv.ram_status = RamDiscoveryStatus::Populated;
+        inv.ram_banks[0] = DtbRamBank {
+            base: 0x8000_0000,
+            size: 0x0570_0000,
+        };
+        inv.ram_banks[1] = DtbRamBank {
+            base: 0x8A30_0000,
+            size: 0x4000_0000,
+        };
+        inv.ram_bank_count = 2;
+
+        let plan_bank = try_build_dtb_memory_plan(
+            &inv,
+            0x8008_0000,
+            0x8030_0000,
+            0x81F0_0000,
+            0x4_0000,
+            Some((HANOIP_FB_PHYS_BASE, HANOIP_FB_PHYS_SIZE)),
+        )
+        .unwrap();
+        assert_eq!(plan_bank.allocator_window.base, 0x8000_0000);
+        assert_eq!(plan_bank.allocator_window.size, 0x0570_0000);
+        assert!(plan_bank.direct_map_covers_allocator());
+
+        let mut pt16 = PageTableManager16K::create_new().unwrap();
+        pt16.map_kernel_identity_with_plan(&plan_bank, 0x8008_0000, 0x8010_0000, 0x8010_0000, 0x8014_0000)
+            .unwrap();
+        // Tail block 0x8400_0000..0x8570_0000 splits cleanly at 0x8570_0000 (never overshoots 32M!)
+        assert!(pt16.translate(PHYS_DIRECT_MAP + 0x856F_C000).is_some());
+        assert_eq!(pt16.translate(PHYS_DIRECT_MAP + 0x8570_0000), None);
+        assert_eq!(pt16.translate(PHYS_DIRECT_MAP + 0x85FF_C000), None);
+
+        // 2. No-DTB fallback plan on high-DRAM vs low-DRAM keeps allocator == direct map
+        let fb_high = build_conservative_fallback_plan(
+            MemoryPlanSource::FallbackNoDtb,
+            None,
+            0x8008_0000,
+            0x8030_0000,
+            0,
+            0,
+            Some((HANOIP_FB_PHYS_BASE, HANOIP_FB_PHYS_SIZE)),
+        );
+        let mut pt_fb = PageTableManager16K::create_new().unwrap();
+        pt_fb
+            .map_kernel_identity_with_plan(&fb_high, 0x8008_0000, 0x8010_0000, 0x8010_0000, 0x8014_0000)
+            .unwrap();
+        assert!(pt_fb.translate(PHYS_DIRECT_MAP + 0x83FF_C000).is_some());
+        assert_eq!(pt_fb.translate(PHYS_DIRECT_MAP + 0x8570_0000), None);
+    }
 }

@@ -6,6 +6,7 @@ pub mod asid;
 pub mod dtb;
 pub mod frame;
 pub mod heap;
+pub mod layout;
 pub mod mmu_tests;
 pub mod oom;
 pub mod page_table;
@@ -23,6 +24,12 @@ pub use dtb::{
 };
 pub use frame::{MemoryError, PageFrameAllocator, PhysFrame, PAGE_SIZE};
 pub use heap::{LockedHeap, DEFAULT_HEAP_SIZE};
+pub use layout::{
+    build_conservative_fallback_plan, try_build_dtb_memory_plan, KernelMemoryPlan,
+    MemoryPlanError, MemoryPlanSource, PhysicalRange64, FALLBACK_HIGH_DRAM_BASE,
+    FALLBACK_HIGH_DRAM_SIZE, FALLBACK_LOW_DRAM_BASE, FALLBACK_LOW_DRAM_SIZE, HANOIP_FB_PHYS_BASE,
+    HANOIP_FB_PHYS_SIZE, MAX_MANAGED_DRAM_WINDOW_BYTES,
+};
 pub use oom::{OomCandidate, OomImmunityReason, OomKiller};
 pub use page_table::{
     MmioMapError, PageTable, PageTable16K, PageTable4K, PageTableEntry, PageTableFlags,
@@ -36,11 +43,9 @@ pub use slab::{SubPageAllocator, SLAB_ALLOCATOR, AisMemoryHint, ais_mem_hint, Al
 use crate::sync::Spinlock;
 
 extern "C" {
+    static __text_start: u8;
     static __kernel_image_end: u8;
 }
-
-const HANOIP_SAFE_FALLBACK_BASE: usize = 0x8000_0000;
-const HANOIP_SAFE_FALLBACK_SIZE: usize = 256 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DtbStatus {
@@ -55,6 +60,7 @@ pub enum MemoryDiscoverySource {
     FallbackNoDtb,
     FallbackPlaceholderMemoryNode,
     FallbackDtbError(DtbError),
+    FallbackContradictoryDtb(MemoryPlanError),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -68,6 +74,10 @@ pub struct HardwareDiscoveryReport {
     pub kernel_reserved_end: usize,
     pub allocator_window_base: usize,
     pub allocator_window_size: usize,
+    pub direct_map_dram_base: usize,
+    pub direct_map_dram_end: usize,
+    pub direct_map_covers_allocator: bool,
+    pub memory_plan: KernelMemoryPlan,
     pub heap_base: usize,
     pub heap_size: usize,
     pub unreserved_safe_ceiling: usize,
@@ -86,6 +96,10 @@ impl HardwareDiscoveryReport {
             kernel_reserved_end: 0,
             allocator_window_base: 0,
             allocator_window_size: 0,
+            direct_map_dram_base: 0,
+            direct_map_dram_end: 0,
+            direct_map_covers_allocator: false,
+            memory_plan: KernelMemoryPlan::empty(),
             heap_base: 0,
             heap_size: 0,
             unreserved_safe_ceiling: 0,
@@ -103,49 +117,78 @@ pub static OOM_KILLER: Spinlock<OomKiller> = Spinlock::new(OomKiller::new());
 #[global_allocator]
 pub static HEAP: LockedHeap = LockedHeap::empty();
 
-/// Clamp a DTB-discovered RAM bank so IndOS never expands the SP-70A proven allocator window.
-fn select_safe_allocator_window(inv: &DtbInventory) -> PhysicalMemoryRegion {
-    if inv.ram_bank_count == 0 {
-        return PhysicalMemoryRegion {
-            base: HANOIP_SAFE_FALLBACK_BASE,
-            size: HANOIP_SAFE_FALLBACK_SIZE,
-        };
+/// Applies a validated `KernelMemoryPlan` to `PageFrameAllocator`, guaranteeing every
+/// allocatable frame sits inside the mapped RAM window and outside kernel, DTB,
+/// framebuffer, `/memreserve/`, `no-map`, and `/reserved-memory/` boundaries.
+pub fn apply_plan_to_allocator(allocator: &mut PageFrameAllocator, plan: &KernelMemoryPlan) {
+    allocator.init(plan.allocator_window.base, plan.allocator_window.size);
+
+    // Reserve region below kernel image inside the managed window
+    if plan.allocator_window.base < plan.kernel_start {
+        allocator.mark_reserved(
+            plan.allocator_window.base,
+            plan.kernel_start - plan.allocator_window.base,
+        );
     }
 
-    let mut chosen = inv.ram_banks[0];
-    let mut i = 0;
-    while i < inv.ram_bank_count {
-        let bank = inv.ram_banks[i];
-        if let Some(end) = bank.end() {
-            if bank.base <= 0x8008_0000 && end > 0x8008_0000 {
-                chosen = bank;
-                break;
-            }
+    // Reserve kernel text, vectors, rodata, data, bss, stack
+    if plan.kernel_end > plan.kernel_start {
+        allocator.mark_reserved(plan.kernel_start, plan.kernel_end - plan.kernel_start);
+    }
+
+    // Reserve active bootloader DTB if present
+    if plan.dtb_end > plan.dtb_start {
+        allocator.mark_reserved(plan.dtb_start, plan.dtb_end - plan.dtb_start);
+    }
+
+    // Reserve framebuffer scanout region if present
+    if plan.fb_end > plan.fb_start {
+        allocator.mark_reserved(plan.fb_start, plan.fb_end - plan.fb_start);
+    }
+
+    // Exclude ALL DTB `/memreserve/` and `/reserved-memory/` regions (including `no-map` and pools)
+    let mut r_idx = 0;
+    while r_idx < plan.all_reserved_count {
+        let r = plan.all_reserved_ranges[r_idx];
+        if r.size > 0 && r.base <= usize::MAX as u64 {
+            let r_size = core::cmp::min(r.size, usize::MAX as u64) as usize;
+            allocator.mark_reserved(r.base as usize, r_size);
         }
-        i += 1;
-    }
-
-    let base = chosen.base as usize;
-    let raw_size = chosen.size as usize;
-    let safe_size = if base >= HANOIP_SAFE_FALLBACK_BASE {
-        core::cmp::min(raw_size, HANOIP_SAFE_FALLBACK_SIZE)
-    } else {
-        raw_size
-    };
-
-    PhysicalMemoryRegion {
-        base,
-        size: safe_size,
+        r_idx += 1;
     }
 }
 
-/// Initialize memory management and record the read-only DTB hardware inventory.
+/// Initialize memory management and record the read-only DTB hardware inventory & unified plan.
 pub fn init_memory(dtb_ptr: usize) -> Result<PhysicalMemoryRegion, DtbError> {
+    let mut kernel_start = core::ptr::addr_of!(__text_start) as usize;
+    let mut kernel_end = core::ptr::addr_of!(__kernel_image_end) as usize;
+    if kernel_start >= PHYS_DIRECT_MAP {
+        kernel_start = virt_to_phys(kernel_start);
+    }
+    if kernel_end >= PHYS_DIRECT_MAP {
+        kernel_end = virt_to_phys(kernel_end);
+    }
+    let fb_span = if kernel_start >= FALLBACK_HIGH_DRAM_BASE {
+        Some((HANOIP_FB_PHYS_BASE, HANOIP_FB_PHYS_SIZE))
+    } else {
+        None
+    };
+
+    init_memory_with_bounds(dtb_ptr, kernel_start, kernel_end, fb_span)
+}
+
+/// Bounds-explicit memory initialization helper used by kernel boot and verification tests.
+pub fn init_memory_with_bounds(
+    dtb_ptr: usize,
+    kernel_start: usize,
+    kernel_end: usize,
+    fb_span: Option<(usize, usize)>,
+) -> Result<PhysicalMemoryRegion, DtbError> {
     let mut report = HARDWARE_INVENTORY.lock();
     *report = HardwareDiscoveryReport::empty();
     report.dtb_addr = dtb_ptr;
 
-    let mem_region = if dtb_ptr != 0 {
+    let plan = if dtb_ptr != 0 {
         match unsafe { DtbParser::from_raw(dtb_ptr) } {
             Ok(parser) => {
                 report.dtb_size = parser.total_size();
@@ -153,98 +196,112 @@ pub fn init_memory(dtb_ptr: usize) -> Result<PhysicalMemoryRegion, DtbError> {
                     Ok(()) => {
                         report.dtb_status = DtbStatus::Valid;
                         if report.dtb.ram_bank_count > 0 {
-                            report.memory_source = MemoryDiscoverySource::DtbValidated;
-                            select_safe_allocator_window(&report.dtb)
+                            match try_build_dtb_memory_plan(
+                                &report.dtb,
+                                kernel_start,
+                                kernel_end,
+                                dtb_ptr,
+                                report.dtb_size,
+                                fb_span,
+                            ) {
+                                Ok(p) => {
+                                    report.memory_source = MemoryDiscoverySource::DtbValidated;
+                                    p
+                                }
+                                Err(plan_err) => {
+                                    report.memory_source =
+                                        MemoryDiscoverySource::FallbackContradictoryDtb(plan_err);
+                                    build_conservative_fallback_plan(
+                                        MemoryPlanSource::FallbackContradictoryDtb,
+                                        Some(&report.dtb),
+                                        kernel_start,
+                                        kernel_end,
+                                        dtb_ptr,
+                                        report.dtb_size,
+                                        fb_span,
+                                    )
+                                }
+                            }
                         } else {
                             report.memory_source =
                                 MemoryDiscoverySource::FallbackPlaceholderMemoryNode;
-                            PhysicalMemoryRegion {
-                                base: HANOIP_SAFE_FALLBACK_BASE,
-                                size: HANOIP_SAFE_FALLBACK_SIZE,
-                            }
+                            build_conservative_fallback_plan(
+                                MemoryPlanSource::FallbackPlaceholderMemoryNode,
+                                Some(&report.dtb),
+                                kernel_start,
+                                kernel_end,
+                                dtb_ptr,
+                                report.dtb_size,
+                                fb_span,
+                            )
                         }
                     }
                     Err(e) => {
                         report.dtb_status = DtbStatus::Invalid(e);
                         report.memory_source = MemoryDiscoverySource::FallbackDtbError(e);
-                        PhysicalMemoryRegion {
-                            base: HANOIP_SAFE_FALLBACK_BASE,
-                            size: HANOIP_SAFE_FALLBACK_SIZE,
-                        }
+                        build_conservative_fallback_plan(
+                            MemoryPlanSource::FallbackDtbError(e),
+                            None,
+                            kernel_start,
+                            kernel_end,
+                            dtb_ptr,
+                            report.dtb_size,
+                            fb_span,
+                        )
                     }
                 }
             }
             Err(e) => {
                 report.dtb_status = DtbStatus::Invalid(e);
                 report.memory_source = MemoryDiscoverySource::FallbackDtbError(e);
-                PhysicalMemoryRegion {
-                    base: HANOIP_SAFE_FALLBACK_BASE,
-                    size: HANOIP_SAFE_FALLBACK_SIZE,
-                }
+                build_conservative_fallback_plan(
+                    MemoryPlanSource::FallbackDtbError(e),
+                    None,
+                    kernel_start,
+                    kernel_end,
+                    dtb_ptr,
+                    0,
+                    fb_span,
+                )
             }
         }
     } else {
         report.dtb_status = DtbStatus::NotPresent;
         report.memory_source = MemoryDiscoverySource::FallbackNoDtb;
-        PhysicalMemoryRegion {
-            base: HANOIP_SAFE_FALLBACK_BASE,
-            size: HANOIP_SAFE_FALLBACK_SIZE,
-        }
+        build_conservative_fallback_plan(
+            MemoryPlanSource::FallbackNoDtb,
+            None,
+            kernel_start,
+            kernel_end,
+            0,
+            0,
+            fb_span,
+        )
     };
 
     let mut allocator = FRAME_ALLOCATOR.lock();
-    allocator.init(mem_region.base, mem_region.size);
+    apply_plan_to_allocator(&mut allocator, &plan);
+    drop(allocator);
 
-    // Dynamic kernel start detection based on DRAM base
-    let kernel_start = if mem_region.base >= 0x80000000 {
-        0x80080000
-    } else {
-        0x40080000
-    };
-
-    // Reserve physical region below kernel image start
-    if mem_region.base < kernel_start {
-        allocator.mark_reserved(mem_region.base, kernel_start - mem_region.base);
-    }
-
-    // Reserve kernel image text, rodata, data, bss, stack
-    let kernel_end = unsafe { &__kernel_image_end as *const u8 as usize };
-    if kernel_end > kernel_start {
-        allocator.mark_reserved(kernel_start, kernel_end - kernel_start);
-    }
-
-    // Reserve Device Tree Blob if present and size known
-    if dtb_ptr != 0 && report.dtb_size != 0 {
-        allocator.mark_reserved(dtb_ptr, report.dtb_size);
-    }
-
-    // Conservatively reserve all static DTB /memreserve/ and /reserved-memory regions
-    // that intersect the allocator window so allocations never enter firmware zones.
-    let win_start = mem_region.base as u64;
-    let win_end = (mem_region.base.saturating_add(mem_region.size)) as u64;
-    let mut r_idx = 0;
-    while r_idx < report.dtb.reserved_count {
-        let r = report.dtb.reserved_regions[r_idx];
-        if r.size > 0 && r.base <= usize::MAX as u64 {
-            let r_size = core::cmp::min(r.size, usize::MAX as u64) as usize;
-            allocator.mark_reserved(r.base as usize, r_size);
-        }
-        r_idx += 1;
-    }
-
-    report.kernel_reserved_start = kernel_start;
-    report.kernel_reserved_end = kernel_end;
-    report.allocator_window_base = mem_region.base;
-    report.allocator_window_size = mem_region.size;
+    let win_start = plan.allocator_window.base as u64;
+    let win_end = plan.allocator_window_end() as u64;
+    report.kernel_reserved_start = plan.kernel_start;
+    report.kernel_reserved_end = plan.kernel_end;
+    report.allocator_window_base = plan.allocator_window.base;
+    report.allocator_window_size = plan.allocator_window.size;
+    report.direct_map_dram_base = plan.direct_map_dram_base;
+    report.direct_map_dram_end = plan.direct_map_dram_end;
+    report.direct_map_covers_allocator = plan.direct_map_covers_allocator();
+    report.memory_plan = plan;
     report.allocator_reserved_overlaps = report
         .dtb
         .count_overlapping_reserved(win_start, win_end);
     report.unreserved_safe_ceiling = report
         .dtb
-        .lowest_reserved_above(kernel_end as u64, win_end)
+        .lowest_reserved_above(plan.kernel_end as u64, win_end)
         .unwrap_or(win_end) as usize;
 
-    Ok(mem_region)
+    Ok(plan.allocator_window)
 }
 
 /// Initialize the dynamic kernel heap by allocating contiguous frames

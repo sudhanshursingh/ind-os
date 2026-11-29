@@ -552,6 +552,7 @@ pub struct DtbInventory {
     pub total_ram_bytes: u64,
     pub reserved_regions: [DtbReservedRegion; MAX_RESERVED_REGIONS],
     pub reserved_count: usize,
+    pub reserved_overflow: bool,
     pub memreserve_count: usize,
     pub total_reserved_static_bytes: u64,
     pub dynamic_reserved_count: usize,
@@ -599,6 +600,7 @@ impl DtbInventory {
             total_ram_bytes: 0,
             reserved_regions: [DtbReservedRegion::empty(); MAX_RESERVED_REGIONS],
             reserved_count: 0,
+            reserved_overflow: false,
             memreserve_count: 0,
             total_reserved_static_bytes: 0,
             dynamic_reserved_count: 0,
@@ -702,8 +704,11 @@ impl DtbInventory {
 
         let end = addr.saturating_add(span_bytes.max(1));
         out.aligned_1k = (addr & 0x3FF) == 0;
-        out.in_kernel_ttbr1_map =
-            addr >= 0x8000_0000 && kernel_ram_limit > 0x8000_0000 && end <= kernel_ram_limit;
+        let kmap_base = if alloc_size > 0 && alloc_base < kernel_ram_limit {
+            alloc_base
+        } else {
+            0x8000_0000
+        };
         out.in_frame_allocator =
             alloc_size > 0 && addr >= alloc_base && end <= alloc_base.saturating_add(alloc_size);
 
@@ -748,6 +753,11 @@ impl DtbInventory {
             out.in_reserved = true;
             out.reserved = rsv;
         }
+
+        let overlaps_no_map_hole =
+            out.in_reserved && (out.reserved.no_map || out.reserved.from_memreserve);
+        out.in_kernel_ttbr1_map =
+            addr >= kmap_base && kernel_ram_limit > kmap_base && end <= kernel_ram_limit && !overlaps_no_map_hole;
 
         out.class = if iommus_present {
             DmaAddressClass::IovaUnderIommu
@@ -1180,6 +1190,8 @@ impl<'a> DtbParser<'a> {
                 copy_bytes(&mut reg.label, &mut reg.label_len, b"memreserve");
                 inv.reserved_regions[inv.reserved_count] = reg;
                 inv.reserved_count += 1;
+            } else {
+                inv.reserved_overflow = true;
             }
             inv.memreserve_count += 1;
             inv.total_reserved_static_bytes = inv
@@ -1279,21 +1291,52 @@ impl<'a> DtbParser<'a> {
 
                     if frame.is_reserved_child {
                         if frame.has_reg {
-                            if inv.reserved_count < MAX_RESERVED_REGIONS {
-                                let mut r = DtbReservedRegion::empty();
-                                r.base = frame.reg_base;
-                                r.size = frame.reg_size;
-                                r.no_map = frame.no_map;
-                                r.reusable = frame.reusable;
-                                let copy_len = frame.name_len as usize;
-                                copy_bytes(&mut r.label, &mut r.label_len, &frame.name[..copy_len]);
-                                inv.reserved_regions[inv.reserved_count] = r;
-                                inv.reserved_count += 1;
+                            let val = &self.data[frame.reg_bytes_offset
+                                ..frame.reg_bytes_offset + frame.reg_bytes_len];
+                            let stride =
+                                ((frame.self_addr_cells + frame.self_size_cells) as usize) * 4;
+                            let mut off = 0usize;
+                            while off < val.len() {
+                                let b = parse_cells_u64(val, off, frame.self_addr_cells)
+                                    .ok_or(DtbError::InvalidMemoryRegion)?;
+                                let s = if frame.self_size_cells > 0 {
+                                    parse_cells_u64(
+                                        val,
+                                        off + (frame.self_addr_cells as usize) * 4,
+                                        frame.self_size_cells,
+                                    )
+                                    .unwrap_or(0)
+                                } else {
+                                    0
+                                };
+                                off += stride;
+                                if b.checked_add(s).is_none() {
+                                    return Err(DtbError::ArithmeticOverflow);
+                                }
+                                if s > 0 {
+                                    if inv.reserved_count < MAX_RESERVED_REGIONS {
+                                        let mut r = DtbReservedRegion::empty();
+                                        r.base = b;
+                                        r.size = s;
+                                        r.no_map = frame.no_map;
+                                        r.reusable = frame.reusable;
+                                        let copy_len = frame.name_len as usize;
+                                        copy_bytes(
+                                            &mut r.label,
+                                            &mut r.label_len,
+                                            &frame.name[..copy_len],
+                                        );
+                                        inv.reserved_regions[inv.reserved_count] = r;
+                                        inv.reserved_count += 1;
+                                    } else {
+                                        inv.reserved_overflow = true;
+                                    }
+                                    inv.total_reserved_static_bytes = inv
+                                        .total_reserved_static_bytes
+                                        .checked_add(s)
+                                        .ok_or(DtbError::ArithmeticOverflow)?;
+                                }
                             }
-                            inv.total_reserved_static_bytes = inv
-                                .total_reserved_static_bytes
-                                .checked_add(frame.reg_size)
-                                .ok_or(DtbError::ArithmeticOverflow)?;
                         } else if frame.dyn_size > 0 {
                             inv.dynamic_reserved_count += 1;
                             inv.dynamic_reserved_bytes = inv
@@ -1761,11 +1804,14 @@ impl<'a> DtbParser<'a> {
                                 if b.checked_add(s).is_none() {
                                     return Err(DtbError::ArithmeticOverflow);
                                 }
-                                if s > 0 {
-                                    cur.has_reg = true;
-                                    cur.reg_base = b;
-                                    cur.reg_size = s;
+                                if cur.self_size_cells == 0 {
+                                    return Err(DtbError::InvalidMemoryRegion);
                                 }
+                                cur.has_reg = true;
+                                cur.reg_base = b;
+                                cur.reg_size = s;
+                                cur.reg_bytes_offset = cursor - padded;
+                                cur.reg_bytes_len = prop_len;
                             }
                         } else if cur.is_cpu_node && prop_len > 0 {
                             if let Some(mpidr) = parse_cells_u64(val, 0, cur.self_addr_cells) {
@@ -3158,5 +3204,90 @@ mod tests {
         assert!(inv.audio.bolero_found && inv.audio.bolero_status_ok);
         assert!(inv.audio.vibrator_found && inv.audio.vibrator_status_ok);
         assert_eq!(inv.audio.vibrator_reg_base, 0x5300);
+    }
+
+    #[test]
+    fn test_reserved_memory_multi_tuple_overflow_and_nomap_ttbr1_exclusion() {
+        let mut b = FdtBuilder::new();
+        b.begin_node("");
+        b.prop_u32("#address-cells", 2);
+        b.prop_u32("#size-cells", 2);
+        b.begin_node("memory@80000000");
+        b.prop_u64_pairs("reg", &[(0x8000_0000, 0x2000_0000)]);
+        b.end_node();
+        b.begin_node("reserved-memory");
+        b.prop_u32("#address-cells", 2);
+        b.prop_u32("#size-cells", 2);
+        b.begin_node("multi_nomap@85700000");
+        // Property order: `reg` BEFORE `no-map`, with two distinct tuples in one node
+        b.prop_u64_pairs(
+            "reg",
+            &[(0x8570_0000, 0x0010_0000), (0x8590_0000, 0x0010_0000)],
+        );
+        b.prop_bytes("no-map", &[]);
+        b.end_node();
+        b.end_node();
+        b.end_node();
+
+        let inv = DtbParser::from_bytes(&b.build(true, true))
+            .unwrap()
+            .discover_inventory()
+            .unwrap();
+        assert!(!inv.reserved_overflow);
+        assert_eq!(inv.reserved_count, 2);
+        assert!(inv.reserved_regions[0].no_map);
+        assert!(inv.reserved_regions[1].no_map);
+        assert_eq!(inv.reserved_regions[0].base, 0x8570_0000);
+        assert_eq!(inv.reserved_regions[1].base, 0x8590_0000);
+
+        // Even when kernel_ram_limit = 0x9000_0000 spans past 0x8570_0000, a `no-map` hole
+        // inside [alloc_base, kernel_ram_limit) must NEVER report `in_kernel_ttbr1_map`.
+        let r_nomap = inv.resolve_dma_address(
+            0x8590_0000,
+            4096,
+            0x8000_0000,
+            0x1000_0000,
+            0x9000_0000,
+            false,
+        );
+        assert_eq!(r_nomap.class, DmaAddressClass::ReservedNoMap);
+        assert!(!r_nomap.in_kernel_ttbr1_map);
+        assert!(r_nomap.unsafe_to_dereference);
+
+        let r_ok = inv.resolve_dma_address(
+            0x8580_0000,
+            4096,
+            0x8000_0000,
+            0x1000_0000,
+            0x9000_0000,
+            false,
+        );
+        assert_eq!(r_ok.class, DmaAddressClass::ValidDramMappedByKernel);
+        assert!(r_ok.in_kernel_ttbr1_map);
+        assert!(!r_ok.unsafe_to_dereference);
+
+        // Second tuple arithmetic overflow must be rejected
+        let mut b_ovf = FdtBuilder::new();
+        b_ovf.begin_node("");
+        b_ovf.prop_u32("#address-cells", 2);
+        b_ovf.prop_u32("#size-cells", 2);
+        b_ovf.begin_node("reserved-memory");
+        b_ovf.prop_u32("#address-cells", 2);
+        b_ovf.prop_u32("#size-cells", 2);
+        b_ovf.begin_node("bad_tuple");
+        b_ovf.prop_u64_pairs(
+            "reg",
+            &[(0x8570_0000, 0x1000), (u64::MAX - 0x1000, 0x2000)],
+        );
+        b_ovf.end_node();
+        b_ovf.end_node();
+        b_ovf.end_node();
+        assert_eq!(
+            DtbParser::from_bytes(&b_ovf.build(true, true))
+                .unwrap()
+                .discover_inventory()
+                .err(),
+            Some(DtbError::ArithmeticOverflow)
+        );
     }
 }

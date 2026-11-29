@@ -50,11 +50,30 @@ impl PageFrameAllocator {
         }
     }
 
-    /// Initialize the allocator with discovered physical RAM topology
+    /// Initialize the allocator with discovered physical RAM topology.
+    /// Aligns `[ram_base, ram_base + ram_size)` inward to whole 16 KiB frames so
+    /// every returned `PhysFrame` is strictly 16 KiB aligned and within validated bounds.
     pub fn init(&mut self, ram_base: usize, ram_size: usize) {
-        self.ram_base = ram_base;
-        self.ram_size = ram_size;
-        self.total_frames = core::cmp::min(ram_size / PAGE_SIZE, MAX_FRAMES);
+        let aligned_base = match ram_base.checked_add(PAGE_SIZE - 1) {
+            Some(v) => v & !(PAGE_SIZE - 1),
+            None => {
+                self.ram_base = 0;
+                self.ram_size = 0;
+                self.total_frames = 0;
+                self.allocated_count = 0;
+                for w in self.bitmap.iter_mut() {
+                    *w = !0u64;
+                }
+                return;
+            }
+        };
+        let raw_end = ram_base.saturating_add(ram_size);
+        let aligned_end = raw_end & !(PAGE_SIZE - 1);
+        let aligned_size = aligned_end.saturating_sub(aligned_base);
+
+        self.ram_base = aligned_base;
+        self.ram_size = aligned_size;
+        self.total_frames = core::cmp::min(aligned_size / PAGE_SIZE, MAX_FRAMES);
         self.allocated_count = 0;
 
         // Clear bits for all usable frames within RAM bounds
@@ -157,6 +176,14 @@ impl PageFrameAllocator {
         Ok(())
     }
 
+    pub fn ram_base(&self) -> usize {
+        self.ram_base
+    }
+
+    pub fn ram_end(&self) -> usize {
+        self.ram_base.saturating_add(self.total_frames.saturating_mul(PAGE_SIZE))
+    }
+
     pub fn total_frames(&self) -> usize {
         self.total_frames
     }
@@ -177,6 +204,33 @@ impl PageFrameAllocator {
         } else {
             true
         }
+    }
+
+    /// Returns true if every 16 KiB frame overlapping `[start, start + size)` lies inside the
+    /// initialized pool AND is currently marked free (unreserved, unallocated).
+    pub fn is_range_allocatable(&self, start: usize, size: usize) -> bool {
+        if size == 0 || self.total_frames == 0 {
+            return false;
+        }
+        let end = match start.checked_add(size) {
+            Some(e) => e,
+            None => return false,
+        };
+        if start < self.ram_base || end > self.ram_end() {
+            return false;
+        }
+        let first_idx = (start - self.ram_base) / PAGE_SIZE;
+        let last_idx = (end - 1 - self.ram_base) / PAGE_SIZE;
+        let mut idx = first_idx;
+        while idx <= last_idx {
+            let word = idx / 64;
+            let bit = idx % 64;
+            if (self.bitmap[word] & (1 << bit)) != 0 {
+                return false;
+            }
+            idx += 1;
+        }
+        true
     }
 }
 
@@ -207,5 +261,36 @@ mod tests {
         // Partial overlap at lower head (0x7f00_0000 .. 0x8008_0000 -> clips to 512 KB = 32 frames)
         alloc.mark_reserved(0x7f00_0000, 0x0108_0000);
         assert_eq!(alloc.allocated_frames(), 96);
+    }
+
+    #[test]
+    fn test_inward_16k_alignment_and_subpage_reservation_exclusion() {
+        let mut alloc = PageFrameAllocator::new();
+        // Misaligned bank [0x8000_1000, 0x8002_3000) -> inward 16 KiB aligned is [0x8000_4000, 0x8002_0000) = 7 frames
+        alloc.init(0x8000_1000, 0x0002_2000);
+        assert_eq!(alloc.ram_base(), 0x8000_4000);
+        assert_eq!(alloc.ram_end(), 0x8002_0000);
+        assert_eq!(alloc.total_frames(), 7);
+
+        // 4 KiB unaligned reservation (like SM7150 sec_apps_region@85fff000) inside frame 0x8000_8000..0x8000_C000
+        alloc.mark_reserved(0x8000_B000, 0x1000);
+        assert!(!alloc.is_range_allocatable(0x8000_8000, PAGE_SIZE));
+        assert!(!alloc.is_range_allocatable(0x8000_B000, 0x1000));
+        assert!(alloc.is_range_allocatable(0x8000_4000, PAGE_SIZE));
+        assert!(alloc.is_range_allocatable(0x8000_C000, PAGE_SIZE));
+
+        // Exhaust all 6 usable frames and ensure 0x8000_8000 is NEVER returned and every frame is 16K aligned
+        let mut got = [0usize; 6];
+        for i in 0..6 {
+            let f = alloc.alloc_frame().expect("frame should be available");
+            assert_eq!(f.addr() % PAGE_SIZE, 0);
+            assert!(f.addr() >= 0x8000_4000 && f.addr() < 0x8002_0000);
+            assert_ne!(f.addr(), 0x8000_8000);
+            got[i] = f.addr();
+        }
+        assert_eq!(alloc.alloc_frame(), Err(MemoryError::OutOfMemory));
+        // Tail padding / overflow range check
+        assert!(!alloc.is_range_allocatable(0x8002_0000, PAGE_SIZE));
+        assert!(!alloc.is_range_allocatable(usize::MAX - 0x100, 0x200));
     }
 }
