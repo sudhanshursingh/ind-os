@@ -137,7 +137,54 @@ pub struct Elf32MbnSummary {
     pub e_type: u16,
     pub e_machine: u16,
     pub e_entry: u32,
+    pub e_phoff: u32,
+    pub e_phentsize: u16,
     pub e_phnum: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Elf32ProgramHeader {
+    pub index: u16,
+    pub p_type: u32,
+    pub p_offset: u32,
+    pub p_vaddr: u32,
+    pub p_paddr: u32,
+    pub p_filesz: u32,
+    pub p_memsz: u32,
+    pub p_flags: u32,
+    pub p_align: u32,
+}
+
+pub const ELF32_PT_LOAD: u32 = 1;
+pub const QCOM_MDT_TYPE_MASK: u32 = 0x0700_0000;
+pub const QCOM_MDT_TYPE_HASH: u32 = 0x0200_0000;
+pub const QCOM_MDT_RELOCATABLE: u32 = 0x0800_0000;
+
+impl Elf32ProgramHeader {
+    pub const fn empty() -> Self {
+        Self {
+            index: 0,
+            p_type: 0,
+            p_offset: 0,
+            p_vaddr: 0,
+            p_paddr: 0,
+            p_filesz: 0,
+            p_memsz: 0,
+            p_flags: 0,
+            p_align: 0,
+        }
+    }
+
+    pub const fn is_qcom_pil_loadable(&self) -> bool {
+        self.p_type == ELF32_PT_LOAD
+            && (self.p_flags & QCOM_MDT_TYPE_MASK) != QCOM_MDT_TYPE_HASH
+            && self.p_memsz > 0
+            && self.p_filesz <= self.p_memsz
+    }
+
+    pub const fn is_relocatable(&self) -> bool {
+        (self.p_flags & QCOM_MDT_RELOCATABLE) != 0
+    }
 }
 
 pub fn parse_elf32_mbn_summary(hdr: &[u8]) -> Option<Elf32MbnSummary> {
@@ -149,8 +196,43 @@ pub fn parse_elf32_mbn_summary(hdr: &[u8]) -> Option<Elf32MbnSummary> {
         e_type: le16(hdr, 16),
         e_machine: le16(hdr, 18),
         e_entry: le32(hdr, 24),
+        e_phoff: le32(hdr, 28),
+        e_phentsize: le16(hdr, 42),
         e_phnum: le16(hdr, 44),
     })
+}
+
+pub fn parse_elf32_program_headers(
+    mdt: &[u8],
+    out: &mut [Elf32ProgramHeader],
+) -> Result<(Elf32MbnSummary, usize), VfatRoError> {
+    let ehdr = parse_elf32_mbn_summary(mdt).ok_or(VfatRoError::InvalidBootSector)?;
+    if ehdr.e_phentsize < 32 || ehdr.e_phnum == 0 {
+        return Err(VfatRoError::InvalidBootSector);
+    }
+    let count = (ehdr.e_phnum as usize).min(out.len());
+    let phoff = ehdr.e_phoff as usize;
+    let entsz = ehdr.e_phentsize as usize;
+    let mut parsed = 0usize;
+    for i in 0..count {
+        let off = phoff.checked_add(i * entsz).ok_or(VfatRoError::InvalidBootSector)?;
+        if off + 32 > mdt.len() {
+            return Err(VfatRoError::BufferTooSmall);
+        }
+        out[i] = Elf32ProgramHeader {
+            index: i as u16,
+            p_type: le32(mdt, off),
+            p_offset: le32(mdt, off + 4),
+            p_vaddr: le32(mdt, off + 8),
+            p_paddr: le32(mdt, off + 12),
+            p_filesz: le32(mdt, off + 16),
+            p_memsz: le32(mdt, off + 20),
+            p_flags: le32(mdt, off + 24),
+            p_align: le32(mdt, off + 28),
+        };
+        parsed += 1;
+    }
+    Ok((ehdr, parsed))
 }
 
 #[inline]
@@ -434,26 +516,23 @@ fn find_in_directory<R: RoBlockReader, F: FnMut(&FatDirEntry) -> bool>(
     Ok(found)
 }
 
-/// Reads up to `out.len()` bytes of an opened `FatDirEntry` file into `out`.
-pub fn read_file_bytes<R: RoBlockReader>(
+/// Streams a `FatDirEntry` in logical-sector chunks cleanly without intermediate allocation.
+pub fn stream_file_chunks<R: RoBlockReader, F: FnMut(usize, &[u8]) -> Result<(), VfatRoError>>(
     reader: &mut R,
     vol: &FatVolumeInfo,
     entry: &FatDirEntry,
-    out: &mut [u8],
+    mut on_chunk: F,
 ) -> Result<usize, VfatRoError> {
     let target_len = entry.file_size as usize;
     if target_len == 0 {
         return Ok(0);
-    }
-    if target_len > out.len() {
-        return Err(VfatRoError::BufferTooSmall);
     }
     let bps = vol.bytes_per_sector as usize;
     let mut sec_buf = [0u8; BLOCK_SIZE];
     let mut copied = 0usize;
     let mut cur = entry.first_cluster;
 
-    for _ in 0..8192 {
+    for _ in 0..32768 {
         if cur < 2 || copied >= target_len {
             break;
         }
@@ -464,7 +543,7 @@ pub fn read_file_bytes<R: RoBlockReader>(
             }
             read_logical_sector(reader, vol, first_sec + s, &mut sec_buf[..bps])?;
             let rem = (target_len - copied).min(bps);
-            out[copied..copied + rem].copy_from_slice(&sec_buf[..rem]);
+            on_chunk(copied, &sec_buf[..rem])?;
             copied += rem;
         }
         if copied >= target_len {
@@ -479,6 +558,59 @@ pub fn read_file_bytes<R: RoBlockReader>(
         return Err(VfatRoError::CorruptClusterChain);
     }
     Ok(copied)
+}
+
+pub fn open_image_directory<R: RoBlockReader>(reader: &mut R) -> Result<(FatVolumeInfo, u32), VfatRoError> {
+    let mut b0 = [0u8; BLOCK_SIZE];
+    reader.read_block_4k(0, &mut b0).map_err(VfatRoError::Io)?;
+    let vol = parse_bpb(&b0)?;
+    let dir_clus = match find_in_directory(reader, &vol, vol.root_cluster, |de| {
+        de.is_dir && de.name_matches_ci("image")
+    })? {
+        Some(img) => img.first_cluster,
+        None => vol.root_cluster,
+    };
+    Ok((vol, dir_clus))
+}
+
+pub fn read_named_file_in_dir<R: RoBlockReader>(
+    reader: &mut R,
+    vol: &FatVolumeInfo,
+    dir_clus: u32,
+    filename: &str,
+    out: &mut [u8],
+) -> Result<usize, VfatRoError> {
+    let entry = find_in_directory(reader, vol, dir_clus, |de| !de.is_dir && de.name_matches_ci(filename))?
+        .ok_or(VfatRoError::FileNotFound)?;
+    read_file_bytes(reader, vol, &entry, out)
+}
+
+pub fn stream_named_file_in_dir<R: RoBlockReader, F: FnMut(usize, &[u8]) -> Result<(), VfatRoError>>(
+    reader: &mut R,
+    vol: &FatVolumeInfo,
+    dir_clus: u32,
+    filename: &str,
+    on_chunk: F,
+) -> Result<usize, VfatRoError> {
+    let entry = find_in_directory(reader, vol, dir_clus, |de| !de.is_dir && de.name_matches_ci(filename))?
+        .ok_or(VfatRoError::FileNotFound)?;
+    stream_file_chunks(reader, vol, &entry, on_chunk)
+}
+
+/// Reads up to `out.len()` bytes of an opened `FatDirEntry` file into `out`.
+pub fn read_file_bytes<R: RoBlockReader>(
+    reader: &mut R,
+    vol: &FatVolumeInfo,
+    entry: &FatDirEntry,
+    out: &mut [u8],
+) -> Result<usize, VfatRoError> {
+    if (entry.file_size as usize) > out.len() {
+        return Err(VfatRoError::BufferTooSmall);
+    }
+    stream_file_chunks(reader, vol, entry, |off, chunk| {
+        out[off..off + chunk.len()].copy_from_slice(chunk);
+        Ok(())
+    })
 }
 
 fn entry_name_matches_prefix_suffix(de: &FatDirEntry, prefix: &[u8], suffix: &[u8]) -> bool {
@@ -690,5 +822,34 @@ mod tests {
         let (mcnt, elf) = scan_modem_wlan_firmware_presence(&mut disk).expect("scan modem");
         assert_eq!(mcnt, 1);
         assert_eq!(elf.unwrap().e_machine, 0xA4);
+
+        // Verify ELF32 PHDR table + directory stream helper
+        let mut ph_mdt = [0u8; 128];
+        ph_mdt[0..4].copy_from_slice(&[0x7F, b'E', b'L', b'F']);
+        ph_mdt[4] = 1;
+        ph_mdt[16..18].copy_from_slice(&2u16.to_le_bytes());
+        ph_mdt[18..20].copy_from_slice(&164u16.to_le_bytes());
+        ph_mdt[28..32].copy_from_slice(&52u32.to_le_bytes());
+        ph_mdt[42..44].copy_from_slice(&32u16.to_le_bytes());
+        ph_mdt[44..46].copy_from_slice(&2u16.to_le_bytes());
+        // PHDR 0: HASH segment (type=1, flags=0x0200_0000) -> excluded from PIL loadable
+        ph_mdt[52..56].copy_from_slice(&1u32.to_le_bytes());
+        ph_mdt[64..68].copy_from_slice(&0x8B00_0000u32.to_le_bytes());
+        ph_mdt[72..76].copy_from_slice(&64u32.to_le_bytes());
+        ph_mdt[76..80].copy_from_slice(&0x0200_0000u32.to_le_bytes());
+        // PHDR 1: LOAD segment (p_paddr=0x8B00_1000, filesz=16, memsz=64)
+        ph_mdt[84..88].copy_from_slice(&1u32.to_le_bytes());
+        ph_mdt[96..100].copy_from_slice(&0x8B00_1000u32.to_le_bytes());
+        ph_mdt[100..104].copy_from_slice(&16u32.to_le_bytes());
+        ph_mdt[104..108].copy_from_slice(&64u32.to_le_bytes());
+        ph_mdt[108..112].copy_from_slice(&7u32.to_le_bytes());
+
+        let mut phs = [Elf32ProgramHeader::empty(); 4];
+        let (eh, cnt) = parse_elf32_program_headers(&ph_mdt, &mut phs).unwrap();
+        assert_eq!(cnt, 2);
+        assert_eq!(eh.e_phnum, 2);
+        assert!(!phs[0].is_qcom_pil_loadable());
+        assert!(phs[1].is_qcom_pil_loadable());
+        assert_eq!(phs[1].p_paddr, 0x8B00_1000);
     }
 }

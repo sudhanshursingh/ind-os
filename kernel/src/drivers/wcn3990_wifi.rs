@@ -61,11 +61,13 @@ pub const CE_ID_HTT_RX: usize = 4;
 
 // QMI WLFW (`wlan_firmware_service_v01`) Message IDs
 pub const QMI_WLFW_IND_REGISTER_REQ: u16 = 0x0020;
-pub const QMI_WLFW_MSA_INFO_REQ: u16 = 0x0021;
-pub const QMI_WLFW_MSA_READY_REQ: u16 = 0x0022;
-pub const QMI_WLFW_BDF_DOWNLOAD_REQ: u16 = 0x0025;
-pub const QMI_WLFW_WLAN_MODE_REQ: u16 = 0x0027;
 pub const QMI_WLFW_FW_READY_IND: u16 = 0x0021;
+pub const QMI_WLFW_WLAN_MODE_REQ: u16 = 0x0022;
+pub const QMI_WLFW_WLAN_CFG_REQ: u16 = 0x0023;
+pub const QMI_WLFW_CAP_REQ: u16 = 0x0024;
+pub const QMI_WLFW_BDF_DOWNLOAD_REQ: u16 = 0x0025;
+pub const QMI_WLFW_MSA_INFO_REQ: u16 = 0x002D;
+pub const QMI_WLFW_MSA_READY_REQ: u16 = 0x002E;
 
 // HTC (`ath10k` / `qca_cld3`) Constants
 pub const HTC_MSG_READY_ID: u16 = 0x0001;
@@ -106,6 +108,7 @@ pub enum WifiHwError {
     InvalidFrame,
     ScanTimeout,
     AssocRejected,
+    UnsupportedSecurity,
 }
 
 impl WifiHwError {
@@ -122,6 +125,7 @@ impl WifiHwError {
             Self::InvalidFrame => "EPROTO: Malformed QMI/HTC/802.11 frame",
             Self::ScanTimeout => "ETIMEDOUT: 802.11 scan did not complete",
             Self::AssocRejected => "ECONNREFUSED: AP rejected association",
+            Self::UnsupportedSecurity => "EOPNOTSUPP: WPA3-SAE Dragonfly not implemented; use Open/WPA2",
         }
     }
 }
@@ -488,6 +492,8 @@ pub struct Sm7150IcnssHwBus {
     pub power_rails_on: bool,
     pub msa_qmi_online: bool,
     pub dma_ring_phys: u64,
+    pub dma_rx_ring_phys: u64,
+    pub rx_ri: usize,
 }
 
 #[cfg(not(test))]
@@ -498,6 +504,25 @@ impl Sm7150IcnssHwBus {
             power_rails_on,
             msa_qmi_online,
             dma_ring_phys,
+            dma_rx_ring_phys: 0,
+            rx_ri: 0,
+        }
+    }
+
+    pub const fn new_with_rings(
+        mapped: bool,
+        power_rails_on: bool,
+        msa_qmi_online: bool,
+        dma_ring_phys: u64,
+        dma_rx_ring_phys: u64,
+    ) -> Self {
+        Self {
+            mapped,
+            power_rails_on,
+            msa_qmi_online,
+            dma_ring_phys,
+            dma_rx_ring_phys,
+            rx_ri: 0,
         }
     }
 }
@@ -582,14 +607,47 @@ impl IcnssBus for Sm7150IcnssHwBus {
         Ok(())
     }
 
-    fn poll_htc_rx(&mut self, _out: &mut [u8]) -> Result<usize, WifiHwError> {
+    fn poll_htc_rx(&mut self, out: &mut [u8]) -> Result<usize, WifiHwError> {
         if !self.power_rails_on {
             return Err(WifiHwError::PowerSuppliesNotReady);
         }
         if !self.mapped || !self.msa_qmi_online {
             return Err(WifiHwError::ModemMsaQmiPending);
         }
+        // Program destination buffer address in CE2 slot `rx_ri` if `dma_rx_ring_phys` is staged
+        if self.dma_rx_ring_phys != 0 {
+            let slot_buf_phys = self.dma_rx_ring_phys + 4096;
+            let ring_va = crate::mm::PHYS_DIRECT_MAP + self.dma_rx_ring_phys as usize;
+            let slot_ptr = (ring_va + self.rx_ri * 8) as *mut u64;
+            // SAFETY: `dma_rx_ring_phys` points to a 16 KiB-aligned kernel DMA page.
+            unsafe {
+                core::ptr::write_volatile(slot_ptr, slot_buf_phys);
+                core::arch::asm!("dc cvac, {0}\ndsb sy", in(reg) slot_ptr, options(nostack));
+            }
+        }
         for _ in 0..4000 {
+            let wp = (self.read_ce_reg(CE_ID_WMI_EVT_RX, CE_DR_WR_INDEX)? as usize) % WCN3990_CE_RING_ENTRIES;
+            if wp != self.rx_ri && self.dma_rx_ring_phys != 0 && !out.is_empty() {
+                let payload_va = crate::mm::PHYS_DIRECT_MAP + (self.dma_rx_ring_phys as usize) + 4096;
+                let copy_len = out.len().min(2048);
+                // SAFETY: `wp != rx_ri` confirms CE2 DMA updated the RX slot; invalidate cache before read.
+                unsafe {
+                    let mut c = 0usize;
+                    while c < copy_len {
+                        core::arch::asm!("dc ivac, {0}", in(reg) (payload_va + c), options(nostack));
+                        c += 64;
+                    }
+                    core::arch::asm!("dsb sy", options(nostack));
+                    core::ptr::copy_nonoverlapping(payload_va as *const u8, out.as_mut_ptr(), copy_len);
+                }
+                self.rx_ri = (self.rx_ri + 1) % WCN3990_CE_RING_ENTRIES;
+                let _ = self.write_ce_reg(CE_ID_WMI_EVT_RX, CE_DR_RI, self.rx_ri as u32);
+                let is = self.read_ce_reg(CE_ID_WMI_EVT_RX, CE_HOST_IS)?;
+                if is != 0 {
+                    let _ = self.write_ce_reg(CE_ID_WMI_EVT_RX, CE_HOST_IS, is);
+                }
+                return Ok(copy_len);
+            }
             let is = self.read_ce_reg(CE_ID_WMI_EVT_RX, CE_HOST_IS)?;
             if is != 0 {
                 let _ = self.write_ce_reg(CE_ID_WMI_EVT_RX, CE_HOST_IS, is);
@@ -616,6 +674,7 @@ pub struct Wcn3990WifiController<B: IcnssBus> {
     pub associated_ssid_len: u8,
     pub assoc_security: Iee80211Security,
     pub key_installed: bool,
+    pub wlfw_verified_via_ipc: bool,
     pub last_error: Option<WifiHwError>,
     qmi_txn_seq: u16,
 }
@@ -637,9 +696,14 @@ impl<B: IcnssBus> Wcn3990WifiController<B> {
             associated_ssid_len: 0,
             assoc_security: Iee80211Security::Open,
             key_installed: false,
+            wlfw_verified_via_ipc: false,
             last_error: None,
             qmi_txn_seq: 1,
         }
+    }
+
+    pub fn mark_ipc_wlfw_verified(&mut self) {
+        self.wlfw_verified_via_ipc = true;
     }
 
     pub fn validate_platform(&mut self) -> Result<WifiHwStage, WifiHwError> {
@@ -669,24 +733,28 @@ impl<B: IcnssBus> Wcn3990WifiController<B> {
         let mut req = [0u8; 64];
         let mut resp = [0u8; 64];
 
-        // 1. QMI WLFW Indication Register + MSA Info + Ready + Mode On
-        for msg_id in [
-            QMI_WLFW_IND_REGISTER_REQ,
-            QMI_WLFW_MSA_INFO_REQ,
-            QMI_WLFW_MSA_READY_REQ,
-            QMI_WLFW_WLAN_MODE_REQ,
-        ] {
-            let txn = self.qmi_txn_seq;
-            self.qmi_txn_seq = self.qmi_txn_seq.wrapping_add(1).max(1);
-            let msa_tlv = self.cfg.msa_region_base.to_le_bytes();
-            let req_len = encode_qmi_wlfw_msg(txn, msg_id, &msa_tlv, &mut req)
-                .ok_or(WifiHwError::InvalidFrame)?;
-            let resp_len = self.bus.qmi_wlfw_exchange(&req[..req_len], &mut resp)?;
-            let Some((_, res_code, _)) = decode_qmi_wlfw_result(&resp[..resp_len]) else {
-                return Err(WifiHwError::InvalidFrame);
-            };
-            if res_code != 0 {
-                return Err(WifiHwError::PowerSuppliesNotReady);
+        // 1. QMI WLFW handshake (`IND_REGISTER -> MSA_INFO -> MSA_READY -> WLAN_MODE`)
+        //    If real GLINK/QRTR WLFW already completed on the coordinator (`wlfw_verified_via_ipc`),
+        //    advance directly without duplicating QMI transactions; otherwise run `qmi_wlfw_exchange`.
+        if !self.wlfw_verified_via_ipc {
+            for msg_id in [
+                QMI_WLFW_IND_REGISTER_REQ,
+                QMI_WLFW_MSA_INFO_REQ,
+                QMI_WLFW_MSA_READY_REQ,
+                QMI_WLFW_WLAN_MODE_REQ,
+            ] {
+                let txn = self.qmi_txn_seq;
+                self.qmi_txn_seq = self.qmi_txn_seq.wrapping_add(1).max(1);
+                let msa_tlv = self.cfg.msa_region_base.to_le_bytes();
+                let req_len = encode_qmi_wlfw_msg(txn, msg_id, &msa_tlv, &mut req)
+                    .ok_or(WifiHwError::InvalidFrame)?;
+                let resp_len = self.bus.qmi_wlfw_exchange(&req[..req_len], &mut resp)?;
+                let Some((_, res_code, _)) = decode_qmi_wlfw_result(&resp[..resp_len]) else {
+                    return Err(WifiHwError::InvalidFrame);
+                };
+                if res_code != 0 {
+                    return Err(WifiHwError::PowerSuppliesNotReady);
+                }
             }
         }
         self.stage = WifiHwStage::FwQmiReady;
@@ -779,7 +847,12 @@ impl<B: IcnssBus> Wcn3990WifiController<B> {
             self.last_error = Some(WifiHwError::WmiNotReady);
             return Err(WifiHwError::WmiNotReady);
         }
-        if matches!(sec, Iee80211Security::WpaPsk | Iee80211Security::Wpa2Psk | Iee80211Security::Wpa3Sae) && !has_psk {
+        if sec == Iee80211Security::Wpa3Sae {
+            // WPA3-SAE Dragonfly ECC P-256 is not implemented; fail closed instead of spoofing.
+            self.last_error = Some(WifiHwError::UnsupportedSecurity);
+            return Err(WifiHwError::UnsupportedSecurity);
+        }
+        if matches!(sec, Iee80211Security::WpaPsk | Iee80211Security::Wpa2Psk) && !has_psk {
             self.last_error = Some(WifiHwError::AssocRejected);
             return Err(WifiHwError::AssocRejected);
         }
@@ -1017,6 +1090,10 @@ mod tests {
         assert_eq!(wifi.scan_results[0].rssi_dbm, -54);
         assert_eq!(wifi.scan_results[0].security, Iee80211Security::Wpa2Psk);
 
+        assert_eq!(
+            wifi.connect_with_security("IndOS_Lab", wifi.scan_results[0].bssid, Iee80211Security::Wpa3Sae, true),
+            Err(WifiHwError::UnsupportedSecurity)
+        );
         assert_eq!(
             wifi.connect_with_security("IndOS_Lab", wifi.scan_results[0].bssid, Iee80211Security::Wpa2Psk, false),
             Err(WifiHwError::AssocRejected)

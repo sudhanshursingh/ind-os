@@ -1,21 +1,21 @@
 {
   "gate": "GATE-G9",
   "phase": "Phase 9 \u2014 Moto G60 (hanoip) Bring-Up & HAL Protocol Audit (SP-70..109)",
-  "timestamp_utc": "2026-11-29T04:49:43Z",
+  "timestamp_utc": "2026-11-29T23:21:40Z",
   "verdict": "SCRIPT_VERIFIED_GATE_PARTIAL (SW/HAL PROTOCOL CONTRACTS PASS; HW DRIVERS SP-80..109 & DEBT-03 HW RE-TEST & DEBT-12 OPEN; NOT RATIFIED)",
   "counts": {
     "hal_unit_tests": {
       "kernel/src/hal/platform/hanoip_subsystems.rs": 5,
-      "kernel/src/hal/platform/hanoip_probes.rs": 5,
-      "kernel/src/mm/dtb.rs": 15,
+      "kernel/src/hal/platform/hanoip_probes.rs": 8,
+      "kernel/src/mm/dtb.rs": 23,
       "kernel/src/hal/platform/hanoip.rs": 1,
-      "kernel/src/hal/platform/ufs_hanoip.rs": 1,
-      "kernel/src/hal/platform/display_panel.rs": 1,
+      "kernel/src/hal/platform/ufs_hanoip.rs": 36,
+      "kernel/src/hal/platform/display_panel.rs": 2,
       "kernel/src/hal/platform/geni_spi.rs": 2
     },
     "ux_host_tests": 131,
-    "emulator_ui_tests": 44,
-    "security_spine_ui_tests": 12,
+    "emulator_ui_tests": 79,
+    "security_spine_ui_tests": 29,
     "checks_passed": 30,
     "checks_failed": 0
   },
@@ -26,10 +26,10 @@
       "product": "hanoip",
       "board": "hanoip",
       "sku": "XT2135-2",
-      "current-slot": "b",
+      "current-slot": "a",
       "slot-successful:_b": "yes",
       "securestate": "flashing_unlocked",
-      "battery-voltage": "4242"
+      "battery-voltage": "4259"
     }
   },
   "explicit_open_items": [
@@ -62,24 +62,24 @@
       "sha256": "beb68540de140fdcaf21ab27736bb0b19fe1283507cd2dda2a22a0a4abddeeb3"
     },
     "kernel/src/hal/platform/hanoip_probes.rs": {
-      "bytes": 28410,
-      "sha256": "088b302617788f76b4d44a4c4ef1faeed534f974011752fdb1914bff399c5626"
+      "bytes": 55830,
+      "sha256": "489d29bbe29776cffb2ec52b34d64320ed4a64edd7bd807f40c772a6c3f86e27"
     },
     "kernel/src/hal/platform/hanoip.rs": {
-      "bytes": 20626,
-      "sha256": "56666893256cb2e89a5d0520d24b24945db1afa781d4ab53f924d8699881af2d"
+      "bytes": 22133,
+      "sha256": "4398ad350c92b58e62fde13742ee86ea71585e5aa586a78b0e64e1c631c9c2ca"
     },
     "kernel/src/hal/platform/ufs_hanoip.rs": {
-      "bytes": 14227,
-      "sha256": "926ff8216f71f34eefe9f11149d1ccebbecd8a06b287a7ac7b8a51117d8ad9b4"
+      "bytes": 75280,
+      "sha256": "365466ed2042e5c273eb63fd2a378b49e657d49e44a66b186fda4cae31622f72"
     },
     "kernel/src/hal/platform/display_panel.rs": {
-      "bytes": 5452,
-      "sha256": "7b6a8dfc9b396aaeab20f208863774a8cf292d72c000b4c327faaf7a3f9e1aba"
+      "bytes": 13794,
+      "sha256": "dc4ab7dc696f5b39fdf0a94ada34495913c7369af97e0f711b44b19d6eee1c37"
     },
     "kernel/src/mm/dtb.rs": {
-      "bytes": 84487,
-      "sha256": "b4cf2e3256afbc0a0cb5a412f09d154699a1d1a84f8437eae076c2fe006bebed"
+      "bytes": 132821,
+      "sha256": "f48e59fd71362eb3aa2564dfccb4b6bd851ae66e911c813b857a3122e9aa3b60"
     }
   }
 }

@@ -40,14 +40,20 @@ pub struct WirelessRuntimeSnapshot {
     pub smem_toc_valid: bool,
     pub modem_fw_files_found: u8,
     pub modem_elf_valid: bool,
+    pub modem_runtime_label: &'static str,
+    pub modem_boot_action_label: &'static str,
     pub tz_pas_modem_ok: bool,
     pub glink_ipcrtr_open: bool,
+    pub servreg_wlan_pd_up: bool,
     pub qmi_wlfw_online: bool,
+    pub wlfw_stage_label: &'static str,
     pub wifi_stage: WifiHwStage,
     pub wifi_stage_label: &'static str,
     pub wifi_detail_label: &'static str,
     pub wifi_ce_dma_ready: bool,
     pub wifi_ready: bool,
+    pub wifi_ipv4: [u8; 4],
+    pub wifi_dhcp_bound: bool,
 }
 
 impl WirelessRuntimeSnapshot {
@@ -79,14 +85,20 @@ impl WirelessRuntimeSnapshot {
             smem_toc_valid: false,
             modem_fw_files_found: 0,
             modem_elf_valid: false,
+            modem_runtime_label: "UNPROBED",
+            modem_boot_action_label: "NOT RUN",
             tz_pas_modem_ok: false,
             glink_ipcrtr_open: false,
+            servreg_wlan_pd_up: false,
             qmi_wlfw_online: false,
+            wlfw_stage_label: "WAITING SERVICE",
             wifi_stage: WifiHwStage::Unprobed,
             wifi_stage_label: "UNPROBED (HOST)",
             wifi_detail_label: "Not executed on SM7150 silicon",
             wifi_ce_dma_ready: false,
             wifi_ready: false,
+            wifi_ipv4: [0; 4],
+            wifi_dhcp_bound: false,
         }
     }
 }
@@ -98,16 +110,27 @@ mod target_rt {
 
     use super::*;
     use crate::drivers::geni_uart::{self, GeniSeUart, Sm7150Se3UartBus};
-    use crate::drivers::qcom_ipc::{self, ModemWlanIpcState, ModemWlanStage};
+    use crate::drivers::qcom_ipc::{
+        self, GlinkNativeClient, GlinkSmemPipePair, ModemBootAction,
+        ModemRuntimeState, ModemWlanIpcState, ModemWlanStage, QrtrRouterClient,
+        Sm7150ModemPilBackend, Sm7150SmemBus, WlfwClientStage,
+    };
     use crate::drivers::rpmh::{self, CmdDbSummary, RpmhRscController, Sm7150AppsRscBus, WirelessPowerManager, CONSUMER_BT, CONSUMER_WIFI};
     use crate::drivers::wcn3990_bt::{BtHwError, OwnedGeniSe3BtTransport, Wcn3990BtController};
     use crate::drivers::wcn3990_wifi::{IcnssPlatformConfig, Sm7150IcnssHwBus, Wcn3990WifiController, WifiHwError};
-    use crate::fs::vfat_ro::{self, BtFirmwareCatalog};
+    use crate::drivers::wifi_net::{DhcpState, EapolFourWayHandshake, WifiNetSession};
+    use crate::fs::vfat_ro::{self, BtFirmwareCatalog, Elf32ProgramHeader};
     use crate::hal::platform::ufs_hanoip::{self, UfsRoFirmwareReader};
 
     pub struct Coordinator {
         pub power: WirelessPowerManager<Sm7150AppsRscBus>,
         pub ipc: ModemWlanIpcState,
+        pub modem_runtime: ModemRuntimeState,
+        pub glink_pipe: Option<GlinkSmemPipePair>,
+        pub glink_client: GlinkNativeClient,
+        pub qrtr: QrtrRouterClient,
+        pub net_session: WifiNetSession,
+        pub eapol: Option<EapolFourWayHandshake>,
         pub bt_fw_cat: BtFirmwareCatalog,
         pub bt_fw_part_found: bool,
         pub bt_ctrl: Option<Wcn3990BtController<OwnedGeniSe3BtTransport>>,
@@ -122,6 +145,15 @@ mod target_rt {
             Self {
                 power: WirelessPowerManager::new(RpmhRscController::new(Sm7150AppsRscBus)),
                 ipc: ModemWlanIpcState::unprobed(),
+                modem_runtime: ModemRuntimeState::Unprobed,
+                glink_pipe: None,
+                glink_client: GlinkNativeClient::new(),
+                qrtr: QrtrRouterClient::new(
+                    qcom_ipc::HANOIP_WLAN_MSA_PHYS_BASE as u64,
+                    qcom_ipc::HANOIP_WLAN_MSA_SIZE as u32,
+                ),
+                net_session: WifiNetSession::new([0xC8, 0x58, 0x95, 0xAA, 0xB2, 0xCD], 0x494E_444F),
+                eapol: None,
                 bt_fw_cat: BtFirmwareCatalog::empty(),
                 bt_fw_part_found: false,
                 bt_ctrl: None,
@@ -155,10 +187,25 @@ mod target_rt {
             self.snap.bt_nvm_bytes = self.bt_fw_cat.nvm_size;
             self.snap.smem_toc_valid = self.ipc.smem.valid;
             self.snap.modem_fw_files_found = self.ipc.modem_fw_files_found;
+            self.snap.modem_runtime_label = self.modem_runtime.label();
             self.snap.tz_pas_modem_ok = self.ipc.tz_pas_supported;
             self.snap.glink_ipcrtr_open = self.ipc.glink_ipcrtr_open;
-            self.snap.qmi_wlfw_online = self.ipc.wlfw_endpoint.online;
+            self.snap.servreg_wlan_pd_up = self.ipc.servreg_wlan_pd_up;
+            self.snap.qmi_wlfw_online = self.ipc.wlfw_endpoint.online && self.qrtr.wlfw.stage.is_ready();
+            self.snap.wlfw_stage_label = match self.qrtr.wlfw.stage {
+                WlfwClientStage::WaitingService => "WAIT WLFW SVC",
+                WlfwClientStage::IndRegisterSent | WlfwClientStage::IndRegistered => "WLFW IND_REG",
+                WlfwClientStage::CapSent | WlfwClientStage::CapReceived => "WLFW CAP",
+                WlfwClientStage::MsaInfoSent | WlfwClientStage::MsaInfoAcked => "WLFW MSA_INFO",
+                WlfwClientStage::MsaReadySent | WlfwClientStage::WaitingFwReadyInd => "WLFW MSA_READY",
+                WlfwClientStage::WlanCfgSent | WlfwClientStage::WlanCfgAcked => "WLFW WLAN_CFG",
+                WlfwClientStage::WlanModeSent => "WLFW WLAN_MODE",
+                WlfwClientStage::Ready => "WLFW READY",
+                WlfwClientStage::Error(_) => "WLFW QMI ERR",
+            };
             self.snap.wifi_ce_dma_ready = self.ce_tx_ring_phys != 0 && self.ce_rx_ring_phys != 0;
+            self.snap.wifi_ipv4 = self.net_session.ip_addr;
+            self.snap.wifi_dhcp_bound = self.net_session.dhcp_state == DhcpState::Bound;
             if let Some(bt) = self.bt_ctrl.as_ref() {
                 self.snap.bt_stage = bt.stage;
                 self.snap.bt_stage_label = bt.stage.short_label();
@@ -183,9 +230,23 @@ mod target_rt {
                     wf.stage,
                     WifiHwStage::WmiInitialized | WifiHwStage::Scanning | WifiHwStage::Associating | WifiHwStage::Connected
                 );
-                self.snap.wifi_detail_label = match wf.last_error {
-                    Some(e) => e.as_str(),
-                    None => self.ipc.stage.short_label(),
+                self.snap.wifi_detail_label = if matches!(wf.last_error, Some(WifiHwError::ModemMsaQmiPending)) {
+                    if !self.ipc.smem.valid {
+                        "SMEM $TOC UNINITIALIZED"
+                    } else if self.modem_runtime != ModemRuntimeState::ModemOnline {
+                        self.snap.modem_boot_action_label
+                    } else if !self.ipc.glink_ipcrtr_open {
+                        "MODEM UP / WAIT GLINK"
+                    } else if !self.ipc.wlfw_endpoint.online {
+                        "GLINK OPEN / WAIT WLFW"
+                    } else {
+                        self.snap.wlfw_stage_label
+                    }
+                } else {
+                    match wf.last_error {
+                        Some(e) => e.as_str(),
+                        None => self.ipc.stage.short_label(),
+                    }
                 };
             }
         }
@@ -194,36 +255,139 @@ mod target_rt {
     pub static HANOIP_WIRELESS: crate::sync::Spinlock<Coordinator> =
         crate::sync::Spinlock::new(Coordinator::uninit());
 
+    fn format_modem_b_ext(seg_idx: u16, out: &mut [u8; 10]) -> &str {
+        out[..7].copy_from_slice(b"modem.b");
+        out[7] = b'0' + ((seg_idx / 10) % 10) as u8;
+        out[8] = b'0' + (seg_idx % 10) as u8;
+        out[9] = 0;
+        core::str::from_utf8(&out[..9]).unwrap_or("modem.b00")
+    }
+
     pub fn init_shared_power_and_ipc(coord: &mut Coordinator) {
         if let Some(ptr) = rpmh::read_cmd_db_phys_ptr() {
             if let Ok(db) = rpmh::parse_live_cmd_db(ptr) {
                 let _ = coord.power.rsc.init(db);
             }
+        } else if let Ok(db) = rpmh::parse_live_cmd_db(0x85F2_0000) {
+            let _ = coord.power.rsc.init(db);
         } else {
-            // Check canonical AOP CMD-DB physical address inside `xbl_aop_mem@85e00000` if mapped
-            if let Ok(db) = rpmh::parse_live_cmd_db(0x85F2_0000) {
-                let _ = coord.power.rsc.init(db);
-            } else {
-                let _ = coord.power.rsc.init(CmdDbSummary::empty());
+            let _ = coord.power.rsc.init(CmdDbSummary::empty());
+        }
+
+        // Assert shared wireless + modem proxy rails before probing/booting modem IPC
+        let _ = coord.power.power_up_modem_proxy();
+        let _ = coord.power.power_up_wifi();
+
+        let mut smem_bus = Sm7150SmemBus;
+        let (runtime_state, toc, smp2p) = qcom_ipc::detect_modem_runtime_state(&smem_bus);
+        coord.modem_runtime = runtime_state;
+        coord.ipc.smem = toc;
+        coord.ipc.smp2p_wlan_fatal_irq = smp2p.is_wlan_fatal();
+        coord.ipc.tz_pas_supported = qcom_ipc::query_tz_pas_modem_supported();
+
+        match runtime_state {
+            ModemRuntimeState::ModemOnline => {
+                coord.ipc.stage = ModemWlanStage::ModemOnlineWaitingGlink;
+                coord.snap.modem_boot_action_label = "SKIPPED (ALREADY ONLINE)";
+            }
+            ModemRuntimeState::SmemUnavailable | ModemRuntimeState::Unprobed => {
+                coord.ipc.stage = ModemWlanStage::SmemUnmappedOrBlank;
+                coord.snap.modem_boot_action_label = "SMEM UNAVAILABLE";
+            }
+            ModemRuntimeState::ModemCrashed(_) => {
+                coord.ipc.stage = ModemWlanStage::SmemTocValidModemOffline;
+                coord.snap.modem_boot_action_label = "MODEM CRASHED";
+            }
+            ModemRuntimeState::ModemOffline => {
+                coord.ipc.stage = ModemWlanStage::SmemTocValidModemOffline;
             }
         }
 
-        if let Ok(toc) = qcom_ipc::probe_live_smem_toc() {
-            coord.ipc.smem = toc;
-            coord.ipc.stage = ModemWlanStage::SmemTocValidModemOffline;
-        } else {
-            coord.ipc.stage = ModemWlanStage::SmemUnmappedOrBlank;
-        }
-        coord.ipc.tz_pas_supported = qcom_ipc::query_tz_pas_modem_supported();
-
+        // Scan `modem_a` and perform HLOS TZ PAS PIL boot ONLY if modem DSP is genuinely offline
         if let Some(modem_part) = ufs_hanoip::find_ro_firmware_partition(&["modem_a", "modem", "vendor_firmware_mnt"]) {
             let mut reader = UfsRoFirmwareReader { part: modem_part };
             if let Ok((cnt, elf_opt)) = vfat_ro::scan_modem_wlan_firmware_presence(&mut reader) {
                 coord.ipc.modem_fw_files_found = cnt;
                 coord.snap.modem_elf_valid = elf_opt.is_some();
-                if cnt > 0 && coord.ipc.smem.valid && !coord.ipc.wlfw_endpoint.online {
-                    coord.ipc.stage = ModemWlanStage::ModemElfLoadedNeedTzAuth;
+            }
+
+            if coord.modem_runtime == ModemRuntimeState::ModemOffline && coord.ipc.tz_pas_supported {
+                if let Ok((vol, dir_clus)) = vfat_ro::open_image_directory(&mut reader) {
+                    let mut mdt_buf = vec![0u8; 65536];
+                    if let Ok(mdt_len) = vfat_ro::read_named_file_in_dir(&mut reader, &vol, dir_clus, "modem.mdt", &mut mdt_buf) {
+                        let mut phdrs = [Elf32ProgramHeader::empty(); 48];
+                        if let Ok((_ehdr, ph_count)) = vfat_ro::parse_elf32_program_headers(&mdt_buf[..mdt_len], &mut phdrs) {
+                            coord.snap.modem_elf_valid = true;
+                            let mut seg_tuples = [(0u16, 0u32, 0u32, 0u32, 0u32, 0u32); 48];
+                            for i in 0..ph_count {
+                                let p = phdrs[i];
+                                seg_tuples[i] = (p.index, p.p_type, p.p_paddr, p.p_filesz, p.p_memsz, p.p_flags);
+                            }
+                            let mut pil = Sm7150ModemPilBackend;
+                            match qcom_ipc::execute_modem_pil_boot_if_offline(
+                                &smem_bus,
+                                &mut pil,
+                                &mdt_buf[..mdt_len],
+                                &seg_tuples[..ph_count],
+                                |seg_idx, _filesz, cb| {
+                                    let mut name_buf = [0u8; 10];
+                                    let seg_name = format_modem_b_ext(seg_idx, &mut name_buf);
+                                    vfat_ro::stream_named_file_in_dir(&mut reader, &vol, dir_clus, seg_name, |off, chunk| {
+                                        cb(off, chunk).map_err(|_| vfat_ro::VfatRoError::Io("PIL OOB"))
+                                    })
+                                    .map_err(|_| qcom_ipc::IpcError::FirmwareLoadFailed)
+                                },
+                            ) {
+                                Ok(ModemBootAction::BootedViaTzPas { .. }) => {
+                                    coord.ipc.stage = ModemWlanStage::ModemOnlineWaitingGlink;
+                                    coord.modem_runtime = ModemRuntimeState::ModemOnline;
+                                    coord.snap.modem_boot_action_label = "BOOTED VIA TZ PAS";
+                                }
+                                Ok(ModemBootAction::SkippedAlreadyOnline) => {
+                                    coord.ipc.stage = ModemWlanStage::ModemOnlineWaitingGlink;
+                                    coord.snap.modem_boot_action_label = "SKIPPED (ALREADY ONLINE)";
+                                }
+                                Ok(_) | Err(_) => {
+                                    coord.ipc.stage = ModemWlanStage::ModemElfLoadedNeedTzAuth;
+                                    coord.snap.modem_boot_action_label = "TZ PAS FAILED";
+                                }
+                            }
+                        }
+                    }
                 }
+            }
+        }
+
+        // Attach SMEM GLINK descriptor/FIFOs and advance bounded GLINK -> QRTR -> SERVREG -> WLFW handshake
+        if toc.modem_partition_found {
+            let poff = toc.modem_part_offset as usize;
+            let psize = toc.modem_part_size as usize;
+            if coord.glink_pipe.is_none() {
+                if let Ok(pipe) = GlinkSmemPipePair::attach_or_alloc(&mut smem_bus, poff, psize, qcom_ipc::GLINK_DEFAULT_TX_FIFO_LEN) {
+                    coord.glink_pipe = Some(pipe);
+                }
+            }
+            if let Some(mut pipe) = coord.glink_pipe {
+                for _ in 0..64 {
+                    let _ = coord.qrtr.step_tx(&mut smem_bus, &mut coord.glink_client, &mut pipe, &coord.ipc);
+                    let mut glink = coord.glink_client.clone();
+                    let mut qrtr = coord.qrtr.clone();
+                    let mut ipc = coord.ipc;
+                    let rx_res = glink.poll_rx(&mut smem_bus, &mut pipe, 8, |payload| {
+                        let _ = qrtr.ingest_packet(payload, &mut ipc);
+                    });
+                    coord.glink_client = glink;
+                    coord.qrtr = qrtr;
+                    coord.ipc = ipc;
+                    coord.ipc.glink_ipcrtr_open = coord.glink_client.is_channel_open();
+                    if coord.qrtr.wlfw.stage.is_ready() || rx_res.is_err() {
+                        break;
+                    }
+                    for _ in 0..256 {
+                        core::hint::spin_loop();
+                    }
+                }
+                coord.glink_pipe = Some(pipe);
             }
         }
         let _ = qcom_ipc::ring_apcs_modem_glink_doorbell();
@@ -303,10 +467,22 @@ mod target_rt {
             }
         }
 
-        let msa_qmi = coord.ipc.wlfw_endpoint.online;
-        let bus = Sm7150IcnssHwBus::new_gated(icnss_mapped, power_ok, msa_qmi, coord.ce_tx_ring_phys);
+        let msa_qmi = coord.ipc.wlfw_endpoint.online && coord.qrtr.wlfw.stage.is_ready();
+        let bus = Sm7150IcnssHwBus::new_with_rings(
+            icnss_mapped,
+            power_ok,
+            msa_qmi,
+            coord.ce_tx_ring_phys,
+            coord.ce_rx_ring_phys,
+        );
         let mut wifi = Wcn3990WifiController::new(bus, cfg);
         wifi.power_rails_on = power_ok;
+        if msa_qmi {
+            wifi.mark_ipc_wlfw_verified();
+        }
+        if cfg.mac_found {
+            coord.net_session.mac = cfg.mac_addr;
+        }
         if let Err(e) = wifi.validate_platform() {
             wifi.last_error = Some(e);
         } else if msa_qmi && coord.ce_tx_ring_phys != 0 && coord.ce_rx_ring_phys != 0 {
@@ -426,6 +602,39 @@ pub fn wifi_scan_hardware(
     }
     coord.refresh_snapshot();
     Ok(limit)
+}
+
+#[cfg(not(test))]
+pub fn wifi_connect_with_passphrase(
+    ssid: &str,
+    bssid: [u8; 6],
+    sec: Iee80211Security,
+    passphrase: &[u8],
+) -> Result<(), &'static str> {
+    let mut coord = target_rt::HANOIP_WIRELESS.lock();
+    if sec == Iee80211Security::Wpa3Sae {
+        return Err("EOPNOTSUPP: WPA3-SAE Dragonfly not implemented; use Open or WPA2-PSK");
+    }
+    if matches!(sec, Iee80211Security::WpaPsk | Iee80211Security::Wpa2Psk) {
+        let pmk = crate::drivers::wifi_net::derive_wpa2_pmk(passphrase, ssid.as_bytes())
+            .map_err(|e| e.as_str())?;
+        let spa = coord.net_session.mac;
+        coord.eapol = Some(crate::drivers::wifi_net::EapolFourWayHandshake::new(
+            pmk,
+            bssid,
+            spa,
+            [0x49u8; 32],
+        ));
+    } else {
+        coord.eapol = None;
+    }
+    let Some(wf) = coord.wifi_ctrl.as_mut() else {
+        return Err("ENODEV: WCN3990 Wi-Fi controller uninitialized");
+    };
+    let has_psk = !passphrase.is_empty();
+    let res = wf.connect_with_security(ssid, bssid, sec, has_psk).map_err(|e| e.as_str());
+    coord.refresh_snapshot();
+    res
 }
 
 #[cfg(not(test))]

@@ -436,6 +436,8 @@ pub struct ProbeApertureMapResult {
     pub smem_mapped: bool,
     pub apcs_ipc_mapped: bool,
     pub tcsr_mutex_mapped: bool,
+    pub modem_pil_region_mapped: bool,
+    pub wlan_msa_region_mapped: bool,
 }
 
 impl ProbeApertureMapResult {
@@ -456,6 +458,8 @@ impl ProbeApertureMapResult {
             smem_mapped: false,
             apcs_ipc_mapped: false,
             tcsr_mutex_mapped: false,
+            modem_pil_region_mapped: false,
+            wlan_msa_region_mapped: false,
         }
     }
 }
@@ -907,6 +911,16 @@ pub fn map_hanoip_probe_apertures(
         crate::drivers::qcom_ipc::HANOIP_TCSR_MUTEX_BASE,
         crate::drivers::qcom_ipc::HANOIP_TCSR_MUTEX_MAP_SIZE,
     );
+    let modem_pil_region_mapped = map_nomap_or_already_mapped(
+        pt_mgr,
+        crate::drivers::qcom_ipc::HANOIP_MODEM_REGION_PHYS_BASE,
+        crate::drivers::qcom_ipc::HANOIP_MODEM_REGION_SIZE,
+    );
+    let wlan_msa_region_mapped = map_nomap_or_already_mapped(
+        pt_mgr,
+        crate::drivers::qcom_ipc::HANOIP_WLAN_MSA_PHYS_BASE,
+        crate::drivers::qcom_ipc::HANOIP_WLAN_MSA_SIZE,
+    );
 
     crate::drivers::geni_uart::SE3_UART_MAPPED
         .store(se3_uart_mapped, core::sync::atomic::Ordering::Release);
@@ -926,6 +940,10 @@ pub fn map_hanoip_probe_apertures(
         .store(apcs_ipc_mapped, core::sync::atomic::Ordering::Release);
     crate::drivers::qcom_ipc::TCSR_MUTEX_MAPPED
         .store(tcsr_mutex_mapped, core::sync::atomic::Ordering::Release);
+    crate::drivers::qcom_ipc::MODEM_PIL_REGION_MAPPED
+        .store(modem_pil_region_mapped, core::sync::atomic::Ordering::Release);
+    crate::drivers::qcom_ipc::WLAN_MSA_REGION_MAPPED
+        .store(wlan_msa_region_mapped, core::sync::atomic::Ordering::Release);
 
     let res = ProbeApertureMapResult {
         spmi_core_mapped,
@@ -943,6 +961,8 @@ pub fn map_hanoip_probe_apertures(
         smem_mapped,
         apcs_ipc_mapped,
         tcsr_mutex_mapped,
+        modem_pil_region_mapped,
+        wlan_msa_region_mapped,
     };
     *PROBE_APERTURES.lock() = res;
     res

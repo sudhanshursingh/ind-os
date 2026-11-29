@@ -13,6 +13,7 @@ pub mod ufs_queue_lifecycle;
 pub mod virtio_blk;
 pub mod wcn3990_bt;
 pub mod wcn3990_wifi;
+pub mod wifi_net;
 
 pub use gicv2::{GicV2, GIC, SPURIOUS_IRQ};
 pub use gicv3::{
