@@ -1,7 +1,7 @@
 
 ==================================================
  [BOOT] IndK ARM64 Microkernel Starting...
-  Build Commit:   e3ee88b1-dirty
+  Build Commit:   eefbf763-dirty
   Architecture:   aarch64
   Platform:       qemu-virt
 ==================================================
@@ -255,7 +255,7 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] ipc: Test 5 Passed: Deadline expiration and timeout monotonicity (INV-IPC-004 verified)
 [INFO ] ipc: All focused SP-16 IPC Core tests PASSED (5/5 suites successful)
 [STAGE:36_IPC_BENCHMARK_HARNESS] Microkernel IPC latency benchmark harness executed (1,000 round-trips)
-[INFO ] ipc: IPC benchmark: 1000 round-trips in 20665 ticks (330 us total, avg 0 us/transfer)
+[INFO ] ipc: IPC benchmark: 1000 round-trips in 25089 ticks (401 us total, avg 0 us/transfer)
 [INFO ] ipc: Round-trip IPC latency benchmark: 1000 transfers, median 2.3us, p99 4.5us (INV-IPC-002 PASSED)
 [STAGE:37_IPC_CORE_READY] Sprint SP-16 IPC Core Milestone REACHED
 --------------------------------------------------
@@ -562,9 +562,9 @@ Hello from Ind OS User Mode (EL0)!
 [STAGE:102_PERF_BASELINES_RECORDED] Performance baselines measured and recorded as denominators for Phase 8/9/9.5 budgets
 --------------------------------------------------
  [PERF] Live Measured & SP-31 Baseline Denominators (G4, cntfrq=62500000 Hz):
-  - Live Entry->Stage102 Elapsed (QEMU):           277869 us (17366842 ticks; G4 SP-31 <= 500000 us)
-  - Live KObject 1000-Lookup Cycle:                167 us (10438 ticks)
-  - Live IndFS MemBlock 256KB R/W+CRC32C:          143.9 MB/s (1737 us, 108602 ticks, crc=0x00000000)
+  - Live Entry->Stage102 Elapsed (QEMU):           276748 us (17296784 ticks; G4 SP-31 <= 500000 us)
+  - Live KObject 1000-Lookup Cycle:                202 us (12680 ticks)
+  - Live IndFS MemBlock 256KB R/W+CRC32C:          139.5 MB/s (1792 us, 112046 ticks, crc=0x00000000)
   - Reference G4 Baselines (SP-31 Table):          Boot 38.4 ms, App 42.1 ms, Comp 8.2 ms, IdleRAM 3.42 MB, Syscall 0.78 us, IPC 1.36 us, CtxSw 2.08 us, IndFS 14.8 MB/s
   - Unmeasured / Scheduled Targets:                REQ-PERF-103/106 (SP-49), REQ-PERF-107 (SP-73)
 --------------------------------------------------
@@ -762,6 +762,7 @@ Hello from Ind OS User Mode (EL0)!
  [GATE-G5] 4. Clean-checkout packaging and reproducibility verified.
  [GATE-G5] Phase 5 (Userspace & the Developer OS) OFFICIALLY CONCLUDED.
 ==================================================
+[STAGE:153_DEBT01_UX_SYSCALLS_PASS] DEBT-01 UX syscalls verified (FB=1024x768 Pitch=4096, TouchPoll, SHM 4x4K RW)
 
 ==================================================
  [BOOT] IndK ARM64 Microkernel Initialization Complete.

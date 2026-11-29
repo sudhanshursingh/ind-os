@@ -19,9 +19,9 @@
 | 8 | **Physical Side Buttons** | `K58` Assistant Key + Volume Up/Down GPIO inputs | **WORKS** | Debounced K58 short/long switch parity wired (`touch_controller_core.rs` + `kernel/src/ui/a11y.rs`). |
 | 9 | **Serial Console (UART)** | QUPv3 SE3 (`0x0088_C000`) / SE8 (`0x00A8_8000`) | **PARTIAL / DISABLED** | Probe validates GCC Wrap0 clocks; physical TX serial console disabled (`console_base = 0`); output via display HUD (`SP-73`). |
 | 10 | **Mass Storage (UFS 2.1)** | SKhynix 128 GB UFSHCI (`0x01D8_4000`) | **PARTIAL (Read-Only Guard)** | Clock-gated UFSHCI register probe + in-RAM IndFS WAL crash recovery (`SP-74/75`). Physical NAND writes **strictly blocked** by `INV-UFS-JRN-003` (`UNAVAILABLE` for persistence). |
-| 11 | **Power Management (PMIC)** | Qualcomm PM7150 / PM7150L SPMI & Fuel Gauge | **UNAVAILABLE** | No physical SPMI or battery ADC driver (`SP-80/81` mocks purged in `efe308b`). |
-| 12 | **Thermal Management** | Qualcomm TSENS (`0x01F0_8000`) | **UNAVAILABLE** | No physical TSENS driver (`SP-82` mock purged in `efe308b`). |
-| 13 | **USB Interface** | Synopsys DWC3 USB (`0x0A60_0000`) | **UNAVAILABLE** | No DWC3 USB runtime driver (`SP-84/85` unimplemented). |
-| 14 | **Wi-Fi / Bluetooth** | Qualcomm WCN3990 | **UNAVAILABLE** | No radio, IPC-QMI, or firmware loader on `hanoip` (`SP-86..88` unimplemented). |
-| 15 | **Audio / Sensors / Camera / Biometrics** | WCD9385 / IMU / Spectra 350L / FPC1020 | **UNAVAILABLE** | Zero physical drivers implemented (`SP-89..95` unimplemented). |
+| 11 | **Power Management (PMIC)** | Qualcomm PM7150 / PM7150L (`qcom,pm6150` / `qcom,pm6150l` on `qcom,spmi@c440000`) | **UNAVAILABLE** | No physical SPMI or battery ADC driver (`SP-80/81` mocks purged in `efe308b`). Protocol/bounds layer only in `hanoip_subsystems.rs`. |
+| 12 | **Thermal Management** | Qualcomm TSENS (`tsens@c222000` / `c223000`, `qcom,tsens24xx`) | **UNAVAILABLE** | No physical TSENS driver (`SP-82` mock purged in `efe308b`; earlier drafts cited `0x01F0_8000`). Hysteresis policy in `hanoip_subsystems.rs`. |
+| 13 | **USB Interface** | Synopsys DWC3 USB (`ssusb@a600000` / `dwc3@a600000`) | **UNAVAILABLE** | No DWC3 USB runtime driver (`SP-84/85` unimplemented). Event-ring cursor bounds only in `hanoip_subsystems.rs`. |
+| 14 | **Wi-Fi / Bluetooth** | Qualcomm WCN3990 (`qcom,icnss@18800000`, `qca,wcn3990`) | **UNAVAILABLE** | No radio, IPC-QMI, or firmware loader on `hanoip` (`SP-86..88` unimplemented). §14.3 non-TCB digest gate only in `hanoip_subsystems.rs`. |
+| 15 | **Audio / Sensors / Camera / Biometrics** | WCD9385 / LPASS (`0x6240_0000`) / IMU / Spectra 350L / FPC1020 | **UNAVAILABLE** | Zero physical drivers implemented (`SP-89..95` unimplemented). PCM geometry & timestamp guard only in `hanoip_subsystems.rs`. |
 | 16 | **Neural Accelerator (DSP)** | Qualcomm Hexagon 688 DSP | **OUT-OF-SCOPE (`Rule N-01`)** | Closed-source proprietary blob excluded from TCB per Rule N-01. |

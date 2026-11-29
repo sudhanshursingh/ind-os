@@ -1,6 +1,6 @@
 {
   "gate": "G4",
-  "timestamp_utc": "2026-11-28T21:04:45Z",
+  "timestamp_utc": "2026-11-29T02:32:50Z",
   "files": {
     "docs/evidence/gate-g4-audit-report.md": "16d39c9dd872d2b6181719c621837bba53179f1bc505b730908dc015d470dc8a",
     "docs/evidence/G4-live-revalidation.md": "f2d0f6ef06d11e68345101559dfabf5b51b45679a0593b48ed9e22836c19e5cc",
@@ -8,12 +8,12 @@
     "docs/architecture/hal-interface.md": "1275b90f8a15e6a60ea94ae7f9a54376d72a8a811d2902e170b6be348364a7ec",
     "docs/architecture/def-001-002-sunset-review.md": "c5854ca3ed46525060bb1fcca5e6d5c172a75ff765145fce4724afbb4c1425c6",
     "docs/evidence/golden-boot-g4.log": "c534b6ae5a5190918e2cb83dbde7286ee178bf519d65b7f05223d7c2b9611cc9",
-    "evidence/G4/qemu_g4_live.log": "92ab03a0fc426cb73bb9af449f7117229db302b534df032b04f7a8d09123c556",
-    "evidence/G4/qemu_g4_live.meta.json": "50275075449052369fbd86bbadbf1e8ebe51c8f6b9255fc9681a94d2733d7c74",
-    "evidence/G4/qemu_virtio_attach.log": "bbccaf3997d7313afd363424ada792ad524a05484dfc7aa08372816acaf1d91b",
-    "evidence/G4/qemu_virtio_attach.meta.json": "ab46e531c69f5523a8b424d9bb7c8e57692333a0a63dc4fb9992d77dcbdbdb4a",
-    "evidence/G4/qemu_smp4_live.log": "78afce0ecd0c649f23abaeddc0b860cedf9a0ee61cf977da77424557d7c3e4d5",
-    "evidence/G4/qemu_smp4_live.meta.json": "c631538dc9c5835eb669564177e0047d3b84430dbce3694e27f71e0c147b152e",
-    "evidence/G4/test_result_live.json": "8d307c0d828e6cf34acd408ebe573c9bef3759760818af51d570e57a7c99f56c"
+    "evidence/G4/qemu_g4_live.log": "cdd21a81a0388fc0c7b312c10f9c3bcaefb9bef6949ebf75065faa04274d30da",
+    "evidence/G4/qemu_g4_live.meta.json": "1d5963509a2e5c7f2cb0309e41f6c5b7cf922ed402ae61497d512902ccd15633",
+    "evidence/G4/qemu_virtio_attach.log": "1ce7ed475ac65cc8a3667b6178d43ecb1bd3662e6f97eff68360e11f90c2c508",
+    "evidence/G4/qemu_virtio_attach.meta.json": "7bcaec81b44c61f3d4593184e4e8fa05b77d54b767e913eaf8764eb67a9b10b6",
+    "evidence/G4/qemu_smp4_live.log": "74dc03c59e7fa863b5b2dc0c032b1fe844cad98231771cca4eb3ad1406b27dd2",
+    "evidence/G4/qemu_smp4_live.meta.json": "f5967bd7904e287b726f843e9ed13e3b7dfee129a44d8217514820127e0c7ab2",
+    "evidence/G4/test_result_live.json": "ce6c69ad22d27d31506dd63f8ceb86a5f2c39a3f0b16b5c3f364399846935b92"
   }
 }

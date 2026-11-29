@@ -1,13 +1,13 @@
 {
   "sprint": "SP-03",
-  "timestamp_utc": "2026-11-28T20:35:32Z",
+  "timestamp_utc": "2026-11-29T02:32:00Z",
   "overall_status": "PASS",
   "exit_code": 0,
   "source_artifacts": {
     "kernel_elf": "kernel/target/aarch64-unknown-none/debug/indk",
-    "kernel_elf_sha256": "29eee9b7c59fbd0bff1012e97d3d3612f86799640a6b556e5032377ef9b1eb6c",
+    "kernel_elf_sha256": "d03eb045e5bae54ea9fe60dbd596c294a77eb6f0e15605018bf02f7f9f590664",
     "effective_binary": "kernel/target/aarch64-unknown-none/debug/indk.bin",
-    "effective_binary_sha256": "ca26de121e75b8ef3030b63de4398e0640bd31a54e5f727475231f375494710b",
+    "effective_binary_sha256": "e03f7de8cad742358e3c36aa42ad3984b49c66aa39154e5e2d9dc3b25370de6a",
     "source_dtb": "tools/hanoip_assets/hanoip.dtb",
     "source_dtb_sha256": "e22b4dbf87da80cea78ce5ef435a6d8769244802428d73c35312967462b39f0e"
   },
@@ -17,7 +17,7 @@
       "status": "PASS",
       "exit_code": 1,
       "qemu_invoked": true,
-      "supplied_target_sha256": "ca26de121e75b8ef3030b63de4398e0640bd31a54e5f727475231f375494710b",
+      "supplied_target_sha256": "e03f7de8cad742358e3c36aa42ad3984b49c66aa39154e5e2d9dc3b25370de6a",
       "supplied_dtb_sha256": "fbc4e3827e735d68426a0e26e60015571048fdc8d06f64771b426cdb49e7c002",
       "reason": "QEMU deterministically rejected corrupted DTB before kernel boot."
     },
@@ -26,7 +26,7 @@
       "status": "PASS",
       "exit_code": 1,
       "qemu_invoked": true,
-      "supplied_target_sha256": "e4bccad5efef73d0d72d78ecf7d9e18b5e833b12759b650d181f7d799dd4fa90",
+      "supplied_target_sha256": "8229f4d766cf61baf0269e4e26a2a9aed2ff33f5f203ed5fcfbaac2682b1ab8f",
       "supplied_dtb_sha256": null,
       "reason": "QEMU rejected corrupted kernel ELF prior to guest execution."
     },

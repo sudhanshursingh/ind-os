@@ -1,0 +1,75 @@
+{
+  "gate": "GATE-G9",
+  "phase": "Phase 9 \u2014 Moto G60 (hanoip) Bring-Up & HAL Protocol Audit (SP-70..109)",
+  "timestamp_utc": "2026-11-29T02:33:11Z",
+  "verdict": "PARTIAL (SW/HAL PROTOCOL + SP-70..73/76..79 HW VERIFIED; SP-80..109 DRIVERS UNAVAILABLE)",
+  "counts": {
+    "hal_unit_tests": {
+      "kernel/src/hal/platform/hanoip_subsystems.rs": 5,
+      "kernel/src/hal/platform/hanoip.rs": 1,
+      "kernel/src/hal/platform/ufs_hanoip.rs": 1,
+      "kernel/src/hal/platform/display_panel.rs": 1,
+      "kernel/src/hal/platform/geni_spi.rs": 2
+    },
+    "ux_host_tests": 131,
+    "emulator_ui_tests": 42,
+    "security_spine_ui_tests": 11,
+    "checks_passed": 28,
+    "checks_failed": 0
+  },
+  "fastboot_readonly_probe": {
+    "fastboot_present": true,
+    "hanoip_attached": true,
+    "vars": {
+      "product": "hanoip",
+      "board": "hanoip",
+      "sku": "XT2135-2",
+      "current-slot": "b",
+      "slot-successful:_b": "yes",
+      "securestate": "flashing_unlocked",
+      "battery-voltage": "4242"
+    }
+  },
+  "explicit_open_items": [
+    "SP-80..85 physical drivers UNAVAILABLE (PMIC PM6150/SPMI, fuel gauge, TSENS thermal, USB DWC3)",
+    "SP-86..95 physical drivers UNAVAILABLE (WCN3990 Wi-Fi/BT, LPASS/audio, IMU/ALS/mag sensors)",
+    "SP-74..75 UFS NAND physical writes blocked by INV-UFS-JRN-003 (Rule N-06)",
+    "SP-96..109 physical bring-up, 10x cold boot reproducibility, and G9.5 HW benchmarks NOT STARTED",
+    "DEBT-03 physical hanoip Security Spine UI re-exercise pending Founder RAM boot"
+  ],
+  "frozen_touchscreen_diff": "EMPTY (29e34ad intact)",
+  "files": {
+    "docs/architecture/hardware-compatibility-matrix.md": {
+      "bytes": 4434,
+      "sha256": "55eeb9b71d156cd12d1524110307c5abb0536ecb76a0783c94227c755b65fc67"
+    },
+    "docs/evidence/MOTO-G60-PHYSICAL-HARDWARE-VALIDATION.md": {
+      "bytes": 13198,
+      "sha256": "963890ab3bd2dd77e7346a6e334d52f2840e078c14909a5f172847e429b86b50"
+    },
+    "docs/evidence/G9-live-revalidation.md": {
+      "bytes": 4935,
+      "sha256": "c65085cec8728c95c03061cf81a6c9204e3eaf08c0991b617d412eb7740d1b79"
+    },
+    "docs/evidence/sbom-phase9.json": {
+      "bytes": 2486,
+      "sha256": "de463a7c971db97987c18885122d76894e88a8b8389d508e9bbce7a98d915f91"
+    },
+    "kernel/src/hal/platform/hanoip_subsystems.rs": {
+      "bytes": 22673,
+      "sha256": "beb68540de140fdcaf21ab27736bb0b19fe1283507cd2dda2a22a0a4abddeeb3"
+    },
+    "kernel/src/hal/platform/hanoip.rs": {
+      "bytes": 20626,
+      "sha256": "56666893256cb2e89a5d0520d24b24945db1afa781d4ab53f924d8699881af2d"
+    },
+    "kernel/src/hal/platform/ufs_hanoip.rs": {
+      "bytes": 14227,
+      "sha256": "926ff8216f71f34eefe9f11149d1ccebbecd8a06b287a7ac7b8a51117d8ad9b4"
+    },
+    "kernel/src/hal/platform/display_panel.rs": {
+      "bytes": 5452,
+      "sha256": "7b6a8dfc9b396aaeab20f208863774a8cf292d72c000b4c327faaf7a3f9e1aba"
+    }
+  }
+}
