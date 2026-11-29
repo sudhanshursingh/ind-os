@@ -642,6 +642,17 @@ pub struct SystemSnapshot {
     pub pm6150_rtc_status: &'static str,
     pub backlight_mode_label: &'static str,
     pub backlight_hw_label: &'static str,
+    pub ufs_handoff_label: &'static str,
+    pub ufs_dtbo_merged: bool,
+    pub ufs_gdsc_reg: u32,
+    pub ufs_clk_mask: u16,
+    pub ufs_tlmm_rst: u32,
+    pub ufs_hce: u32,
+    pub ufs_hcs: u32,
+    pub ufs_ver: u32,
+    pub ufs_cap: u32,
+    pub ufs_utrlba: u32,
+    pub ufs_utrlrsr: u32,
 }
 
 impl SystemSnapshot {
@@ -710,6 +721,17 @@ impl SystemSnapshot {
             pm6150_rtc_status: "UNPROBED (HOST)",
             backlight_mode_label: "DTBO Pending",
             backlight_hw_label: "Pref Saved (Driver Pending)",
+            ufs_handoff_label: "UNPROBED (HOST)",
+            ufs_dtbo_merged: false,
+            ufs_gdsc_reg: 0,
+            ufs_clk_mask: 0,
+            ufs_tlmm_rst: 0,
+            ufs_hce: 0,
+            ufs_hcs: 0,
+            ufs_ver: 0,
+            ufs_cap: 0,
+            ufs_utrlba: 0,
+            ufs_utrlrsr: 0,
         }
     }
 }
@@ -6674,7 +6696,7 @@ fn render_diagnostics<S: PixelSurface + ?Sized>(
     draw_mono_string(surf, 64, 830, "DSI MODE:", pal.text1, 2);
     draw_mono_string(surf, 240, 830, snap.dsi_mode, if snap.display_verified { pal.ok } else { pal.warn }, 2);
     draw_mono_string(surf, 64, 876, "UFS PROBE:", pal.text1, 2);
-    draw_mono_string(surf, 240, 876, if snap.ufs_probed_ok { "RO VERIFIED" } else { "NOT MOUNTED (RO GUARD)" }, pal.warn, 2);
+    draw_mono_string(surf, 272, 876, if snap.ufs_probed_ok { "RO UFSHCI ACTIVE (0 WR)" } else { snap.ufs_handoff_label }, if snap.ufs_probed_ok { pal.ok } else { pal.warn }, 2);
 
     // Panel 3: Live Acquisition, Interrupts & Memory (`y = 980..1810`)
     draw_elevated_card(surf, SCREEN_MARGIN_X, 980, CONTENT_W, 820, RADIUS_L, pal.base1, false, false, pal);
@@ -6781,6 +6803,46 @@ fn render_diagnostics<S: PixelSurface + ?Sized>(
             if idx == 4 { ButtonRole::Primary } else { ButtonRole::Secondary },
             cap == Some(idx), k_focus == Some(idx), sc, pal,
         );
+    }
+
+    // Panel 4: SP-74 Stage U0 Read-Only Post-ABL UFS Handoff Discovery (`y = 1984..2244`)
+    draw_elevated_card(surf, SCREEN_MARGIN_X, 1984, CONTENT_W, 260, RADIUS_L, pal.base1, false, false, pal);
+    draw_string_aa(surf, 64, 2002, "UFS U0 Post-ABL Handoff (Read-Only)", pal.accent, pal.base1, 2);
+    let dtbo_tag = if snap.ufs_dtbo_merged { "DTBO:MERGED" } else { "DT:BASE/NO-DTBO" };
+    let dtbo_w = crate::ui::font::measure_str_px(dtbo_tag, 2) + 32;
+    draw_pill_badge(
+        surf,
+        (SCREEN_MARGIN_X + CONTENT_W - 28).saturating_sub(dtbo_w),
+        1996,
+        34,
+        dtbo_tag,
+        pal.surface_alt,
+        if snap.ufs_dtbo_merged { pal.ok } else { pal.warn },
+        2,
+    );
+    draw_mono_string(surf, 64, 2046, "STATE:", pal.text1, 2);
+    draw_mono_string(
+        surf,
+        186,
+        2046,
+        snap.ufs_handoff_label,
+        if snap.ufs_probed_ok { pal.ok } else { pal.warn },
+        2,
+    );
+
+    let reg_rows = [
+        (2092usize, "GDSC:", snap.ufs_gdsc_reg, "CLKS:", snap.ufs_clk_mask as u32, "RST:", snap.ufs_tlmm_rst),
+        (2138usize, "HCE:", snap.ufs_hce, "HCS:", snap.ufs_hcs, "VER:", snap.ufs_ver),
+        (2184usize, "CAP:", snap.ufs_cap, "UTL:", snap.ufs_utrlba, "RSR:", snap.ufs_utrlrsr),
+    ];
+    let mut b_hx = [0u8; 10];
+    for &(ry, l1, v1, l2, v2, l3, v3) in reg_rows.iter() {
+        draw_mono_string(surf, 60, ry, l1, pal.text1, 2);
+        draw_mono_string(surf, 162, ry, format_hex32_buf(v1 as u64, &mut b_hx), pal.text0, 2);
+        draw_mono_string(surf, 386, ry, l2, pal.text1, 2);
+        draw_mono_string(surf, 488, ry, format_hex32_buf(v2 as u64, &mut b_hx), pal.text0, 2);
+        draw_mono_string(surf, 712, ry, l3, pal.text1, 2);
+        draw_mono_string(surf, 804, ry, format_hex32_buf(v3 as u64, &mut b_hx), pal.text0, 2);
     }
 }
 

@@ -3648,4 +3648,35 @@ mod ux05_accessibility_and_cross_system_quality {
         assert_eq!(restored.brightness_percent(), 65);
         let _ = STORE_ALL_CAPS;
     }
+
+    #[test]
+    fn sp74_u0_diagnostics_telemetry_renders_cleanly() {
+        reset_telemetry_for_test();
+        let mut ui = IndosShellState::new();
+        let mut fb = alloc_fb();
+
+        let snap_host = collect_system_snapshot(10, true);
+        assert!(!snap_host.ufs_probed_ok);
+        assert!(snap_host.ufs_ro_guard);
+        assert!(!snap_host.ufs_dtbo_merged);
+        assert_eq!(snap_host.ufs_handoff_label, "UNPROBED (HOST)");
+
+        ui.navigate_to(ShellScreen::HardwareDiagnostics);
+        render_snap(&mut fb, &ui, &snap_host);
+
+        let mut snap_dtbo = snap_host;
+        snap_dtbo.ufs_probed_ok = true;
+        snap_dtbo.ufs_dtbo_merged = true;
+        snap_dtbo.ufs_handoff_label = "ABL INITIALIZED (HCE=1 DP=1)";
+        snap_dtbo.ufs_gdsc_reg = 0x8000_0000;
+        snap_dtbo.ufs_clk_mask = 0x01FF;
+        snap_dtbo.ufs_tlmm_rst = 0x0003;
+        snap_dtbo.ufs_hce = 0x0000_0001;
+        snap_dtbo.ufs_hcs = 0x0000_010F;
+        snap_dtbo.ufs_ver = 0x0000_0210;
+        snap_dtbo.ufs_cap = 0x0187_031F;
+        snap_dtbo.ufs_utrlba = 0x8050_0000;
+        snap_dtbo.ufs_utrlrsr = 0x0000_0001;
+        render_snap(&mut fb, &ui, &snap_dtbo);
+    }
 }

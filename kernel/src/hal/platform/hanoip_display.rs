@@ -585,12 +585,18 @@ fn pet_watchdog() {}
 #[cfg(not(test))]
 fn telemetry_ufs_ready() -> bool {
     let ufs_rep = super::ufs_hanoip::ufs_report();
-    ufs_rep.sp74_passed || ufs_rep.caps.device_present
+    ufs_rep.bootloader_left_ufs_initialized()
+        && ufs_rep.status == super::ufs_hanoip::UfsProbeStatus::ReadOnlyVerified
 }
 
 #[cfg(test)]
 fn telemetry_ufs_ready() -> bool {
     false
+}
+
+#[cfg(not(test))]
+fn telemetry_ufs_u0() -> super::ufs_hanoip::UfsHanoipReport {
+    super::ufs_hanoip::ufs_report()
 }
 
 #[cfg(not(test))]
@@ -2112,6 +2118,7 @@ pub fn dispatch_harness_event(ui: &mut ShellUiState, ev: KernelTouchPoint) -> bo
 pub fn collect_system_snapshot(uptime_sec: u32, timer_live: bool) -> crate::ui::SystemSnapshot {
     let tp = super::ilitek_tddi::get_report();
     let probes = super::hanoip_probes::hanoip_probes_report();
+    let ufs_rep = telemetry_ufs_u0();
     let (disp_ok, dsi_mode) = telemetry_display_panel();
     let (backlight_mode_label, backlight_hw_label) = telemetry_backlight();
     let (irq_ticks, gic_live) = telemetry_irq_ticks_and_gic();
@@ -2184,6 +2191,17 @@ pub fn collect_system_snapshot(uptime_sec: u32, timer_live: bool) -> crate::ui::
         pm6150_rtc_status: ts.pm6150_rtc_status,
         backlight_mode_label,
         backlight_hw_label,
+        ufs_handoff_label: ufs_rep.handoff_state.as_label(),
+        ufs_dtbo_merged: ufs_rep.dt_runtime_dtbo_merged,
+        ufs_gdsc_reg: ufs_rep.gdsc_reg,
+        ufs_clk_mask: ufs_rep.ufs_clk_mask,
+        ufs_tlmm_rst: ufs_rep.tlmm_reset_io,
+        ufs_hce: ufs_rep.reg_hce,
+        ufs_hcs: ufs_rep.reg_hcs,
+        ufs_ver: ufs_rep.reg_ver,
+        ufs_cap: ufs_rep.reg_cap,
+        ufs_utrlba: ufs_rep.reg_utrlba,
+        ufs_utrlrsr: ufs_rep.reg_utrlrsr,
     }
 }
 
@@ -2257,6 +2275,17 @@ pub fn collect_system_snapshot(uptime_sec: u32, timer_live: bool) -> crate::ui::
         pm6150_rtc_status: "UNPROBED (HOST)",
         backlight_mode_label,
         backlight_hw_label,
+        ufs_handoff_label: "UNPROBED (HOST)",
+        ufs_dtbo_merged: false,
+        ufs_gdsc_reg: 0,
+        ufs_clk_mask: 0,
+        ufs_tlmm_rst: 0,
+        ufs_hce: 0,
+        ufs_hcs: 0,
+        ufs_ver: 0,
+        ufs_cap: 0,
+        ufs_utrlba: 0,
+        ufs_utrlrsr: 0,
     }
 }
 

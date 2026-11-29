@@ -325,6 +325,73 @@ impl DtbMmioDevice {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DtbUfsInfo {
+    pub hc_found: bool,
+    pub hc_status_ok: bool,
+    pub hc_mem_base: u64,
+    pub hc_mem_size: u64,
+    pub hc_ice_base: u64,
+    pub hc_ice_size: u64,
+    pub hc_irq_spi: u32,
+    pub hc_iommus_present: bool,
+    pub hc_vcc_supply: bool,
+    pub hc_vccq2_supply: bool,
+    pub hc_vdd_hba_supply: bool,
+    pub phy_found: bool,
+    pub phy_status_ok: bool,
+    pub phy_has_compat: bool,
+    pub phy_base: u64,
+    pub phy_size: u64,
+    pub ice_found: bool,
+    pub ice_status_ok: bool,
+    pub ice_base: u64,
+    pub ice_size: u64,
+    pub bootargs_bootdevice_ufshc: bool,
+    pub bootargs_dtbo_idx: i16,
+    pub bootargs_slot_b: bool,
+    pub bootargs_full_len: u16,
+}
+
+impl DtbUfsInfo {
+    pub const fn empty() -> Self {
+        Self {
+            hc_found: false,
+            hc_status_ok: false,
+            hc_mem_base: 0,
+            hc_mem_size: 0,
+            hc_ice_base: 0,
+            hc_ice_size: 0,
+            hc_irq_spi: 0,
+            hc_iommus_present: false,
+            hc_vcc_supply: false,
+            hc_vccq2_supply: false,
+            hc_vdd_hba_supply: false,
+            phy_found: false,
+            phy_status_ok: false,
+            phy_has_compat: false,
+            phy_base: 0,
+            phy_size: 0,
+            ice_found: false,
+            ice_status_ok: false,
+            ice_base: 0,
+            ice_size: 0,
+            bootargs_bootdevice_ufshc: false,
+            bootargs_dtbo_idx: -1,
+            bootargs_slot_b: false,
+            bootargs_full_len: 0,
+        }
+    }
+
+    pub const fn is_runtime_dtbo_merged(&self) -> bool {
+        self.hc_found
+            && self.hc_status_ok
+            && self.phy_found
+            && self.phy_status_ok
+            && self.phy_has_compat
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct DtbInventory {
     pub totalsize: usize,
@@ -365,6 +432,7 @@ pub struct DtbInventory {
     pub dsi_bl_max_level: u32,
     pub dsi_bl_2bytes: bool,
     pub dispcc_found: bool,
+    pub ufs: DtbUfsInfo,
 }
 
 impl DtbInventory {
@@ -408,6 +476,7 @@ impl DtbInventory {
             dsi_bl_max_level: 0,
             dsi_bl_2bytes: false,
             dispcc_found: false,
+            ufs: DtbUfsInfo::empty(),
         }
     }
 
@@ -570,6 +639,10 @@ struct NodeFrame {
     has_reset_gpio: bool,
     has_irq_gpio: bool,
     is_chosen: bool,
+    has_iommus: bool,
+    has_vcc_supply: bool,
+    has_vccq2_supply: bool,
+    has_vdd_hba_supply: bool,
 }
 
 impl NodeFrame {
@@ -627,7 +700,32 @@ impl NodeFrame {
             has_reset_gpio: false,
             has_irq_gpio: false,
             is_chosen: false,
+            has_iommus: false,
+            has_vcc_supply: false,
+            has_vccq2_supply: false,
+            has_vdd_hba_supply: false,
         }
+    }
+}
+
+fn parse_dtbo_idx_from_bootargs(bs: &str) -> Option<i16> {
+    let key = "androidboot.dtbo_idx=";
+    let pos = bs.find(key)?;
+    let rest = &bs[pos + key.len()..];
+    let mut val = 0i16;
+    let mut any = false;
+    for b in rest.bytes() {
+        if b.is_ascii_digit() {
+            val = val.saturating_mul(10).saturating_add((b - b'0') as i16);
+            any = true;
+        } else {
+            break;
+        }
+    }
+    if any {
+        Some(val)
+    } else {
+        None
     }
 }
 
@@ -1022,6 +1120,48 @@ impl<'a> DtbParser<'a> {
                         }
 
                         if !frame.is_pinctrl_subtree
+                            && ((frame.has_compat && compat_s == "qcom,ufshc")
+                                || name_s == "ufshc@1d84000")
+                        {
+                            inv.ufs.hc_found = true;
+                            inv.ufs.hc_status_ok = frame.status_ok;
+                            inv.ufs.hc_mem_base = frame.reg_base;
+                            inv.ufs.hc_mem_size = frame.reg_size;
+                            inv.ufs.hc_ice_base = frame.reg_aux_base;
+                            inv.ufs.hc_ice_size = frame.reg_aux_size;
+                            inv.ufs.hc_irq_spi = if frame.timer_word_count >= 2 {
+                                frame.timer_words[1]
+                            } else {
+                                0
+                            };
+                            inv.ufs.hc_iommus_present = frame.has_iommus;
+                            inv.ufs.hc_vcc_supply = frame.has_vcc_supply;
+                            inv.ufs.hc_vccq2_supply = frame.has_vccq2_supply;
+                            inv.ufs.hc_vdd_hba_supply = frame.has_vdd_hba_supply;
+                        }
+                        if !frame.is_pinctrl_subtree
+                            && (name_s == "ufsphy_mem@1d87000"
+                                || (frame.has_compat
+                                    && (compat_s.contains("ufs-phy")
+                                        || compat_s.contains("qmp-v3-ufs-phy"))))
+                        {
+                            inv.ufs.phy_found = true;
+                            inv.ufs.phy_status_ok = frame.status_ok;
+                            inv.ufs.phy_has_compat = frame.has_compat;
+                            inv.ufs.phy_base = frame.reg_base;
+                            inv.ufs.phy_size = frame.reg_size;
+                        }
+                        if !frame.is_pinctrl_subtree
+                            && ((frame.has_compat && compat_s == "qcom,ice")
+                                || name_s == "ufsice@1d90000")
+                        {
+                            inv.ufs.ice_found = true;
+                            inv.ufs.ice_status_ok = frame.status_ok;
+                            inv.ufs.ice_base = frame.reg_base;
+                            inv.ufs.ice_size = frame.reg_size;
+                        }
+
+                        if !frame.is_pinctrl_subtree
                             && frame.has_compat
                             && (compat_s == "qcom,i2c-geni"
                                 || compat_s == "qcom,spi-geni"
@@ -1217,9 +1357,25 @@ impl<'a> DtbParser<'a> {
                         cur.no_map = true;
                     } else if prop_name == "reusable" {
                         cur.reusable = true;
+                    } else if prop_name == "iommus" {
+                        cur.has_iommus = true;
+                    } else if prop_name == "vcc-supply" {
+                        cur.has_vcc_supply = true;
+                    } else if prop_name == "vccq2-supply" {
+                        cur.has_vccq2_supply = true;
+                    } else if prop_name == "vdd-hba-supply" {
+                        cur.has_vdd_hba_supply = true;
                     } else if prop_name == "bootargs" && cur.is_chosen && prop_len > 0 {
                         let b_end = val.iter().position(|&b| b == 0).unwrap_or(val.len());
                         copy_bytes(&mut inv.bootargs, &mut inv.bootargs_len, &val[..b_end]);
+                        inv.ufs.bootargs_full_len = b_end.min(u16::MAX as usize) as u16;
+                        if let Ok(full_bs) = core::str::from_utf8(&val[..b_end]) {
+                            inv.ufs.bootargs_bootdevice_ufshc = full_bs.contains("1d84000.ufshc");
+                            inv.ufs.bootargs_slot_b = full_bs.contains("androidboot.slot_suffix=_b");
+                            if let Some(idx) = parse_dtbo_idx_from_bootargs(full_bs) {
+                                inv.ufs.bootargs_dtbo_idx = idx;
+                            }
+                        }
                     } else if prop_name == "qcom,qpnp-rtc-write" {
                         inv.pmic_rtc_write_enabled = true;
                     } else if prop_name == "qcom,mdss-dsi-bl-pmic-control-type" && prop_len > 0 {
@@ -2399,5 +2555,79 @@ mod tests {
         assert!(inv.wled_found && inv.wled_status_ok && inv.wled_cabc_enabled);
         assert!(inv.dsi_bl_is_dcs && !inv.dsi_bl_is_wled);
         assert_eq!(inv.dsi_bl_max_level, 255);
+    }
+
+    #[test]
+    fn dtb_ufs_base_vs_runtime_dtbo_discovery() {
+        let base_dtb = include_bytes!("../../../tools/hanoip_assets/hanoip.dtb");
+        let base_inv = DtbParser::from_bytes(base_dtb).unwrap().discover_inventory().unwrap();
+        assert!(base_inv.ufs.hc_found);
+        assert!(!base_inv.ufs.hc_status_ok, "Base hanoip.dtb leaves ufshc@1d84000 disabled");
+        assert_eq!(base_inv.ufs.hc_mem_base, 0x01D8_4000);
+        assert_eq!(base_inv.ufs.hc_mem_size, 0x3000);
+        assert_eq!(base_inv.ufs.hc_ice_base, 0x01D9_0000);
+        assert_eq!(base_inv.ufs.hc_ice_size, 0x8000);
+        assert_eq!(base_inv.ufs.hc_irq_spi, 0x109);
+        assert!(!base_inv.ufs.hc_iommus_present);
+        assert!(base_inv.ufs.phy_found);
+        assert!(!base_inv.ufs.phy_status_ok);
+        assert!(!base_inv.ufs.phy_has_compat, "Base hanoip.dtb omits ufsphy compatible");
+        assert_eq!(base_inv.ufs.phy_base, 0x01D8_7000);
+        assert_eq!(base_inv.ufs.phy_size, 0x0DDC);
+        assert!(base_inv.ufs.ice_found);
+        assert_eq!(base_inv.ufs.ice_base, 0x01D9_0000);
+        assert!(!base_inv.ufs.is_runtime_dtbo_merged());
+
+        let mut b = FdtBuilder::new();
+        b.begin_node("");
+        b.prop_u32("#address-cells", 2);
+        b.prop_u32("#size-cells", 2);
+
+        b.begin_node("chosen");
+        b.prop_str(
+            "bootargs",
+            "console=null androidboot.hardware=qcom androidboot.verifiedbootstate=orange androidboot.bootdevice=1d84000.ufshc androidboot.slot_suffix=_b androidboot.dtbo_idx=1",
+        );
+        b.end_node();
+
+        b.begin_node("soc");
+        b.prop_u32("#address-cells", 1);
+        b.prop_u32("#size-cells", 1);
+
+        b.begin_node("ufsice@1d90000");
+        b.prop_str("compatible", "qcom,ice");
+        b.prop_u32_pairs("reg", &[(0x01D9_0000, 0x8000)]);
+        b.end_node();
+
+        b.begin_node("ufsphy_mem@1d87000");
+        b.prop_str("compatible", "qcom,qmp-v3-ufs-phy");
+        b.prop_str("status", "okay");
+        b.prop_u32_pairs("reg", &[(0x01D8_7000, 0x0DDC)]);
+        b.end_node();
+
+        b.begin_node("ufshc@1d84000");
+        b.prop_str("compatible", "qcom,ufshc");
+        b.prop_str("status", "okay");
+        b.prop_u32_pairs("reg", &[(0x01D8_4000, 0x3000), (0x01D9_0000, 0x8000)]);
+        b.prop_u32_slice("interrupts", &[0, 0x109, 0]);
+        b.prop_u32("vcc-supply", 0x10);
+        b.prop_u32("vccq2-supply", 0x11);
+        b.prop_u32("vdd-hba-supply", 0x12);
+        b.end_node();
+
+        b.end_node();
+        b.end_node();
+
+        let rt_inv = DtbParser::from_bytes(&b.build(true, true))
+            .unwrap()
+            .discover_inventory()
+            .unwrap();
+        assert!(rt_inv.ufs.is_runtime_dtbo_merged());
+        assert!(rt_inv.ufs.bootargs_bootdevice_ufshc);
+        assert!(rt_inv.ufs.bootargs_slot_b);
+        assert_eq!(rt_inv.ufs.bootargs_dtbo_idx, 1);
+        assert!(rt_inv.ufs.bootargs_full_len > 120);
+        assert!(rt_inv.ufs.hc_vcc_supply && rt_inv.ufs.hc_vccq2_supply && rt_inv.ufs.hc_vdd_hba_supply);
+        assert!(!rt_inv.ufs.hc_iommus_present);
     }
 }
