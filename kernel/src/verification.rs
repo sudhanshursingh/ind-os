@@ -3723,4 +3723,7 @@ pub fn run_verification_stages(kernel_root: usize) {
     println!(" [GATE-G5] 4. Clean-checkout packaging and reproducibility verified.");
     println!(" [GATE-G5] Phase 5 (Userspace & the Developer OS) OFFICIALLY CONCLUDED.");
     println!("==================================================");
+
+    // Stage 153: DEBT-01 / DEF-001 Capability-Gated UX Syscalls (SYS_FB_INFO / SYS_TOUCH_POLL / SYS_SHM_MAP)
+    syscall::run_debt01_ux_syscall_verification();
 }

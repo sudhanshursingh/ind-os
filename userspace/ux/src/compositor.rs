@@ -13,6 +13,33 @@ pub const SYSTEM_OVERLAY_Z_BASE: u32 = 100_000;
 pub const CAP_DISPLAY_RENDER: u32 = 0x0001_0000;
 pub const CAP_DISPLAY_OVERLAY: u32 = 0x0002_0000;
 
+/// Kernel-userspace EL0 UX syscall numbers (`DEBT-01` / `DEF-001`).
+pub const SYS_FB_INFO: u64 = 12;
+pub const SYS_TOUCH_POLL: u64 = 13;
+pub const SYS_SHM_MAP: u64 = 14;
+
+/// C-ABI scanout metadata exchanged over `SYS_FB_INFO`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SyscallFbInfo {
+    pub width: u32,
+    pub height: u32,
+    pub pitch: u32,
+    pub bpp: u32,
+    pub phys_base: u64,
+    pub size_bytes: u64,
+}
+
+/// C-ABI input sample exchanged over `SYS_TOUCH_POLL`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SyscallTouchEvent {
+    pub event_type: u32,
+    pub x_or_code: i32,
+    pub y_or_value: i32,
+    pub flags: u32,
+}
+
 pub type DamageRegion = [Option<Rect>; MAX_DIRTY_RECTS];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -272,5 +299,14 @@ mod tests {
             key_code: 0,
         };
         assert_eq!(comp.route_input(&ev_app), Ok(app_id));
+    }
+
+    #[test]
+    fn test_debt01_ux_syscall_abi_contracts() {
+        assert_eq!(core::mem::size_of::<SyscallFbInfo>(), 32);
+        assert_eq!(core::mem::size_of::<SyscallTouchEvent>(), 16);
+        assert_eq!(SYS_FB_INFO, 12);
+        assert_eq!(SYS_TOUCH_POLL, 13);
+        assert_eq!(SYS_SHM_MAP, 14);
     }
 }

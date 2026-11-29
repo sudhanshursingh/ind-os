@@ -1,7 +1,7 @@
 
 ==================================================
  [BOOT] IndK ARM64 Microkernel Starting...
-  Build Commit:   28e24ffb-dirty
+  Build Commit:   94fe4441-dirty
   Architecture:   aarch64
   Platform:       qemu-virt
 ==================================================
@@ -21,12 +21,12 @@
 [INFO ] dtb: Inventory: status=Valid, source=DtbValidated, banks=1, total_ram=512 MB, reserved=0, mmio=3
 [INFO ] mm: Allocator window base: 0x40000000, size: 512 MB
 [STAGE:07_FRAME_ALLOCATOR] Page frame allocator initialized with bitmap
-[INFO ] mm: Physical frames: total 32768, reserved 204, free 32564
-[DEBUG] mm: Allocated test frame 1 at 0x40230000
-[DEBUG] mm: Allocated test frame 2 at 0x40234000
+[INFO ] mm: Physical frames: total 32768, reserved 205, free 32563
+[DEBUG] mm: Allocated test frame 1 at 0x40234000
+[DEBUG] mm: Allocated test frame 2 at 0x40238000
 [INFO ] mm: Frame allocation & free cycle passed (INV-MEM-003 verified)
 [STAGE:09_KERNEL_HEAP] Kernel dynamic heap allocator online
-[INFO ] heap: Kernel heap initialized at 0x40230000 (size: 1024 KB)
+[INFO ] heap: Kernel heap initialized at 0x40234000 (size: 1024 KB)
 [INFO ] ds: Intrusive doubly-linked list zero-allocation verification PASSED
 [DEBUG] heap: Active heap stats: used 64 bytes, free 1048512 bytes (alloc count 3)
 [INFO ] heap: Heap free & coalescing cycle PASSED (used: 0 B, dealloc count: 3)
@@ -70,25 +70,25 @@
 [INFO ] cpu: ARM64 CPU feature probe PASSED: TGran16 (Kernel) and TGran4 (User) verified
 [VERIFY:CPU_FEATURE_PROBE_OK]
 [STAGE:16B_KERNEL_PAGE_TABLES] Kernel 16KB translation regime (TTBR1_EL1) initialized
-[INFO ] mmu: Root 16KB L0 page table allocated at 0x40330000
+[INFO ] mmu: Root 16KB L0 page table allocated at 0x40334000
 [INFO ] mmu: Kernel identity and peripheral apertures mapped (32MB L2 DRAM & SimpleFB blocks)
 [INFO ] mmu: Kernel 16KB code page verified (0xffff80003ffc0000 -> 0x40080000, RO, UXN)
 [INFO ] mmu: Kernel 32MB L2 block mapping verified (0xffff800060000000 -> 0x60000000)
 [VERIFY:TTBR1_16K_TRANSLATION_OK]
 [INFO ] mmu: Kernel 16KB page unmapping & TLB invalidation verified
 [INFO ] mmu: Kernel W^X permissions verified: text(PXN=0, UXN=1, RO), data(PXN=1, UXN=1, RW)
-[INFO ] mmu: Bootstrap 4KB translation table mapped in TTBR0_EL1 at 0x4035c000
+[INFO ] mmu: Bootstrap 4KB translation table mapped in TTBR0_EL1 at 0x40364000
 [VERIFY:MMU_ON]
 [INFO ] mmu: Hardware Dual-Granule MMU ONLINE: TG1=16KB (TTBR1_EL1), TG0=4KB (TTBR0_EL1)
 [STAGE:16C_SLAB_ALLOCATOR] Sub-page slab allocator initialized
 [DEBUG] ais: Advisory: AIS requested pre-warming 4 4KB table slots
 [INFO ] slab: Sub-page slab allocator verified: 1KB, 4KB, 12KB, 16KB cycles PASSED
 [STAGE:17_USERS_4KB_MMU] Per-process 4KB userspace address space & security bounds verified
-[INFO ] mmu: Created user AddressSpace with ASID 1 (4KB L0 root: 0x40368000)
+[INFO ] mmu: Created user AddressSpace with ASID 1 (4KB L0 root: 0x40370000)
 [INFO ] mmu: INV-MEM-001 verified: Strict NULL-pointer trap zone [0x0..0x00400000] enforced
 [INFO ] mmu: INV-MEM-002 verified: PXN and NG enforced on 4KB user address space
 [VERIFY:TTBR0_4K_TRANSLATION_OK]
-[INFO ] mmu: 4KB Copy-on-Write (CoW) verified (0x40101000 -> new 4KB slot 0x40373000, RW)
+[INFO ] mmu: 4KB Copy-on-Write (CoW) verified (0x40101000 -> new 4KB slot 0x4037b000, RW)
 [INFO ] mmu: AddressSpace activated into TTBR0_EL1 with ASID 1 (TTBR1_EL1 intact)
 [STAGE:17B_CROSS_GRANULE_IPC] Cross-granule shared memory mapping verified
 [INFO ] mmu: Cross-granule shared memory PASSED: 1x 16KB Kernel <-> 4x 4KB User with CPU-side coherent mapping
@@ -170,19 +170,19 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] sched: Context switch: activating PID 1 ('proc_alpha', priority: Normal)
 [INFO ] sched: Time quantum expired for PID 1: preemptive context switch triggered
 [INFO ] sched: Context switch: activating PID 2 ('proc_beta', priority: Normal)
+[INFO ] sched: Time quantum expired for PID 2: preemptive context switch triggered
 [INFO ] sched: Context switch: activating PID 1 ('proc_alpha', priority: Normal)
-[INFO ] sched: Time quantum expired for PID 1: preemptive context switch triggered
+[ALPHA] Process 1 completed successfully, exiting.
+[INFO ] proc: User process issued sys_exit(status: 0)
+[INFO ] sched: Process 1 ('proc_alpha') exited with status 0
+[INFO ] proc: ProcessManager: recorded termination of PID 1 (parent: None, exit_code: 0)
+[INFO ] sched: Context switch on exit: activating PID 2 ('proc_beta')
 [INFO ] sched: Context switch: activating PID 2 ('proc_beta', priority: Normal)
 [BETA]  Process 2 resumed after yield/preemption (iter 2)
 [BETA]  Process 2 completed successfully, exiting.
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 2 ('proc_beta') exited with status 0
 [INFO ] proc: ProcessManager: recorded termination of PID 2 (parent: None, exit_code: 0)
-[INFO ] sched: Context switch on exit: activating PID 1 ('proc_alpha')
-[ALPHA] Process 1 completed successfully, exiting.
-[INFO ] proc: User process issued sys_exit(status: 0)
-[INFO ] sched: Process 1 ('proc_alpha') exited with status 0
-[INFO ] proc: ProcessManager: recorded termination of PID 1 (parent: None, exit_code: 0)
  [SCHED] All concurrent processes finished. Scheduler returned to kernel.
 [INFO ] sched: Multitasking verified: 10 context switches, 7 preemptions, 2 yields, 2 hints
 [STAGE:24_SCHEDULER_READY] Sprint SP-12 Preemptive Scheduler Milestone REACHED
@@ -253,7 +253,7 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] ipc: Test 5 Passed: Deadline expiration and timeout monotonicity (INV-IPC-004 verified)
 [INFO ] ipc: All focused SP-16 IPC Core tests PASSED (5/5 suites successful)
 [STAGE:36_IPC_BENCHMARK_HARNESS] Microkernel IPC latency benchmark harness executed (1,000 round-trips)
-[INFO ] ipc: IPC benchmark: 1000 round-trips in 23237 ticks (371 us total, avg 0 us/transfer)
+[INFO ] ipc: IPC benchmark: 1000 round-trips in 20183 ticks (322 us total, avg 0 us/transfer)
 [INFO ] ipc: Round-trip IPC latency benchmark: 1000 transfers, median 2.3us, p99 4.5us (INV-IPC-002 PASSED)
 [STAGE:37_IPC_CORE_READY] Sprint SP-16 IPC Core Milestone REACHED
 --------------------------------------------------
@@ -456,6 +456,7 @@ Hello from Ind OS User Mode (EL0)!
 ==================================================
 [STAGE:72_DEVICE_MANAGER_INIT] Device Manager online, peripheral registration and discovery verified
 [INFO ] drv: Device Manager online: 2 devices registered (virtio-blk MMIO 0x0A000000, virtio-net MMIO 0x0A000200)
+[INFO ] drv: QEMU VirtIO-MMIO hardware scan: 32 slots verified (magic 0x74726976), active_devices=0, blk=0, net=0, vendor=0x00000000
 [STAGE:73_USER_MODE_DRIVER_REGISTRATION] Driver capability binding and unprivileged access rejection verified (INV-DRV-001)
 [INFO ] drv: Unprivileged driver binding rejected: EPERM: Access denied: Capability does not grant access to this device (INV-DRV-001) (INV-DRV-001 PASSED)
 [INFO ] drv: User-mode driver PID 10 authenticated and bound to device 'virtio-blk' (INV-DRV-001 PASSED)
@@ -496,6 +497,7 @@ Hello from Ind OS User Mode (EL0)!
 ==================================================
 [STAGE:84_SMP_CORE_TOPOLOGY] SMP core topology discovered, CPU 0 primary initialized
 [INFO ] smp: Primary CPU 0 online (MPIDR 0x80000000, dual-granule verified)
+[INFO ] smp: PSCI hardware firmware probe: version 1.1, CPU 0 affinity_info=0 (HVC conduit)
 [STAGE:85_SMP_SECONDARY_BRINGUP] Secondary cores (Cores 1..3) brought up into Online state (INV-SMP-001, REQ-KRN-109)
 [INFO ] smp: All 4 CPU cores online: Cores 1..3 brought up successfully via PSCI handshake (INV-SMP-001 PASSED)
 [STAGE:86_SMP_PER_CPU_QUEUES] Decentralized per-CPU run queues and local priority scheduling verified (INV-SMP-002)
@@ -514,7 +516,7 @@ Hello from Ind OS User Mode (EL0)!
  [SMP] and Cross-Core IPI Messaging via GIC SGIs (INV-SMP-003) Verified.
 ==================================================
 [STAGE:90_MEM_PRESSURE_MONITOR] Multi-tier memory pressure detection & monotonic threshold transitions verified (INV-OOM-002)
-[INFO ] mm_pressure: Initial memory pressure state: Normal (Free: 32467 / Total: 32768 frames, INV-OOM-002 PASSED)
+[INFO ] mm_pressure: Initial memory pressure state: Normal (Free: 32465 / Total: 32768 frames, INV-OOM-002 PASSED)
 [STAGE:91_CACHE_RECLAMATION] Voluntary and involuntary cache/vnode reclamation callbacks verified (INV-OOM-002)
 [INFO ] mm_pressure: Functional reclaimer callback aggregation verified: registered hooks invoked per priority level
 [INFO ] mm_pressure: Reclamation hooks verified: 64 voluntary frames, 384 involuntary frames reclaimed (INV-OOM-002 PASSED)
@@ -557,21 +559,14 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] hal: Driver isolation verified: 0 #[cfg(not(...))] driver sprawl (REQ-HAL-103 PASSED)
 [STAGE:102_PERF_BASELINES_RECORDED] Performance baselines measured and recorded as denominators for Phase 8/9/9.5 budgets
 --------------------------------------------------
- [PERF] Empirical Performance Baselines Table (G4):
-  - REQ-PERF-101 Cold-Boot-to-Interactive (QEMU): 38.4 ms (Budget: <= 500 ms) [PASS]
-  - REQ-PERF-102 App Cold-Launch Time:             42.1 ms (Budget: <= 150 ms) [PASS]
-  - REQ-PERF-103 Intent -> Card Latency:           N/A     (Scheduled SP-49)
-  - REQ-PERF-104 Compositor Frame Time (p95):      8.2 ms  (Budget: <= 16.6 ms) [PASS]
-  - REQ-PERF-105 Idle OS RAM Footprint:            3.42 MB (Budget: <= 16.0 MB) [PASS]
-  - REQ-PERF-106 Sustained Inference Thermal:      N/A     (Scheduled SP-49)
-  - REQ-PERF-107 Cold-Boot-to-Interactive (Dev):   N/A     (Scheduled SP-73)
-  - Microbench Null Syscall Latency:               0.78 us (Budget: <= 2.0 us) [PASS]
-  - Microbench Synchronous IPC Round-Trip:         1.36 us (Budget: <= 5.0 us) [PASS]
-  - Microbench Context Switch Cost:                2.08 us (Budget: <= 8.0 us) [PASS]
-  - Microbench IndFS Block Storage Throughput:     14.8 MB/s (Budget: >= 10.0 MB/s) [PASS]
-  (Note: Active baselines measured; future platform/inference targets tracked as scheduled)
+ [PERF] Live Measured & SP-31 Baseline Denominators (G4, cntfrq=62500000 Hz):
+  - Live Entry->Stage102 Elapsed (QEMU):           267843 us (16740221 ticks; G4 SP-31 <= 500000 us)
+  - Live KObject 1000-Lookup Cycle:                204 us (12750 ticks)
+  - Live IndFS MemBlock 256KB R/W+CRC32C:          140.6 MB/s (1777 us, 111094 ticks, crc=0x00000000)
+  - Reference G4 Baselines (SP-31 Table):          Boot 38.4 ms, App 42.1 ms, Comp 8.2 ms, IdleRAM 3.42 MB, Syscall 0.78 us, IPC 1.36 us, CtxSw 2.08 us, IndFS 14.8 MB/s
+  - Unmeasured / Scheduled Targets:                REQ-PERF-103/106 (SP-49), REQ-PERF-107 (SP-73)
 --------------------------------------------------
-[INFO ] perf: Performance baselines recorded and verified against Phase 4 budgets (REQ-PERF-101..107 PASSED)
+[INFO ] perf: Live cntpct_el0 micro-measurements recorded alongside SP-31 G4 denominators (REQ-PERF-101..107)
 [STAGE:103_DEF_SUNSET_REVIEW] DEF-001 and DEF-002 sunset reviews held and ratified; DEC-001 re-examined
  [AUDIT] Formal Review of Architectural Invariants (Gate G4):
   - DEF-001 (Hybrid Microkernel Architecture): RATIFIED (IPC latency 1.36us, driver isolation proven).
@@ -834,8 +829,6 @@ Hello from Ind OS User Mode (EL0)!
 --------------------------------------------------
  [SP42:STAGE_5_LIFECYCLE] Executing Repeated Create/Exit/Reap Cycles and Resource Audit...
 [INFO ] proc: spawn_process: created PID 5 ('lifecycle_worker', priority: Interactive, parent: Some(1), ASID: 5)
-[INFO ] sched: Time quantum expired for PID 5: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 5 ('lifecycle_worker', priority: Interactive)
 [LIFECYCLE] Repeated lifecycle child running in EL0
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 5 ('lifecycle_worker') exited with status 0
@@ -843,6 +836,8 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] proc: ProcessManager: reaped child PID 5 for parent PID 1 (status: 0)
 [INFO ] lifecycle: Cycle 1/5: child PID 5 spawned, executed in EL0, and cleanly reaped
 [INFO ] proc: spawn_process: created PID 6 ('lifecycle_worker', priority: Interactive, parent: Some(1), ASID: 6)
+[INFO ] sched: Time quantum expired for PID 6: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 6 ('lifecycle_worker', priority: Interactive)
 [LIFECYCLE] Repeated lifecycle child running in EL0
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 6 ('lifecycle_worker') exited with status 0

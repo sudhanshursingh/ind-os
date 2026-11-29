@@ -21,6 +21,98 @@ pub const SYS_IPC_RECV: u64 = 8;
 pub const SYS_IPC_CALL: u64 = 9;
 pub const SYS_WAITPID: u64 = 10;
 pub const SYS_SPAWN: u64 = 11;
+pub const SYS_FB_INFO: u64 = 12;
+pub const SYS_TOUCH_POLL: u64 = 13;
+pub const SYS_SHM_MAP: u64 = 14;
+
+/// User-space scanout metadata returned by `SYS_FB_INFO` (`DEBT-01` / `DEF-001`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SyscallFbInfo {
+    pub width: u32,
+    pub height: u32,
+    pub pitch: u32,
+    pub bpp: u32,
+    pub phys_base: u64,
+    pub size_bytes: u64,
+}
+
+/// User-space input event sample returned by `SYS_TOUCH_POLL` (`DEBT-01` / `DEF-001`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SyscallTouchEvent {
+    pub event_type: u32,
+    pub x_or_code: i32,
+    pub y_or_value: i32,
+    pub flags: u32,
+}
+
+static UX_INPUT_QUEUE: crate::sync::Spinlock<crate::driver_framework::InputDriver> =
+    crate::sync::Spinlock::new(crate::driver_framework::InputDriver::new(1, 0));
+
+/// Enqueues a raw input event into the bounded kernel ring buffer for `SYS_TOUCH_POLL`.
+pub fn push_ux_input_event(
+    event_type: crate::driver_framework::InputEventType,
+    code: u16,
+    value: i32,
+    buttons: u8,
+) -> bool {
+    let mut q = UX_INPUT_QUEUE.lock();
+    q.is_ready = true;
+    if q.count >= crate::driver_framework::reference::input::MAX_INPUT_EVENTS {
+        return false;
+    }
+    let idx = q.head;
+    q.events[idx] = crate::driver_framework::InputEvent {
+        event_type,
+        code,
+        value,
+        buttons,
+    };
+    q.head = (q.head + 1) % crate::driver_framework::reference::input::MAX_INPUT_EVENTS;
+    q.count += 1;
+    q.total_events += 1;
+    true
+}
+
+fn check_mapped_user_range(out_ptr: usize, size: usize) -> i64 {
+    if let Err(err) = validate_user_buffer(out_ptr, size) {
+        return err;
+    }
+    let sched = SCHEDULER.lock();
+    let Some(proc) = sched.current_process() else {
+        return EPERM;
+    };
+    let start_page = out_ptr & !(crate::mm::page_table::PAGE_SIZE_4K - 1);
+    let end_page = (out_ptr + size - 1) & !(crate::mm::page_table::PAGE_SIZE_4K - 1);
+    let mut page = start_page;
+    while page <= end_page {
+        if proc.address_space.translate(page).is_none() {
+            return EFAULT;
+        }
+        page = page.saturating_add(crate::mm::page_table::PAGE_SIZE_4K);
+    }
+    0
+}
+
+fn verify_device_read_cap(cap_handle: u32) -> i64 {
+    let sched = SCHEDULER.lock();
+    let Some(proc) = sched.current_process() else {
+        return EPERM;
+    };
+    match proc.cap_table.get(cap_handle) {
+        Ok(cap) => {
+            if !cap.rights.contains(CapRights::READ) {
+                return EPERM;
+            }
+            match cap.cap_type {
+                CapType::Device(_) => 0,
+                _ => EPERM,
+            }
+        }
+        Err(err) => err,
+    }
+}
 
 // Error codes
 pub const EPERM: i64 = -1;
@@ -345,6 +437,146 @@ pub fn handle_syscall(context: &mut UserContext) {
             EPERM
         }
 
+        SYS_FB_INFO => {
+            // arg0: device cap handle, arg1: *mut SyscallFbInfo
+            let cap_rc = verify_device_read_cap(arg0 as u32);
+            if cap_rc != 0 {
+                return context.x[0] = cap_rc as u64;
+            }
+            let out_ptr = arg1 as usize;
+            let map_rc = check_mapped_user_range(out_ptr, core::mem::size_of::<SyscallFbInfo>());
+            if map_rc != 0 {
+                return context.x[0] = map_rc as u64;
+            }
+            let info = if env!("INDK_PLATFORM") == "hanoip" {
+                let w = crate::hal::HANOIP_PANEL_WIDTH as u32;
+                let h = crate::hal::HANOIP_PANEL_HEIGHT as u32;
+                let pitch = w * 4;
+                SyscallFbInfo {
+                    width: w,
+                    height: h,
+                    pitch,
+                    bpp: 32,
+                    phys_base: crate::hal::HANOIP_SPLASH_FB_PRIMARY as u64,
+                    size_bytes: (pitch as u64) * (h as u64),
+                }
+            } else {
+                let fb = crate::driver_framework::FramebufferDriver::new(1, 0, 1024, 768);
+                SyscallFbInfo {
+                    width: fb.width,
+                    height: fb.height,
+                    pitch: fb.pitch,
+                    bpp: fb.bpp as u32,
+                    phys_base: 0,
+                    size_bytes: fb.framebuffer_size_bytes() as u64,
+                }
+            };
+            // SAFETY: validate_user_buffer and per-page TTBR0 translation checks succeeded above.
+            unsafe {
+                core::ptr::write_unaligned(out_ptr as *mut SyscallFbInfo, info);
+            }
+            0
+        }
+
+        SYS_TOUCH_POLL => {
+            // arg0: input device cap handle, arg1: *mut SyscallTouchEvent
+            let cap_rc = verify_device_read_cap(arg0 as u32);
+            if cap_rc != 0 {
+                return context.x[0] = cap_rc as u64;
+            }
+            let out_ptr = arg1 as usize;
+            let map_rc = check_mapped_user_range(out_ptr, core::mem::size_of::<SyscallTouchEvent>());
+            if map_rc != 0 {
+                return context.x[0] = map_rc as u64;
+            }
+            let popped = UX_INPUT_QUEUE.lock().pop_event();
+            let (rc, ev_out) = match popped {
+                Some(ev) => (
+                    1,
+                    SyscallTouchEvent {
+                        event_type: ev.event_type as u32,
+                        x_or_code: ev.code as i32,
+                        y_or_value: ev.value,
+                        flags: ev.buttons as u32,
+                    },
+                ),
+                None => (
+                    0,
+                    SyscallTouchEvent {
+                        event_type: 0,
+                        x_or_code: 0,
+                        y_or_value: 0,
+                        flags: 0,
+                    },
+                ),
+            };
+            // SAFETY: validate_user_buffer and per-page TTBR0 translation checks succeeded above.
+            unsafe {
+                core::ptr::write_unaligned(out_ptr as *mut SyscallTouchEvent, ev_out);
+            }
+            rc
+        }
+
+        SYS_SHM_MAP => {
+            // arg0: MemoryRegion cap handle, arg1: requested page-aligned user VA
+            let cap_handle = arg0 as u32;
+            let virt_addr = arg1 as usize;
+            let page_sz = crate::mm::page_table::PAGE_SIZE_4K;
+
+            let mut sched = SCHEDULER.lock();
+            let Some(proc) = sched.current_process_mut() else {
+                return context.x[0] = EPERM as u64;
+            };
+            let (phys_base, size, writable) = match proc.cap_table.get(cap_handle) {
+                Ok(cap) => {
+                    if !cap.rights.contains(CapRights::READ) {
+                        return context.x[0] = EPERM as u64;
+                    }
+                    let wr = cap.rights.contains(CapRights::WRITE);
+                    match cap.cap_type {
+                        CapType::MemoryRegion { base, size } => (base, size, wr),
+                        _ => return context.x[0] = EPERM as u64,
+                    }
+                }
+                Err(err) => return context.x[0] = err as u64,
+            };
+
+            if size == 0 || size % page_sz != 0 || phys_base % page_sz != 0 || virt_addr % page_sz != 0 {
+                return context.x[0] = EINVAL as u64;
+            }
+            let Some(end_addr) = virt_addr.checked_add(size - 1) else {
+                return context.x[0] = EFAULT as u64;
+            };
+            if !is_valid_user_address(virt_addr) || !is_valid_user_address(end_addr) {
+                return context.x[0] = EFAULT as u64;
+            }
+
+            let flags = if writable {
+                crate::mm::page_table::PageTableFlags::USER_DATA
+            } else {
+                crate::mm::page_table::PageTableFlags(
+                    crate::mm::page_table::PageTableFlags::USER_COW.0 & !crate::mm::page_table::PTE_COW,
+                )
+            };
+            let pages = size / page_sz;
+            let asid = proc.address_space.asid();
+            for i in 0..pages {
+                let u_v = virt_addr + i * page_sz;
+                let u_p = phys_base + i * page_sz;
+                if proc.address_space.page_table_mut().map_page_4k(u_v, u_p, flags).is_err() {
+                    for r in 0..i {
+                        let _ = proc.address_space.page_table_mut().unmap_page_4k_asid(virt_addr + r * page_sz, asid);
+                    }
+                    return context.x[0] = ENOMEM as u64;
+                }
+            }
+            // SAFETY: Ensure page-table updates for mapped user SHM pages are visible across EL1/EL0.
+            unsafe {
+                core::arch::asm!("dsb ish", "isb", options(nostack));
+            }
+            virt_addr as i64
+        }
+
         _ => {
             log_warn!("syscall", "Unknown syscall number: {}", syscall_num);
             ENOSYS
@@ -352,4 +584,174 @@ pub fn handle_syscall(context: &mut UserContext) {
     };
 
     context.x[0] = ret as u64;
+}
+
+/// Self-verification of capability-gated UX syscalls (`DEBT-01` / `DEF-001`):
+/// exercises `SYS_FB_INFO`, `SYS_TOUCH_POLL`, and `SYS_SHM_MAP` via `handle_syscall`.
+pub fn run_debt01_ux_syscall_verification() {
+    use crate::capability::Capability;
+    use crate::driver_framework::InputEventType;
+    use crate::mm::address_space::{AddressSpace, PHYS_DIRECT_MAP};
+    use crate::mm::page_table::{PageTableFlags, PAGE_SIZE_4K};
+    use crate::mm::{FRAME_ALLOCATOR, SLAB_ALLOCATOR};
+    use crate::task::process::{Process, ProcessState, DEFAULT_SYSCALL_MASK};
+    use crate::task::scheduler::Priority;
+
+    // SAFETY: Save active TTBR0_EL1 before temporarily activating isolated test address space.
+    let saved_ttbr0: u64 = unsafe {
+        let val: u64;
+        core::arch::asm!("mrs {}, ttbr0_el1", out(reg) val, options(nostack));
+        val
+    };
+
+    let scratch_phys = SLAB_ALLOCATOR
+        .lock()
+        .allocate(PAGE_SIZE_4K)
+        .expect("DEBT-01 scratch page alloc");
+    let shm_frame = FRAME_ALLOCATOR
+        .lock_irqsave()
+        .alloc_frame()
+        .expect("DEBT-01 SHM frame alloc");
+    let shm_phys = shm_frame.addr();
+
+    let mut space = AddressSpace::new(99).expect("DEBT-01 ASID 99 alloc");
+    let scratch_va: usize = 0x0050_0000;
+    let shm_va: usize = 0x0052_0000;
+    space
+        .map_user(scratch_va, scratch_phys, PageTableFlags::USER_DATA)
+        .expect("Map DEBT-01 scratch user buffer");
+
+    let mut test_proc = Process {
+        pid: 99,
+        parent_pid: None,
+        name: "uxd-debt01-probe",
+        state: ProcessState::Running,
+        priority: Priority::Interactive,
+        address_space: space,
+        context: UserContext::empty(),
+        exit_code: None,
+        cap_table: crate::capability::CapTable::new(),
+        syscall_mask: DEFAULT_SYSCALL_MASK,
+        is_sandboxed: false,
+    };
+
+    let fb_cap = test_proc
+        .cap_table
+        .insert(Capability::new(CapType::Device(1), CapRights::READ, 0))
+        .expect("Mint FB device cap");
+    let no_read_cap = test_proc
+        .cap_table
+        .insert(Capability::new(CapType::Device(2), CapRights::NONE, 0))
+        .expect("Mint no-read cap");
+    let shm_cap = test_proc
+        .cap_table
+        .insert(Capability::new(
+            CapType::MemoryRegion {
+                base: shm_phys,
+                size: 4 * PAGE_SIZE_4K,
+            },
+            CapRights::READ.union(CapRights::WRITE),
+            0,
+        ))
+        .expect("Mint SHM region cap");
+
+    test_proc.address_space.activate();
+    SCHEDULER.lock().set_current(Some(test_proc));
+
+    // 1. Fail-closed checks: missing/unprivileged handles & NULL-trap VA rejection
+    let mut ctx = UserContext::empty();
+    ctx.x[8] = SYS_FB_INFO;
+    ctx.x[0] = 0xBEEF;
+    ctx.x[1] = scratch_va as u64;
+    handle_syscall(&mut ctx);
+    assert_eq!(ctx.x[0] as i64, EBADF);
+
+    ctx.x[8] = SYS_FB_INFO;
+    ctx.x[0] = no_read_cap as u64;
+    ctx.x[1] = scratch_va as u64;
+    handle_syscall(&mut ctx);
+    assert_eq!(ctx.x[0] as i64, EPERM);
+
+    ctx.x[8] = SYS_FB_INFO;
+    ctx.x[0] = fb_cap as u64;
+    ctx.x[1] = 0x0000_1000; // INV-MEM-001 NULL-trap zone
+    handle_syscall(&mut ctx);
+    assert_eq!(ctx.x[0] as i64, EFAULT);
+
+    // 2. Valid SYS_FB_INFO dispatch
+    ctx.x[8] = SYS_FB_INFO;
+    ctx.x[0] = fb_cap as u64;
+    ctx.x[1] = scratch_va as u64;
+    handle_syscall(&mut ctx);
+    assert_eq!(ctx.x[0] as i64, 0);
+    // SAFETY: scratch_va was mapped RW at 0x0050_0000 in active TTBR0_EL1.
+    let fb_info = unsafe { core::ptr::read_unaligned(scratch_va as *const SyscallFbInfo) };
+    assert!(fb_info.width > 0 && fb_info.height > 0 && fb_info.bpp == 32);
+
+    // 3. SYS_TOUCH_POLL empty -> queued event -> empty
+    let ev_va = scratch_va + 64;
+    ctx.x[8] = SYS_TOUCH_POLL;
+    ctx.x[0] = fb_cap as u64;
+    ctx.x[1] = ev_va as u64;
+    handle_syscall(&mut ctx);
+    assert_eq!(ctx.x[0] as i64, 0);
+
+    assert!(push_ux_input_event(InputEventType::MouseMove, 420, 1280, 1));
+    ctx.x[8] = SYS_TOUCH_POLL;
+    ctx.x[0] = fb_cap as u64;
+    ctx.x[1] = ev_va as u64;
+    handle_syscall(&mut ctx);
+    assert_eq!(ctx.x[0] as i64, 1);
+    // SAFETY: ev_va is inside the mapped user scratch page in active TTBR0_EL1.
+    let touch_ev = unsafe { core::ptr::read_unaligned(ev_va as *const SyscallTouchEvent) };
+    assert_eq!(touch_ev.x_or_code, 420);
+    assert_eq!(touch_ev.y_or_value, 1280);
+    assert_eq!(touch_ev.flags, 1);
+
+    // 4. SYS_SHM_MAP NULL-zone rejection and cross-granule 4x4KB mapping
+    ctx.x[8] = SYS_SHM_MAP;
+    ctx.x[0] = shm_cap as u64;
+    ctx.x[1] = 0x0001_0000;
+    handle_syscall(&mut ctx);
+    assert_eq!(ctx.x[0] as i64, EFAULT);
+
+    ctx.x[8] = SYS_SHM_MAP;
+    ctx.x[0] = shm_cap as u64;
+    ctx.x[1] = shm_va as u64;
+    handle_syscall(&mut ctx);
+    assert_eq!(ctx.x[0] as usize, shm_va);
+
+    // SAFETY: shm_va..shm_va+16384 is mapped to shm_phys via SYS_SHM_MAP; PHYS_DIRECT_MAP exposes shm_phys.
+    unsafe {
+        let u_ptr = (shm_va + PAGE_SIZE_4K) as *mut u32;
+        u_ptr.write_volatile(0xCAFE_BABE);
+        let k_ptr = (PHYS_DIRECT_MAP + shm_phys + PAGE_SIZE_4K) as *const u32;
+        assert_eq!(k_ptr.read_volatile(), 0xCAFE_BABE);
+    }
+
+    // Reclaim SHM mappings & test address space cleanly without leaking frames
+    let mut restored_proc = SCHEDULER.lock().take_current().expect("Reclaim test proc");
+    let asid = restored_proc.address_space.asid();
+    for i in 0..4 {
+        let _ = restored_proc
+            .address_space
+            .page_table_mut()
+            .unmap_page_4k_asid(shm_va + i * PAGE_SIZE_4K, asid);
+    }
+    // SAFETY: Restore saved TTBR0_EL1 before tearing down temporary ASID 99 page tables.
+    unsafe {
+        core::arch::asm!("dsb ishst", "msr ttbr0_el1, {}", "isb", in(reg) saved_ttbr0, options(nostack));
+    }
+    restored_proc.address_space.destroy();
+    FRAME_ALLOCATOR
+        .lock_irqsave()
+        .free_frame(shm_frame)
+        .expect("Free DEBT-01 SHM frame");
+
+    crate::println!(
+        "[STAGE:153_DEBT01_UX_SYSCALLS_PASS] DEBT-01 UX syscalls verified (FB={}x{} Pitch={}, TouchPoll, SHM 4x4K RW)",
+        fb_info.width,
+        fb_info.height,
+        fb_info.pitch
+    );
 }

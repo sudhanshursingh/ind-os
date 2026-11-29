@@ -1,14 +1,14 @@
 {
-  "timestamp_utc": "2026-11-28T20:41:51Z",
+  "timestamp_utc": "2026-11-28T20:46:18Z",
   "total_boots": 20,
   "successful_boots": 20,
   "failed_boots": 0,
   "pass_rate_pct": 100.0,
   "latency_stats_seconds": {
-    "min": 1.1612,
-    "max": 1.2794,
-    "mean": 1.1865,
-    "stdev": 0.0275
+    "min": 1.1327,
+    "max": 1.2377,
+    "mean": 1.1784,
+    "stdev": 0.0236
   },
   "budget_limit_seconds": 0.5,
   "budget_satisfied": true

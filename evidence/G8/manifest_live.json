@@ -1,0 +1,37 @@
+{
+  "gate": "G8",
+  "sprint_range": "SP-60..69",
+  "commit_at_verification": "62b2a97",
+  "date": "2026-11-29",
+  "environment": {
+    "qemu": "Docker indos-qemu:latest (b8d2cb9ee08d) / QEMU 11.0.3",
+    "rust": "1.82.0",
+    "targets": ["aarch64-unknown-none"],
+    "host": "macOS (Apple Clang)"
+  },
+  "live_qemu": {
+    "stage_153": "[STAGE:153_DEBT01_UX_SYSCALLS_PASS] DEBT-01 UX syscalls verified (FB=1024x768 Pitch=4096, TouchPoll, SHM 4x4K RW)",
+    "stage_152": "[STAGE:152_EL0_TESTSUITE_PASS] Standalone EL0 Userspace Verification PASSED",
+    "log_source": "/tmp/indos_g8_qemu.log"
+  },
+  "host_verification": {
+    "make_kernel": "PASS",
+    "make_kernel_hanoip": "PASS",
+    "ux_host_tests": 131,
+    "emulator_ui_tests": 42,
+    "security_spine_ui_tests": 11,
+    "perf_check": "PASS",
+    "check_zero_ambient_authority": "PASS",
+    "check_unsafe_budget": "PASS"
+  },
+  "debt_01": {
+    "status": "RESOLVED (kernel + host-test layer)",
+    "syscalls": {
+      "SYS_FB_INFO": 12,
+      "SYS_TOUCH_POLL": 13,
+      "SYS_SHM_MAP": 14
+    },
+    "open_items": ["DEF-001 EL0 uxd daemon", "SP-68 human trial", "hanoip physical hardware"]
+  },
+  "frozen_touchscreen_diff": "EMPTY (geni_spi.rs, ilitek_tddi.rs, touch_controller_core.rs, convert_fw.rs unchanged from 29e34ad)"
+}

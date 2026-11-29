@@ -114,6 +114,11 @@ impl Scheduler {
         self.current = proc;
     }
 
+    /// Takes ownership of the currently active process, leaving `None`
+    pub fn take_current(&mut self) -> Option<Process> {
+        self.current.take()
+    }
+
     /// Looks up a process mutably by PID across active and ready queues
     pub fn find_process_mut(&mut self, pid: ProcessId) -> Option<&mut Process> {
         if let Some(ref mut cur) = self.current {
