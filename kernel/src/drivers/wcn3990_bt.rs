@@ -32,6 +32,8 @@ pub const HCI_EVT_EXTENDED_INQUIRY_RESULT: u8 = 0x2F;
 pub const HCI_EVT_LE_META: u8 = 0x3E;
 pub const HCI_EVT_VENDOR: u8 = 0xFF;
 pub const HCI_LE_SUBEVT_ADV_REPORT: u8 = 0x02;
+pub const HCI_LE_SUBEVT_CONN_COMPLETE: u8 = 0x01;
+pub const HCI_LE_SUBEVT_EXT_ADV_REPORT: u8 = 0x0D;
 
 pub const HCI_OP_INQUIRY: u16 = 0x0401;
 pub const HCI_OP_CREATE_CONN: u16 = 0x0405;
@@ -39,12 +41,17 @@ pub const HCI_OP_DISCONNECT: u16 = 0x0406;
 pub const HCI_OP_SET_EVENT_MASK: u16 = 0x0C01;
 pub const HCI_OP_RESET: u16 = 0x0C03;
 pub const HCI_OP_WRITE_SCAN_ENABLE: u16 = 0x0C1A;
+pub const HCI_OP_READ_LOCAL_VERSION: u16 = 0x1001;
 pub const HCI_OP_READ_BD_ADDR: u16 = 0x1009;
+pub const HCI_OP_LE_SET_EVENT_MASK: u16 = 0x2001;
 pub const HCI_OP_LE_SET_SCAN_PARAMS: u16 = 0x200B;
 pub const HCI_OP_LE_SET_SCAN_ENABLE: u16 = 0x200C;
+pub const HCI_OP_LE_CREATE_CONN: u16 = 0x200D;
 pub const HCI_VS_EDL_PATCH_CMD: u16 = 0xFC00;
 pub const EDL_PATCH_GETVER_REQ: u8 = 0x19;
 pub const EDL_PATCH_TLV_REQ: u8 = 0x1E;
+pub const EDL_GET_BUILD_INFO_REQ: u8 = 0x20;
+pub const HCI_VS_SET_BAUDRATE: u16 = 0xFC48;
 
 pub const BT_MAX_DISCOVERED: usize = 8;
 pub const BT_NAME_MAX: usize = 24;
@@ -55,6 +62,8 @@ pub enum BtHwError {
     PowerRailOff,
     ControllerSilentTimeout,
     NvmPatchRequired,
+    BaudSwitchFailed,
+    InvalidFirmwareBlob,
     HciCommandFailed(u8),
     InvalidEvent,
 }
@@ -63,9 +72,11 @@ impl BtHwError {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::UartNotReady => "ENODEV: QUPv3 SE3 HSUART @ 0x88c000 not ready",
-            Self::PowerRailOff => "EAGAIN: WCN3990 BT VDD rails off",
-            Self::ControllerSilentTimeout => "ETIMEDOUT: WCN3990 silent on SE3 HSUART (VREG/EN off)",
-            Self::NvmPatchRequired => "ENOENT: Cherokee crbtfw/crnv TLV patch required",
+            Self::PowerRailOff => "EAGAIN: WCN3990 BT RPMh rails (ldoa10/ldoc1/2/10) off",
+            Self::ControllerSilentTimeout => "ETIMEDOUT: WCN3990 silent on SE3 HSUART (VREG/NVM)",
+            Self::NvmPatchRequired => "ENOENT: Cherokee crbtfw/crnv TLV missing on bt_firmware",
+            Self::BaudSwitchFailed => "EIO: SE3 HSUART baud switch rejected",
+            Self::InvalidFirmwareBlob => "EINVAL: Invalid Cherokee TLV/NVM firmware image",
             Self::HciCommandFailed(_) => "EIO: HCI controller returned non-zero status",
             Self::InvalidEvent => "EPROTO: Malformed H4 HCI event frame",
         }
@@ -76,9 +87,12 @@ impl BtHwError {
 pub enum BtHwStage {
     Unprobed,
     DtbValidated,
+    PowerEnabling,
     UartReadyControllerSilent,
     EdlVersionVerified,
+    FirmwareLoading,
     NvmPatchApplied,
+    HciResetDone,
     HciReady,
     Scanning,
     Connecting,
@@ -90,9 +104,12 @@ impl BtHwStage {
         match self {
             Self::Unprobed => "UNPROBED",
             Self::DtbValidated => "DTB UART3 VALID",
+            Self::PowerEnabling => "POWER RAILS ON",
             Self::UartReadyControllerSilent => "SE3 UART OK (CHIP SILENT)",
             Self::EdlVersionVerified => "EDL CHIP AWAKE",
+            Self::FirmwareLoading => "LOADING CRBTFW/NVM",
             Self::NvmPatchApplied => "TLV NVM LOADED",
+            Self::HciResetDone => "HCI RESET OK",
             Self::HciReady => "WCN3990 HCI READY",
             Self::Scanning => "BT/BLE SCANNING",
             Self::Connecting => "BT CONNECTING",
@@ -209,9 +226,16 @@ pub fn parse_ble_ad_name(ad: &[u8], out_name: &mut [u8; BT_NAME_MAX]) -> u8 {
 pub struct Wcn3990BtController<T: BtUartTransport> {
     pub transport: T,
     pub stage: BtHwStage,
+    pub power_rails_on: bool,
     pub local_bd_addr: [u8; 6],
     pub has_bd_addr: bool,
     pub edl_soc_id: u32,
+    pub hci_version: u8,
+    pub manufacturer: u16,
+    pub lmp_subversion: u16,
+    pub fw_bytes_loaded: u32,
+    pub nvm_bytes_loaded: u32,
+    pub last_error: Option<BtHwError>,
     pub discovered: [BtDiscoveredDevice; BT_MAX_DISCOVERED],
     pub discovered_count: usize,
     pub connected_addr: Option<[u8; 6]>,
@@ -224,9 +248,16 @@ impl<T: BtUartTransport> Wcn3990BtController<T> {
         Self {
             transport,
             stage: BtHwStage::Unprobed,
+            power_rails_on: false,
             local_bd_addr: [0; 6],
             has_bd_addr: false,
             edl_soc_id: 0,
+            hci_version: 0,
+            manufacturer: 0,
+            lmp_subversion: 0,
+            fw_bytes_loaded: 0,
+            nvm_bytes_loaded: 0,
+            last_error: None,
             discovered: [BtDiscoveredDevice::empty(); BT_MAX_DISCOVERED],
             discovered_count: 0,
             connected_addr: None,
@@ -314,7 +345,40 @@ impl<T: BtUartTransport> Wcn3990BtController<T> {
 
     /// Probes chip via `EDL_PATCH_GETVER_REQ` (`0xFC00`), then runs `HCI_RESET` (`0x0C03`) & `READ_BD_ADDR` (`0x1009`).
     pub fn probe_and_initialize(&mut self, seeded_bd_addr: Option<[u8; 6]>) -> Result<BtHwStage, BtHwError> {
+        self.probe_and_initialize_core(true, seeded_bd_addr, None, None, false)
+    }
+
+    /// Full Cherokee sequence: power rail gate -> EDL GetVer -> `crbtfw*.tlv` + `crnv*.bin` download
+    /// -> `HCI_RESET` (`0x0C03`) -> `READ_LOCAL_VERSION` (`0x1001`) -> `READ_BD_ADDR` (`0x1009`)
+    /// -> `SET_EVENT_MASK` (`0x0C01`) + `LE_SET_EVENT_MASK` (`0x2001`).
+    pub fn probe_full_with_firmware(
+        &mut self,
+        power_rails_on: bool,
+        seeded_bd_addr: Option<[u8; 6]>,
+        fw_tlv: Option<&[u8]>,
+        nvm_bin: Option<&[u8]>,
+    ) -> Result<BtHwStage, BtHwError> {
+        self.probe_and_initialize_core(power_rails_on, seeded_bd_addr, fw_tlv, nvm_bin, true)
+    }
+
+    fn probe_and_initialize_core(
+        &mut self,
+        power_rails_on: bool,
+        seeded_bd_addr: Option<[u8; 6]>,
+        fw_tlv: Option<&[u8]>,
+        nvm_bin: Option<&[u8]>,
+        extended_hci_init: bool,
+    ) -> Result<BtHwStage, BtHwError> {
+        self.power_rails_on = power_rails_on;
+        self.last_error = None;
+        if !power_rails_on {
+            self.stage = BtHwStage::DtbValidated;
+            self.last_error = Some(BtHwError::PowerRailOff);
+            return Err(BtHwError::PowerRailOff);
+        }
+        self.stage = BtHwStage::PowerEnabling;
         if !self.transport.is_uart_ready() {
+            self.last_error = Some(BtHwError::UartNotReady);
             return Err(BtHwError::UartNotReady);
         }
         if let Some(mac) = seeded_bd_addr {
@@ -323,7 +387,7 @@ impl<T: BtUartTransport> Wcn3990BtController<T> {
         }
         let mut evt = [0u8; 260];
 
-        // 1. Try Qualcomm EDL version query (`0xFC00` sub=0x19)
+        // 1. Qualcomm EDL version query (`0xFC00` sub=0x19)
         if let Ok(n) = self.send_hci_cmd_and_wait(HCI_VS_EDL_PATCH_CMD, &[EDL_PATCH_GETVER_REQ], &mut evt) {
             if n >= 11 {
                 self.edl_soc_id = u32::from_le_bytes([evt[7], evt[8], evt[9], evt[10]]);
@@ -331,25 +395,79 @@ impl<T: BtUartTransport> Wcn3990BtController<T> {
             self.stage = BtHwStage::EdlVersionVerified;
         }
 
-        // 2. Standard Bluetooth `HCI_RESET` (`0x0C03`)
+        // 2. Upload real Cherokee firmware (`crbtfw*.tlv`) + NVM (`crnv*.bin`) if provided from UFS `bt_firmware`
+        if let Some(fw) = fw_tlv {
+            if !fw.is_empty() {
+                self.stage = BtHwStage::FirmwareLoading;
+                match self.upload_tlv_patch(fw) {
+                    Ok(_) => self.fw_bytes_loaded = fw.len() as u32,
+                    Err(e) => {
+                        self.last_error = Some(e);
+                        return Err(e);
+                    }
+                }
+            }
+        }
+        if let Some(nvm) = nvm_bin {
+            if !nvm.is_empty() {
+                match self.upload_tlv_patch(nvm) {
+                    Ok(_) => self.nvm_bytes_loaded = nvm.len() as u32,
+                    Err(e) => {
+                        self.last_error = Some(e);
+                        return Err(e);
+                    }
+                }
+            }
+        }
+
+        // 3. Standard Bluetooth `HCI_RESET` (`0x0C03`)
         match self.send_hci_cmd_and_wait(HCI_OP_RESET, &[], &mut evt) {
             Ok(_) => {
-                self.stage = BtHwStage::HciReady;
+                self.stage = BtHwStage::HciResetDone;
             }
             Err(BtHwError::ControllerSilentTimeout) => {
                 self.stage = BtHwStage::UartReadyControllerSilent;
+                self.last_error = Some(BtHwError::ControllerSilentTimeout);
                 return Err(BtHwError::ControllerSilentTimeout);
             }
-            Err(e) => return Err(e),
+            Err(e) => {
+                self.last_error = Some(e);
+                return Err(e);
+            }
         }
 
-        // 3. Query hardware BD_ADDR (`0x1009`)
+        // 4. Local Version Information (`0x1001`) + BD_ADDR (`0x1009`) + Event Masks
+        if extended_hci_init {
+            if let Ok(n) = self.send_hci_cmd_and_wait(HCI_OP_READ_LOCAL_VERSION, &[], &mut evt) {
+                if n >= 15 {
+                    self.hci_version = evt[7];
+                    self.manufacturer = u16::from_le_bytes([evt[11], evt[12]]);
+                    self.lmp_subversion = u16::from_le_bytes([evt[13], evt[14]]);
+                }
+            }
+        }
+
         if let Ok(n) = self.send_hci_cmd_and_wait(HCI_OP_READ_BD_ADDR, &[], &mut evt) {
             if n >= 13 {
                 self.local_bd_addr.copy_from_slice(&evt[7..13]);
                 self.has_bd_addr = true;
             }
         }
+
+        if extended_hci_init {
+            let _ = self.send_hci_cmd_and_wait(
+                HCI_OP_SET_EVENT_MASK,
+                &[0xFF, 0xFF, 0xFB, 0xFF, 0x07, 0xF8, 0xBF, 0x3D],
+                &mut evt,
+            );
+            let _ = self.send_hci_cmd_and_wait(
+                HCI_OP_LE_SET_EVENT_MASK,
+                &[0x1F, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+                &mut evt,
+            );
+        }
+
+        self.stage = BtHwStage::HciReady;
         Ok(self.stage)
     }
 
@@ -420,6 +538,19 @@ impl<T: BtUartTransport> Wcn3990BtController<T> {
                 dev.valid = true;
                 self.discovered[self.discovered_count] = dev;
                 self.discovered_count += 1;
+            } else if evt_code == HCI_EVT_LE_META && n >= 29 && evt[3] == HCI_LE_SUBEVT_EXT_ADV_REPORT {
+                // LE Extended Advertising Report (`0x0D`)
+                let mut dev = BtDiscoveredDevice::empty();
+                dev.is_ble = true;
+                dev.bd_addr.copy_from_slice(&evt[8..14]);
+                dev.rssi_dbm = evt[19] as i8;
+                let data_len = evt[27] as usize;
+                if 28 + data_len <= n {
+                    dev.name_len = parse_ble_ad_name(&evt[28..28 + data_len], &mut dev.name);
+                }
+                dev.valid = true;
+                self.discovered[self.discovered_count] = dev;
+                self.discovered_count += 1;
             }
         }
 
@@ -437,9 +568,48 @@ impl<T: BtUartTransport> Wcn3990BtController<T> {
         params[0..6].copy_from_slice(&addr);
         params[6..8].copy_from_slice(&0xCC18u16.to_le_bytes()); // Packet types
         let mut evt = [0u8; 260];
-        self.send_hci_cmd_and_wait(HCI_OP_CREATE_CONN, &params, &mut evt)?;
+        if let Err(e) = self.send_hci_cmd_and_wait(HCI_OP_CREATE_CONN, &params, &mut evt) {
+            self.stage = BtHwStage::HciReady;
+            self.last_error = Some(e);
+            return Err(e);
+        }
         self.connected_addr = Some(addr);
         self.stage = BtHwStage::Connected;
+        Ok(())
+    }
+
+    pub fn le_connect_device(&mut self, addr: [u8; 6], peer_addr_type: u8) -> Result<(), BtHwError> {
+        if self.stage != BtHwStage::HciReady {
+            return Err(BtHwError::UartNotReady);
+        }
+        self.stage = BtHwStage::Connecting;
+        let mut p = [0u8; 25];
+        p[0..2].copy_from_slice(&0x0060u16.to_le_bytes()); // scan_interval
+        p[2..4].copy_from_slice(&0x0030u16.to_le_bytes()); // scan_window
+        p[5] = peer_addr_type;
+        p[6..12].copy_from_slice(&addr);
+        p[13..15].copy_from_slice(&0x0018u16.to_le_bytes()); // conn_interval_min
+        p[15..17].copy_from_slice(&0x0028u16.to_le_bytes()); // conn_interval_max
+        p[19..21].copy_from_slice(&0x00C8u16.to_le_bytes()); // supervision_timeout
+        let mut evt = [0u8; 260];
+        if let Err(e) = self.send_hci_cmd_and_wait(HCI_OP_LE_CREATE_CONN, &p, &mut evt) {
+            self.stage = BtHwStage::HciReady;
+            self.last_error = Some(e);
+            return Err(e);
+        }
+        self.connected_addr = Some(addr);
+        self.stage = BtHwStage::Connected;
+        Ok(())
+    }
+
+    pub fn disconnect_device(&mut self) -> Result<(), BtHwError> {
+        if self.stage != BtHwStage::Connected {
+            return Ok(());
+        }
+        let mut evt = [0u8; 260];
+        let _ = self.send_hci_cmd_and_wait(HCI_OP_DISCONNECT, &[0x01, 0x00, 0x13], &mut evt);
+        self.connected_addr = None;
+        self.stage = BtHwStage::HciReady;
         Ok(())
     }
 }
@@ -544,5 +714,39 @@ mod tests {
         assert!(bt.discovered[0].is_ble);
         assert_eq!(bt.discovered[0].name_str(), "IndOS-Earbuds");
         assert_eq!(bt.discovered[0].rssi_dbm, -48);
+    }
+
+    #[test]
+    fn wcn3990_power_gate_tlv_firmware_and_full_hci_init() {
+        let mut off_bt = Wcn3990BtController::new(MockBtUart::new(true));
+        assert_eq!(
+            off_bt.probe_full_with_firmware(false, None, None, None),
+            Err(BtHwError::PowerRailOff)
+        );
+        assert_eq!(off_bt.stage, BtHwStage::DtbValidated);
+
+        let mut uart = MockBtUart::new(true);
+        // 1. EDL GetVer
+        uart.push(&[H4_EVT, HCI_EVT_COMMAND_COMPLETE, 8, 1, 0x00, 0xFC, 0x00, 0x20, 0x01, 0x03, 0x00]);
+        // 2. TLV fw chunk + nvm chunk CCs
+        uart.push(&[H4_EVT, HCI_EVT_COMMAND_COMPLETE, 4, 1, 0x00, 0xFC, 0x00]);
+        uart.push(&[H4_EVT, HCI_EVT_COMMAND_COMPLETE, 4, 1, 0x00, 0xFC, 0x00]);
+        // 3. HCI_RESET + READ_LOCAL_VERSION(HCI 10 / 5.1) + READ_BD_ADDR + SET_EVENT_MASK + LE_SET_EVENT_MASK
+        uart.push(&[H4_EVT, HCI_EVT_COMMAND_COMPLETE, 4, 1, 0x03, 0x0C, 0x00]);
+        uart.push(&[H4_EVT, HCI_EVT_COMMAND_COMPLETE, 12, 1, 0x01, 0x10, 0x00, 10, 0x01, 0x00, 10, 0x1D, 0x00, 0x21, 0x39]);
+        uart.push(&[H4_EVT, HCI_EVT_COMMAND_COMPLETE, 10, 1, 0x09, 0x10, 0x00, 0xCC, 0xB2, 0xAA, 0x95, 0x58, 0xC8]);
+        uart.push(&[H4_EVT, HCI_EVT_COMMAND_COMPLETE, 4, 1, 0x01, 0x0C, 0x00]);
+        uart.push(&[H4_EVT, HCI_EVT_COMMAND_COMPLETE, 4, 1, 0x01, 0x20, 0x00]);
+
+        let mut bt = Wcn3990BtController::new(uart);
+        let stage = bt
+            .probe_full_with_firmware(true, None, Some(b"TLV_FW_CHUNK"), Some(b"NVM_CFG"))
+            .expect("full init");
+        assert_eq!(stage, BtHwStage::HciReady);
+        assert_eq!(bt.fw_bytes_loaded, 12);
+        assert_eq!(bt.nvm_bytes_loaded, 7);
+        assert_eq!(bt.hci_version, 10);
+        assert_eq!(bt.manufacturer, 0x001D);
+        assert!(bt.has_bd_addr);
     }
 }

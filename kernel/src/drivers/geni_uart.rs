@@ -22,6 +22,16 @@ pub const GCC_WRAP0_S_AHB_CBCR: usize = SM7150_GCC_BASE + 0x17008;
 pub const GCC_WRAP0_S3_CBCR: usize = SM7150_GCC_BASE + 0x173C0;
 pub const GCC_WRAP0_S3_CMD_RCGR: usize = SM7150_GCC_BASE + 0x173C4;
 pub const GCC_WRAP0_S3_CFG_RCGR: usize = SM7150_GCC_BASE + 0x173C8;
+pub const GCC_WRAP0_S3_M_REG: usize = SM7150_GCC_BASE + 0x173CC;
+pub const GCC_WRAP0_S3_N_REG: usize = SM7150_GCC_BASE + 0x173D0;
+pub const GCC_WRAP0_S3_D_REG: usize = SM7150_GCC_BASE + 0x173D4;
+pub const GCC_WRAP0_S3_DFSR: usize = SM7150_GCC_BASE + 0x173D8;
+
+pub const RCG2_CMD_UPDATE: u32 = 1 << 0;
+pub const RCG2_SRC_GPLL0_EVEN: u32 = 6 << 8;
+pub const RCG2_MODE_DUAL_EDGE: u32 = 2 << 12;
+pub const SER_CLK_EN: u32 = 1 << 0;
+pub const SER_CLK_DIV_SHIFT: u32 = 4;
 
 // Vote bits in GCC_APCS_CLOCK_BRANCH_ENA_VOTE_1 (`0x5200C`) from `gcc-sm7150.c`
 pub const GCC_WRAP0_SE3_VOTE_MASK: u32 = (1 << 6) | (1 << 7) | (1 << 13);
@@ -233,7 +243,48 @@ pub fn enable_se3_clocks_and_pins() -> (bool, bool, bool) {
             core::arch::asm!("dsb sy", options(nostack, preserves_flags));
         }
     }
+    if se3_on {
+        // Program GCC SE3 RCG2 to exact 7.3728 MHz (GPLL0_OUT_EVEN, M=384, N=15625 -> 115200 bps / 4)
+        // when non-DFS mode is active (`DFS_EN == 0`).
+        let _ = configure_se3_rcg2_mnd(384, 15625);
+    }
     (m_on, s_on, se3_on)
+}
+
+/// Computes QTI RCG2 M, !(N-M), !(2D) register encodings and applies cleanly when DFS lock isn't fixed.
+pub const fn rcg2_mnd_values(m: u16, n: u16) -> (u32, u32, u32) {
+    if n == 0 || m == n {
+        return (0, 0, 0);
+    }
+    let m_reg = (m as u32) & 0xFFFF;
+    let not_n_m = (!(n.saturating_sub(m))) as u32 & 0xFFFF;
+    let not_2d = (!n) as u32 & 0xFFFF;
+    (m_reg, not_n_m, not_2d)
+}
+
+#[cfg(not(test))]
+pub fn configure_se3_rcg2_mnd(m: u16, n: u16) -> bool {
+    unsafe {
+        if (raw_read(GCC_WRAP0_S3_DFSR) & 1) != 0 {
+            return true; // Hardware DFS controls RCG levels dynamically
+        }
+        let (mv, nv, dv) = rcg2_mnd_values(m, n);
+        raw_write(GCC_WRAP0_S3_M_REG, mv);
+        raw_write(GCC_WRAP0_S3_N_REG, nv);
+        raw_write(GCC_WRAP0_S3_D_REG, dv);
+        let mode = if n > 0 { RCG2_MODE_DUAL_EDGE } else { 0 };
+        // src=6 (GPLL0_OUT_EVEN 300 MHz), div=1 (hid=0 => /1 -> bypass or 0x1 => /1 in QTI 2*hid-1: hid=1 => /1)
+        raw_write(GCC_WRAP0_S3_CFG_RCGR, RCG2_SRC_GPLL0_EVEN | mode | 0x01);
+        core::arch::asm!("dsb sy", options(nostack, preserves_flags));
+        raw_write(GCC_WRAP0_S3_CMD_RCGR, RCG2_CMD_UPDATE);
+        core::arch::asm!("dsb sy", options(nostack, preserves_flags));
+        for _ in 0..4000 {
+            if (raw_read(GCC_WRAP0_S3_CMD_RCGR) & RCG2_CMD_UPDATE) == 0 {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Core GENI SE3 UART controller over FIFO polling mode (`qcom_geni_serial`).
@@ -304,6 +355,9 @@ impl<B: GeniUartBus> GeniSeUart<B> {
         self.bus.write32(SE_GENI_S_IRQ_CLEAR, u32::MAX);
         self.bus.write32(SE_GENI_M_IRQ_EN, 0);
         self.bus.write32(SE_GENI_S_IRQ_EN, 0);
+        // Release manual RFR so hardware auto-RTS controls peer flow
+        self.bus.write32(GENI_SER_M_CLK_CFG, SER_CLK_EN | (4 << SER_CLK_DIV_SHIFT));
+        self.bus.write32(GENI_SER_S_CLK_CFG, SER_CLK_EN | (4 << SER_CLK_DIV_SHIFT));
         self.bus.write32(GENI_OUTPUT_CTRL, 0x7F);
         self.bus.write32(SE_UART_MANUAL_RFR, 0); // Release manual RFR so HW flow control manages RTS
         self.bus.fence();
@@ -314,6 +368,27 @@ impl<B: GeniUartBus> GeniSeUart<B> {
 
         self.info.initialized = true;
         Ok(self.info)
+    }
+
+    /// Configures GENI SE divider for target baud (`115_200` on 7.3728 MHz, `3_000_000` on 48 MHz) and updates flow RFR.
+    pub fn set_baud_divider(&mut self, clk_div: u32) {
+        let cfg = SER_CLK_EN | ((clk_div & 0x0FFF) << SER_CLK_DIV_SHIFT);
+        self.bus.write32(SE_UART_MANUAL_RFR, 1); // Assert RFR (stop peer TX during clock switch)
+        self.bus.write32(GENI_SER_M_CLK_CFG, cfg);
+        self.bus.write32(GENI_SER_S_CLK_CFG, cfg);
+        self.bus.fence();
+        self.bus.write32(SE_UART_MANUAL_RFR, 0);
+        self.bus.fence();
+    }
+
+    pub fn set_manual_rfr(&mut self, asserted: bool) {
+        self.bus.write32(SE_UART_MANUAL_RFR, u32::from(asserted));
+        self.bus.fence();
+    }
+
+    /// Reads GENI `SE_GENI_IOS` CTS line state (low = clear to send).
+    pub fn is_cts_clear(&self) -> bool {
+        (self.bus.read32(SE_GENI_IOS) & (1 << 1)) == 0
     }
 
     pub fn write_bytes(&mut self, data: &[u8]) -> Result<(), GeniUartError> {

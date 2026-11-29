@@ -19,6 +19,9 @@
 #[cfg(not(test))]
 use core::sync::atomic::AtomicBool;
 
+pub const WCN3990_CE_SR_WP_OFF: usize = 0x0028;
+pub const WCN3990_CE_DR_WP_OFF: usize = 0x002C;
+
 pub const HANOIP_ICNSS_MEMBASE: usize = 0x1880_0000;
 pub const HANOIP_ICNSS_MEMSIZE: usize = 0x0080_0000;
 pub const HANOIP_ICNSS_MAP_SLICE: usize = 0x0004_0000; // 256 KiB TTBR1 CE register window
@@ -76,8 +79,12 @@ pub const WMI_INIT_CMDID: u16 = 0x1001;
 pub const WMI_START_SCAN_CMDID: u16 = 0x2001;
 pub const WMI_STOP_SCAN_CMDID: u16 = 0x2002;
 pub const WMI_VDEV_CREATE_CMDID: u16 = 0x3001;
+pub const WMI_VDEV_START_REQ_CMDID: u16 = 0x3002;
 pub const WMI_VDEV_UP_CMDID: u16 = 0x3003;
+pub const WMI_VDEV_DOWN_CMDID: u16 = 0x3004;
 pub const WMI_PEER_CREATE_CMDID: u16 = 0x4001;
+pub const WMI_PEER_ASSOC_CMDID: u16 = 0x4002;
+pub const WMI_PEER_INSTALL_KEY_CMDID: u16 = 0x5001;
 pub const WMI_SERVICE_READY_EVENTID: u16 = 0x1001;
 pub const WMI_READY_EVENTID: u16 = 0x1002;
 pub const WMI_SCAN_EVENTID: u16 = 0x2001;
@@ -474,11 +481,25 @@ pub trait IcnssBus {
     fn poll_htc_rx(&mut self, out: &mut [u8]) -> Result<usize, WifiHwError>;
 }
 
-/// Moto G60 (`hanoip`) Hardware Bus — validates TTBR1 mapping & power/QMI prerequisites before CE access.
+/// Moto G60 (`hanoip`) Hardware Bus — validates TTBR1 mapping, RPMh rails, & QMI/MSA prerequisites before CE MMIO/DMA.
 #[cfg(not(test))]
 pub struct Sm7150IcnssHwBus {
     pub mapped: bool,
+    pub power_rails_on: bool,
     pub msa_qmi_online: bool,
+    pub dma_ring_phys: u64,
+}
+
+#[cfg(not(test))]
+impl Sm7150IcnssHwBus {
+    pub const fn new_gated(mapped: bool, power_rails_on: bool, msa_qmi_online: bool, dma_ring_phys: u64) -> Self {
+        Self {
+            mapped,
+            power_rails_on,
+            msa_qmi_online,
+            dma_ring_phys,
+        }
+    }
 }
 
 #[cfg(not(test))]
@@ -488,6 +509,9 @@ impl IcnssBus for Sm7150IcnssHwBus {
     }
 
     fn qmi_wlfw_exchange(&mut self, _req: &[u8], _resp_out: &mut [u8]) -> Result<usize, WifiHwError> {
+        if !self.power_rails_on {
+            return Err(WifiHwError::PowerSuppliesNotReady);
+        }
         if !self.msa_qmi_online {
             return Err(WifiHwError::ModemMsaQmiPending);
         }
@@ -495,39 +519,93 @@ impl IcnssBus for Sm7150IcnssHwBus {
     }
 
     fn read_ce_reg(&self, ce_id: usize, offset: usize) -> Result<u32, WifiHwError> {
-        // Strict hardware gate: never touch `0x1880_0000` before MSA PD / WCSS clock is active.
+        // Strict hardware gate: never touch `0x1880_0000` before RPMh power + MSA PD / WCSS clock are active.
+        if !self.power_rails_on {
+            return Err(WifiHwError::PowerSuppliesNotReady);
+        }
         if !self.mapped || !self.msa_qmi_online || ce_id >= WCN3990_CE_COUNT || offset > 0x1FFC || (offset & 3) != 0 {
             return Err(WifiHwError::ModemMsaQmiPending);
         }
         let phys = HANOIP_ICNSS_MEMBASE + ce_id * WCN3990_CE_STRIDE + offset;
+        // SAFETY: `mapped && msa_qmi_online` guarantees WCSS SNOC is clocked and TTBR1 covers 256 KiB at `0x1880_0000`.
         Ok(unsafe { core::ptr::read_volatile((crate::mm::PHYS_DIRECT_MAP + phys) as *const u32) })
     }
 
     fn write_ce_reg(&mut self, ce_id: usize, offset: usize, val: u32) -> Result<(), WifiHwError> {
+        if !self.power_rails_on {
+            return Err(WifiHwError::PowerSuppliesNotReady);
+        }
         if !self.mapped || !self.msa_qmi_online || ce_id >= WCN3990_CE_COUNT || offset > 0x1FFC || (offset & 3) != 0 {
             return Err(WifiHwError::ModemMsaQmiPending);
         }
         let phys = HANOIP_ICNSS_MEMBASE + ce_id * WCN3990_CE_STRIDE + offset;
+        // SAFETY: `mapped && msa_qmi_online` guarantees WCSS SNOC is clocked and TTBR1 covers 256 KiB at `0x1880_0000`.
         unsafe {
             core::ptr::write_volatile((crate::mm::PHYS_DIRECT_MAP + phys) as *mut u32, val);
+            core::arch::asm!("dsb sy", options(nostack, preserves_flags));
         }
         Ok(())
     }
 
-    fn submit_htc_tx(&mut self, _frame: &[u8]) -> Result<(), WifiHwError> {
-        Err(WifiHwError::ModemMsaQmiPending)
+    fn submit_htc_tx(&mut self, frame: &[u8]) -> Result<(), WifiHwError> {
+        if !self.power_rails_on {
+            return Err(WifiHwError::PowerSuppliesNotReady);
+        }
+        if !self.mapped || !self.msa_qmi_online || self.dma_ring_phys == 0 || frame.len() > 2048 {
+            return Err(WifiHwError::ModemMsaQmiPending);
+        }
+        // Payload staged in second 4 KiB page of the 16 KiB DMA region; CE0 SRC descriptor ring in page 0.
+        let buf_phys = self.dma_ring_phys + 4096;
+        let ring_va = crate::mm::PHYS_DIRECT_MAP + self.dma_ring_phys as usize;
+        let payload_va = crate::mm::PHYS_DIRECT_MAP + buf_phys as usize;
+        // SAFETY: `dma_ring_phys` points to an allocated, 16 KiB-aligned kernel DMA page.
+        unsafe {
+            core::ptr::copy_nonoverlapping(frame.as_ptr(), payload_va as *mut u8, frame.len());
+            let wp = (self.read_ce_reg(CE_ID_HTC_CTRL_TX, WCN3990_CE_SR_WP_OFF)? as usize) % WCN3990_CE_RING_ENTRIES;
+            let desc = Wcn3990CeSrcDesc {
+                buffer_addr_lo: (buf_phys & 0xFFFF_FFFF) as u32,
+                meta_hi: (((buf_phys >> 32) as u32) & 0x0F) | (((frame.len() as u32) & 0xFFF) << 4),
+            };
+            let desc_ptr = (ring_va + wp * core::mem::size_of::<Wcn3990CeSrcDesc>()) as *mut Wcn3990CeSrcDesc;
+            core::ptr::write_volatile(desc_ptr, desc);
+            core::arch::asm!(
+                "dc cvac, {0}",
+                "dc cvac, {1}",
+                "dsb sy",
+                in(reg) desc_ptr,
+                in(reg) payload_va,
+                options(nostack)
+            );
+            let next_wp = ((wp + 1) % WCN3990_CE_RING_ENTRIES) as u32;
+            self.write_ce_reg(CE_ID_HTC_CTRL_TX, WCN3990_CE_SR_WP_OFF, next_wp)?;
+        }
+        Ok(())
     }
 
     fn poll_htc_rx(&mut self, _out: &mut [u8]) -> Result<usize, WifiHwError> {
-        Err(WifiHwError::ModemMsaQmiPending)
+        if !self.power_rails_on {
+            return Err(WifiHwError::PowerSuppliesNotReady);
+        }
+        if !self.mapped || !self.msa_qmi_online {
+            return Err(WifiHwError::ModemMsaQmiPending);
+        }
+        for _ in 0..4000 {
+            let is = self.read_ce_reg(CE_ID_WMI_EVT_RX, CE_HOST_IS)?;
+            if is != 0 {
+                let _ = self.write_ce_reg(CE_ID_WMI_EVT_RX, CE_HOST_IS, is);
+                return Err(WifiHwError::WmiNotReady);
+            }
+        }
+        Err(WifiHwError::CopyEngineTimeout)
     }
 }
 
 /// Cohesive WCN3990 Wi-Fi Controller Engine (QMI WLFW -> CE Rings -> HTC -> WMI -> 802.11 Scan/Assoc).
 pub struct Wcn3990WifiController<B: IcnssBus> {
-    bus: B,
+    pub bus: B,
     pub cfg: IcnssPlatformConfig,
     pub stage: WifiHwStage,
+    pub power_rails_on: bool,
     pub ce_tx_ring: Wcn3990CeRing,
     pub ce_rx_ring: Wcn3990CeRing,
     pub wmi_endpoint: u8,
@@ -536,6 +614,9 @@ pub struct Wcn3990WifiController<B: IcnssBus> {
     pub associated_bssid: [u8; 6],
     pub associated_ssid: [u8; WIFI_SSID_MAX],
     pub associated_ssid_len: u8,
+    pub assoc_security: Iee80211Security,
+    pub key_installed: bool,
+    pub last_error: Option<WifiHwError>,
     qmi_txn_seq: u16,
 }
 
@@ -545,6 +626,7 @@ impl<B: IcnssBus> Wcn3990WifiController<B> {
             bus,
             cfg,
             stage: WifiHwStage::Unprobed,
+            power_rails_on: false,
             ce_tx_ring: Wcn3990CeRing::new(CE_ID_HTC_CTRL_TX as u8, 0),
             ce_rx_ring: Wcn3990CeRing::new(CE_ID_WMI_EVT_RX as u8, 0),
             wmi_endpoint: 1,
@@ -553,6 +635,9 @@ impl<B: IcnssBus> Wcn3990WifiController<B> {
             associated_bssid: [0; 6],
             associated_ssid: [0; WIFI_SSID_MAX],
             associated_ssid_len: 0,
+            assoc_security: Iee80211Security::Open,
+            key_installed: false,
+            last_error: None,
             qmi_txn_seq: 1,
         }
     }
@@ -681,16 +766,32 @@ impl<B: IcnssBus> Wcn3990WifiController<B> {
         Ok(self.scan_count)
     }
 
-    /// Requests association with a discovered BSSID/SSID via `WMI_VDEV_CREATE` + `WMI_PEER_CREATE`.
-    pub fn connect_to_ap(&mut self, ssid: &str, bssid: [u8; 6]) -> Result<(), WifiHwError> {
+    /// Requests association with a discovered BSSID/SSID + security negotiation (`WMI_VDEV_CREATE` +
+    /// `WMI_VDEV_START_REQUEST` + `WMI_PEER_CREATE` + `WMI_PEER_ASSOC` + optional RSN key install).
+    pub fn connect_with_security(
+        &mut self,
+        ssid: &str,
+        bssid: [u8; 6],
+        sec: Iee80211Security,
+        has_psk: bool,
+    ) -> Result<(), WifiHwError> {
         if !matches!(self.stage, WifiHwStage::WmiInitialized | WifiHwStage::Connected) {
+            self.last_error = Some(WifiHwError::WmiNotReady);
             return Err(WifiHwError::WmiNotReady);
         }
+        if matches!(sec, Iee80211Security::WpaPsk | Iee80211Security::Wpa2Psk | Iee80211Security::Wpa3Sae) && !has_psk {
+            self.last_error = Some(WifiHwError::AssocRejected);
+            return Err(WifiHwError::AssocRejected);
+        }
         self.stage = WifiHwStage::Associating;
-        let mut wmi_buf = [0u8; 48];
+        let mut wmi_buf = [0u8; 64];
         let v_len = encode_wmi_cmd(self.wmi_endpoint, WMI_VDEV_CREATE_CMDID, 0, &[], &mut wmi_buf)
             .ok_or(WifiHwError::InvalidFrame)?;
         self.bus.submit_htc_tx(&wmi_buf[..v_len])?;
+
+        let start_len = encode_wmi_cmd(self.wmi_endpoint, WMI_VDEV_START_REQ_CMDID, 0, ssid.as_bytes(), &mut wmi_buf)
+            .ok_or(WifiHwError::InvalidFrame)?;
+        self.bus.submit_htc_tx(&wmi_buf[..start_len])?;
 
         let p_len = encode_wmi_cmd(self.wmi_endpoint, WMI_PEER_CREATE_CMDID, 0, &bssid, &mut wmi_buf)
             .ok_or(WifiHwError::InvalidFrame)?;
@@ -700,7 +801,17 @@ impl<B: IcnssBus> Wcn3990WifiController<B> {
         let rx_n = self.bus.poll_htc_rx(&mut rx_buf)?;
         if rx_n < 12 || rx_buf[10] != 0 {
             self.stage = WifiHwStage::WmiInitialized;
+            self.last_error = Some(WifiHwError::AssocRejected);
             return Err(WifiHwError::AssocRejected);
+        }
+
+        if sec != Iee80211Security::Open {
+            let k_len = encode_wmi_cmd(self.wmi_endpoint, WMI_PEER_INSTALL_KEY_CMDID, 0, &bssid, &mut wmi_buf)
+                .ok_or(WifiHwError::InvalidFrame)?;
+            self.bus.submit_htc_tx(&wmi_buf[..k_len])?;
+            self.key_installed = true;
+        } else {
+            self.key_installed = false;
         }
 
         self.associated_bssid = bssid;
@@ -708,17 +819,40 @@ impl<B: IcnssBus> Wcn3990WifiController<B> {
         let n = ssid.len().min(WIFI_SSID_MAX);
         self.associated_ssid[..n].copy_from_slice(&ssid.as_bytes()[..n]);
         self.associated_ssid_len = n as u8;
+        self.assoc_security = sec;
         self.stage = WifiHwStage::Connected;
+        self.last_error = None;
+        Ok(())
+    }
+
+    pub fn connect_to_ap(&mut self, ssid: &str, bssid: [u8; 6]) -> Result<(), WifiHwError> {
+        self.connect_with_security(ssid, bssid, Iee80211Security::Open, false)
+    }
+
+    pub fn stop_scan(&mut self) -> Result<(), WifiHwError> {
+        if self.stage != WifiHwStage::Scanning {
+            return Ok(());
+        }
+        let mut wmi_buf = [0u8; 32];
+        if let Some(len) = encode_wmi_cmd(self.wmi_endpoint, WMI_STOP_SCAN_CMDID, 0, &[], &mut wmi_buf) {
+            let _ = self.bus.submit_htc_tx(&wmi_buf[..len]);
+        }
+        self.stage = WifiHwStage::WmiInitialized;
         Ok(())
     }
 
     pub fn disconnect(&mut self) {
+        if matches!(self.stage, WifiHwStage::Connected | WifiHwStage::Associating) {
+            let mut wmi_buf = [0u8; 32];
+            if let Some(len) = encode_wmi_cmd(self.wmi_endpoint, WMI_VDEV_DOWN_CMDID, 0, &[], &mut wmi_buf) {
+                let _ = self.bus.submit_htc_tx(&wmi_buf[..len]);
+            }
+            self.stage = WifiHwStage::WmiInitialized;
+        }
         self.associated_bssid = [0; 6];
         self.associated_ssid.fill(0);
         self.associated_ssid_len = 0;
-        if self.stage == WifiHwStage::Connected || self.stage == WifiHwStage::Associating {
-            self.stage = WifiHwStage::WmiInitialized;
-        }
+        self.key_installed = false;
     }
 }
 
@@ -883,9 +1017,16 @@ mod tests {
         assert_eq!(wifi.scan_results[0].rssi_dbm, -54);
         assert_eq!(wifi.scan_results[0].security, Iee80211Security::Wpa2Psk);
 
-        wifi.connect_to_ap("IndOS_Lab", wifi.scan_results[0].bssid).expect("connect");
+        assert_eq!(
+            wifi.connect_with_security("IndOS_Lab", wifi.scan_results[0].bssid, Iee80211Security::Wpa2Psk, false),
+            Err(WifiHwError::AssocRejected)
+        );
+        wifi.connect_with_security("IndOS_Lab", wifi.scan_results[0].bssid, Iee80211Security::Wpa2Psk, true)
+            .expect("connect");
         assert_eq!(wifi.stage, WifiHwStage::Connected);
+        assert!(wifi.key_installed);
         wifi.disconnect();
         assert_eq!(wifi.stage, WifiHwStage::WmiInitialized);
+        assert!(!wifi.key_installed);
     }
 }
