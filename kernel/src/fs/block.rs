@@ -11,6 +11,41 @@ pub trait BlockDevice {
     fn read_block(&self, block_idx: u64, buf: &mut [u8; BLOCK_SIZE]) -> Result<(), &'static str>;
     fn write_block(&mut self, block_idx: u64, buf: &[u8; BLOCK_SIZE]) -> Result<(), &'static str>;
     fn block_count(&self) -> u64;
+    fn flush(&mut self) -> Result<(), &'static str> {
+        Ok(())
+    }
+}
+
+impl BlockDevice for MemBlockDevice {
+    fn read_block(&self, block_idx: u64, buf: &mut [u8; BLOCK_SIZE]) -> Result<(), &'static str> {
+        MemBlockDevice::read_block(self, block_idx, buf)
+    }
+
+    fn write_block(&mut self, block_idx: u64, buf: &[u8; BLOCK_SIZE]) -> Result<(), &'static str> {
+        MemBlockDevice::write_block(self, block_idx, buf)
+    }
+
+    fn block_count(&self) -> u64 {
+        MemBlockDevice::block_count(self)
+    }
+}
+
+impl<T: BlockDevice> BlockDevice for crate::sync::spinlock::SpinlockGuard<'_, T> {
+    fn read_block(&self, block_idx: u64, buf: &mut [u8; BLOCK_SIZE]) -> Result<(), &'static str> {
+        (**self).read_block(block_idx, buf)
+    }
+
+    fn write_block(&mut self, block_idx: u64, buf: &[u8; BLOCK_SIZE]) -> Result<(), &'static str> {
+        (**self).write_block(block_idx, buf)
+    }
+
+    fn block_count(&self) -> u64 {
+        (**self).block_count()
+    }
+
+    fn flush(&mut self) -> Result<(), &'static str> {
+        (**self).flush()
+    }
 }
 
 /// In-memory block device simulating physical NVMe / eMMC storage with fault injection

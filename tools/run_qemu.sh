@@ -3,6 +3,7 @@
 # Runs IndK bare-metal kernel ELF/BIN inside headless QEMU virt environment.
 # Parameters:
 #   --kernel <path_to_kernel_elf_or_bin>
+#   --disk <path_to_raw_persistent_disk_img>
 #   --log <path_to_serial_output_log>
 #   --meta <path_to_runner_metadata_json>
 #   --timeout <seconds> (default: 15)
@@ -13,6 +14,7 @@
 set -euo pipefail
 
 KERNEL_PATH=""
+DISK_PATH=""
 LOG_PATH=""
 META_PATH=""
 TIMEOUT_SECS=15
@@ -25,6 +27,10 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         -k|--kernel)
             KERNEL_PATH="$2"
+            shift 2
+            ;;
+        -d|--disk)
+            DISK_PATH="$2"
             shift 2
             ;;
         -l|--log)
@@ -228,6 +234,31 @@ if [[ ${#EXTRA_ARGS[@]} -gt 0 ]]; then
     done
 fi
 
+QEMU_DISK_ARGS=()
+if [[ -n "$DISK_PATH" ]]; then
+    if [[ ! -f "$DISK_PATH" ]]; then
+        echo "❌ ERROR: Persistent disk image not found: $DISK_PATH" >&2
+        write_early_meta "1" "$EMULATOR_MODE" "$EMULATOR_BIN" "2" "disk image not found: $DISK_PATH"
+        exit 2
+    fi
+    if [[ "$EMULATOR_MODE" == "docker-qemu" ]]; then
+        disk_real="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$DISK_PATH")"
+        ws_real="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$WORKSPACE_ROOT")"
+        if [[ "$disk_real" != "$ws_real"/* ]]; then
+            echo "❌ ERROR: Under docker-qemu, --disk must reside inside workspace ($WORKSPACE_ROOT) so writes persist in place: $DISK_PATH" >&2
+            write_early_meta "1" "$EMULATOR_MODE" "$EMULATOR_BIN" "2" "disk image outside workspace: $DISK_PATH"
+            exit 2
+        fi
+        QEMU_DISK_ARG="/workspace/${disk_real#"$ws_real"/}"
+    else
+        QEMU_DISK_ARG="$DISK_PATH"
+    fi
+    QEMU_DISK_ARGS=(
+        -drive "file=${QEMU_DISK_ARG},if=none,format=raw,cache=writeback,id=indhd0"
+        -device "virtio-blk-device,drive=indhd0"
+    )
+fi
+
 QEMU_CMD=(
     "${QEMU_PREFIX[@]}"
     -machine virt,gic-version=2
@@ -241,6 +272,10 @@ QEMU_CMD=(
     -kernel "$QEMU_KERNEL_ARG"
 )
 
+if [[ ${#QEMU_DISK_ARGS[@]} -gt 0 ]]; then
+    QEMU_CMD+=("${QEMU_DISK_ARGS[@]}")
+fi
+
 if [[ ${#MAPPED_EXTRA_ARGS[@]} -gt 0 ]]; then
     QEMU_CMD+=("${MAPPED_EXTRA_ARGS[@]}")
 fi
@@ -249,6 +284,9 @@ echo "=================================================="
 echo " Starting Headless IndK QEMU Session             "
 echo " Mode:    $EMULATOR_MODE"
 echo " Target:  $TARGET_IMAGE"
+if [[ -n "$DISK_PATH" ]]; then
+    echo " Disk:    $DISK_PATH"
+fi
 echo " Timeout: ${TIMEOUT_SECS}s"
 if [[ -n "$LOG_PATH" ]]; then
     echo " Log:     $LOG_PATH"

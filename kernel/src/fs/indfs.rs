@@ -1,12 +1,13 @@
 //! IndFS Core Implementation: Superblock, Inode Management, and Checksummed Storage
 //! Compliant with Bible §8.10 (SP-25), INDOS-SPEC-INDFS-01, Rule N-01, Rule N-04, and Invariant INV-FS-001.
 
-use crate::fs::block::{MemBlockDevice, BLOCK_SIZE, TOTAL_DEVICE_BLOCKS};
+use crate::fs::block::{BlockDevice, BLOCK_SIZE};
 use crate::fs::crc32::crc32c;
 use crate::fs::journal::{Journal, OP_WRITE_BLOCK, OP_WRITE_INODE};
 
 pub const INDFS_MAGIC: [u8; 8] = *b"INDFS01\0";
 pub const INDFS_VERSION: u32 = 1;
+pub const INDFS_MAX_TRACKED_BLOCKS: usize = 256; // Up to 1 MiB addressable with 4KB CRC32C table
 
 pub const SUPERBLOCK_BLOCK_NUM: u64 = 1;
 pub const JOURNAL_START_BLOCK: u64 = 3;
@@ -221,21 +222,51 @@ pub struct IndFs {
     pub sb: Superblock,
     pub journal: Journal,
     pub inodes: [Inode; MAX_INODES],
-    pub block_checksums: [u32; TOTAL_DEVICE_BLOCKS],
+    pub block_checksums: [u32; INDFS_MAX_TRACKED_BLOCKS],
     pub is_mounted: bool,
 }
 
 impl IndFs {
+    #[inline]
+    fn tracked_blocks_limit(&self) -> usize {
+        core::cmp::min(self.sb.total_blocks as usize, INDFS_MAX_TRACKED_BLOCKS)
+    }
+
+    fn zero_journal_blocks<D: BlockDevice + ?Sized>(&mut self, dev: &mut D) -> Result<(), &'static str> {
+        let zero_blk = [0u8; BLOCK_SIZE];
+        let mut blk = self.sb.journal_start_block;
+        let end = self.sb.journal_start_block + (self.sb.journal_block_count as u64);
+        while blk < end {
+            dev.write_block(blk, &zero_blk)?;
+            blk += 1;
+        }
+        self.journal = Journal::new(self.sb.journal_start_block, self.sb.journal_block_count);
+        Ok(())
+    }
+
     /// Formats a block device with initial IndFS filesystem metadata
-    pub fn format(dev: &mut MemBlockDevice) -> Result<Self, &'static str> {
-        let sb = Superblock::new(dev.block_count());
+    pub fn format<D: BlockDevice + ?Sized>(dev: &mut D) -> Result<Self, &'static str> {
+        let total = dev.block_count();
+        if total < DATA_START_BLOCK + 2 {
+            return Err("ENOSPC: Block device too small for IndFS layout");
+        }
+
+        let sb = Superblock::new(total);
         let mut block_buf = [0u8; BLOCK_SIZE];
 
-        // 1. Write Superblock
+        // 1. Clear Journal and Checksum table blocks on underlying medium
+        let mut jblk = JOURNAL_START_BLOCK;
+        while jblk < JOURNAL_START_BLOCK + (JOURNAL_BLOCK_COUNT as u64) {
+            dev.write_block(jblk, &block_buf)?;
+            jblk += 1;
+        }
+        dev.write_block(CHECKSUM_TABLE_BLOCK, &block_buf)?;
+
+        // 2. Write Superblock
         sb.serialize(&mut block_buf);
         dev.write_block(SUPERBLOCK_BLOCK_NUM, &block_buf)?;
 
-        // 2. Initialize Inode table with root directory (inode 1)
+        // 3. Initialize Inode table with root directory (inode 1)
         block_buf.fill(0);
         let mut root_inode = Inode::empty();
         root_inode.inode_number = 1;
@@ -247,6 +278,7 @@ impl IndFs {
         root_inode.serialize(&mut block_buf[0..64]);
 
         dev.write_block(INODE_TABLE_BLOCK, &block_buf)?;
+        dev.flush()?;
 
         let mut inodes = [Inode::empty(); MAX_INODES];
         inodes[0] = root_inode;
@@ -257,17 +289,20 @@ impl IndFs {
             sb,
             journal,
             inodes,
-            block_checksums: [0u32; TOTAL_DEVICE_BLOCKS],
+            block_checksums: [0u32; INDFS_MAX_TRACKED_BLOCKS],
             is_mounted: true,
         })
     }
 
     /// Mounts an existing IndFS filesystem from block device
-    pub fn mount(dev: &mut MemBlockDevice) -> Result<Self, &'static str> {
+    pub fn mount<D: BlockDevice + ?Sized>(dev: &mut D) -> Result<Self, &'static str> {
         let mut block_buf = [0u8; BLOCK_SIZE];
         dev.read_block(SUPERBLOCK_BLOCK_NUM, &mut block_buf)?;
 
         let mut sb = Superblock::deserialize(&block_buf)?;
+        if sb.block_size != BLOCK_SIZE as u32 || sb.total_blocks < DATA_START_BLOCK + 2 {
+            return Err("EINVAL: Unsupported IndFS superblock geometry");
+        }
 
         // Mark dirty upon mount (set clean_unmount = 0)
         sb.clean_unmount = 0;
@@ -287,8 +322,9 @@ impl IndFs {
 
         // Load Checksum table
         dev.read_block(CHECKSUM_TABLE_BLOCK, &mut block_buf)?;
-        let mut block_checksums = [0u32; TOTAL_DEVICE_BLOCKS];
-        for i in 0..TOTAL_DEVICE_BLOCKS {
+        let mut block_checksums = [0u32; INDFS_MAX_TRACKED_BLOCKS];
+        let limit = core::cmp::min(sb.total_blocks as usize, INDFS_MAX_TRACKED_BLOCKS);
+        for i in 0..limit {
             let offset = i * 4;
             block_checksums[i] = u32::from_le_bytes([
                 block_buf[offset],
@@ -309,8 +345,30 @@ impl IndFs {
         })
     }
 
+    /// Finds an active regular file inode number by exact name.
+    pub fn find_file(&self, name: &str) -> Option<u32> {
+        let target = name.as_bytes();
+        let target_len = if target.len() > 24 { 24 } else { target.len() };
+        let mut i = 1;
+        while i < MAX_INODES {
+            let ino = &self.inodes[i];
+            if ino.inode_number != 0
+                && ino.mode == 1
+                && (ino.name_len as usize) == target_len
+                && ino.name[..target_len] == target[..target_len]
+            {
+                return Some(ino.inode_number);
+            }
+            i += 1;
+        }
+        None
+    }
+
     /// Creates a regular file with journal logging (INV-FS-002)
-    pub fn create_file(&mut self, dev: &mut MemBlockDevice, name: &str) -> Result<u32, &'static str> {
+    pub fn create_file<D: BlockDevice + ?Sized>(&mut self, dev: &mut D, name: &str) -> Result<u32, &'static str> {
+        if let Some(existing) = self.find_file(name) {
+            return Ok(existing);
+        }
         let mut free_slot = None;
         for i in 1..MAX_INODES {
             if self.inodes[i].inode_number == 0 {
@@ -322,6 +380,9 @@ impl IndFs {
         let inode_num = (slot + 1) as u32;
 
         let data_block = DATA_START_BLOCK + (slot as u64);
+        if data_block >= self.sb.total_blocks {
+            return Err("ENOSPC: Data block exceeds device capacity");
+        }
 
         let mut inode = Inode::empty();
         inode.inode_number = inode_num;
@@ -352,13 +413,19 @@ impl IndFs {
     }
 
     /// Writes data to a file with WAL journaling and per-block CRC32C checksum (INV-FS-001, INV-FS-002)
-    pub fn write_file(&mut self, dev: &mut MemBlockDevice, inode_num: u32, offset: usize, data: &[u8]) -> Result<usize, &'static str> {
+    pub fn write_file<D: BlockDevice + ?Sized>(&mut self, dev: &mut D, inode_num: u32, offset: usize, data: &[u8]) -> Result<usize, &'static str> {
         let slot = (inode_num as usize).checked_sub(1).ok_or("EINVAL: Invalid inode number")?;
         if slot >= MAX_INODES || self.inodes[slot].inode_number != inode_num {
             return Err("ENOENT: Inode not found");
         }
+        if offset >= BLOCK_SIZE {
+            return Err("EINVAL: Write offset out of range");
+        }
 
         let target_block = self.inodes[slot].block_num;
+        if (target_block as usize) >= self.tracked_blocks_limit() {
+            return Err("ENOSPC: Target block exceeds checksum table range");
+        }
         let mut block_buf = [0u8; BLOCK_SIZE];
 
         if self.inodes[slot].size_bytes > 0 {
@@ -398,8 +465,26 @@ impl IndFs {
         Ok(to_write)
     }
 
+    /// Creates or reuses `name`, writes a full 4096-byte snapshot block, and returns its inode.
+    pub fn write_named_block<D: BlockDevice + ?Sized>(
+        &mut self,
+        dev: &mut D,
+        name: &str,
+        data: &[u8; BLOCK_SIZE],
+    ) -> Result<u32, &'static str> {
+        let ino = match self.find_file(name) {
+            Some(existing) => existing,
+            None => self.create_file(dev, name)?,
+        };
+        let written = self.write_file(dev, ino, 0, data)?;
+        if written != BLOCK_SIZE {
+            return Err("EIO: Short block write in write_named_block");
+        }
+        Ok(ino)
+    }
+
     /// Reads data from a file with strict CRC32C anti-bitrot checksum verification (INV-FS-001)
-    pub fn read_file(&self, dev: &MemBlockDevice, inode_num: u32, offset: usize, buf: &mut [u8]) -> Result<usize, &'static str> {
+    pub fn read_file<D: BlockDevice + ?Sized>(&self, dev: &D, inode_num: u32, offset: usize, buf: &mut [u8]) -> Result<usize, &'static str> {
         let slot = (inode_num as usize).checked_sub(1).ok_or("EINVAL: Invalid inode number")?;
         if slot >= MAX_INODES || self.inodes[slot].inode_number != inode_num {
             return Err("ENOENT: Inode not found");
@@ -411,11 +496,14 @@ impl IndFs {
         dev.read_block(target_block, &mut block_buf)?;
 
         // INV-FS-001: Validate block CRC32C checksum against recorded table
-        let expected_crc = self.block_checksums[target_block as usize];
-        if expected_crc != 0 {
-            let actual_crc = crc32c(&block_buf);
-            if actual_crc != expected_crc {
-                return Err("EIO: Block CRC32C checksum mismatch: silent data corruption detected (INV-FS-001)");
+        let limit = self.tracked_blocks_limit();
+        if (target_block as usize) < limit {
+            let expected_crc = self.block_checksums[target_block as usize];
+            if expected_crc != 0 {
+                let actual_crc = crc32c(&block_buf);
+                if actual_crc != expected_crc {
+                    return Err("EIO: Block CRC32C checksum mismatch: silent data corruption detected (INV-FS-001)");
+                }
             }
         }
 
@@ -432,7 +520,7 @@ impl IndFs {
     }
 
     /// Flushes inode table block to device
-    fn flush_inode_table(&mut self, dev: &mut MemBlockDevice) -> Result<(), &'static str> {
+    fn flush_inode_table<D: BlockDevice + ?Sized>(&mut self, dev: &mut D) -> Result<(), &'static str> {
         let mut block_buf = [0u8; BLOCK_SIZE];
         for i in 0..MAX_INODES {
             let offset = i * 64;
@@ -444,24 +532,34 @@ impl IndFs {
     }
 
     /// Flushes checksum table to device
-    fn flush_checksum_table(&mut self, dev: &mut MemBlockDevice) -> Result<(), &'static str> {
+    fn flush_checksum_table<D: BlockDevice + ?Sized>(&mut self, dev: &mut D) -> Result<(), &'static str> {
         let mut block_buf = [0u8; BLOCK_SIZE];
-        for i in 0..TOTAL_DEVICE_BLOCKS {
+        let limit = self.tracked_blocks_limit();
+        for i in 0..limit {
             let offset = i * 4;
             block_buf[offset..offset + 4].copy_from_slice(&self.block_checksums[i].to_le_bytes());
         }
         dev.write_block(CHECKSUM_TABLE_BLOCK, &block_buf)
     }
 
-    /// Cleanly unmounts filesystem, setting clean_unmount = 1
-    pub fn unmount(&mut self, dev: &mut MemBlockDevice) -> Result<(), &'static str> {
+    /// Persists tables cleanly, zeroes replayed journal ring, marks superblock clean & flushes medium.
+    pub fn sync_clean<D: BlockDevice + ?Sized>(&mut self, dev: &mut D) -> Result<(), &'static str> {
+        self.flush_inode_table(dev)?;
+        self.flush_checksum_table(dev)?;
+        self.zero_journal_blocks(dev)?;
+
         self.sb.clean_unmount = 1;
         self.sb.crc32c = self.sb.compute_checksum();
 
         let mut block_buf = [0u8; BLOCK_SIZE];
         self.sb.serialize(&mut block_buf);
         dev.write_block(SUPERBLOCK_BLOCK_NUM, &block_buf)?;
+        dev.flush()
+    }
 
+    /// Cleanly unmounts filesystem, setting clean_unmount = 1
+    pub fn unmount<D: BlockDevice + ?Sized>(&mut self, dev: &mut D) -> Result<(), &'static str> {
+        self.sync_clean(dev)?;
         self.is_mounted = false;
         Ok(())
     }

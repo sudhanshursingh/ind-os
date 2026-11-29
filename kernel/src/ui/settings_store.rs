@@ -7,8 +7,13 @@
 //!   (`INV-UFS-JRN-003` blocks UFS writes during RAM boot).
 //! - `REQ-UX-302`: Consent grants and instant revocation in <= 2 taps inside Settings.
 
+use crate::ui::app_runtime::{seal_ui_block, verify_ui_block};
 use crate::ui::clock::TimezoneId;
 use crate::ui::tokens::{LocaleId, TextScale, ThemeId, ThemePalette};
+
+pub const SETTINGS_BLOCK_BYTES: usize = 4096;
+const SETTINGS_MAGIC: [u8; 4] = *b"ISET";
+const SETTINGS_FORMAT_VERSION: u32 = 1;
 
 pub const CAP_STORE_READ: u64 = 1 << 0;
 pub const CAP_STORE_WRITE: u64 = 1 << 1;
@@ -79,15 +84,22 @@ impl SettingsCategory {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PersistencePosture {
     RamOnlyGuarded,
+    IndFsPersistent,
 }
 
 impl PersistencePosture {
     pub const fn short_label(self) -> &'static str {
-        "RAM-Only"
+        match self {
+            Self::RamOnlyGuarded => "RAM-Only",
+            Self::IndFsPersistent => "Persistent",
+        }
     }
 
     pub const fn detail_label(self) -> &'static str {
-        "RAM Session (UFS Write-Locked: INV-UFS-JRN-003)"
+        match self {
+            Self::RamOnlyGuarded => "RAM Session (UFS Write-Locked: INV-UFS-JRN-003)",
+            Self::IndFsPersistent => "IndFS WAL + VirtIO-BLK (Persistent)",
+        }
     }
 }
 
@@ -177,6 +189,42 @@ const fn reticle_code(r: ShellReticleMode) -> u64 {
     }
 }
 
+const fn theme_from_code(c: u8) -> Option<ThemeId> {
+    match c {
+        1 => Some(ThemeId::LightCrisp),
+        2 => Some(ThemeId::IndigoDark),
+        3 => Some(ThemeId::OledBlack),
+        4 => Some(ThemeId::AmberNight),
+        _ => None,
+    }
+}
+
+const fn scale_from_code(c: u8) -> Option<TextScale> {
+    match c {
+        1 => Some(TextScale::Standard),
+        2 => Some(TextScale::Large),
+        3 => Some(TextScale::ExtraLarge),
+        _ => None,
+    }
+}
+
+const fn locale_from_code(c: u8) -> Option<LocaleId> {
+    match c {
+        1 => Some(LocaleId::English),
+        2 => Some(LocaleId::Hindi),
+        3 => Some(LocaleId::Tamil),
+        _ => None,
+    }
+}
+
+const fn reticle_from_code(c: u8) -> Option<ShellReticleMode> {
+    match c {
+        1 => Some(ShellReticleMode::Always),
+        2 => Some(ShellReticleMode::PressOrKey),
+        _ => None,
+    }
+}
+
 /// Authoritative OS-wide preference & consent store with FNV-1a tamper detection (`INV-STR-001/002`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SystemSettingsStore {
@@ -193,6 +241,7 @@ pub struct SystemSettingsStore {
     consents: [ConsentRecord; 4],
     revision: u32,
     integrity_checksum: u64,
+    persistence_posture: PersistencePosture,
 }
 
 impl SystemSettingsStore {
@@ -240,6 +289,7 @@ impl SystemSettingsStore {
             consents: Self::default_consents(),
             revision: 1,
             integrity_checksum: 0,
+            persistence_posture: PersistencePosture::RamOnlyGuarded,
         };
         s.integrity_checksum = s.compute_checksum();
         s
@@ -284,7 +334,11 @@ impl SystemSettingsStore {
     }
 
     pub const fn persistence_posture(&self) -> PersistencePosture {
-        PersistencePosture::RamOnlyGuarded
+        self.persistence_posture
+    }
+
+    pub fn set_persistence_posture(&mut self, posture: PersistencePosture) {
+        self.persistence_posture = posture;
     }
 
     pub const fn theme(&self) -> ThemeId {
@@ -497,7 +551,9 @@ impl SystemSettingsStore {
             return Err(StoreError::MissingAdminCapability);
         }
         let next_rev = self.revision.saturating_add(1);
+        let kept_posture = self.persistence_posture;
         *self = Self::new();
+        self.persistence_posture = kept_posture;
         self.revision = next_rev;
         if preserve_ais_kill {
             let idx = ConsentScope::AisAdvisory as usize;
@@ -507,6 +563,102 @@ impl SystemSettingsStore {
         }
         self.integrity_checksum = self.compute_checksum();
         Ok(self.revision)
+    }
+
+    /// Serializes settings & consent records into a CRC32C-sealed 4 KiB IndFS block (`ISET`).
+    pub fn serialize_block(&self, out: &mut [u8; SETTINGS_BLOCK_BYTES]) -> usize {
+        out.fill(0);
+        let mut pos = crate::ui::app_runtime::UI_BLOCK_HDR_LEN;
+        out[pos..pos + 4].copy_from_slice(&self.revision.to_le_bytes());
+        pos += 4;
+        out[pos] = theme_code(self.theme) as u8;
+        out[pos + 1] = scale_code(self.text_scale) as u8;
+        out[pos + 2] = locale_code(self.locale) as u8;
+        out[pos + 3] = reticle_code(self.reticle_mode) as u8;
+        out[pos + 4] = self.reduced_motion as u8;
+        out[pos + 5] = self.high_contrast as u8;
+        out[pos + 6] = self.switch_scan_enabled as u8;
+        out[pos + 7] = self.clock_24h as u8;
+        out[pos + 8..pos + 10].copy_from_slice(&self.magnifier_percent.to_le_bytes());
+        out[pos + 10] = self.timezone.id_num() as u8;
+        out[pos + 11] = 0;
+        pos += 12;
+        for c in self.consents.iter() {
+            out[pos] = c.scope as u8;
+            out[pos + 1] = c.granted as u8;
+            out[pos + 2..pos + 6].copy_from_slice(&c.last_changed_sec.to_le_bytes());
+            out[pos + 6..pos + 10].copy_from_slice(&c.change_count.to_le_bytes());
+            pos += 10;
+        }
+        out[pos..pos + 8].copy_from_slice(&self.integrity_checksum.to_le_bytes());
+        pos += 8;
+        seal_ui_block(
+            SETTINGS_MAGIC,
+            SETTINGS_FORMAT_VERSION,
+            pos - crate::ui::app_runtime::UI_BLOCK_HDR_LEN,
+            out,
+        )
+    }
+
+    /// Validates CRC32C + internal FNV-1a checksum and atomically restores settings from block.
+    pub fn deserialize_block(
+        &mut self,
+        block: &[u8; SETTINGS_BLOCK_BYTES],
+    ) -> Result<u32, StoreError> {
+        let p = verify_ui_block(SETTINGS_MAGIC, SETTINGS_FORMAT_VERSION, block)
+            .ok_or(StoreError::IntegrityCorrupted)?;
+        // 4 (rev) + 12 (flags/enums/magnifier/tz) + 4*10 (consents) + 8 (fnv1a) = 64 bytes
+        if p.len() < 64 {
+            return Err(StoreError::IntegrityCorrupted);
+        }
+        let rev = u32::from_le_bytes([p[0], p[1], p[2], p[3]]);
+        let theme = theme_from_code(p[4]).ok_or(StoreError::IntegrityCorrupted)?;
+        let scale = scale_from_code(p[5]).ok_or(StoreError::IntegrityCorrupted)?;
+        let locale = locale_from_code(p[6]).ok_or(StoreError::IntegrityCorrupted)?;
+        let reticle = reticle_from_code(p[7]).ok_or(StoreError::IntegrityCorrupted)?;
+        let reduced_motion = p[8] != 0;
+        let high_contrast = p[9] != 0;
+        let switch_scan_enabled = p[10] != 0;
+        let clock_24h = p[11] != 0;
+        let magnifier_percent = u16::from_le_bytes([p[12], p[13]]).clamp(100, 400);
+        let timezone = TimezoneId::from_id_num(p[14] as u64);
+
+        let mut consents = Self::default_consents();
+        let mut off = 16usize;
+        for (idx, c) in consents.iter_mut().enumerate() {
+            if (p[off] as usize) != idx {
+                return Err(StoreError::IntegrityCorrupted);
+            }
+            c.granted = p[off + 1] != 0;
+            c.last_changed_sec = u32::from_le_bytes([p[off + 2], p[off + 3], p[off + 4], p[off + 5]]);
+            c.change_count = u32::from_le_bytes([p[off + 6], p[off + 7], p[off + 8], p[off + 9]]);
+            off += 10;
+        }
+        let stored_fnv = u64::from_le_bytes([
+            p[off], p[off + 1], p[off + 2], p[off + 3], p[off + 4], p[off + 5], p[off + 6],
+            p[off + 7],
+        ]);
+        let candidate = Self {
+            theme,
+            text_scale: scale,
+            locale,
+            reticle_mode: reticle,
+            reduced_motion,
+            high_contrast,
+            magnifier_percent,
+            switch_scan_enabled,
+            timezone,
+            clock_24h,
+            consents,
+            revision: rev,
+            integrity_checksum: stored_fnv,
+            persistence_posture: self.persistence_posture,
+        };
+        if !candidate.verify_integrity() {
+            return Err(StoreError::IntegrityCorrupted);
+        }
+        *self = candidate;
+        Ok(rev)
     }
 
     /// Deliberately desynchronizes payload vs checksum to validate tamper checks (`INV-STR-001`).
@@ -574,5 +726,34 @@ mod tests {
         assert_eq!(store.timezone(), crate::ui::clock::TimezoneId::Ist);
         assert!(store.clock_24h());
         assert!(store.is_consent_granted(ConsentScope::AisAdvisory));
+    }
+
+    #[test]
+    fn settings_block_serialization_and_tamper_rejection() {
+        let mut src = SystemSettingsStore::new();
+        src.set_persistence_posture(PersistencePosture::IndFsPersistent);
+        src.set_theme(STORE_ALL_CAPS, ThemeId::IndigoDark).unwrap();
+        src.set_locale(STORE_ALL_CAPS, LocaleId::Hindi).unwrap();
+        src.set_timezone(STORE_ALL_CAPS, crate::ui::clock::TimezoneId::Utc).unwrap();
+        src.set_clock_24h(STORE_ALL_CAPS, false).unwrap();
+        src.toggle_consent(STORE_ALL_CAPS, ConsentScope::AisAdvisory, 44).unwrap();
+
+        let mut blk = [0u8; SETTINGS_BLOCK_BYTES];
+        src.serialize_block(&mut blk);
+
+        let mut dst = SystemSettingsStore::new();
+        let rev = dst.deserialize_block(&blk).unwrap();
+        assert_eq!(rev, src.revision());
+        assert_eq!(dst.theme(), ThemeId::IndigoDark);
+        assert_eq!(dst.locale(), LocaleId::Hindi);
+        assert_eq!(dst.timezone(), crate::ui::clock::TimezoneId::Utc);
+        assert!(!dst.clock_24h());
+        assert!(!dst.is_consent_granted(ConsentScope::AisAdvisory));
+        assert!(dst.verify_integrity());
+
+        // Single bit flip in serialized block must fail CRC32C check atomically.
+        blk[24] ^= 0x1;
+        assert_eq!(dst.deserialize_block(&blk), Err(StoreError::IntegrityCorrupted));
+        assert_eq!(dst.theme(), ThemeId::IndigoDark);
     }
 }

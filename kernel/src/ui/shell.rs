@@ -539,6 +539,13 @@ pub const fn app_slot_to_screen(slot: AppSlot) -> ShellScreen {
     }
 }
 
+pub const PERSIST_DIRTY_SETTINGS: u8 = 1 << 0;
+pub const PERSIST_DIRTY_CALENDAR: u8 = 1 << 1;
+pub const PERSIST_DIRTY_NOTES: u8 = 1 << 2;
+pub const PERSIST_DIRTY_CLOCK: u8 = 1 << 3;
+pub const PERSIST_DIRTY_ALL: u8 =
+    PERSIST_DIRTY_SETTINGS | PERSIST_DIRTY_CALENDAR | PERSIST_DIRTY_NOTES | PERSIST_DIRTY_CLOCK;
+
 pub struct IndosShellState {
     pub screen: ShellScreen,
     pub prev_screen: ShellScreen,
@@ -582,6 +589,9 @@ pub struct IndosShellState {
     pub calendar: CalendarState,
     pub today_utc_sec: i64,
     pub today_valid: bool,
+    pub persisted_boot_count: u64,
+    pub persist_dirty_flags: u8,
+    pub persist_save_seq: u32,
 }
 
 impl IndosShellState {
@@ -638,6 +648,9 @@ impl IndosShellState {
             calendar: CalendarState::new(),
             today_utc_sec: 0,
             today_valid: false,
+            persisted_boot_count: 0,
+            persist_dirty_flags: 0,
+            persist_save_seq: 0,
         }
     }
 
@@ -692,6 +705,7 @@ impl IndosShellState {
                     None,
                 );
                 self.status_banner = "Calendar reminder";
+                self.persist_dirty_flags |= PERSIST_DIRTY_CALENDAR;
                 self.full_dirty = true;
             }
         }
@@ -2539,35 +2553,41 @@ pub fn execute_ui_action(
         UiAction::CycleTheme => {
             let next_t = ui.theme().next();
             let _ = ui.settings.set_theme(STORE_ALL_CAPS, next_t);
+            ui.persist_dirty_flags |= PERSIST_DIRTY_SETTINGS;
             ui.status_banner = ui.theme().label();
             ui.full_dirty = true;
         }
         UiAction::SelectTheme(t) => {
             let _ = ui.settings.set_theme(STORE_ALL_CAPS, t);
+            ui.persist_dirty_flags |= PERSIST_DIRTY_SETTINGS;
             ui.status_banner = ui.theme().label();
             ui.full_dirty = true;
         }
         UiAction::CycleTextScale => {
             let next_s = ui.text_scale().toggle();
             let _ = ui.settings.set_text_scale(STORE_ALL_CAPS, next_s);
+            ui.persist_dirty_flags |= PERSIST_DIRTY_SETTINGS;
             ui.status_banner = ui.text_scale().label();
             ui.full_dirty = true;
         }
         UiAction::CycleLocale => {
             let next_l = ui.locale().next();
             let _ = ui.settings.set_locale(STORE_ALL_CAPS, next_l);
+            ui.persist_dirty_flags |= PERSIST_DIRTY_SETTINGS;
             ui.status_banner = ui.locale().name();
             ui.full_dirty = true;
         }
         UiAction::CycleTimezone => {
             let next_tz = ui.settings.timezone().next();
             let _ = ui.settings.set_timezone(STORE_ALL_CAPS, next_tz);
+            ui.persist_dirty_flags |= PERSIST_DIRTY_SETTINGS;
             ui.status_banner = next_tz.label();
             ui.full_dirty = true;
         }
         UiAction::ToggleClock24h => {
             let next_24h = !ui.settings.clock_24h();
             let _ = ui.settings.set_clock_24h(STORE_ALL_CAPS, next_24h);
+            ui.persist_dirty_flags |= PERSIST_DIRTY_SETTINGS;
             ui.status_banner = if next_24h { "24-hour clock" } else { "12-hour clock" };
             ui.full_dirty = true;
         }
@@ -2590,11 +2610,13 @@ pub fn execute_ui_action(
                 1_795_933_800
             };
             ui.manual_epoch_override = Some((cur_utc.saturating_add(delta), ui.last_mono_ms));
+            ui.persist_dirty_flags |= PERSIST_DIRTY_CLOCK;
             ui.status_banner = "Manual wall clock adjusted";
             ui.full_dirty = true;
         }
         UiAction::SyncHardwareRtc => {
             ui.manual_epoch_override = None;
+            ui.persist_dirty_flags |= PERSIST_DIRTY_CLOCK;
             ui.status_banner = if ui.last_hw_valid {
                 "Synced to hardware RTC"
             } else {
@@ -2741,6 +2763,7 @@ pub fn execute_ui_action(
         UiAction::CalDeleteEvent(eid) => {
             if ui.calendar.delete_event(eid).is_ok() {
                 ui.calendar.view = ui.calendar.return_view;
+                ui.persist_dirty_flags |= PERSIST_DIRTY_CALENDAR;
                 ui.status_banner = "Event deleted";
             } else {
                 ui.status_banner = "Event not found";
@@ -2793,6 +2816,7 @@ pub fn execute_ui_action(
             match ui.calendar.save_draft() {
                 Ok(_) => {
                     ui.calendar.selected_date = CivilDate::from_utc_epoch(ui.calendar.draft.start_utc_sec, tz_off);
+                    ui.persist_dirty_flags |= PERSIST_DIRTY_CALENDAR;
                     ui.status_banner = "Event saved cleanly";
                 }
                 Err(e) => {
@@ -2813,6 +2837,7 @@ pub fn execute_ui_action(
             } else {
                 let next_r = ui.reticle_mode().toggle();
                 let _ = ui.settings.set_reticle_mode(STORE_ALL_CAPS, next_r);
+                ui.persist_dirty_flags |= PERSIST_DIRTY_SETTINGS;
                 ui.status_banner = ui.reticle_mode().label();
                 ui.full_dirty = true;
             }
@@ -2820,6 +2845,7 @@ pub fn execute_ui_action(
         UiAction::ToggleReducedMotion => {
             let next_m = !ui.reduced_motion();
             let _ = ui.settings.set_reduced_motion(STORE_ALL_CAPS, next_m);
+            ui.persist_dirty_flags |= PERSIST_DIRTY_SETTINGS;
             ui.status_banner = if next_m {
                 "Reduced motion enabled"
             } else {
@@ -2837,6 +2863,7 @@ pub fn execute_ui_action(
         UiAction::ToggleHighContrast => {
             let next_hc = !ui.settings.high_contrast();
             let _ = ui.settings.set_high_contrast(STORE_ALL_CAPS, next_hc);
+            ui.persist_dirty_flags |= PERSIST_DIRTY_SETTINGS;
             ui.status_banner = if next_hc {
                 "High contrast enabled"
             } else {
@@ -2851,6 +2878,7 @@ pub fn execute_ui_action(
             } else {
                 let next_z = next_zoom_preset(ui.settings.magnifier_percent());
                 let _ = ui.settings.set_magnifier_percent(STORE_ALL_CAPS, next_z);
+                ui.persist_dirty_flags |= PERSIST_DIRTY_SETTINGS;
                 ui.a11y_scanner.pan_focus_x = ui.pointer_x;
                 ui.a11y_scanner.pan_focus_y = ui.pointer_y;
                 ui.status_banner = match next_z {
@@ -2873,6 +2901,7 @@ pub fn execute_ui_action(
         UiAction::ToggleSwitchAccess => {
             let next_sw = !ui.settings.switch_scan_enabled();
             let _ = ui.settings.set_switch_scan(STORE_ALL_CAPS, next_sw);
+            ui.persist_dirty_flags |= PERSIST_DIRTY_SETTINGS;
             if next_sw {
                 ui.pointer_k58 = true;
             }
@@ -2929,6 +2958,7 @@ pub fn execute_ui_action(
                     summary,
                     scope.label(),
                 );
+                ui.persist_dirty_flags |= PERSIST_DIRTY_SETTINGS;
                 ui.status_banner = summary;
             }
             ui.full_dirty = true;
@@ -2979,6 +3009,7 @@ pub fn execute_ui_action(
                 if sec.audit_seq.is_some() {
                     ui.last_audit_seq = sec.audit_seq;
                 }
+                ui.persist_dirty_flags |= PERSIST_DIRTY_SETTINGS;
                 ui.status_banner = if ui.notifications.ais_mode == AisSafetyMode::Killed {
                     "Defaults restored (AIS Kill Switch kept)"
                 } else {
@@ -3050,6 +3081,7 @@ pub fn execute_ui_action(
                 commit_mode != AisSafetyMode::Killed,
                 ui.clock_sec,
             );
+            ui.persist_dirty_flags |= PERSIST_DIRTY_SETTINGS;
             if sec.audit_seq.is_some() {
                 ui.last_audit_seq = sec.audit_seq;
             }
@@ -3102,9 +3134,11 @@ pub fn execute_ui_action(
                 commit_mode != AisSafetyMode::Killed,
                 ui.clock_sec,
             );
+            ui.persist_dirty_flags |= PERSIST_DIRTY_SETTINGS;
             if sec.audit_seq.is_some() {
                 ui.last_audit_seq = sec.audit_seq;
             }
+            ui.persist_dirty_flags |= PERSIST_DIRTY_SETTINGS;
             ui.status_banner = if ui.notifications.ais_mode == AisSafetyMode::Killed {
                 "AIS kill switch active"
             } else {
@@ -3204,21 +3238,25 @@ pub fn execute_ui_action(
         }
         UiAction::NoteInsert(txt) => {
             let _ = ui.runtime.notes.append_str(CAP_APP_NOTES_WRITE, txt);
-            ui.status_banner = "Edited RAM note";
+            ui.persist_dirty_flags |= PERSIST_DIRTY_NOTES;
+            ui.status_banner = "Edited note";
             ui.full_dirty = true;
         }
         UiAction::NoteBackspace => {
             let _ = ui.runtime.notes.backspace(CAP_APP_NOTES_WRITE);
+            ui.persist_dirty_flags |= PERSIST_DIRTY_NOTES;
             ui.status_banner = "Character removed";
             ui.full_dirty = true;
         }
         UiAction::NoteClear => {
             let _ = ui.runtime.notes.clear_active(CAP_APP_NOTES_WRITE);
+            ui.persist_dirty_flags |= PERSIST_DIRTY_NOTES;
             ui.status_banner = "Note cleared";
             ui.full_dirty = true;
         }
         UiAction::NoteSave => {
             let _ = ui.runtime.notes.save_active(CAP_APP_NOTES_WRITE);
+            ui.persist_dirty_flags |= PERSIST_DIRTY_NOTES;
             ui.status_banner = "Saved with CRC32C";
             ui.full_dirty = true;
         }
@@ -4557,9 +4595,16 @@ fn render_settings<S: PixelSurface + ?Sized>(
 
     // Top Integrity & Persistence Status Strip (`y = 204` on Root, right side of Back pill on Sub-views)
     let int_ok = ui.settings.verify_integrity();
+    let posture = ui.settings.persistence_posture();
     let int_bg = if int_ok { pal.surface_alt } else { pal.alert };
     let int_fg = if int_ok { pal.ok } else { pal.on_accent };
-    let int_lbl = if int_ok { "FNV-1a OK - RAM-Only" } else { "Integrity Mismatch" };
+    let int_lbl = if !int_ok {
+        "Integrity Mismatch"
+    } else if posture == PersistencePosture::IndFsPersistent {
+        "FNV-1a OK - Persistent"
+    } else {
+        "FNV-1a OK - RAM-Only"
+    };
     if cat != SettingsCategory::Root {
         if let Some((idx, back_t)) = find_target_by_action(targets, UiAction::SetSettingsCategory(SettingsCategory::Root)) {
             draw_pill_button(
@@ -4717,14 +4762,19 @@ fn render_settings<S: PixelSurface + ?Sized>(
                 }
             }
 
-            // Honest Storage Posture Card (`INV-UFS-JRN-003` + checksum)
+            // Honest Storage Posture Card (`INV-UFS-JRN-003` vs IndFS WAL + checksum)
             draw_elevated_card(surf, SCREEN_MARGIN_X, 1016, CONTENT_W, 196, RADIUS_L, pal.surface_alt, false, false, pal);
             let mut cbuf = [0u8; 20];
             let c_hex = format_u64_buf(ui.settings.checksum(), &mut cbuf);
             draw_string_aa(surf, SCREEN_MARGIN_X + 30, 1044, "Persistence Posture", pal.text0, pal.surface_alt, sc);
-            draw_string_aa(surf, SCREEN_MARGIN_X + 30, 1098, PersistencePosture::RamOnlyGuarded.detail_label(), pal.text1, pal.surface_alt, 2);
+            draw_string_aa(surf, SCREEN_MARGIN_X + 30, 1098, ui.settings.persistence_posture().detail_label(), pal.text1, pal.surface_alt, 2);
             draw_mono_string(surf, SCREEN_MARGIN_X + 30, 1152, "FNV1A:", pal.text1, 2);
             draw_mono_string(surf, SCREEN_MARGIN_X + 160, 1152, c_hex, pal.accent, 2);
+            if ui.persisted_boot_count > 0 {
+                let mut bbuf = [0u8; 40];
+                let boot_s = format_count_label("Boot #", ui.persisted_boot_count as usize, "", &mut bbuf);
+                draw_pill_badge(surf, SCREEN_MARGIN_X + 700, 1142, 44, boot_s, pal.accent_soft, pal.accent, 2);
+            }
         }
     }
 
@@ -5834,7 +5884,7 @@ fn render_calendar_app<S: PixelSurface + ?Sized>(
     let k_focus = if ui.pointer_k58 { Some(ui.focus_idx) } else { None };
 
     let subtitle = if ui.today_valid {
-        PersistencePosture::RamOnlyGuarded.detail_label()
+        ui.settings.persistence_posture().detail_label()
     } else {
         "Wall clock unset - set Clock to anchor Today & reminders"
     };
@@ -6046,7 +6096,12 @@ fn render_calendar_app<S: PixelSurface + ?Sized>(
                     draw_elevated_card(surf, 48, 1512, CONTENT_W, 132, RADIUS_L, pal.surface_alt, false, false, pal);
                     let mut cb = [0u8; 10];
                     let c_hex = format_hex32_buf(ui.calendar.saved_crc32c as u64, &mut cb);
-                    draw_string_aa(surf, 76, 1536, "Storage: RAM Session + CRC32C (UFS Write-Locked)", pal.text0, pal.surface_alt, 2);
+                    let cal_store_lbl = if ui.settings.persistence_posture() == PersistencePosture::IndFsPersistent {
+                        "Storage: IndFS WAL + VirtIO-BLK (Persistent)"
+                    } else {
+                        "Storage: RAM Session + CRC32C (UFS Write-Locked)"
+                    };
+                    draw_string_aa(surf, 76, 1536, cal_store_lbl, pal.text0, pal.surface_alt, 2);
                     draw_mono_string(surf, 76, 1584, "CRC32C:", pal.text1, 2);
                     draw_mono_string(surf, 212, 1584, c_hex, pal.accent, 2);
                     draw_string_aa(

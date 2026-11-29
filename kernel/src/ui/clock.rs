@@ -139,6 +139,18 @@ impl TimezoneId {
             Self::Pst => 7,
         }
     }
+
+    pub const fn from_id_num(id: u64) -> Self {
+        match id {
+            2 => Self::Utc,
+            3 => Self::Gst,
+            4 => Self::Sgt,
+            5 => Self::Jst,
+            6 => Self::Est,
+            7 => Self::Pst,
+            _ => Self::Ist,
+        }
+    }
 }
 
 /// Proleptic Gregorian civil date & time.

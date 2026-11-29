@@ -3021,6 +3021,9 @@ pub fn run_verification_stages(kernel_root: usize) {
 
     // Stage 159: SP-158 Live System Calendar, Midnight Events, Reminders & IndFS Persistence Verification
     run_sp158_live_calendar_verification();
+
+    // Stage 160: P0 Persistent IndOS Storage (VirtIO-MMIO + Fsck + IndFS WAL across Shutdown/Restart)
+    run_persistent_os_storage_stage();
 }
 
 struct BandPixelSurface<'a> {
@@ -3511,5 +3514,135 @@ fn run_sp158_live_calendar_verification() {
     stage_marker!(
         "159_SP158_CALENDAR_LIVE",
         "Calendar Month/Week/Day/Agenda, CRUD, midnight span, reminders & IndFS WAL verified"
+    );
+}
+
+fn run_persistent_os_storage_stage() {
+    use crate::ui::app_runtime::AppSlot;
+    use crate::ui::calendar::{CalEditorField, CalView};
+    use crate::ui::clock::TimezoneId;
+    use crate::ui::notifications::AisSafetyMode;
+    use crate::ui::settings_store::{ConsentScope, PersistencePosture, SettingsCategory};
+    use crate::ui::shell::{execute_ui_action, IndosShellState, ShellScreen, SystemSnapshot, UiAction};
+    use crate::ui::tokens::{LocaleId, ThemeId};
+
+    let t = crate::time::snapshot_now();
+    let mut snap = SystemSnapshot::empty();
+    snap.timer_live = true;
+    snap.uptime_sec = (t.monotonic_ms / 1000) as u32;
+    snap.cntfrq_hz = t.cntfrq_hz;
+    snap.wall_epoch_sec = t.utc_epoch_sec;
+    snap.wall_subsec_ms = t.subsec_ms;
+    snap.wall_source = t.source;
+    snap.monotonic_ms = t.monotonic_ms;
+    snap.pm6150_rtc_status = t.pm6150_rtc_status;
+
+    let mut ui = alloc::boxed::Box::new(IndosShellState::with_security_hooks(
+        crate::consent::KERNEL_UI_SECURITY_HOOKS,
+    ));
+    let boot_rep = crate::fs::mount_and_restore(&mut ui, t.utc_epoch_sec, t.monotonic_ms);
+    if !boot_rep.disk_present {
+        println!(
+            " [PERSIST-BOOT] backend=NONE posture={} (attach --disk to enable VirtIO IndFS persistence)",
+            ui.settings.persistence_posture().short_label()
+        );
+        return;
+    }
+
+    ui.sync_time_tick(&snap);
+    let blk_info = crate::drivers::virtio_blk::virtio_blk_info();
+
+    let seed_mode = crate::time::dtb_bootargs_contains("persist_seed");
+    let verify_mode = crate::time::dtb_bootargs_contains("persist_verify");
+    let dump_fb = crate::time::dtb_bootargs_contains("persist_fb_dump");
+
+    if seed_mode {
+        let mut noop = || {};
+        execute_ui_action(&mut ui, UiAction::SelectTheme(ThemeId::IndigoDark), true, &mut noop);
+        execute_ui_action(&mut ui, UiAction::CycleLocale, true, &mut noop); // English -> Hindi
+        execute_ui_action(&mut ui, UiAction::CycleTimezone, true, &mut noop); // Ist -> Utc
+        execute_ui_action(&mut ui, UiAction::ToggleClock24h, true, &mut noop); // 24h -> 12h
+        execute_ui_action(&mut ui, UiAction::ToggleConsent(ConsentScope::AisAdvisory), true, &mut noop);
+        execute_ui_action(&mut ui, UiAction::NoteInsert(" | IndFS Persistent"), true, &mut noop);
+        execute_ui_action(&mut ui, UiAction::NoteSave, true, &mut noop);
+
+        execute_ui_action(&mut ui, UiAction::OpenApp(AppSlot::Calendar), true, &mut noop);
+        execute_ui_action(&mut ui, UiAction::CalNewEvent, true, &mut noop);
+        execute_ui_action(&mut ui, UiAction::CalEditorAppend("Sprint Planning"), true, &mut noop);
+        execute_ui_action(&mut ui, UiAction::CalSetEditorField(CalEditorField::Location), true, &mut noop);
+        execute_ui_action(&mut ui, UiAction::CalEditorAppend("IndOS Lab"), true, &mut noop);
+        execute_ui_action(&mut ui, UiAction::CalEditorSave, true, &mut noop);
+
+        // Second event crosses midnight: 22:30 -> 01:30 next day
+        execute_ui_action(&mut ui, UiAction::CalNewEvent, true, &mut noop);
+        execute_ui_action(&mut ui, UiAction::CalEditorAppend("Deploy Window"), true, &mut noop);
+        execute_ui_action(&mut ui, UiAction::CalEditorShiftStartSec(13 * 3600 + 1800), true, &mut noop);
+        execute_ui_action(&mut ui, UiAction::CalEditorShiftEndSec(15 * 3600 + 1800), true, &mut noop);
+        execute_ui_action(&mut ui, UiAction::CalEditorSave, true, &mut noop);
+
+        let flush_rep = crate::fs::flush_if_persistent(&mut ui, true).expect("Flush persistent OS state");
+        println!(
+            " [PERSIST-SEED] wrote settings={} calendar={} notes={} boot={} cal_crc=0x{:08x} blk_wr={} blk_fl={}",
+            flush_rep.wrote_settings,
+            flush_rep.wrote_calendar,
+            flush_rep.wrote_notes,
+            flush_rep.boot_count,
+            flush_rep.calendar_crc,
+            crate::drivers::virtio_blk::virtio_blk_info().writes,
+            crate::drivers::virtio_blk::virtio_blk_info().flushes
+        );
+    }
+
+    if verify_mode {
+        assert!(boot_rep.mounted_existing, "Reboot must mount existing IndFS from VirtIO disk");
+        assert!(boot_rep.boot_count >= 2, "boot_count must advance across real QEMU reboot");
+        assert!(boot_rep.loaded_settings, "settings.db must load across reboot");
+        assert_eq!(boot_rep.loaded_calendar_events, 2, "2 persisted calendar events expected across reboot");
+        assert!(boot_rep.loaded_notes, "notes.db must load across reboot");
+        assert_eq!(ui.settings.persistence_posture(), PersistencePosture::IndFsPersistent);
+        assert_eq!(ui.settings.theme(), ThemeId::IndigoDark);
+        assert_eq!(ui.settings.locale(), LocaleId::Hindi);
+        assert_eq!(ui.settings.timezone(), TimezoneId::Utc);
+        assert!(!ui.settings.clock_24h());
+        assert!(!ui.settings.is_consent_granted(ConsentScope::AisAdvisory));
+        assert_eq!(ui.notifications.ais_mode, AisSafetyMode::Killed);
+        assert_eq!(ui.calendar.active_count(), 2);
+        assert_eq!(ui.calendar.events[0].title_str(), "Sprint Planning");
+        assert_eq!(ui.calendar.events[1].title_str(), "Deploy Window");
+        assert!(ui.calendar.events[1].crosses_midnight(TimezoneId::Utc.offset_sec()));
+        assert!(ui.runtime.notes.active().text().ends_with("IndFS Persistent"));
+    }
+
+    if dump_fb {
+        let mut band_buf = alloc::vec![0u32; crate::ui::HANOIP_WIDTH * 82];
+        ui.screen = ShellScreen::CalendarApp;
+        ui.calendar.view = CalView::Agenda;
+        dump_live_frame_rle("PERSIST_FB", "persist_cal_agenda", &ui, &snap, &mut band_buf);
+        ui.screen = ShellScreen::Settings;
+        ui.settings_category = SettingsCategory::System;
+        dump_live_frame_rle("PERSIST_FB", "persist_settings_sys", &ui, &snap, &mut band_buf);
+    }
+
+    let post_info = crate::drivers::virtio_blk::virtio_blk_info();
+    println!(
+        " [PERSIST-BOOT] disk=1 slot={} ver={} blocks={} formatted={} mounted_existing={} boot={} settings={} cal_events={} cal_crc=0x{:08x} notes={} reads={} writes={} flushes={} posture={}",
+        blk_info.slot,
+        blk_info.version,
+        blk_info.capacity_blocks_4k,
+        boot_rep.formatted_fresh,
+        boot_rep.mounted_existing,
+        boot_rep.boot_count,
+        boot_rep.loaded_settings,
+        boot_rep.loaded_calendar_events,
+        ui.calendar.saved_crc32c,
+        boot_rep.loaded_notes,
+        post_info.reads,
+        post_info.writes,
+        post_info.flushes,
+        ui.settings.persistence_posture().short_label()
+    );
+    stage_marker!(
+        "160_PERSISTENT_OS_BOOT",
+        "Durable VirtIO-BLK + IndFS WAL storage initialized and synced cleanly"
     );
 }

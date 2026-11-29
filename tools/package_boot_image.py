@@ -329,6 +329,37 @@ def package_boot_image(kernel_path: str, output_path: str, check_only: bool = Fa
     with open(v3_output_path, "wb") as f:
         f.write(final_image_v3)
 
+    # Vendor Boot v3 (`VNDRBOOT` for Moto G60 `vendor_boot_a`/`vendor_boot_b` paired with `-v3.img`)
+    # Carries clean `hanoip.dtb` (no stock Android vendor ramdisk payload by default under Rule N-06).
+    vendor_ramdisk_bytes = b""
+    if output_path.endswith("-boot.img"):
+        vendor_boot_path = output_path[:-len("-boot.img")] + "-vendor_boot.img"
+    elif output_path.endswith(".img"):
+        vendor_boot_path = output_path[:-4] + "-vendor_boot.img"
+    else:
+        vendor_boot_path = output_path + "-vendor_boot.img"
+    vndr_cmdline_padded = cmdline.ljust(2048, b"\x00")
+    vndr_name_padded = b"IndOS-v0.1-vndr".ljust(16, b"\x00")
+    # vendor_boot_img_hdr_v3 = 2112 bytes packed little-endian (`header_version = 3`).
+    hdr_vendor_v3 = struct.pack(
+        "<8s5I2048sI16sIIQ",
+        b"VNDRBOOT",
+        3,                      # header_version
+        QUALCOMM_PAGE_SIZE,     # page_size
+        KERNEL_ADDR,            # kernel_addr
+        RAMDISK_ADDR,           # ramdisk_addr
+        len(vendor_ramdisk_bytes),
+        vndr_cmdline_padded,
+        TAGS_ADDR,
+        vndr_name_padded,
+        2112,                   # header_size
+        len(dtb_bytes),         # dtb_size
+        DTB_ADDR,               # dtb_addr
+    )
+    final_vendor_v3 = pad_to_page(hdr_vendor_v3) + vendor_ramdisk_bytes + padded_dtb
+    with open(vendor_boot_path, "wb") as f:
+        f.write(final_vendor_v3)
+
     print("==================================================")
     print(" Ind OS Boot Image Packaging Successful          ")
     print("==================================================")
@@ -339,6 +370,7 @@ def package_boot_image(kernel_path: str, output_path: str, check_only: bool = Fa
     print(f" DTB Load:          0x{DTB_ADDR:08X} ({len(dtb_bytes):,} bytes)")
     print(f" [V2 Image]:        {output_path} ({len(final_image_v2):,} bytes / {round(len(final_image_v2)/1024/1024, 2)} MB)")
     print(f" [V3 Image]:        {v3_output_path} ({len(final_image_v3):,} bytes / {round(len(final_image_v3)/1024/1024, 2)} MB)")
+    print(f" [VendorBoot V3]:   {vendor_boot_path} ({len(final_vendor_v3):,} bytes / {round(len(final_vendor_v3)/1024/1024, 2)} MB)")
     print("==================================================")
     return True
 

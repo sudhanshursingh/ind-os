@@ -93,22 +93,40 @@ case "$ACTION" in
         if [ "$CURRENT_SLOT" = "a" ]; then
             INACTIVE_SLOT="b"
         fi
-        IMG_TO_FLASH="$BOOT_IMG"
-        if [ "${2:-}" = "v3" ]; then
-            IMG_TO_FLASH="target/indos-hanoip-boot-v3.img"
+        if [ "$INACTIVE_SLOT" = "b" ]; then
+            echo "❌ Error: Current active slot is already A! Refusing to overwrite Slot B stock ROM."
+            exit 1
+        fi
+        BOOT_V3="target/indos-hanoip-boot-v3.img"
+        VNDR_V3="target/indos-hanoip-vendor_boot.img"
+        IMG_TO_FLASH="$BOOT_V3"
+        FLASH_VNDR=1
+        if [ "${2:-v3}" = "v2" ]; then
+            IMG_TO_FLASH="$BOOT_IMG"
+            FLASH_VNDR=0
         fi
         echo "=================================================="
-        echo " Flashing Inactive Slot boot_$INACTIVE_SLOT      "
-        echo " Image: $IMG_TO_FLASH ($(ls -lh "$IMG_TO_FLASH" | awk '{print $5}'))"
-        echo " Active Slot ($CURRENT_SLOT) remains untouched stock ROM."
+        echo " Flashing Inactive Slot _${INACTIVE_SLOT} (Stock Slot B untouched)"
+        echo " boot_${INACTIVE_SLOT}:        $IMG_TO_FLASH ($(ls -lh "$IMG_TO_FLASH" | awk '{print $5}'))"
+        if [ "$FLASH_VNDR" -eq 1 ]; then
+            echo " vendor_boot_${INACTIVE_SLOT}: $VNDR_V3 ($(ls -lh "$VNDR_V3" | awk '{print $5}'))"
+        fi
         echo "=================================================="
-        "$FASTBOOT_BIN" flash "boot_$INACTIVE_SLOT" "$IMG_TO_FLASH"
-        echo "✓ Flashed $IMG_TO_FLASH to boot_$INACTIVE_SLOT successfully."
-        echo "To test booting into slot $INACTIVE_SLOT:"
-        echo "  $FASTBOOT_BIN --set-active=$INACTIVE_SLOT"
+        read -p "Explicit Founder approval confirmed to write Slot _${INACTIVE_SLOT}? [yes/NO]: " CONFIRM
+        if [ "$CONFIRM" != "yes" ]; then
+            echo "Aborted: zero flash writes performed."
+            exit 1
+        fi
+        "$FASTBOOT_BIN" flash "boot_${INACTIVE_SLOT}" "$IMG_TO_FLASH"
+        if [ "$FLASH_VNDR" -eq 1 ]; then
+            "$FASTBOOT_BIN" flash "vendor_boot_${INACTIVE_SLOT}" "$VNDR_V3"
+        fi
+        echo "✓ Flashed Slot _${INACTIVE_SLOT} successfully (Slot _${CURRENT_SLOT} stock intact)."
+        echo "To test booting into slot ${INACTIVE_SLOT}:"
+        echo "  $FASTBOOT_BIN --set-active=${INACTIVE_SLOT}"
         echo "  $FASTBOOT_BIN reboot"
-        echo "To revert back to stock:"
-        echo "  $FASTBOOT_BIN --set-active=$CURRENT_SLOT"
+        echo "To revert immediately back to stock Slot B:"
+        echo "  $FASTBOOT_BIN --set-active=b && $FASTBOOT_BIN reboot"
         ;;
 
     "flash-active")

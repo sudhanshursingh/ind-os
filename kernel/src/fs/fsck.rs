@@ -1,7 +1,7 @@
 //! IndFS Consistency Checker & Crash Recovery State Machine (fsck)
 //! Compliant with Bible §8.10 (SP-25), INDOS-SPEC-INDFS-01, Rule N-01, Rule N-04, and Invariant INV-FS-002.
 
-use crate::fs::block::{MemBlockDevice, BLOCK_SIZE};
+use crate::fs::block::{BlockDevice, BLOCK_SIZE};
 use crate::fs::indfs::{Inode, Superblock, INODE_TABLE_BLOCK, JOURNAL_BLOCK_COUNT, JOURNAL_START_BLOCK, MAX_INODES, SUPERBLOCK_BLOCK_NUM};
 use crate::fs::journal::{JournalRecord, OP_COMMIT, OP_WRITE_BLOCK, OP_WRITE_INODE};
 
@@ -20,7 +20,7 @@ pub struct Fsck;
 
 impl Fsck {
     /// Audits filesystem consistency and performs atomic journal replay if uncleanly unmounted (INV-FS-002)
-    pub fn check_and_recover(dev: &mut MemBlockDevice) -> Result<FsckReport, &'static str> {
+    pub fn check_and_recover<D: BlockDevice + ?Sized>(dev: &mut D) -> Result<FsckReport, &'static str> {
         let mut block_buf = [0u8; BLOCK_SIZE];
 
         // 1. Read Superblock

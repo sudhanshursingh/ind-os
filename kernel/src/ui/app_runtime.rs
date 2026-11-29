@@ -120,6 +120,7 @@ pub enum AppRuntimeError {
     MissingCapability,
     NetworkPrivilegeDenied,
     InvalidStateTransition,
+    CorruptData,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -353,6 +354,114 @@ impl NotesAppState {
         doc.saved_crc32c ^= 0xDEAD_BEEF;
         doc.save_count = doc.save_count.max(1);
     }
+
+    pub fn serialize_block(&self, out: &mut [u8; NOTES_BLOCK_BYTES]) -> usize {
+        out.fill(0);
+        let mut pos = UI_BLOCK_HDR_LEN;
+        out[pos] = (self.active_doc.min(NOTES_DOC_COUNT - 1)) as u8;
+        pos += 4;
+        for doc in self.docs.iter() {
+            out[pos..pos + 4].copy_from_slice(&(doc.len as u32).to_le_bytes());
+            out[pos + 4..pos + 8].copy_from_slice(&doc.saved_crc32c.to_le_bytes());
+            out[pos + 8..pos + 12].copy_from_slice(&doc.save_count.to_le_bytes());
+            out[pos + 12..pos + 12 + NOTES_BUF_CAP].copy_from_slice(&doc.buf);
+            pos += 12 + NOTES_BUF_CAP;
+        }
+        seal_ui_block(*b"INOT", 1, pos - UI_BLOCK_HDR_LEN, out)
+    }
+
+    pub fn deserialize_block(&mut self, block: &[u8; NOTES_BLOCK_BYTES]) -> Result<usize, AppRuntimeError> {
+        let payload = verify_ui_block(*b"INOT", 1, block).ok_or(AppRuntimeError::CorruptData)?;
+        let expected_len = 4 + NOTES_DOC_COUNT * (12 + NOTES_BUF_CAP);
+        if payload.len() < expected_len {
+            return Err(AppRuntimeError::CorruptData);
+        }
+        let active = (payload[0] as usize).min(NOTES_DOC_COUNT - 1);
+        let mut off = 4usize;
+        let mut docs = self.docs;
+        for doc in docs.iter_mut() {
+            let len = (u32::from_le_bytes([
+                payload[off], payload[off + 1], payload[off + 2], payload[off + 3],
+            ]) as usize)
+                .min(NOTES_BUF_CAP);
+            let saved_crc = u32::from_le_bytes([
+                payload[off + 4], payload[off + 5], payload[off + 6], payload[off + 7],
+            ]);
+            let save_count = u32::from_le_bytes([
+                payload[off + 8], payload[off + 9], payload[off + 10], payload[off + 11],
+            ]);
+            doc.len = len;
+            doc.saved_crc32c = saved_crc;
+            doc.save_count = save_count;
+            doc.buf.copy_from_slice(&payload[off + 12..off + 12 + NOTES_BUF_CAP]);
+            off += 12 + NOTES_BUF_CAP;
+        }
+        self.docs = docs;
+        self.active_doc = active;
+        self.dirty = false;
+        Ok(NOTES_DOC_COUNT)
+    }
+}
+
+pub const NOTES_BLOCK_BYTES: usize = 4096;
+pub const UI_BLOCK_HDR_LEN: usize = 16;
+
+/// Seals a `payload_len`-byte region already written at `out[16..16+payload_len]` with
+/// `[magic(4), version(4), payload_len(4), crc32c(4)]`.
+pub fn seal_ui_block(
+    magic: [u8; 4],
+    version: u32,
+    payload_len: usize,
+    out: &mut [u8; NOTES_BLOCK_BYTES],
+) -> usize {
+    out[0..4].copy_from_slice(&magic);
+    out[4..8].copy_from_slice(&version.to_le_bytes());
+    out[8..12].copy_from_slice(&(payload_len as u32).to_le_bytes());
+    out[12..16].fill(0);
+    let end = (UI_BLOCK_HDR_LEN + payload_len).min(NOTES_BLOCK_BYTES);
+    let sum = crc32c(&out[..end]);
+    out[12..16].copy_from_slice(&sum.to_le_bytes());
+    end
+}
+
+/// Validates a `CRC32C`-sealed 4 KiB UI block and returns its payload slice on match.
+pub fn verify_ui_block<'a>(
+    magic: [u8; 4],
+    version: u32,
+    block: &'a [u8; NOTES_BLOCK_BYTES],
+) -> Option<&'a [u8]> {
+    if &block[0..4] != &magic {
+        return None;
+    }
+    let ver = u32::from_le_bytes([block[4], block[5], block[6], block[7]]);
+    if ver != version {
+        return None;
+    }
+    let payload_len = u32::from_le_bytes([block[8], block[9], block[10], block[11]]) as usize;
+    let end = UI_BLOCK_HDR_LEN.checked_add(payload_len)?;
+    if end > NOTES_BLOCK_BYTES {
+        return None;
+    }
+    let stored_crc = u32::from_le_bytes([block[12], block[13], block[14], block[15]]);
+    let mut hdr = [0u8; UI_BLOCK_HDR_LEN];
+    hdr[0..12].copy_from_slice(&block[0..12]);
+    let mut crc = 0xFFFF_FFFFu32;
+    let mut i = 0usize;
+    while i < end {
+        let byte = if i < UI_BLOCK_HDR_LEN { hdr[i] } else { block[i] };
+        crc ^= byte as u32;
+        let mut bit = 0;
+        while bit < 8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0x82F6_3B78 & mask);
+            bit += 1;
+        }
+        i += 1;
+    }
+    if (!crc) != stored_crc {
+        return None;
+    }
+    Some(&block[UI_BLOCK_HDR_LEN..end])
 }
 
 pub struct AppRuntimeEngine {
@@ -699,5 +808,27 @@ mod tests {
         let mut whys = [WhyEvent::empty(); MAX_WHY_EVENTS];
         let wcnt = rt.collect_why_events(&mut whys);
         assert!(wcnt >= 1 && whys[0].action == "Fault Contained");
+    }
+
+    #[test]
+    fn notes_block_serialization_and_tamper_rejection() {
+        let mut src = NotesAppState::new();
+        src.append_str(CAP_APP_NOTES_WRITE, " - Persistent").unwrap();
+        src.save_active(CAP_APP_NOTES_WRITE).unwrap();
+        src.next_doc();
+        src.append_str(CAP_APP_NOTES_WRITE, "Second doc").unwrap();
+        src.save_active(CAP_APP_NOTES_WRITE).unwrap();
+
+        let mut blk = [0u8; NOTES_BLOCK_BYTES];
+        src.serialize_block(&mut blk);
+
+        let mut dst = NotesAppState::new();
+        assert_eq!(dst.deserialize_block(&blk).unwrap(), NOTES_DOC_COUNT);
+        assert_eq!(dst.active_doc, 1);
+        assert_eq!(dst.docs[1].text(), "Second doc");
+        assert!(dst.docs[0].text().ends_with("Persistent"));
+
+        blk[32] ^= 0x80;
+        assert_eq!(dst.deserialize_block(&blk), Err(AppRuntimeError::CorruptData));
     }
 }

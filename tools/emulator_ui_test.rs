@@ -2989,4 +2989,69 @@ mod ux05_accessibility_and_cross_system_quality {
         tap_target(&mut harness, &mut ui, del_btn);
         assert_eq!(ui.calendar.active_count(), 0);
     }
+
+    #[test]
+    fn p0_persistent_posture_rendering_and_block_round_trip() {
+        use crate::ui::app_runtime::NOTES_BLOCK_BYTES;
+        use crate::ui::calendar::{CalView, CAL_BLOCK_BYTES};
+        use crate::ui::clock::WallClockSource;
+        use crate::ui::settings_store::{ConsentScope, PersistencePosture, SETTINGS_BLOCK_BYTES};
+        use crate::ui::shell::{
+            execute_ui_action, PERSIST_DIRTY_CALENDAR, PERSIST_DIRTY_NOTES,
+            PERSIST_DIRTY_SETTINGS, SystemSnapshot,
+        };
+        use crate::ui::tokens::ThemeId;
+
+        let mut fb = alloc_fb();
+        let mut ui = IndosShellState::new();
+        let mut snap = SystemSnapshot::empty();
+        snap.timer_live = true;
+        snap.wall_epoch_sec = 1_795_950_000;
+        snap.wall_source = WallClockSource::QemuPl031Rtc;
+        ui.sync_time_tick(&snap);
+
+        assert_eq!(ui.settings.persistence_posture(), PersistencePosture::RamOnlyGuarded);
+        ui.settings.set_persistence_posture(PersistencePosture::IndFsPersistent);
+        ui.persisted_boot_count = 2;
+
+        // Render Settings -> System and Calendar -> Agenda under IndFsPersistent posture cleanly.
+        ui.navigate_to(ShellScreen::Settings);
+        ui.settings_category = SettingsCategory::System;
+        render_snap(&mut fb, &ui, &snap);
+
+        ui.navigate_to(ShellScreen::CalendarApp);
+        ui.calendar.view = CalView::Agenda;
+        render_snap(&mut fb, &ui, &snap);
+
+        // Mutate settings, notes & calendar via execute_ui_action and verify dirty flags + 4KB blocks.
+        let mut noop = || {};
+        execute_ui_action(&mut ui, UiAction::SelectTheme(ThemeId::IndigoDark), true, &mut noop);
+        execute_ui_action(&mut ui, UiAction::CycleLocale, true, &mut noop);
+        execute_ui_action(&mut ui, UiAction::CycleTimezone, true, &mut noop);
+        execute_ui_action(&mut ui, UiAction::ToggleClock24h, true, &mut noop);
+        execute_ui_action(&mut ui, UiAction::ToggleConsent(ConsentScope::AisAdvisory), true, &mut noop);
+        execute_ui_action(&mut ui, UiAction::NoteInsert(" Persistent"), true, &mut noop);
+        execute_ui_action(&mut ui, UiAction::NoteSave, true, &mut noop);
+        execute_ui_action(&mut ui, UiAction::CalNewEvent, true, &mut noop);
+        execute_ui_action(&mut ui, UiAction::CalEditorAppend("Persistent Meeting"), true, &mut noop);
+        execute_ui_action(&mut ui, UiAction::CalEditorSave, true, &mut noop);
+        assert_ne!(ui.persist_dirty_flags & PERSIST_DIRTY_SETTINGS, 0);
+        assert_ne!(ui.persist_dirty_flags & PERSIST_DIRTY_CALENDAR, 0);
+        assert_ne!(ui.persist_dirty_flags & PERSIST_DIRTY_NOTES, 0);
+
+        let mut s_blk = [0u8; SETTINGS_BLOCK_BYTES];
+        let mut c_blk = [0u8; CAL_BLOCK_BYTES];
+        let mut n_blk = [0u8; NOTES_BLOCK_BYTES];
+        ui.settings.serialize_block(&mut s_blk);
+        ui.calendar.serialize_block(&mut c_blk);
+        ui.runtime.notes.serialize_block(&mut n_blk);
+
+        let mut rebooted = IndosShellState::new();
+        rebooted.settings.deserialize_block(&s_blk).unwrap();
+        assert_eq!(rebooted.calendar.deserialize_block(&c_blk).unwrap(), 1);
+        rebooted.runtime.notes.deserialize_block(&n_blk).unwrap();
+        assert_eq!(rebooted.settings.theme(), ThemeId::IndigoDark);
+        assert_eq!(rebooted.calendar.events[0].title_str(), "Persistent Meeting");
+        assert!(rebooted.runtime.notes.active().text().ends_with("Persistent"));
+    }
 }

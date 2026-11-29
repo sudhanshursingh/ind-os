@@ -1,0 +1,27 @@
+{
+  "milestone": "P0_PERSISTENT_OS_BOOT_STORAGE",
+  "disk_image": "target/indos-qemu-persist.img",
+  "boot1_log": "evidence/PERSIST/qemu_persist_boot1.log",
+  "boot1_seed_line": "[PERSIST-SEED] wrote settings=true calendar=true notes=true boot=1 cal_crc=0x7caef94f blk_wr=89 blk_fl=15",
+  "boot1_line": "[PERSIST-BOOT] disk=1 slot=31 ver=1 blocks=256 formatted=true mounted_existing=false boot=1 settings=false cal_events=0 cal_crc=0x7caef94f notes=false reads=5 writes=89 flushes=15 posture=Persistent",
+  "boot2_log": "evidence/PERSIST/qemu_persist_boot2.log",
+  "boot2_line": "[PERSIST-BOOT] disk=1 slot=31 ver=1 blocks=256 formatted=false mounted_existing=true boot=2 settings=true cal_events=2 cal_crc=0x7caef94f notes=true reads=11 writes=17 flushes=2 posture=Persistent",
+  "frames": {
+    "persist_cal_agenda": {
+      "file": "evidence/PERSIST/qemu_persist_cal_agenda.png",
+      "width": 540,
+      "height": 1230,
+      "png_bytes": 13779,
+      "rgb_crc32": "0xa184cd01"
+    },
+    "persist_settings_sys": {
+      "file": "evidence/PERSIST/qemu_persist_settings_sys.png",
+      "width": 540,
+      "height": 1230,
+      "png_bytes": 14559,
+      "rgb_crc32": "0x7a4f701c"
+    }
+  },
+  "checks_passed": 10,
+  "checks_total": 10
+}

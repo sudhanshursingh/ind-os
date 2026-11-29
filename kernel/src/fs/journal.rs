@@ -1,7 +1,7 @@
 //! IndFS Write-Ahead Logging (WAL) Journaling Subsystem
 //! Compliant with Bible §8.10 (SP-25), INDOS-SPEC-INDFS-01, Rule N-01, Rule N-04, and Invariant INV-FS-002.
 
-use crate::fs::block::{MemBlockDevice, BLOCK_SIZE};
+use crate::fs::block::{BlockDevice, BLOCK_SIZE};
 use crate::fs::crc32::crc32c;
 
 pub const JOURNAL_MAGIC: u32 = 0x4A4F5552; // b"JOUR"
@@ -132,9 +132,9 @@ impl Journal {
     }
 
     /// Appends an operation record to the journal ring buffer
-    pub fn log_op(
+    pub fn log_op<D: BlockDevice + ?Sized>(
         &mut self,
-        dev: &mut MemBlockDevice,
+        dev: &mut D,
         op_type: u16,
         target_id: u64,
         payload: &[u8],
@@ -157,9 +157,10 @@ impl Journal {
     }
 
     /// Atomically commits a transaction by logging a Commit record with CRC32C and flushing
-    pub fn commit(&mut self, dev: &mut MemBlockDevice) -> Result<u64, &'static str> {
+    pub fn commit<D: BlockDevice + ?Sized>(&mut self, dev: &mut D) -> Result<u64, &'static str> {
         let seq = self.next_seq;
         self.log_op(dev, OP_COMMIT, seq, &[])?;
+        dev.flush()?;
         self.last_committed_seq = seq;
         self.next_seq += 1;
         Ok(seq)
