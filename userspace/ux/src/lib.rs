@@ -143,7 +143,8 @@ pub use global_search::{
 pub mod lock_screen;
 pub use lock_screen::{
     AisKillSwitchState, ConsentCard, ConsentVerdict, LockClock, LockScreenEngine, LockScreenError,
-    LockState, MediaPlayState, MediaSession, PlaneId, MAX_CONSENT_CARDS,
+    LockState, MediaPlayState, MediaSession, PlaneId, BRAND_LOCK_ACCENT_BLUE,
+    BRAND_LOCK_ACCENT_CYAN, BRAND_LOCK_BG, BRAND_LOCK_CARD, BRAND_LOCK_TEXT, MAX_CONSENT_CARDS,
 };
 
 pub mod notification_center;
@@ -225,9 +226,10 @@ pub use messages_search::{
 
 pub mod boot_animation;
 pub use boot_animation::{
-    BootAnimStage, BootAnimationEngine, MascotTransform, COLOR_ANIM_BG, COLOR_CYAN_CIRCUIT,
-    COLOR_GOLD_MANDALA, COLOR_ORANGE_BRAND as ANIM_ORANGE_BRAND, COLOR_WHITE_TEXT as ANIM_WHITE_TEXT,
-    TOTAL_ANIM_DURATION_MS,
+    BootAct, BootAnimationEngine, ZeroOriginTransform, ACT1_ZERO_END_MS, ACT2_AWAKENING_END_MS,
+    ACT3_CREATION_END_MS, ACT4_INFINITY_END_MS, ACT5_ARRIVAL_END_MS, COLOR_BOOT_BG,
+    COLOR_BRAND_BLUE, COLOR_BRAND_CYAN, COLOR_BRAND_GOLD, COLOR_BRAND_ORANGE, COLOR_BRAND_TEAL,
+    COLOR_WORDMARK_WHITE, TOTAL_BOOT_DURATION_MS,
 };
 
 

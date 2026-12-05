@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 380" width="480" height="380" role="img" aria-labelledby="indos-mono-title">
+  <title id="indos-mono-title">Ind OS Official Symbol — Flat Monochrome</title>
+  <defs>
+    <!-- Exact negative-space cutout mask aligned to the foreground Bezier edges -->
+    <mask id="indos-mono-cuts" maskUnits="userSpaceOnUse">
+      <rect x="0" y="0" width="480" height="380" fill="#FFFFFF"/>
+      <g transform="translate(12, 12)">
+        <!-- Exact cutout along foreground 'i' vertical fold where it crosses over the 'n' arch -->
+        <path d="M 111,119 L 111,179"
+              fill="none" stroke="#000000" stroke-width="6" stroke-linecap="round"/>
+        <!-- Exact cutout along foreground diagonal top edge where it crosses over the orange loop -->
+        <path d="M 244,154
+                 C 256,164 266,176 276,188
+                 C 309,228 342,286 382,302
+                 C 394,306 406,304 416,296"
+              fill="none" stroke="#000000" stroke-width="7" stroke-linecap="round"/>
+      </g>
+    </mask>
+  </defs>
+
+  <g transform="translate(12, 12)" fill="currentColor" mask="url(#indos-mono-cuts)">
+    <circle cx="88" cy="61" r="46.5"/>
+
+    <path d="M 247,172
+             C 272,130 308,108 352,108
+             C 408,108 444,154 444,222
+             C 444,292 396,344 334,344
+             C 358,336 375,308 375,268
+             L 375,204
+             C 375,179 364,167 346,167
+             C 326,167 306,192 287,224
+             Z"/>
+
+    <path d="M 110,117
+             C 118,114 127,114 136,114
+             C 194,114 238,142 276,188
+             C 309,228 342,286 382,302
+             C 406,311 436,294 444,222
+             C 444,292 396,344 334,344
+             C 331,344 328,344 326,344
+             C 272,344 238,304 206,262
+             C 178,224 152,186 132,180
+             C 122,176 115,175 110,175
+             Z"/>
+
+    <path d="M 23,345
+             L 23,242
+             C 23,160 72,114 136,114
+             C 121,114 111,119 111,132
+             L 111,256
+             C 111,300 68,342 23,345
+             Z"/>
+  </g>
+</svg>

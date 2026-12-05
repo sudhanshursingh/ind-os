@@ -21,8 +21,8 @@ pub const MAX_WHY_RECEIPTS: usize = 16;
 pub const MANDATORY_SUGGESTION_WATERMARK: &str = "SUGGESTION";
 /// Appendix A accent token for non-coercive AIS cards (never `TOK-COLOR-ALERT`).
 pub const TOK_SUGGESTION_ACCENT_TOKEN: &str = "TOK-COLOR-ACCENT-SOFT";
-/// Appendix A primary accent hex (`TOK-COLOR-ACCENT`).
-pub const TOK_SUGGESTION_ACCENT_HEX: &str = "#7C6CFF";
+/// Appendix A primary accent hex (`TOK-COLOR-CYAN` / non-coercive origin highlight).
+pub const TOK_SUGGESTION_ACCENT_HEX: &str = "#22D3EE";
 /// Appendix C semantic prefix required when announcing AIS Proposal nodes.
 pub const SEMANTIC_PROPOSAL_PREFIX: &str = "Suggestion:";
 /// Default snooze interval (15 minutes in milliseconds).

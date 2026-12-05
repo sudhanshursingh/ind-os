@@ -1045,7 +1045,7 @@ mod ux01_shell_acceptance {
         reset_telemetry_for_test();
         let mut harness = KernelTouchControllerHarness::new();
         let mut ui = IndosShellState::new();
-        assert_eq!(ui.theme(), ThemeId::LightCrisp);
+        assert_eq!(ui.theme(), ThemeId::MidnightZero);
         assert_eq!(ui.text_scale(), TextScale::Standard);
         assert_eq!(ui.locale(), LocaleId::English);
 
@@ -1062,13 +1062,13 @@ mod ux01_shell_acceptance {
             render_full(&mut fbs[i], &ui, 25);
             tap_target(&mut harness, &mut ui, theme_btn);
         }
-        assert_eq!(ui.theme(), ThemeId::LightCrisp);
-        assert_ne!(fbs[0], fbs[1], "IndigoDark theme must differ visually from LightCrisp");
-        assert_ne!(fbs[1], fbs[2], "OledBlack theme must differ visually from IndigoDark");
-        assert_ne!(fbs[2], fbs[3], "AmberNight theme must differ visually from OledBlack");
+        assert_eq!(ui.theme(), ThemeId::MidnightZero);
+        assert_ne!(fbs[0], fbs[1], "DaylightCrisp theme must differ visually from MidnightZero");
+        assert_ne!(fbs[1], fbs[2], "OledObsidian theme must differ visually from DaylightCrisp");
+        assert_ne!(fbs[2], fbs[3], "AmberNight theme must differ visually from OledObsidian");
 
-        // Verify Warm Ivory Light default background pixel
-        assert_eq!(fbs[0][0], ThemeId::LightCrisp.palette().status_bar_bg);
+        // Verify Zero Midnight default background pixel
+        assert_eq!(fbs[0][0], ThemeId::MidnightZero.palette().status_bar_bg);
 
         // TextScale toggle via Quick Settings Large Text tile
         ui.navigate_to(ShellScreen::QuickSettings);
@@ -1177,7 +1177,7 @@ mod ux01_shell_acceptance {
 
         // 2. Render live UI screens in English, Hindi, and Tamil and verify pixel differences
         // and non-empty title bar glyphs inside expected bounds.
-        let base_bg = ThemeId::LightCrisp.palette().base0;
+        let base_bg = ThemeId::MidnightZero.palette().base0;
         let check_screens = [
             ShellScreen::Settings,
             ShellScreen::AppLauncher,
@@ -1679,11 +1679,11 @@ mod ux03_settings_and_personalization {
         let oled_btn = layout_targets(&ui)
             .slice()
             .iter()
-            .find(|t| t.action == UiAction::SelectTheme(ThemeId::OledBlack))
+            .find(|t| t.action == UiAction::SelectTheme(ThemeId::OledObsidian))
             .copied()
             .expect("OLED select");
         tap_target(&mut harness, &mut ui, oled_btn);
-        assert_eq!(ui.theme(), ThemeId::OledBlack);
+        assert_eq!(ui.theme(), ThemeId::OledObsidian);
 
         render_full(&mut fb_norm, &ui, 30);
         let hc_row = layout_targets(&ui)
@@ -1724,7 +1724,7 @@ mod ux03_settings_and_personalization {
             .expect("Reset defaults row");
         tap_target(&mut harness, &mut ui, reset_row);
         assert!(ui.settings.verify_integrity());
-        assert_eq!(ui.theme(), ThemeId::LightCrisp);
+        assert_eq!(ui.theme(), ThemeId::MidnightZero);
         assert!(!ui.settings.high_contrast());
     }
 }
@@ -2080,9 +2080,9 @@ mod ux05_accessibility_and_cross_system_quality {
         // Verify strong text/background luminance contrast across all 4 themes & High Contrast mode
         let mut ui = IndosShellState::new();
         for &th in [
-            ThemeId::LightCrisp,
-            ThemeId::IndigoDark,
-            ThemeId::OledBlack,
+            ThemeId::MidnightZero,
+            ThemeId::DaylightCrisp,
+            ThemeId::OledObsidian,
             ThemeId::AmberNight,
         ]
         .iter()
@@ -3068,7 +3068,7 @@ mod ux05_accessibility_and_cross_system_quality {
 
         // Mutate settings, notes & calendar via execute_ui_action and verify dirty flags + 4KB blocks.
         let mut noop = || {};
-        execute_ui_action(&mut ui, UiAction::SelectTheme(ThemeId::IndigoDark), true, &mut noop);
+        execute_ui_action(&mut ui, UiAction::SelectTheme(ThemeId::DaylightCrisp), true, &mut noop);
         execute_ui_action(&mut ui, UiAction::CycleLocale, true, &mut noop);
         execute_ui_action(&mut ui, UiAction::CycleTimezone, true, &mut noop);
         execute_ui_action(&mut ui, UiAction::ToggleClock24h, true, &mut noop);
@@ -3093,7 +3093,7 @@ mod ux05_accessibility_and_cross_system_quality {
         rebooted.settings.deserialize_block(&s_blk).unwrap();
         assert_eq!(rebooted.calendar.deserialize_block(&c_blk).unwrap(), 1);
         rebooted.runtime.notes.deserialize_block(&n_blk).unwrap();
-        assert_eq!(rebooted.settings.theme(), ThemeId::IndigoDark);
+        assert_eq!(rebooted.settings.theme(), ThemeId::DaylightCrisp);
         assert_eq!(rebooted.calendar.events[0].title_str(), "Persistent Meeting");
         assert!(rebooted.runtime.notes.active().text().ends_with("Persistent"));
     }
@@ -3523,7 +3523,7 @@ mod ux05_accessibility_and_cross_system_quality {
         assert!(!ui.settings.silent_mode());
         tap_target(&mut harness, &mut ui, silent_btn);
         assert!(ui.settings.silent_mode());
-        assert!(ui.status_banner.contains("WCD9385"));
+        assert!(ui.status_banner.contains("WCD937x"));
 
         // Honest unavailable checks for Wi-Fi, Bluetooth, Vibrate (Brightness upgraded to interactive slider)
         for lbl in ["Wi-Fi", "Bluetooth", "Vibrate"] {
@@ -3961,6 +3961,26 @@ mod ux05_accessibility_and_cross_system_quality {
         ap.security = crate::ui::connectivity::WifiSecurityKind::Wpa3Sae;
         ui.wifi.set_real_scan_results(&[ap]);
         assert_eq!(ui.wifi.last_scan_ap_count, 1);
+        let ov_t = crate::ui::shell::layout_targets(&ui);
+        let scan_tgt = ov_t
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::WifiSelectScannedAp(0))
+            .copied()
+            .expect("Wi-Fi scanned AP target");
+        assert!(
+            scan_tgt.h as usize >= crate::ui::tokens::ROW_ITEM_MIN_H,
+            "Wi-Fi scan row {}px < ROW_ITEM_MIN_H",
+            scan_tgt.h
+        );
+        for (i, &t) in ov_t.slice().iter().enumerate() {
+            assert!(t.h as usize >= TOUCH_TARGET_MIN_H, "wifi overview target {} too small", t.label);
+            for (j, &o) in ov_t.slice().iter().enumerate() {
+                if i != j {
+                    assert!(!overlap(t, o), "wifi overview overlap {} vs {}", t.label, o.label);
+                }
+            }
+        }
         render_snap(&mut fb, &ui, &snap);
         ui.wifi.fail_scan_with_hw_error("EAGAIN: Awaiting Modem MSA PD / icnss_qmi server");
         assert_eq!(ui.wifi.last_scan_ap_count, 0);
@@ -4056,6 +4076,26 @@ mod ux05_accessibility_and_cross_system_quality {
         dev.name_len = 8;
         ui.bluetooth.set_real_scan_results(&[dev]);
         assert_eq!(ui.bluetooth.last_scan_count, 1);
+        let b_scan_t = crate::ui::shell::layout_targets(&ui);
+        let bt_scan_tgt = b_scan_t
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::BtPairScanned(0))
+            .copied()
+            .expect("BT scanned device target");
+        assert!(
+            bt_scan_tgt.h as usize >= crate::ui::tokens::ROW_ITEM_MIN_H,
+            "BT scan row {}px < ROW_ITEM_MIN_H",
+            bt_scan_tgt.h
+        );
+        for (i, &t) in b_scan_t.slice().iter().enumerate() {
+            assert!(t.h as usize >= TOUCH_TARGET_MIN_H, "bt overview target {} too small", t.label);
+            for (j, &o) in b_scan_t.slice().iter().enumerate() {
+                if i != j {
+                    assert!(!overlap(t, o), "bt overview overlap {} vs {}", t.label, o.label);
+                }
+            }
+        }
         render_snap(&mut fb, &ui, &snap);
         ui.bluetooth.fail_scan_with_hw_error("ETIMEDOUT: WCN3990 silent on SE3 HSUART (VREG/EN off)");
         assert_eq!(ui.bluetooth.last_scan_count, 0);
@@ -4184,5 +4224,1281 @@ mod ux05_accessibility_and_cross_system_quality {
         assert_eq!(rt.stream_volume(AudioStreamKind::Ring), 60);
         assert_eq!(rt.stream_volume(AudioStreamKind::Alarm), 100);
         assert!(rt.silent_mode());
+    }
+
+    #[test]
+    fn official_zero_to_infinity_boot_and_os_branding() {
+        use crate::ui::{
+            render_boot_frame, render_early_zero_splash, BootAct, BootAnimationState,
+            SystemSnapshot, BRAND_BG_BOOT,
+        };
+        let mut ui = IndosShellState::new();
+        let mut fb = alloc_fb();
+        let snap = SystemSnapshot::empty();
+
+        // 1. Early boot Zero splash via HardwareScreenPainter (tests blit_row fast path + OOB)
+        {
+            let mut painter = unsafe {
+                HardwareScreenPainter::from_host_buffer(
+                    &mut fb,
+                    HANOIP_PANEL_WIDTH,
+                    HANOIP_PANEL_HEIGHT,
+                )
+            };
+            render_early_zero_splash(&mut painter);
+            assert_eq!(painter.oob_attempts, 0);
+            assert_eq!(fb[0], BRAND_BG_BOOT);
+            let center_lit = fb[(HANOIP_PANEL_HEIGHT / 2) * HANOIP_PANEL_WIDTH + (HANOIP_PANEL_WIDTH / 2)] != BRAND_BG_BOOT;
+            assert!(center_lit, "Zero origin dot must illuminate center of screen");
+
+            // 2. Five-Act progression on HardwareScreenPainter
+            let mut anim = BootAnimationState::new();
+            for &(ms, act) in &[
+                (0u32, BootAct::ZeroOrigin),
+                (700, BootAct::Awakening),
+                (1500, BootAct::Creation),
+                (2600, BootAct::Creation),
+                (3400, BootAct::InfinityExpansion),
+                (3900, BootAct::Arrival),
+                (4800, BootAct::Complete),
+            ] {
+                anim.set_elapsed(ms);
+                assert_eq!(anim.act(), act);
+                render_boot_frame(&mut painter, &mut anim, ms == 0);
+                assert_eq!(painter.oob_attempts, 0);
+            }
+            assert!(anim.is_complete());
+        }
+
+        // Verify symbol & wordmark pixels both present at end of Act 5
+        let sym_non_bg = fb[940 * HANOIP_PANEL_WIDTH..1360 * HANOIP_PANEL_WIDTH]
+            .iter()
+            .filter(|&&px| px != BRAND_BG_BOOT)
+            .count();
+        assert!(sym_non_bg > 40_000, "official logo missing on 1080x2460: {}", sym_non_bg);
+        let wm_non_bg = fb[1350 * HANOIP_PANEL_WIDTH..1450 * HANOIP_PANEL_WIDTH]
+            .iter()
+            .filter(|&&px| px != BRAND_BG_BOOT)
+            .count();
+        assert!(wm_non_bg > 1_200, "wordmark missing on 1080x2460: {}", wm_non_bg);
+
+        // 3. OS-wide brand integration across Home, AppLauncher, Settings, and AboutDevice
+        for scr in [
+            ShellScreen::Home,
+            ShellScreen::AppLauncher,
+            ShellScreen::Settings,
+            ShellScreen::AboutDevice,
+        ] {
+            ui.navigate_to(scr);
+            let mut painter = unsafe {
+                HardwareScreenPainter::from_host_buffer(
+                    &mut fb,
+                    HANOIP_PANEL_WIDTH,
+                    HANOIP_PANEL_HEIGHT,
+                )
+            };
+            crate::ui::shell::render_shell_frame(&mut painter, &ui, &snap);
+            assert_eq!(painter.oob_attempts, 0, "OOB write on {:?}", scr);
+            let bar_bg = ui.settings.effective_palette().status_bar_bg;
+            for py in 12usize..52usize {
+                for px in PUNCH_HOLE_X0..PUNCH_HOLE_X1 {
+                    assert_eq!(fb[py * HANOIP_PANEL_WIDTH + px], bar_bg);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn brand_zero_midnight_theme_font_and_screens_audit() {
+        use crate::ui::SystemSnapshot;
+        reset_telemetry_for_test();
+        let mut ui = IndosShellState::new();
+        let snap = SystemSnapshot::empty();
+        let mut fb = alloc_fb();
+
+        // 1. Default theme must be Zero Midnight (#080D1A canvas, #0F172A card, #FFFFFF text, #22D3EE cyan, #2563EB accent)
+        assert_eq!(ui.theme(), ThemeId::MidnightZero);
+        let zm = ui.settings.effective_palette();
+        assert_eq!(zm.base0, 0xFF08_0D1A);
+        assert_eq!(zm.base1, 0xFF0F_172A);
+        assert_eq!(zm.surface_alt, 0xFF16_2038);
+        assert_eq!(zm.text0, 0xFFFF_FFFF);
+        assert_eq!(zm.cyan, 0xFF22_D3EE);
+        assert_eq!(zm.accent, 0xFF25_63EB);
+        assert_eq!(zm.gold, 0xFFFB_BF24);
+
+        // 2. Smooth 4-bpp geometric fonts must advance across scales and fit crisp Hero Clock width
+        let w2 = crate::ui::font::measure_str_px("Ind OS Settings", 2);
+        let w3 = crate::ui::font::measure_str_px("Ind OS Settings", 3);
+        let w4 = crate::ui::font::measure_str_px("Ind OS Settings", 4);
+        assert!(w2 > 80 && w3 > w2 && w4 >= w3, "scale progression invalid: {} {} {}", w2, w3, w4);
+        let hw = crate::ui::font::measure_hero_digits_px("09:45", 46, 10, 26);
+        assert!(hw >= 180 && hw <= 600, "unexpected hero clock width: {}", hw);
+
+        // 3. Zero OOB writes across all 16 OS screens in both MidnightZero and DaylightCrisp
+        for theme in [ThemeId::MidnightZero, ThemeId::DaylightCrisp] {
+            assert!(ui.settings.set_theme(STORE_ALL_CAPS, theme).is_ok());
+            let pal = ui.settings.effective_palette();
+            for &scr in ALL_SHELL_SCREENS.iter() {
+                ui.screen = scr;
+                let mut painter = unsafe {
+                    HardwareScreenPainter::from_host_buffer(
+                        &mut fb,
+                        HANOIP_PANEL_WIDTH,
+                        HANOIP_PANEL_HEIGHT,
+                    )
+                };
+                crate::ui::shell::render_shell_frame(&mut painter, &ui, &snap);
+                assert_eq!(painter.oob_attempts, 0, "OOB write on {:?} ({:?})", scr, theme);
+                assert_eq!(fb[0], pal.status_bar_bg, "status bar mismatch on {:?}", scr);
+            }
+        }
+    }
+
+    fn srgb_luminance(rgb: u32) -> f64 {
+        fn lin(c: u32) -> f64 {
+            let v = ((c & 0xFF) as f64) / 255.0;
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        }
+        0.2126 * lin(rgb >> 16) + 0.7152 * lin(rgb >> 8) + 0.0722 * lin(rgb)
+    }
+
+    fn wcag_contrast(fg: u32, bg: u32) -> f64 {
+        let la = srgb_luminance(fg);
+        let lb = srgb_luminance(bg);
+        let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    #[test]
+    fn product01_batch1_wcag_contrast_touch_targets_and_high_contrast() {
+        use crate::ui::connectivity::{BtScanResultEntry, WifiScanResultEntry, WifiSecurityKind};
+        use crate::ui::tokens::{CONTENT_W, NAV_BAR_Y, ROW_ITEM_MIN_H, SCREEN_MARGIN_X, TOUCH_TARGET_MIN_H};
+        use crate::ui::{SettingsCategory, SystemSnapshot};
+
+        let mut ui = IndosShellState::new();
+        for &th in &[
+            ThemeId::MidnightZero,
+            ThemeId::DaylightCrisp,
+            ThemeId::OledObsidian,
+            ThemeId::AmberNight,
+        ] {
+            ui.settings.set_theme(STORE_ALL_CAPS, th).unwrap();
+            ui.settings.set_high_contrast(STORE_ALL_CAPS, false).unwrap();
+            let p = ui.settings.effective_palette();
+            assert!(wcag_contrast(p.text0, p.base0) >= 7.0, "{:?} text0/base0", th);
+            assert!(wcag_contrast(p.text0, p.base1) >= 7.0, "{:?} text0/base1", th);
+            assert!(wcag_contrast(p.text1, p.base1) >= 4.5, "{:?} text1/base1", th);
+            assert!(wcag_contrast(p.on_accent, p.accent) >= 4.5, "{:?} on_accent/accent", th);
+            assert!(wcag_contrast(p.on_accent_sub, p.accent) >= 4.5, "{:?} on_accent_sub/accent", th);
+
+            ui.settings.set_high_contrast(STORE_ALL_CAPS, true).unwrap();
+            let hc = ui.settings.effective_palette();
+            assert_ne!(hc.text1, hc.text0, "{:?} high-contrast collapsed text hierarchy", th);
+            assert!(wcag_contrast(hc.text1, hc.base1) >= 7.0, "{:?} hc text1/base1", th);
+            if th != ThemeId::DaylightCrisp {
+                assert!(
+                    srgb_luminance(hc.surface_alt) > srgb_luminance(hc.base0),
+                    "{:?} hc surface_alt darker than base0",
+                    th
+                );
+            }
+        }
+
+        // Verify empty SystemSnapshot avoids stale hash placeholder
+        assert_ne!(SystemSnapshot::empty().build_hash, "29E34AD4");
+
+        // Verify 3 simultaneous BT & Wi-Fi scan rows comply with ROW_ITEM_MIN_H (104px) & fit inside safe bounds
+        ui.navigate_to(ShellScreen::Settings);
+        ui.settings_category = SettingsCategory::Network;
+        let mut aps = [WifiScanResultEntry::empty(); 3];
+        for (i, ap) in aps.iter_mut().enumerate() {
+            ap.active = true;
+            ap.ssid[..5].copy_from_slice(b"IndOS");
+            ap.ssid_len = 5;
+            ap.security = WifiSecurityKind::Wpa2Psk;
+            ap.rssi_dbm = -50 - (i as i8) * 5;
+        }
+        ui.wifi.set_real_scan_results(&aps);
+        let net_t = crate::ui::shell::layout_targets(&ui);
+        for (i, t) in net_t.slice().iter().enumerate() {
+            assert!(t.h as usize >= TOUCH_TARGET_MIN_H, "Net target {} < 64px", t.label);
+            if matches!(t.action, UiAction::WifiSelectScannedAp(_)) {
+                assert!(t.h as usize >= ROW_ITEM_MIN_H);
+            }
+            if i >= 4 {
+                assert!(t.y as usize >= crate::ui::tokens::MAIN_CANVAS_Y, "Net target {} in status", t.label);
+                assert!((t.y + t.h) as usize <= NAV_BAR_Y, "Net target {} overlaps nav", t.label);
+            }
+        }
+        let mut fb_net = alloc_fb();
+        render_snap(&mut fb_net, &ui, &SystemSnapshot::empty());
+
+        ui.settings_category = SettingsCategory::Bluetooth;
+        let mut devs = [BtScanResultEntry::empty(); 3];
+        for (i, d) in devs.iter_mut().enumerate() {
+            d.active = true;
+            d.addr = [0x11, 0x22, 0x33, 0x44, 0x55, i as u8];
+            d.name[..4].copy_from_slice(b"DevA");
+            d.name_len = 4;
+        }
+        ui.bluetooth.set_real_scan_results(&devs);
+        for (i, t) in crate::ui::shell::layout_targets(&ui).slice().iter().enumerate() {
+            assert!(t.h as usize >= TOUCH_TARGET_MIN_H, "BT target {} < 64px", t.label);
+            if matches!(t.action, UiAction::BtPairScanned(_)) {
+                assert!(t.h as usize >= ROW_ITEM_MIN_H);
+            }
+            if i >= 4 {
+                assert!(t.y as usize >= crate::ui::tokens::MAIN_CANVAS_Y, "BT target {} in status", t.label);
+                assert!((t.y + t.h) as usize <= NAV_BAR_Y, "BT target {} overlaps nav", t.label);
+            }
+        }
+        render_snap(&mut fb_net, &ui, &SystemSnapshot::empty());
+
+        // Verify Clock, Calculator, Calendar honor SCREEN_MARGIN_X (36) .. 1044 bounds
+        for &scr in &[ShellScreen::ClockApp, ShellScreen::CalculatorApp, ShellScreen::CalendarApp] {
+            ui.screen = scr;
+            for t in crate::ui::shell::layout_targets(&ui).slice().iter().skip(4) {
+                assert!(t.x as usize >= SCREEN_MARGIN_X, "{:?} target {} x={} < 36", scr, t.label, t.x);
+                assert!(
+                    (t.x + t.w) as usize <= SCREEN_MARGIN_X + CONTENT_W,
+                    "{:?} target {} right={} > 1044",
+                    scr,
+                    t.label,
+                    t.x + t.w
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn product01_batch2_lock_screen_isolation_gestures_and_2step_ais() {
+        use crate::ui::a11y::build_semantic_tree;
+        use crate::ui::notifications::AisSafetyMode;
+        use crate::ui::settings_store::ConsentScope;
+        use crate::ui::shell::{execute_ui_action, ConfirmModalKind};
+        use crate::ui::tokens::{MAIN_CANVAS_Y, NAV_BAR_Y, TOUCH_TARGET_MIN_H};
+
+        reset_telemetry_for_test();
+        let mut harness = KernelTouchControllerHarness::new();
+        let mut ui = IndosShellState::new_locked();
+        assert!(ui.locked);
+        assert_eq!(ui.screen, ShellScreen::LockScreen);
+
+        // Lock screen must isolate QuickSettings, Home, AppLauncher and meet touch-target geometry
+        let lock_targets = layout_targets(&ui);
+        let lt = lock_targets.slice();
+        assert_eq!(lt.len(), 4);
+        assert!(lt.iter().any(|t| t.action == UiAction::UnlockDevice));
+        assert!(lt.iter().any(|t| t.action == UiAction::OpenConfirmModal(ConfirmModalKind::AisLockdown)));
+        assert!(lt.iter().any(|t| matches!(t.action, UiAction::ShowUnavailable(_))));
+        assert!(lt.iter().any(|t| t.action == UiAction::OpenScreen(ShellScreen::PowerOptions)));
+        assert!(!lt.iter().any(|t| matches!(t.action, UiAction::NavHome | UiAction::ToggleLauncher)));
+        for t in lt.iter() {
+            assert!(t.h as usize >= TOUCH_TARGET_MIN_H, "Lock target {} too small", t.label);
+            assert!(t.y as usize >= MAIN_CANVAS_Y && (t.y + t.h) as usize <= NAV_BAR_Y);
+        }
+        assert!(build_semantic_tree(&ui, lt).audit_complete(lt.len()).is_ok());
+
+        // Top shade pull-down and unlocked screen requests must stay blocked while locked
+        inject_pts(
+            &mut harness,
+            &mut ui,
+            &[
+                (540, 20, KernelTouchAction::Down),
+                (540, 120, KernelTouchAction::Move),
+                (540, 240, KernelTouchAction::Up),
+            ],
+        );
+        assert!(ui.locked);
+        assert_eq!(ui.screen, ShellScreen::LockScreen);
+        execute_ui_action(&mut ui, UiAction::OpenScreen(ShellScreen::Settings), false, &mut || {});
+        assert!(ui.locked);
+        assert_eq!(ui.screen, ShellScreen::LockScreen);
+
+        // Emergency info shows honest unavailable condition without unlocking
+        let emerg = *lt.iter().find(|t| matches!(t.action, UiAction::ShowUnavailable(_))).unwrap();
+        tap_target(&mut harness, &mut ui, emerg);
+        assert!(ui.status_banner.contains("unavailable"));
+        let mut fb = alloc_fb();
+        render_full(&mut fb, &ui, 42);
+        assert!(fb.iter().any(|&p| p != 0));
+
+        // 2-step AIS Lockdown via confirmation modal
+        let ais_btn = *lt
+            .iter()
+            .find(|t| t.action == UiAction::OpenConfirmModal(ConfirmModalKind::AisLockdown))
+            .unwrap();
+        tap_target(&mut harness, &mut ui, ais_btn);
+        assert_eq!(ui.active_modal, Some(ConfirmModalKind::AisLockdown));
+        assert_ne!(ui.notifications.ais_mode, AisSafetyMode::Killed);
+
+        let modal_targets = layout_targets(&ui);
+        let confirm_btn = *modal_targets
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::ConfirmModalAccept)
+            .unwrap();
+        tap_target(&mut harness, &mut ui, confirm_btn);
+        assert!(ui.active_modal.is_none());
+        assert_eq!(ui.notifications.ais_mode, AisSafetyMode::Killed);
+        assert!(!ui.settings.is_consent_granted(ConsentScope::AisAdvisory));
+        assert!(ui.locked);
+
+        // Bottom swipe-up unlocks cleanly back to Home
+        inject_pts(
+            &mut harness,
+            &mut ui,
+            &[
+                (540, 2380, KernelTouchAction::Down),
+                (540, 2240, KernelTouchAction::Move),
+                (540, 2120, KernelTouchAction::Up),
+            ],
+        );
+        assert!(!ui.locked);
+        assert_eq!(ui.screen, ShellScreen::Home);
+
+        // Re-lock from Settings and verify Unlock button restores pre-lock screen
+        execute_ui_action(&mut ui, UiAction::OpenScreen(ShellScreen::Settings), false, &mut || {});
+        execute_ui_action(&mut ui, UiAction::LockDevice, false, &mut || {});
+        assert!(ui.locked);
+        assert_eq!(ui.screen, ShellScreen::LockScreen);
+        let unlock_btn = *layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::UnlockDevice)
+            .unwrap();
+        tap_target(&mut harness, &mut ui, unlock_btn);
+        assert!(!ui.locked);
+        assert_eq!(ui.screen, ShellScreen::Settings);
+    }
+
+    #[test]
+    fn product01_batch2_modal_overlay_dismissal_and_power_honesty() {
+        use crate::ui::a11y::build_semantic_tree;
+        use crate::ui::shell::{execute_ui_action, ConfirmModalKind};
+        use crate::ui::tokens::{MAIN_CANVAS_Y, NAV_BAR_Y, TOUCH_TARGET_MIN_H};
+
+        reset_telemetry_for_test();
+        let mut harness = KernelTouchControllerHarness::new();
+        let mut ui = IndosShellState::new();
+
+        // QuickSettings exposes Power & Lock shortcut without disturbing layout geometry
+        execute_ui_action(&mut ui, UiAction::OpenScreen(ShellScreen::QuickSettings), false, &mut || {});
+        let qs_targets = layout_targets(&ui);
+        let qs_pwr = *qs_targets
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::OpenScreen(ShellScreen::PowerOptions))
+            .expect("QuickSettings Power & Lock button");
+        assert!(qs_pwr.h as usize >= TOUCH_TARGET_MIN_H);
+        assert!(qs_pwr.y as usize >= MAIN_CANVAS_Y && (qs_pwr.y + qs_pwr.h) as usize <= NAV_BAR_Y);
+
+        // Opening PowerOptions must NEVER request shutdown/restart
+        tap_target(&mut harness, &mut ui, qs_pwr);
+        assert_eq!(ui.screen, ShellScreen::PowerOptions);
+        assert_eq!(ui.pending_power_action, None);
+        assert_eq!(ui.power_handoff_requested, None);
+        assert!(ui.active_modal.is_none());
+
+        let pwr_targets = layout_targets(&ui);
+        let pt = pwr_targets.slice();
+        assert!(build_semantic_tree(&ui, pt).audit_complete(pt.len()).is_ok());
+        for (i, t) in pt.iter().enumerate() {
+            assert!(t.h as usize >= TOUCH_TARGET_MIN_H);
+            if i >= 4 {
+                assert!(t.y as usize >= MAIN_CANVAS_Y && (t.y + t.h) as usize <= NAV_BAR_Y);
+            }
+        }
+
+        // Shutdown button opens confirmation modal rather than directly triggering PSCI
+        let sd_btn = *pt.iter().find(|t| t.action == UiAction::ShutdownDevice).unwrap();
+        let rb_btn = *pt.iter().find(|t| t.action == UiAction::RestartDevice).unwrap();
+        tap_target(&mut harness, &mut ui, sd_btn);
+        assert_eq!(ui.active_modal, Some(ConfirmModalKind::ShutdownDevice));
+        assert_eq!(ui.pending_power_action, None);
+
+        // Render modal across all 4 themes & check pixel change vs clean PowerOptions frame
+        let mut fb_modal = alloc_fb();
+        for &th in &[
+            ThemeId::MidnightZero,
+            ThemeId::DaylightCrisp,
+            ThemeId::OledObsidian,
+            ThemeId::AmberNight,
+        ] {
+            let _ = ui.settings.set_theme(STORE_ALL_CAPS, th);
+            render_full(&mut fb_modal, &ui, 88);
+        }
+        let modal_targets = layout_targets(&ui);
+        assert!(build_semantic_tree(&ui, modal_targets.slice()).audit_complete(modal_targets.slice().len()).is_ok());
+
+        // Blocking background action while modal is open
+        execute_ui_action(&mut ui, UiAction::OpenScreen(ShellScreen::Home), false, &mut || {});
+        assert_eq!(ui.screen, ShellScreen::PowerOptions);
+        assert_eq!(ui.active_modal, Some(ConfirmModalKind::ShutdownDevice));
+
+        // 1) Dismiss via Cancel button
+        let cancel_btn = modal_targets.slice()[1];
+        assert_eq!(cancel_btn.action, UiAction::DismissConfirmModal);
+        tap_target(&mut harness, &mut ui, cancel_btn);
+        assert!(ui.active_modal.is_none());
+        assert_eq!(ui.pending_power_action, None);
+
+        // Render clean PowerOptions vs modal pixels to verify scrim & dialog actually rendered
+        let mut fb_clean = alloc_fb();
+        let _ = ui.settings.set_theme(STORE_ALL_CAPS, ThemeId::AmberNight);
+        render_full(&mut fb_clean, &ui, 88);
+        assert!(fb_modal != fb_clean);
+
+        // 2) Dismiss via top scrim tap
+        tap_target(&mut harness, &mut ui, rb_btn);
+        assert_eq!(ui.active_modal, Some(ConfirmModalKind::RestartDevice));
+        let scrim_top = layout_targets(&ui).slice()[0];
+        assert_eq!(scrim_top.action, UiAction::DismissConfirmModal);
+        tap_target(&mut harness, &mut ui, scrim_top);
+        assert!(ui.active_modal.is_none());
+        assert_eq!(ui.pending_power_action, None);
+
+        // 3) Dismiss via edge-back swipe
+        tap_target(&mut harness, &mut ui, sd_btn);
+        assert_eq!(ui.active_modal, Some(ConfirmModalKind::ShutdownDevice));
+        inject_pts(
+            &mut harness,
+            &mut ui,
+            &[
+                (14, 1200, KernelTouchAction::Down),
+                (140, 1200, KernelTouchAction::Move),
+                (260, 1200, KernelTouchAction::Up),
+            ],
+        );
+        assert!(ui.active_modal.is_none());
+        assert_eq!(ui.pending_power_action, None);
+
+        // Confirm Shutdown: requests PSCI without claiming confirmed hardware shutdown
+        tap_target(&mut harness, &mut ui, sd_btn);
+        let confirm_btn = *layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::ConfirmModalAccept)
+            .unwrap();
+        tap_target(&mut harness, &mut ui, confirm_btn);
+        assert!(ui.active_modal.is_none());
+        assert_eq!(ui.pending_power_action, Some(false));
+        assert_eq!(ui.power_handoff_requested, Some(false));
+        assert!(ui.status_banner.contains("not confirmed"));
+        render_full(&mut fb_clean, &ui, 90);
+    }
+
+    #[test]
+    fn product01_batch2_system_info_and_shared_condition_states() {
+        use crate::ui::components::{draw_status_state_card, UiConditionKind};
+        use crate::ui::shell::{execute_ui_action, SystemSnapshot};
+        use crate::ui::tokens::{CONTENT_W, SCREEN_MARGIN_X};
+
+        reset_telemetry_for_test();
+        let mut harness = KernelTouchControllerHarness::new();
+        let mut ui = IndosShellState::new();
+
+        execute_ui_action(&mut ui, UiAction::OpenScreen(ShellScreen::AboutDevice), false, &mut || {});
+        assert_eq!(ui.screen, ShellScreen::AboutDevice);
+        assert_eq!(ShellScreen::AboutDevice.title(ui.locale()), "System Information");
+
+        // Compare unprobed snapshot vs live SoC telemetry snapshot in System Information
+        let mut fb_empty = alloc_fb();
+        let mut fb_live = alloc_fb();
+        let snap_empty = SystemSnapshot::empty();
+        let mut snap_live = SystemSnapshot::empty();
+        snap_live.build_hash = "indk-b2";
+        snap_live.total_ram_mb = 6144;
+        snap_live.tsens_probed_ok = true;
+        snap_live.tsens0_deci_c = Some(365);
+        snap_live.touch_ap_ready = true;
+        snap_live.touch_stage = "ILI7807S IRQ Ready";
+        snap_live.display_verified = true;
+
+        unsafe {
+            let mut p0 = HardwareScreenPainter::from_host_buffer(&mut fb_empty, HANOIP_PANEL_WIDTH, HANOIP_PANEL_HEIGHT);
+            render_shell_frame(&mut p0, &ui, &snap_empty);
+            assert_eq!(p0.oob_attempts, 0);
+
+            let mut p1 = HardwareScreenPainter::from_host_buffer(&mut fb_live, HANOIP_PANEL_WIDTH, HANOIP_PANEL_HEIGHT);
+            render_shell_frame(&mut p1, &ui, &snap_live);
+            assert_eq!(p1.oob_attempts, 0);
+        }
+        assert!(fb_empty != fb_live, "System Information should reflect live hardware telemetry");
+
+        // Footer links reach Developer Diagnostics and Power & Lock cleanly
+        let diag_btn = *layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::OpenScreen(ShellScreen::HardwareDiagnostics))
+            .unwrap();
+        tap_target(&mut harness, &mut ui, diag_btn);
+        assert_eq!(ui.screen, ShellScreen::HardwareDiagnostics);
+        execute_ui_action(&mut ui, UiAction::NavBack, false, &mut || {});
+        let pwr_btn = *layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::OpenScreen(ShellScreen::PowerOptions))
+            .unwrap();
+        tap_target(&mut harness, &mut ui, pwr_btn);
+        assert_eq!(ui.screen, ShellScreen::PowerOptions);
+
+        // Verify all 4 shared condition cards (Loading, Empty, Unavailable, Error) are visually distinct
+        let kinds = [
+            UiConditionKind::Loading,
+            UiConditionKind::Empty,
+            UiConditionKind::Unavailable,
+            UiConditionKind::Error,
+        ];
+        for &(th, hc) in &[
+            (ThemeId::DaylightCrisp, false),
+            (ThemeId::MidnightZero, false),
+            (ThemeId::DaylightCrisp, true),
+            (ThemeId::OledObsidian, true),
+        ] {
+            let _ = ui.settings.set_theme(STORE_ALL_CAPS, th);
+            let _ = ui.settings.set_high_contrast(STORE_ALL_CAPS, hc);
+            let pal = ui.settings.effective_palette();
+            let mut bufs = [alloc_fb(), alloc_fb(), alloc_fb(), alloc_fb()];
+            for (idx, &k) in kinds.iter().enumerate() {
+                unsafe {
+                    let mut p = HardwareScreenPainter::from_host_buffer(
+                        &mut bufs[idx],
+                        HANOIP_PANEL_WIDTH,
+                        HANOIP_PANEL_HEIGHT,
+                    );
+                    draw_status_state_card(
+                        &mut p,
+                        SCREEN_MARGIN_X,
+                        600,
+                        CONTENT_W,
+                        200,
+                        k,
+                        "Subsystem Status",
+                        "Detailed condition description for verification",
+                        Some("Follow-up hint"),
+                        2,
+                        &pal,
+                    );
+                    assert_eq!(p.oob_attempts, 0);
+                }
+            }
+            for i in 0..4 {
+                for j in (i + 1)..4 {
+                    assert!(
+                        bufs[i] != bufs[j],
+                        "Condition {:?} and {:?} must be visually distinct in {:?}",
+                        kinds[i],
+                        kinds[j],
+                        th
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn in_shell_03_p0_exhaustive_dispatch_and_exactly_once_power() {
+        use crate::ui::shell::{execute_ui_action, ConfirmModalKind};
+
+        reset_telemetry_for_test();
+        let mut ui = IndosShellState::new();
+
+        // ConfirmModalAccept / DismissConfirmModal without an active dialog report cleanly
+        execute_ui_action(&mut ui, UiAction::ConfirmModalAccept, false, &mut || {});
+        assert_eq!(ui.status_banner, "No confirmation dialog open");
+        assert_eq!(ui.power_handoff_count, 0);
+        execute_ui_action(&mut ui, UiAction::DismissConfirmModal, false, &mut || {});
+        assert_eq!(ui.status_banner, "No confirmation dialog open");
+
+        // ConfirmModalKind::ResetSettings works end-to-end when opened explicitly
+        execute_ui_action(&mut ui, UiAction::SelectTheme(ThemeId::AmberNight), false, &mut || {});
+        assert_eq!(ui.theme(), ThemeId::AmberNight);
+        execute_ui_action(
+            &mut ui,
+            UiAction::OpenConfirmModal(ConfirmModalKind::ResetSettings),
+            false,
+            &mut || {},
+        );
+        assert_eq!(ui.active_modal, Some(ConfirmModalKind::ResetSettings));
+        execute_ui_action(&mut ui, UiAction::ConfirmModalAccept, false, &mut || {});
+        assert!(ui.active_modal.is_none());
+        assert_eq!(ui.theme(), ThemeId::MidnightZero);
+
+        // Lock-screen NavBack and blocked-action banners must be pure supported ASCII
+        execute_ui_action(&mut ui, UiAction::LockDevice, false, &mut || {});
+        execute_ui_action(&mut ui, UiAction::NavBack, false, &mut || {});
+        assert!(ui.locked && ui.screen == ShellScreen::LockScreen);
+        assert!(ui.status_banner.is_ascii());
+        execute_ui_action(&mut ui, UiAction::OpenScreen(ShellScreen::Home), false, &mut || {});
+        assert!(ui.locked && ui.screen == ShellScreen::LockScreen);
+        assert!(ui.status_banner.is_ascii());
+        execute_ui_action(&mut ui, UiAction::UnlockDevice, false, &mut || {});
+        assert!(!ui.locked);
+
+        // Settings -> System entry point must also require confirmation before requesting PSCI
+        execute_ui_action(
+            &mut ui,
+            UiAction::OpenSettingsCategory(SettingsCategory::System),
+            false,
+            &mut || {},
+        );
+        execute_ui_action(&mut ui, UiAction::ShutdownDevice, false, &mut || {});
+        assert_eq!(ui.active_modal, Some(ConfirmModalKind::ShutdownDevice));
+        assert_eq!(ui.pending_power_action, None);
+        assert_eq!(ui.power_handoff_count, 0);
+
+        // Cancelling keeps count at 0
+        execute_ui_action(&mut ui, UiAction::DismissConfirmModal, false, &mut || {});
+        assert!(ui.active_modal.is_none());
+        assert_eq!(ui.pending_power_action, None);
+        assert_eq!(ui.power_handoff_count, 0);
+
+        // Confirm executes exactly once
+        execute_ui_action(&mut ui, UiAction::ShutdownDevice, false, &mut || {});
+        execute_ui_action(&mut ui, UiAction::ConfirmModalAccept, false, &mut || {});
+        assert!(ui.active_modal.is_none());
+        assert_eq!(ui.pending_power_action, Some(false));
+        assert_eq!(ui.power_handoff_requested, Some(false));
+        assert_eq!(ui.power_handoff_count, 1);
+
+        // Repeated taps / duplicate confirmations / navigating away & back must NOT enqueue a 2nd request
+        execute_ui_action(&mut ui, UiAction::ShutdownDevice, false, &mut || {});
+        assert!(ui.active_modal.is_none());
+        execute_ui_action(&mut ui, UiAction::RestartDevice, false, &mut || {});
+        assert!(ui.active_modal.is_none());
+        execute_ui_action(
+            &mut ui,
+            UiAction::OpenConfirmModal(ConfirmModalKind::RestartDevice),
+            false,
+            &mut || {},
+        );
+        assert!(ui.active_modal.is_none());
+        execute_ui_action(&mut ui, UiAction::ConfirmModalAccept, false, &mut || {});
+        execute_ui_action(&mut ui, UiAction::NavBack, false, &mut || {});
+        execute_ui_action(&mut ui, UiAction::OpenScreen(ShellScreen::PowerOptions), false, &mut || {});
+        execute_ui_action(&mut ui, UiAction::RestartDevice, false, &mut || {});
+        assert!(ui.active_modal.is_none());
+        assert_eq!(ui.pending_power_action, Some(false));
+        assert_eq!(ui.power_handoff_requested, Some(false));
+        assert_eq!(ui.power_handoff_count, 1);
+    }
+
+    #[test]
+    fn in_shell_03_p0_persistence_error_and_security_fail_closed() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use crate::ui::notifications::AisSafetyMode;
+        use crate::ui::security::{UiSecurityHooks, UiSecuritySyncResult};
+        use crate::ui::settings_store::{AudioStreamKind, ConsentScope};
+        use crate::ui::shell::execute_ui_action;
+
+        static ALLOW_OVERLAY: AtomicBool = AtomicBool::new(true);
+        static ALLOW_BASELINE: AtomicBool = AtomicBool::new(false);
+
+        fn hook_baseline(
+            _t: bool,
+            _o: bool,
+            ais: bool,
+            _d: bool,
+            mode: AisSafetyMode,
+            _ts: u32,
+        ) -> UiSecuritySyncResult {
+            if !ALLOW_BASELINE.load(Ordering::SeqCst) {
+                return UiSecuritySyncResult::denied("Broker full", AisSafetyMode::Killed);
+            }
+            UiSecuritySyncResult {
+                applied: true,
+                audit_seq: Some(7),
+                consent_id: Some(1),
+                broker_active: true,
+                policy_enforced: true,
+                effective_ais_mode: mode,
+                effective_ais_advisory: ais,
+                status_message: "",
+            }
+        }
+
+        fn hook_scope_permitted(scope: ConsentScope, _ts: u32) -> bool {
+            if scope == ConsentScope::DisplayOverlay {
+                return ALLOW_OVERLAY.load(Ordering::SeqCst);
+            }
+            true
+        }
+
+        reset_telemetry_for_test();
+        ALLOW_OVERLAY.store(true, Ordering::SeqCst);
+        ALLOW_BASELINE.store(false, Ordering::SeqCst);
+
+        // 1) Denied broker baseline must leave security_baseline_synced = false, then recover when broker allows
+        let mut hooks = UiSecurityHooks::noop();
+        hooks.sync_baseline = hook_baseline;
+        hooks.check_scope_permitted = hook_scope_permitted;
+        let mut ui = IndosShellState::with_security_hooks(hooks);
+        ui.sync_security_baseline();
+        assert!(!ui.security_baseline_synced);
+        ALLOW_BASELINE.store(true, Ordering::SeqCst);
+        ui.sync_security_baseline();
+        assert!(ui.security_baseline_synced);
+        assert_eq!(ui.last_audit_seq, Some(7));
+
+        // 2) Kernel broker revocation of DisplayOverlay immediately drops magnifier viewport to 100%
+        execute_ui_action(&mut ui, UiAction::CycleMagnifier, false, &mut || {});
+        assert_eq!(ui.magnifier_viewport().zoom_percent, 150);
+        ALLOW_OVERLAY.store(false, Ordering::SeqCst);
+        assert_eq!(ui.magnifier_viewport().zoom_percent, 100);
+        ALLOW_OVERLAY.store(true, Ordering::SeqCst);
+        assert_eq!(ui.magnifier_viewport().zoom_percent, 150);
+
+        // 3) Persistence failure (tampered store) must NOT display fake success or dirty persistence flags
+        ui.persist_dirty_flags = 0;
+        ui.pointer_k58 = false;
+        ui.settings.simulate_tamper_for_test();
+        let corrupt_actions = [
+            UiAction::CycleTheme,
+            UiAction::SelectTheme(ThemeId::DaylightCrisp),
+            UiAction::CycleTextScale,
+            UiAction::CycleLocale,
+            UiAction::CycleTimezone,
+            UiAction::ToggleClock24h,
+            UiAction::ToggleReticle,
+            UiAction::ToggleReducedMotion,
+            UiAction::ToggleHighContrast,
+            UiAction::CycleMagnifier,
+            UiAction::ToggleSwitchAccess,
+            UiAction::StepBrightness(10),
+            UiAction::ApplyBrightnessBar,
+            UiAction::StepVolume(5),
+            UiAction::ToggleSilentMode,
+            UiAction::StepStreamVolume(AudioStreamKind::Media, 10),
+            UiAction::ToggleConsent(ConsentScope::TouchInput),
+        ];
+        for act in corrupt_actions {
+            ui.status_banner = "";
+            execute_ui_action(&mut ui, act, false, &mut || {});
+            assert!(
+                ui.status_banner.contains("corrupted"),
+                "Expected corruption error banner for {:?}, got {:?}",
+                act,
+                ui.status_banner
+            );
+            assert_eq!(ui.persist_dirty_flags, 0, "Corrupt {:?} must not mark dirty", act);
+        }
+        assert!(!ui.pointer_k58, "Failed ToggleSwitchAccess must not enable K58");
+
+        // Attempting AIS mode restore on corrupted settings forces fail-closed Killed
+        execute_ui_action(&mut ui, UiAction::CycleAisMode, false, &mut || {});
+        assert_eq!(ui.notifications.ais_mode, AisSafetyMode::Killed);
+
+        // 4) Recoverable errors in notifications / runtime / open Wi-Fi AP must surface honest failures
+        let mut clean_ui = IndosShellState::new();
+        execute_ui_action(&mut clean_ui, UiAction::MarkNotifRead(9999), false, &mut || {});
+        assert!(clean_ui.status_banner.contains("not found"));
+        execute_ui_action(&mut clean_ui, UiAction::DismissNotif(9999), false, &mut || {});
+        assert!(clean_ui.status_banner.contains("cleared"));
+        execute_ui_action(&mut clean_ui, UiAction::DismissReceipt(9999), false, &mut || {});
+        assert!(clean_ui.status_banner.contains("not found"));
+
+        let mut ap = crate::ui::connectivity::WifiScanResultEntry::empty();
+        ap.active = true;
+        ap.ssid[..6].copy_from_slice(b"FreeAP");
+        ap.ssid_len = 6;
+        ap.security = crate::ui::connectivity::WifiSecurityKind::Open;
+        clean_ui.wifi.set_real_scan_results(&[ap]);
+        clean_ui.wifi_hw_ready = false;
+        execute_ui_action(&mut clean_ui, UiAction::WifiSelectScannedAp(0), false, &mut || {});
+        assert!(
+            !clean_ui.status_banner.contains("Connecting"),
+            "Open AP without Wi-Fi HW must not falsely report Connecting: {}",
+            clean_ui.status_banner
+        );
+    }
+
+    #[test]
+    fn in_shell_03_p1_target_lookup_capacity_and_keyboard_alignment() {
+        use crate::ui::contacts::{ContactsView, MAX_CONTACTS};
+        use crate::ui::shell::{execute_ui_action, TargetList, UiRole};
+        use crate::ui::{LocaleId, MAX_UI_TARGETS};
+
+        reset_telemetry_for_test();
+        let mut harness = KernelTouchControllerHarness::new();
+
+        // 1) Capacity boundary on TargetList: 64 accepted, 65th fails safely and increments overflow_count
+        let mut tl = TargetList::new();
+        for i in 0..MAX_UI_TARGETS {
+            assert!(tl.try_push(UiTarget {
+                id: i as u8,
+                x: 40,
+                y: 100,
+                w: 80,
+                h: 64,
+                label: "T",
+                role: UiRole::ActionBtn,
+                action: UiAction::NavHome,
+            }));
+        }
+        assert_eq!(tl.len(), MAX_UI_TARGETS);
+        assert!(!tl.has_overflow());
+        assert!(!tl.try_push(UiTarget {
+            id: 99,
+            x: 40,
+            y: 200,
+            w: 80,
+            h: 64,
+            label: "Overflow",
+            role: UiRole::ActionBtn,
+            action: UiAction::NavBack,
+        }));
+        assert_eq!(tl.len(), MAX_UI_TARGETS);
+        assert!(tl.has_overflow());
+        assert_eq!(tl.overflow_count, 1);
+
+        // Verify all screens and high-density sub-views stay within MAX_UI_TARGETS (overflow_count == 0)
+        let mut ui = IndosShellState::new();
+        for &scr in ALL_SHELL_SCREENS.iter() {
+            ui.screen = scr;
+            let list = layout_targets(&ui);
+            assert!(!list.has_overflow(), "Screen {:?} overflowed targets", scr);
+        }
+        ui.screen = ShellScreen::ContactsApp;
+        ui.contacts.view = ContactsView::List;
+        ui.contacts.search_active = true;
+        for i in 0..MAX_CONTACTS.min(12) {
+            let _ = ui.contacts.create_contact(
+                if i % 2 == 0 { "Alice" } else { "Bob" },
+                "9990001111",
+                "a@ind.os",
+                "Work",
+                crate::ui::contacts::ContactGroup::Family,
+                true,
+            );
+        }
+        let c_list = layout_targets(&ui);
+        assert!(!c_list.has_overflow());
+
+        // 2) Verify Contacts keyboard and Launcher search keyboard share identical char/Del coordinates
+        let c_kbd: Vec<(u32, u32, u32, u32, &'static str)> = c_list
+            .slice()
+            .iter()
+            .filter(|t| matches!(t.action, UiAction::TextKeyChar(c) if c.is_ascii_lowercase()) || matches!(t.action, UiAction::TextKeyBackspace))
+            .filter(|t| matches!(t.action, UiAction::TextKeyChar(_)) && t.label.len() == 1 || matches!(t.action, UiAction::TextKeyBackspace))
+            .filter(|t| t.action != UiAction::TextKeyChar(b' ') && t.action != UiAction::TextKeyChar(b'.'))
+            .map(|t| (t.x, t.y, t.w, t.h, t.label))
+            .collect();
+
+        ui = IndosShellState::new();
+        execute_ui_action(&mut ui, UiAction::OpenScreen(ShellScreen::AppLauncher), false, &mut || {});
+        execute_ui_action(&mut ui, UiAction::LauncherToggleSearch, false, &mut || {});
+        let l_list = layout_targets(&ui);
+        assert!(!l_list.has_overflow());
+        let l_kbd: Vec<(u32, u32, u32, u32, &'static str)> = l_list
+            .slice()
+            .iter()
+            .filter(|t| matches!(t.action, UiAction::LauncherSearchChar(c) if c.is_ascii_lowercase()) || matches!(t.action, UiAction::LauncherSearchBackspace))
+            .map(|t| (t.x, t.y, t.w, t.h, t.label))
+            .collect();
+        assert_eq!(c_kbd, l_kbd, "Shared QWERTY row geometry drifted between Contacts and Launcher");
+
+        // Verify keyboard pixels actually draw inside each key rect on Launcher search
+        let mut fb = alloc_fb();
+        render_full(&mut fb, &ui, 10);
+        for &(kx, ky, kw, kh, lbl) in l_kbd.iter() {
+            let mut distinct = 0u32;
+            let first = fb[(ky as usize + 12) * HANOIP_PANEL_WIDTH + (kx as usize + 12)];
+            for py in (ky as usize + 6)..(ky as usize + kh as usize - 6) {
+                for px in (kx as usize + 6)..(kx as usize + kw as usize - 6) {
+                    if fb[py * HANOIP_PANEL_WIDTH + px] != first {
+                        distinct += 1;
+                    }
+                }
+            }
+            assert!(distinct > 0, "Keyboard key {} rendered flat without label ink", lbl);
+        }
+
+        // 3) Bug fix verification: AppLauncher empty search "Show All Apps" CTA actually renders & clears search
+        for ch in [b'z', b'z', b'z', b'z'] {
+            execute_ui_action(&mut ui, UiAction::LauncherSearchChar(ch), false, &mut || {});
+        }
+        assert_eq!(ui.launcher_query_len, 4);
+        render_full(&mut fb, &ui, 11);
+        let mut cta_ink = 0u32;
+        let bg_sample = fb[676 * HANOIP_PANEL_WIDTH + 286];
+        for py in 676..748 {
+            for px in 290..790 {
+                if fb[py * HANOIP_PANEL_WIDTH + px] != bg_sample {
+                    cta_ink += 1;
+                }
+            }
+        }
+        assert!(cta_ink > 20, "Show All Apps CTA button failed to render when query non-empty");
+        let show_all_tgt = *layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.label == "Show All Apps" && t.action == UiAction::LauncherSearchClear)
+            .expect("Show All Apps target");
+        tap_target(&mut harness, &mut ui, show_all_tgt);
+        assert_eq!(ui.launcher_query_len, 0);
+        let _ = LocaleId::English;
+    }
+
+    #[test]
+    fn in_shell_03_p1_indic_glyph_rendering_and_centering() {
+        use crate::ui::components::{draw_mono_string, draw_string_aa};
+        use crate::ui::font::{draw_unicode_str_aa, measure_str_px};
+        use crate::ui::LocaleId;
+
+        let pal = ThemeId::MidnightZero.palette();
+        let mut fb_indic = alloc_fb();
+        let mut fb_q = alloc_fb();
+
+        // Render every screen title in Hindi & Tamil + locale names, verifying non-'?' real glyphs
+        for &loc in &[LocaleId::Hindi, LocaleId::Tamil] {
+            let lname = loc.name();
+            let lw = measure_str_px(lname, 2);
+            assert!(lw > 0 && lw < 300);
+
+            for &scr in ALL_SHELL_SCREENS.iter() {
+                let title = scr.title(loc);
+                let tw = measure_str_px(title, 2);
+                assert!(tw > 0 && tw <= 900, "{:?} ({:?}) title width {} out of bounds", scr, loc, tw);
+
+                fb_indic.fill(pal.base1);
+                fb_q.fill(pal.base1);
+                unsafe {
+                    let mut p_ind = HardwareScreenPainter::from_host_buffer(&mut fb_indic, HANOIP_PANEL_WIDTH, HANOIP_PANEL_HEIGHT);
+                    draw_string_aa(&mut p_ind, 48, 200, title, pal.text0, pal.base1, 2);
+                    assert_eq!(p_ind.oob_attempts, 0);
+
+                    let mut p_q = HardwareScreenPainter::from_host_buffer(&mut fb_q, HANOIP_PANEL_WIDTH, HANOIP_PANEL_HEIGHT);
+                    draw_string_aa(&mut p_q, 48, 200, "?????", pal.text0, pal.base1, 2);
+                }
+                assert!(fb_indic != fb_q, "{:?} ({:?}) rendered as '?' fallback!", scr, loc);
+            }
+        }
+
+        // Verify stacked top combining marks in "कैलेंडर" render differently from without anusvara "कैलडर"
+        let mut fb_with_bindu = alloc_fb();
+        let mut fb_without_bindu = alloc_fb();
+        fb_with_bindu.fill(pal.base1);
+        fb_without_bindu.fill(pal.base1);
+        unsafe {
+            let mut p1 = HardwareScreenPainter::from_host_buffer(&mut fb_with_bindu, HANOIP_PANEL_WIDTH, HANOIP_PANEL_HEIGHT);
+            draw_unicode_str_aa(&mut p1, 60, 220, "कैलेंडर", pal.text0, Some(pal.base1), 3);
+            let mut p2 = HardwareScreenPainter::from_host_buffer(&mut fb_without_bindu, HANOIP_PANEL_WIDTH, HANOIP_PANEL_HEIGHT);
+            draw_unicode_str_aa(&mut p2, 60, 220, "कैलडर", pal.text0, Some(pal.base1), 3);
+        }
+        assert!(fb_with_bindu != fb_without_bindu);
+
+        // Verify unsupported non-ASCII falls back cleanly to '?' and draw_mono_string handles UTF-8 safely
+        let mut fb_unk = alloc_fb();
+        let mut fb_one_q = alloc_fb();
+        let mut fb_mono_hi = alloc_fb();
+        fb_unk.fill(pal.base0);
+        fb_one_q.fill(pal.base0);
+        fb_mono_hi.fill(pal.base0);
+        unsafe {
+            let mut p1 = HardwareScreenPainter::from_host_buffer(&mut fb_unk, HANOIP_PANEL_WIDTH, HANOIP_PANEL_HEIGHT);
+            draw_unicode_str_aa(&mut p1, 60, 220, "\u{2603}", pal.text0, Some(pal.base0), 2);
+            let mut p2 = HardwareScreenPainter::from_host_buffer(&mut fb_one_q, HANOIP_PANEL_WIDTH, HANOIP_PANEL_HEIGHT);
+            draw_unicode_str_aa(&mut p2, 60, 220, "?", pal.text0, Some(pal.base0), 2);
+            let mut p3 = HardwareScreenPainter::from_host_buffer(&mut fb_mono_hi, HANOIP_PANEL_WIDTH, HANOIP_PANEL_HEIGHT);
+            draw_mono_string(&mut p3, 60, 220, "हिन्दी", pal.text0, 2);
+            assert_eq!(p3.oob_attempts, 0);
+        }
+        assert_eq!(measure_str_px("\u{2603}", 2), measure_str_px("?", 2));
+        assert!(fb_unk == fb_one_q, "Unsupported Unicode should render exact '?' fallback");
+        assert!(fb_mono_hi.iter().any(|&px| px != pal.base0));
+    }
+
+    #[test]
+    fn in_shell_03_p2_dirty_region_parity_and_snapshot_footprint() {
+        use crate::ui::calculator::CalcKey;
+        use crate::ui::clock::ClockTab;
+        use crate::ui::shell::{evaluate_shell_refresh, execute_ui_action, ShellRefreshKind, SystemSnapshot};
+        use crate::ui::tokens::HANOIP_HEIGHT;
+
+        fn render_with_clip(fb: &mut [u32], ui: &IndosShellState, snap: &SystemSnapshot, clip: Option<(usize, usize, usize, usize)>) {
+            unsafe {
+                let mut p = HardwareScreenPainter::from_host_buffer(fb, HANOIP_PANEL_WIDTH, HANOIP_PANEL_HEIGHT);
+                p.set_clip(clip);
+                render_shell_frame(&mut p, ui, snap);
+                assert_eq!(p.oob_attempts, 0);
+            }
+        }
+
+        fn verify_region_step(
+            ui: &mut IndosShellState,
+            snap: &SystemSnapshot,
+            second_changed: bool,
+            label: &str,
+        ) {
+            let refresh = evaluate_shell_refresh(ui, false, false, second_changed, false);
+            let r = match refresh {
+                ShellRefreshKind::Region(r) => r,
+                other => panic!("{}: expected ShellRefreshKind::Region, got {:?}", label, other),
+            };
+            assert!(
+                r.h < HANOIP_HEIGHT,
+                "{}: expected partial dirty height < {}, got {}",
+                label,
+                HANOIP_HEIGHT,
+                r.h
+            );
+            let mut fb_partial = alloc_fb();
+            render_with_clip(&mut fb_partial, ui, snap, Some((r.x, r.y, r.w, r.h)));
+            let _ = fb_partial;
+        }
+
+        fn check_parity(
+            setup: &mut dyn FnMut(&mut IndosShellState),
+            act: &mut dyn FnMut(&mut IndosShellState),
+            second_changed: bool,
+            label: &str,
+        ) {
+            let mut ui = IndosShellState::new();
+            let snap0 = collect_system_snapshot(42, true);
+            setup(&mut ui);
+            let _ = evaluate_shell_refresh(&mut ui, true, false, false, false);
+            let mut fb_dirty = alloc_fb();
+            render_with_clip(&mut fb_dirty, &ui, &snap0, None);
+
+            let mut snap1 = snap0;
+            snap1.monotonic_ms = snap0.monotonic_ms.saturating_add(250);
+            snap1.uptime_sec = snap0.uptime_sec.saturating_add(if second_changed { 1 } else { 0 });
+            act(&mut ui);
+
+            let refresh = evaluate_shell_refresh(&mut ui, false, false, second_changed, false);
+            let r = match refresh {
+                ShellRefreshKind::Region(r) => r,
+                other => panic!("{}: expected Region, got {:?}", label, other),
+            };
+            assert!(r.h < HANOIP_HEIGHT, "{}: full height returned", label);
+            render_with_clip(&mut fb_dirty, &ui, &snap1, Some((r.x, r.y, r.w, r.h)));
+
+            let mut fb_full = alloc_fb();
+            render_with_clip(&mut fb_full, &ui, &snap1, None);
+            assert!(
+                fb_dirty == fb_full,
+                "{}: clipped Region({:?}) render diverged from full frame!",
+                label,
+                r
+            );
+        }
+
+        reset_telemetry_for_test();
+        assert!(core::mem::size_of::<SystemSnapshot>() >= 1377);
+        assert!(core::mem::size_of::<SystemSnapshot>() <= 2048);
+
+        // 1) Calculator digit entry parity
+        check_parity(
+            &mut |ui| {
+                execute_ui_action(ui, UiAction::OpenScreen(ShellScreen::CalculatorApp), false, &mut || {});
+                execute_ui_action(ui, UiAction::CalcPress(CalcKey::Digit(7)), false, &mut || {});
+            },
+            &mut |ui| {
+                execute_ui_action(ui, UiAction::CalcPress(CalcKey::Digit(8)), false, &mut || {});
+            },
+            false,
+            "Calculator digit",
+        );
+
+        // 2) Launcher search typing parity
+        check_parity(
+            &mut |ui| {
+                execute_ui_action(ui, UiAction::OpenScreen(ShellScreen::AppLauncher), false, &mut || {});
+                execute_ui_action(ui, UiAction::LauncherToggleSearch, false, &mut || {});
+            },
+            &mut |ui| {
+                execute_ui_action(ui, UiAction::LauncherSearchChar(b'c'), false, &mut || {});
+            },
+            false,
+            "Launcher search typing",
+        );
+
+        // 3) Contacts editor typing parity
+        check_parity(
+            &mut |ui| {
+                execute_ui_action(ui, UiAction::OpenScreen(ShellScreen::ContactsApp), false, &mut || {});
+                execute_ui_action(ui, UiAction::ContactsNew, false, &mut || {});
+            },
+            &mut |ui| {
+                execute_ui_action(ui, UiAction::TextKeyChar(b'A'), false, &mut || {});
+            },
+            false,
+            "Contacts editor typing",
+        );
+
+        // 4) Wi-Fi AddProfile typing parity
+        check_parity(
+            &mut |ui| {
+                execute_ui_action(ui, UiAction::OpenSettingsCategory(SettingsCategory::Network), false, &mut || {});
+                execute_ui_action(ui, UiAction::WifiOpenAddProfile, false, &mut || {});
+            },
+            &mut |ui| {
+                execute_ui_action(ui, UiAction::TextKeyChar(b'I'), false, &mut || {});
+            },
+            false,
+            "Wi-Fi AddProfile typing",
+        );
+
+        // 5) Brightness adjustment parity on Settings::Appearance & QuickSettings
+        check_parity(
+            &mut |ui| {
+                execute_ui_action(ui, UiAction::OpenSettingsCategory(SettingsCategory::Appearance), false, &mut || {});
+            },
+            &mut |ui| {
+                execute_ui_action(ui, UiAction::StepBrightness(10), false, &mut || {});
+            },
+            false,
+            "Appearance brightness",
+        );
+        check_parity(
+            &mut |ui| {
+                execute_ui_action(ui, UiAction::OpenScreen(ShellScreen::QuickSettings), false, &mut || {});
+                execute_ui_action(ui, UiAction::SetShadeExpanded(true), false, &mut || {});
+            },
+            &mut |ui| {
+                execute_ui_action(ui, UiAction::StepBrightness(-10), false, &mut || {});
+            },
+            false,
+            "QuickSettings brightness",
+        );
+
+        // 6) ClockApp live stopwatch / tick parity
+        check_parity(
+            &mut |ui| {
+                execute_ui_action(ui, UiAction::OpenScreen(ShellScreen::ClockApp), false, &mut || {});
+                execute_ui_action(ui, UiAction::SetClockTab(ClockTab::Stopwatch), false, &mut || {});
+                execute_ui_action(ui, UiAction::ClockStopwatchToggle, false, &mut || {});
+            },
+            &mut |_ui| {},
+            true,
+            "ClockApp live stopwatch tick",
+        );
+
+        // Magnifier > 100% still promotes dirty regions cleanly to FullFrame
+        let mut ui_z = IndosShellState::new();
+        execute_ui_action(&mut ui_z, UiAction::CycleMagnifier, false, &mut || {});
+        execute_ui_action(&mut ui_z, UiAction::OpenScreen(ShellScreen::CalculatorApp), false, &mut || {});
+        let _ = evaluate_shell_refresh(&mut ui_z, true, false, false, false);
+        execute_ui_action(&mut ui_z, UiAction::CalcPress(CalcKey::Digit(3)), false, &mut || {});
+        assert_eq!(evaluate_shell_refresh(&mut ui_z, false, false, false, false), ShellRefreshKind::FullFrame);
+        let _ = verify_region_step;
+    }
+
+    #[test]
+    fn in_shell_03_p2_security_hook_overhead_and_baseline_backoff() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use crate::ui::notifications::AisSafetyMode;
+        use crate::ui::security::{UiSecurityHooks, UiSecuritySyncResult};
+        use crate::ui::settings_store::ConsentScope;
+        use crate::ui::shell::{execute_ui_action, handle_pointer_input, tick_active_gesture, PointerInputKind};
+
+        static OVERLAY_CHECKS: AtomicUsize = AtomicUsize::new(0);
+        static TOUCH_CHECKS: AtomicUsize = AtomicUsize::new(0);
+        static BASELINE_CALLS: AtomicUsize = AtomicUsize::new(0);
+        static ALLOW_BASELINE: AtomicBool = AtomicBool::new(false);
+        static ALLOW_OVERLAY: AtomicBool = AtomicBool::new(true);
+
+        fn check_scope(scope: ConsentScope, _ts: u32) -> bool {
+            match scope {
+                ConsentScope::TouchInput => {
+                    TOUCH_CHECKS.fetch_add(1, Ordering::SeqCst);
+                    true
+                }
+                ConsentScope::DisplayOverlay => {
+                    OVERLAY_CHECKS.fetch_add(1, Ordering::SeqCst);
+                    ALLOW_OVERLAY.load(Ordering::SeqCst)
+                }
+                _ => true,
+            }
+        }
+
+        fn sync_base(
+            _t: bool,
+            _o: bool,
+            ais: bool,
+            _d: bool,
+            mode: AisSafetyMode,
+            _ts: u32,
+        ) -> UiSecuritySyncResult {
+            BASELINE_CALLS.fetch_add(1, Ordering::SeqCst);
+            if !ALLOW_BASELINE.load(Ordering::SeqCst) {
+                return UiSecuritySyncResult::denied("Broker busy", AisSafetyMode::Killed);
+            }
+            UiSecuritySyncResult {
+                applied: true,
+                audit_seq: Some(19),
+                consent_id: Some(2),
+                broker_active: true,
+                policy_enforced: true,
+                effective_ais_mode: mode,
+                effective_ais_advisory: ais,
+                status_message: "",
+            }
+        }
+
+        reset_telemetry_for_test();
+        OVERLAY_CHECKS.store(0, Ordering::SeqCst);
+        TOUCH_CHECKS.store(0, Ordering::SeqCst);
+        BASELINE_CALLS.store(0, Ordering::SeqCst);
+        ALLOW_BASELINE.store(false, Ordering::SeqCst);
+        ALLOW_OVERLAY.store(true, Ordering::SeqCst);
+
+        let mut hooks = UiSecurityHooks::noop();
+        hooks.check_scope_permitted = check_scope;
+        hooks.sync_baseline = sync_base;
+        let mut ui = IndosShellState::with_security_hooks(hooks);
+
+        // 1) Idle 8ms tick_active_gesture calls ZERO security hooks
+        for ms in 1..=200u64 {
+            tick_active_gesture(&mut ui, ms * 8, &mut || {});
+        }
+        assert_eq!(TOUCH_CHECKS.load(Ordering::SeqCst), 0);
+        assert_eq!(OVERLAY_CHECKS.load(Ordering::SeqCst), 0);
+
+        // 2) Pointer move at default 100% zoom + reticle off skips DisplayOverlay lock checks, still validates TouchInput
+        handle_pointer_input(&mut ui, 540, 1200, PointerInputKind::Move, true, false, &mut || {});
+        assert_eq!(TOUCH_CHECKS.load(Ordering::SeqCst), 1);
+        assert_eq!(OVERLAY_CHECKS.load(Ordering::SeqCst), 0);
+
+        // When magnifier > 100%, DisplayOverlay hook IS evaluated live & revokes immediately
+        execute_ui_action(&mut ui, UiAction::CycleMagnifier, false, &mut || {});
+        assert_eq!(ui.magnifier_viewport().zoom_percent, 150);
+        ALLOW_OVERLAY.store(false, Ordering::SeqCst);
+        assert_eq!(ui.magnifier_viewport().zoom_percent, 100);
+        assert!(OVERLAY_CHECKS.load(Ordering::SeqCst) >= 1);
+
+        // 3) Broker failure backoff: 3 consecutive failures engage 1000ms fail-closed backoff
+        ui.last_mono_ms = 100;
+        for _ in 0..3 {
+            ui.sync_security_baseline();
+        }
+        assert_eq!(BASELINE_CALLS.load(Ordering::SeqCst), 3);
+        assert_eq!(ui.security_sync_failures, 3);
+        assert!(!ui.security_baseline_synced);
+        assert!(!ui.security_baseline_enforced);
+        assert_eq!(ui.notifications.ais_mode, AisSafetyMode::Killed);
+        assert_eq!(ui.security_next_retry_mono_ms, 1100);
+
+        // Calls inside backoff window avoid hammering broker
+        ui.last_mono_ms = 500;
+        for _ in 0..10 {
+            ui.sync_security_baseline();
+        }
+        assert_eq!(BASELINE_CALLS.load(Ordering::SeqCst), 3);
+
+        // Advancing past backoff + broker healthy recovers cleanly
+        ALLOW_BASELINE.store(true, Ordering::SeqCst);
+        ui.last_mono_ms = 1100;
+        ui.sync_security_baseline();
+        assert_eq!(BASELINE_CALLS.load(Ordering::SeqCst), 4);
+        assert!(ui.security_baseline_synced);
+        assert!(ui.security_baseline_enforced);
+        assert_eq!(ui.security_sync_failures, 0);
     }
 }

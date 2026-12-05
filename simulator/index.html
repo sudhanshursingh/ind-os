@@ -15,7 +15,22 @@
     <header class="app-header">
       <div class="header-left">
         <div class="logo-badge">
-          <span class="logo-symbol">⬡</span>
+          <span class="logo-symbol" aria-hidden="true">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 380" width="28" height="22">
+              <defs>
+                <linearGradient id="hdr-dot" x1="22%" y1="12%" x2="78%" y2="92%"><stop offset="0%" stop-color="#67E8F9"/><stop offset="44%" stop-color="#22D3EE"/><stop offset="100%" stop-color="#2563EB"/></linearGradient>
+                <linearGradient id="hdr-stem" x1="72%" y1="8%" x2="22%" y2="96%"><stop offset="0%" stop-color="#BAE6FD"/><stop offset="24%" stop-color="#38BDF8"/><stop offset="60%" stop-color="#2563EB"/><stop offset="100%" stop-color="#4338CA"/></linearGradient>
+                <linearGradient id="hdr-rib" x1="8%" y1="14%" x2="96%" y2="86%"><stop offset="0%" stop-color="#38BDF8"/><stop offset="24%" stop-color="#22D3EE"/><stop offset="56%" stop-color="#2563EB"/><stop offset="76%" stop-color="#06B6D4"/><stop offset="88%" stop-color="#10B981"/><stop offset="100%" stop-color="#FBBF24"/></linearGradient>
+                <linearGradient id="hdr-loop" x1="10%" y1="45%" x2="92%" y2="55%"><stop offset="0%" stop-color="#EA580C"/><stop offset="36%" stop-color="#F97316"/><stop offset="76%" stop-color="#FBBF24"/><stop offset="100%" stop-color="#F59E0B"/></linearGradient>
+              </defs>
+              <g transform="translate(12, 12)">
+                <circle cx="88" cy="61" r="46.5" fill="url(#hdr-dot)"/>
+                <path d="M 247,172 C 272,130 308,108 352,108 C 408,108 444,154 444,222 C 442,290 395,342 334,342 C 358,336 375,308 375,268 L 375,204 C 375,179 364,167 346,167 C 326,167 306,192 287,224 Z" fill="url(#hdr-loop)"/>
+                <path d="M 110,117 C 118,114 127,114 136,114 C 194,114 238,142 276,188 C 309,228 342,286 382,302 C 406,311 436,294 444,222 C 442,290 395,342 334,342 C 331,344 328,344 326,344 C 272,344 238,304 206,262 C 178,224 152,186 132,180 C 122,176 115,175 110,175 Z" fill="url(#hdr-rib)"/>
+                <path d="M 23,345 L 23,242 C 23,160 72,114 136,114 C 121,114 111,119 111,132 L 111,256 C 111,300 68,342 23,345 Z" fill="url(#hdr-stem)"/>
+              </g>
+            </svg>
+          </span>
           <span class="logo-title">Ind OS</span>
           <span class="release-pill">v0.1-g9</span>
         </div>
@@ -67,10 +82,23 @@
                 <div class="boot-brand">
                   <div class="boot-logo-orb">
                     <div class="orb-inner"></div>
-                    <span class="orb-icon">🇮🇳</span>
+                    <svg class="orb-icon" viewBox="0 0 480 380" width="48" height="38" aria-label="Ind OS Symbol">
+                      <defs>
+                        <linearGradient id="orb-dot" x1="22%" y1="12%" x2="78%" y2="92%"><stop offset="0%" stop-color="#67E8F9"/><stop offset="44%" stop-color="#22D3EE"/><stop offset="100%" stop-color="#2563EB"/></linearGradient>
+                        <linearGradient id="orb-stem" x1="72%" y1="8%" x2="22%" y2="96%"><stop offset="0%" stop-color="#BAE6FD"/><stop offset="24%" stop-color="#38BDF8"/><stop offset="60%" stop-color="#2563EB"/><stop offset="100%" stop-color="#4338CA"/></linearGradient>
+                        <linearGradient id="orb-rib" x1="8%" y1="14%" x2="96%" y2="86%"><stop offset="0%" stop-color="#38BDF8"/><stop offset="24%" stop-color="#22D3EE"/><stop offset="56%" stop-color="#2563EB"/><stop offset="76%" stop-color="#06B6D4"/><stop offset="88%" stop-color="#10B981"/><stop offset="100%" stop-color="#FBBF24"/></linearGradient>
+                        <linearGradient id="orb-loop" x1="10%" y1="45%" x2="92%" y2="55%"><stop offset="0%" stop-color="#EA580C"/><stop offset="36%" stop-color="#F97316"/><stop offset="76%" stop-color="#FBBF24"/><stop offset="100%" stop-color="#F59E0B"/></linearGradient>
+                      </defs>
+                      <g transform="translate(12, 12)">
+                        <circle cx="88" cy="61" r="46.5" fill="url(#orb-dot)"/>
+                        <path d="M 247,172 C 272,130 308,108 352,108 C 408,108 444,154 444,222 C 442,290 395,342 334,342 C 358,336 375,308 375,268 L 375,204 C 375,179 364,167 346,167 C 326,167 306,192 287,224 Z" fill="url(#orb-loop)"/>
+                        <path d="M 110,117 C 118,114 127,114 136,114 C 194,114 238,142 276,188 C 309,228 342,286 382,302 C 406,311 436,294 444,222 C 442,290 395,342 334,342 C 331,344 328,344 326,344 C 272,344 238,304 206,262 C 178,224 152,186 132,180 C 122,176 115,175 110,175 Z" fill="url(#orb-rib)"/>
+                        <path d="M 23,345 L 23,242 C 23,160 72,114 136,114 C 121,114 111,119 111,132 L 111,256 C 111,300 68,342 23,345 Z" fill="url(#orb-stem)"/>
+                      </g>
+                    </svg>
                   </div>
                   <h1 class="boot-os-title">Ind OS</h1>
-                  <p class="boot-os-subtitle">Motorola Moto G60 Bare-Metal Bring-Up</p>
+                  <p class="boot-os-subtitle">From Zero to Infinity • Moto G60 Bring-Up</p>
                 </div>
 
                 <div class="boot-progress-box">
@@ -100,10 +128,10 @@
               </div>
             </div>
 
-            <!-- LAYER 1.5: Cold Boot Animation Canvas (4-Stage Sequence: Silicon Ignition -> Gaja Mascot -> Sovereignty Pulse -> Shell) -->
+            <!-- LAYER 1.5: Cold Boot Animation Canvas (Five-Act Sequence: From Zero to Infinity) -->
             <div class="screen-layer hidden" id="layer-boot-animation">
               <canvas id="boot-anim-canvas" width="346" height="736"></canvas>
-              <div class="anim-hud-badge" id="anim-stage-badge">STAGE 1: SILICON IGNITION</div>
+              <div class="anim-hud-badge" id="anim-stage-badge">ACT 1: ZERO — THE BEGINNING</div>
             </div>
 
             <!-- LAYER 2: Gate G9 Milestone Celebration Screen -->
@@ -130,7 +158,16 @@
               <!-- Physical Zone 1: Status Bar (1080 x 64 px equivalent) -->
               <div class="status-bar" id="shell-status-bar">
                 <div class="status-bar-left">
-                  <span class="gaja-status-glyph" id="gaja-status-indicator" title="Gaja State: Calm / Resting">🐘</span>
+                  <span class="indos-status-glyph" id="indos-status-indicator" title="Ind OS — From Zero to Infinity">
+                    <svg viewBox="0 0 480 380" width="18" height="14" fill="currentColor" aria-hidden="true">
+                      <g transform="translate(12, 12)">
+                        <circle cx="88" cy="61" r="46.5"/>
+                        <path d="M 247,172 C 272,130 308,108 352,108 C 408,108 444,154 444,222 C 442,290 395,342 334,342 C 358,336 375,308 375,268 L 375,204 C 375,179 364,167 346,167 C 326,167 306,192 287,224 Z" opacity="0.82"/>
+                        <path d="M 110,117 C 118,114 127,114 136,114 C 194,114 238,142 276,188 C 309,228 342,286 382,302 C 406,311 436,294 444,222 C 442,290 395,342 334,342 C 331,344 328,344 326,344 C 272,344 238,304 206,262 C 178,224 152,186 132,180 C 122,176 115,175 110,175 Z"/>
+                        <path d="M 23,345 L 23,242 C 23,160 72,114 136,114 C 121,114 111,119 111,132 L 111,256 C 111,300 68,342 23,345 Z"/>
+                      </g>
+                    </svg>
+                  </span>
                   <span class="status-time" id="status-clock">12:30</span>
                 </div>
                 <div class="status-bar-right">
@@ -167,9 +204,24 @@
                         <div class="ambient-date" id="ambient-date">Tuesday, Oct 27</div>
                         <div class="ambient-location">New Delhi • 28°C Clear</div>
                       </div>
-                      <div class="gaja-mascot-card">
-                        <span class="gaja-avatar">🐘</span>
-                        <span class="gaja-badge">Gaja v2</span>
+                      <div class="indos-brand-card">
+                        <span class="indos-avatar" aria-hidden="true">
+                          <svg viewBox="0 0 480 380" width="32" height="25">
+                            <defs>
+                              <linearGradient id="amb-dot" x1="22%" y1="12%" x2="78%" y2="92%"><stop offset="0%" stop-color="#67E8F9"/><stop offset="44%" stop-color="#22D3EE"/><stop offset="100%" stop-color="#2563EB"/></linearGradient>
+                              <linearGradient id="amb-stem" x1="72%" y1="8%" x2="22%" y2="96%"><stop offset="0%" stop-color="#BAE6FD"/><stop offset="24%" stop-color="#38BDF8"/><stop offset="60%" stop-color="#2563EB"/><stop offset="100%" stop-color="#4338CA"/></linearGradient>
+                              <linearGradient id="amb-rib" x1="8%" y1="14%" x2="96%" y2="86%"><stop offset="0%" stop-color="#38BDF8"/><stop offset="24%" stop-color="#22D3EE"/><stop offset="56%" stop-color="#2563EB"/><stop offset="76%" stop-color="#06B6D4"/><stop offset="88%" stop-color="#10B981"/><stop offset="100%" stop-color="#FBBF24"/></linearGradient>
+                              <linearGradient id="amb-loop" x1="10%" y1="45%" x2="92%" y2="55%"><stop offset="0%" stop-color="#EA580C"/><stop offset="36%" stop-color="#F97316"/><stop offset="76%" stop-color="#FBBF24"/><stop offset="100%" stop-color="#F59E0B"/></linearGradient>
+                            </defs>
+                            <g transform="translate(12, 12)">
+                              <circle cx="88" cy="61" r="46.5" fill="url(#amb-dot)"/>
+                              <path d="M 247,172 C 272,130 308,108 352,108 C 408,108 444,154 444,222 C 442,290 395,342 334,342 C 358,336 375,308 375,268 L 375,204 C 375,179 364,167 346,167 C 326,167 306,192 287,224 Z" fill="url(#amb-loop)"/>
+                              <path d="M 110,117 C 118,114 127,114 136,114 C 194,114 238,142 276,188 C 309,228 342,286 382,302 C 406,311 436,294 444,222 C 442,290 395,342 334,342 C 331,344 328,344 326,344 C 272,344 238,304 206,262 C 178,224 152,186 132,180 C 122,176 115,175 110,175 Z" fill="url(#amb-rib)"/>
+                              <path d="M 23,345 L 23,242 C 23,160 72,114 136,114 C 121,114 111,119 111,132 L 111,256 C 111,300 68,342 23,345 Z" fill="url(#amb-stem)"/>
+                            </g>
+                          </svg>
+                        </span>
+                        <span class="indos-badge">Ind OS</span>
                       </div>
                     </div>
                     <div class="constitutional-banner">
@@ -204,11 +256,11 @@
                   <div class="bento-tile bento-span-2 apps-tile">
                     <div class="apps-grid-row" style="flex-wrap: wrap; gap: 8px;">
                       <button class="core-app-btn" id="app-phone" title="PhoneApp (Voice Calls & Emergency - REQ-APP-PHONE-001)">
-                        <span class="app-icon-wrap" style="background: rgba(76, 217, 166, 0.2); color: #4CD9A6;">📞</span>
+                        <span class="app-icon-wrap" style="background: rgba(16, 185, 129, 0.2); color: #10B981;">📞</span>
                         <span class="app-btn-label">Phone</span>
                       </button>
                       <button class="core-app-btn" id="app-messages" title="MessagesApp (SMS/MMS Engine - REQ-APP-MSG-001)">
-                        <span class="app-icon-wrap" style="background: rgba(124, 108, 255, 0.2); color: #7C6CFF;">💬</span>
+                        <span class="app-icon-wrap" style="background: rgba(37, 99, 235, 0.2); color: #22D3EE;">💬</span>
                         <span class="app-btn-label">Messages</span>
                       </button>
                       <button class="core-app-btn" id="app-files" title="FilesApp (IndFS Explorer)">
@@ -319,7 +371,7 @@
           <button id="btn-pause-boot" class="ctrl-btn" title="Pause / Step Boot Stages">
             <span id="pause-icon">⏸</span> Pause
           </button>
-          <button id="btn-play-boot-anim" class="ctrl-btn anim-play-btn" title="Play 120Hz Cold Boot Animation (2.8s)">
+          <button id="btn-play-boot-anim" class="ctrl-btn anim-play-btn" title="Play Cold Boot Animation (4.8s • From Zero to Infinity)">
             <span>🎬</span> Boot Animation
           </button>
           <button id="btn-open-terminal-app" class="ctrl-btn" title="Open Shell Terminal">

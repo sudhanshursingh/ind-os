@@ -19,28 +19,31 @@ Ind OS is a **sovereign, calm, tactile, truthful** mobile operating system:
 
 All rendered UI colors MUST originate from a `ThemePalette` implementing these semantic roles. Ad-hoc literal hex values inside screen code violate `INV-TOK-001`.
 
-### 2.1 Color Palettes (`LightCrisp` Default Warm Ivory, `IndigoDark` Bible App. A, `OledBlack`, `AmberNight`)
+### 2.1 Color Palettes (`MidnightZero` Official Default, `DaylightCrisp`, `OledObsidian`, `AmberNight`)
 
-> **Bible Reconciliation Note:** While Bible Appendix A (`INV-TOK-001`) specified dark tokens (`#0E0F14` / `#16181F` / `#7C6CFF`), Founder visual refinement (`UX-01`, commit `f88cc90`) established **`LightCrisp` (`Warm Ivory Light`)** as the default IndOS presentation while retaining Appendix A exact values in `IndigoDark` (implemented in `kernel/src/ui/tokens.rs`).
+> **Bible Reconciliation Note ([CR-UX-002](file:///Users/dhan/IndOS/docs/DECISIONS/CR-UX-002-boot-identity.md)):** Following ratification of Ind OS's permanent **"From Zero to Infinity"** boot identity, **`MidnightZero` (`Zero Midnight`, `#080D1A`)** is the official default Ind OS presentation for seamless boot-to-shell continuity, paired with `DaylightCrisp`, `OledObsidian`, and `AmberNight` in [tokens.rs](file:///Users/dhan/IndOS/kernel/src/ui/tokens.rs).
 
-| Semantic Token | `LightCrisp` (Warm Ivory Default) | `IndigoDark` (Bible App. A Dark) | `OledBlack` (Zero-Glow Dark) | Role & Contrast Target |
+| Semantic Token | `MidnightZero` (Official Default) | `DaylightCrisp` (Light) | `OledObsidian` (OLED) | Role & Contrast Target |
 |---|---|---|---|---|
-| `base0` | `#F7F5F0` | `#0E0F14` | `#000000` | Root canvas background |
-| `base1` | `#FFFFFF` | `#16181F` | `#0C0E14` | Primary card / system bar surface |
-| `surface_alt` | `#EFECE4` | `#1E212B` | `#151822` | Secondary / nested / pressed card surface |
-| `border_subtle` | `#E5E1D8` | `#2E3342` | `#2A2F3D` | Unfocused hairline borders (`1–2 px`) |
-| `border_focus` | `#3E34A8` | `#7C6CFF` | `#8F82FF` | Active/focused/switch-selected outline |
-| `accent` | `#3B3299` | `#7C6CFF` | `#8F82FF` | Primary CTA, active indicator, launcher highlight |
-| `accent_soft` | `#E9E6FC` | `#24213D` | `#1F1B3A` | Pressed / selected tint (`rgba(124,108,255,0.16)` opaque eq.) |
-| `text0` | `#101218` | `#F2F3F7` | `#FFFFFF` | Primary text (`>= 11:1` contrast vs `base0`/`base1`) |
-| `text1` | `#4B5263` | `#9BA0AE` | `#B0B6C6` | Secondary labels / captions (`>= 5.2:1` vs `base1`) |
-| `ok` | `#0E7C56` | `#4CD9A6` | `#52E5B0` | Verified / operational / confirmation |
-| `warn` | `#9C6200` | `#F2B84B` | `#FFC857` | Caution / RAM-session notice / advisory |
-| `alert` | `#C62828` | `#FF6B6B` | `#FF7A7A` | Error / destructive / deny (`consent` negative) |
-| `disabled_fg` | `#8C93A4` | `#5F6575` | `#585E6E` | Unavailable hardware control label |
+| `base0` | `#080D1A` | `#F4F7FB` | `#000000` | Root canvas & Boot Act 5 continuity |
+| `base1` | `#0F172A` | `#FFFFFF` | `#0A0F1D` | Primary card / system bar / dock surface |
+| `surface_alt` | `#162038` | `#E6EEF8` | `#111A30` | Secondary / keycap / pressed base surface |
+| `border_subtle` | `#1E2D4A` | `#CBD8E8` | `#1C2A45` | `1–2 px` crisp architectural borders |
+| `border_focus` | `#22D3EE` | `#2563EB` | `#22D3EE` | Origin Cyan / Electric Blue focus ring |
+| `accent` | `#2563EB` | `#2563EB` | `#2563EB` | Primary CTA, active indicator, launcher highlight |
+| `accent_soft` | `#15284D` | `#DBEAFE` | `#122347` | Selected / pressed tint |
+| `cyan` | `#22D3EE` | `#0891B2` | `#22D3EE` | Live sensor/boot origin accent |
+| `saffron` | `#F97316` | `#EA580C` | `#F97316` | Warm infinity orange secondary highlight |
+| `gold` | `#FBBF24` | `#D97706` | `#FBBF24` | Warm gold badge & advisory highlight |
+| `text0` | `#FFFFFF` | `#080D1A` | `#FFFFFF` | Primary text (`>= 16:1` contrast vs `base0`/`base1`) |
+| `text1` | `#94A3B8` | `#475569` | `#A1AFC4` | Secondary labels / captions (`>= 6.0:1` vs `base1`) |
+| `ok` | `#10B981` | `#059669` | `#34D399` | Emerald turn: verified / operational / confirm |
+| `warn` | `#FBBF24` | `#D97706` | `#FBBF24` | Caution / RAM-session notice / pending |
+| `alert` | `#F43F5E` | `#E11D48` | `#FB7185` | Error / destructive / AIS kill switch |
+| `disabled_fg` | `#475569` | `#94A3B8` | `#526075` | Unavailable hardware control label |
 
-*Note on Alpha / Blur Degradation (`Appendix A.2`):*  
-Under `TOK-BLUR-1..3`, CPU software rendering substitutes pre-blended translucent-equivalent surface fills (`base1` / `surface_alt` / `accent_soft`) paired with `border_subtle` / `border_focus` (`1–2 px`). Drop shadows are prohibited in `Ind Surface v2`.
+*Note on Elevation (`Appendix A.2`):*  
+Depth is expressed through layered midnight surfaces (`#080D1A` → `#0F172A` → `#162038`), `1 px` `border_subtle` hairlines, and crisp `#22D3EE`/`#2563EB` focus rings — eliminating offset drop shadows.
 
 ---
 

@@ -22,12 +22,16 @@ use indus_logd::{DiagnosticCause, WhyExplanationEngine};
 
 pub const EXPECTED_CONSENT_BROKER_MAGIC: u32 = 0x504F_4C53; // 'POLS'
 
-// Bible Appendix A normative design tokens (`INV-TOK-001`)
-pub const TOK_COLOR_BASE_0: &str = "#0E0F14";
-pub const TOK_COLOR_BASE_1: &str = "#16181F";
-pub const TOK_COLOR_ACCENT: &str = "#7C6CFF";
-pub const TOK_COLOR_OK: &str = "#4CD9A6";
-pub const TOK_COLOR_ALERT: &str = "#FF6B6B";
+// Official Brand Identity Design Tokens (`INV-TOK-001` via CR-UX-002)
+pub const TOK_COLOR_BASE_0: &str = "#080D1A";
+pub const TOK_COLOR_BASE_1: &str = "#0F172A";
+pub const TOK_COLOR_SURFACE_ALT: &str = "#162038";
+pub const TOK_COLOR_ACCENT: &str = "#2563EB";
+pub const TOK_COLOR_CYAN: &str = "#22D3EE";
+pub const TOK_COLOR_OK: &str = "#10B981";
+pub const TOK_COLOR_WARN: &str = "#FBBF24";
+pub const TOK_COLOR_ORANGE: &str = "#F97316";
+pub const TOK_COLOR_ALERT: &str = "#F43F5E";
 pub const TOK_MOTION_DURATION_MS: u32 = 220;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,11 +110,29 @@ impl AdversarialUiHarness {
         Ok(())
     }
 
-    /// Enforces Appendix A normative color palette (`INV-TOK-001`).
+    /// Enforces official Zero Midnight & Appendix A normative color palette (`INV-TOK-001`).
     pub fn validate_design_token(&mut self, color_hex: &str) -> Result<(), PolishSecurityError> {
         let valid = matches!(
             color_hex,
-            "#0E0F14" | "#16181F" | "#7C6CFF" | "#4CD9A6" | "#FF6B6B" | "#F2F3F7" | "#9BA0AE"
+            "#080D1A"
+                | "#0F172A"
+                | "#162038"
+                | "#1E2D4A"
+                | "#2563EB"
+                | "#22D3EE"
+                | "#10B981"
+                | "#F97316"
+                | "#FBBF24"
+                | "#F43F5E"
+                | "#FFFFFF"
+                | "#94A3B8"
+                | "#0E0F14"
+                | "#16181F"
+                | "#7C6CFF"
+                | "#4CD9A6"
+                | "#FF6B6B"
+                | "#F2F3F7"
+                | "#9BA0AE"
         );
         if !valid {
             return Err(PolishSecurityError::NonNormativeDesignToken);

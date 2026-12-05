@@ -14,6 +14,13 @@
 //!                 (AIS Charter §12.3, Bible §8.18.2 SP-131 precondition).
 //! Rules: N-01 (zero external crates), N-04 (no unsafe), N-05 (user can always say no)
 
+/// Zero Midnight brand constants exposed by the Lock Screen plane.
+pub const BRAND_LOCK_BG: &str = "#080D1A";
+pub const BRAND_LOCK_CARD: &str = "#0F172A";
+pub const BRAND_LOCK_TEXT: &str = "#FFFFFF";
+pub const BRAND_LOCK_ACCENT_CYAN: &str = "#22D3EE";
+pub const BRAND_LOCK_ACCENT_BLUE: &str = "#2563EB";
+
 /// The hardware-isolated compositor plane identifier. Only PlaneId::HardwareIsolated surfaces
 /// may be used for the lock screen (INV-LOCK-001, Bible §2117).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -5,22 +5,24 @@
    ========================================================================== */
 
 :root {
-  --bg-primary: #07090e;
-  --bg-surface: #0e121b;
-  --bg-surface-elevated: #161c2b;
-  --bg-card: rgba(26, 33, 49, 0.65);
-  --border-subtle: rgba(255, 255, 255, 0.08);
-  --border-focus: rgba(0, 242, 254, 0.4);
-  
-  --text-main: #f0f4fc;
-  --text-muted: #8d9bb0;
-  --text-dim: #5c687e;
+  --bg-primary: #080D1A;
+  --bg-surface: #0F172A;
+  --bg-surface-elevated: #162038;
+  --bg-card: rgba(15, 23, 42, 0.78);
+  --border-subtle: rgba(30, 45, 74, 0.85);
+  --border-focus: rgba(34, 211, 238, 0.55);
 
-  --accent-cyan: #00f2fe;
-  --accent-violet: #9d4edd;
-  --accent-emerald: #00f5d4;
-  --accent-amber: #ffb703;
-  --accent-rose: #ff007f;
+  --text-main: #FFFFFF;
+  --text-muted: #94A3B8;
+  --text-dim: #64748B;
+
+  --accent-cyan: #22D3EE;
+  --accent-blue: #2563EB;
+  --accent-violet: #7C3AED;
+  --accent-emerald: #10B981;
+  --accent-amber: #FBBF24;
+  --accent-orange: #F97316;
+  --accent-rose: #F43F5E;
 
   --chassis-metal: linear-gradient(145deg, #2b313d, #14171d);
   --chassis-edge: #3d4554;
@@ -79,9 +81,10 @@ body.dark-theme {
 }
 
 .logo-symbol {
-  font-size: 20px;
-  color: var(--accent-cyan);
-  text-shadow: 0 0 12px rgba(0, 242, 254, 0.5);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  filter: drop-shadow(0 0 8px rgba(34, 211, 238, 0.32));
 }
 
 .logo-title {
@@ -324,7 +327,7 @@ body.dark-theme {
 
 /* Layer 1.5: Cold Boot Animation Canvas */
 #layer-boot-animation {
-  background: #0A0D12;
+  background: #080D1A;
   position: absolute;
   inset: 0;
   display: flex;
@@ -387,17 +390,17 @@ body.dark-theme {
 }
 
 .boot-logo-orb {
-  width: 80px;
-  height: 80px;
+  width: 84px;
+  height: 84px;
   border-radius: 50%;
-  background: linear-gradient(135deg, rgba(0, 242, 254, 0.2), rgba(157, 78, 221, 0.2));
-  border: 1px solid rgba(0, 242, 254, 0.4);
+  background: #080D1A;
+  border: 1px solid rgba(34, 211, 238, 0.35);
   display: flex;
   align-items: center;
   justify-content: center;
   margin-bottom: 20px;
   position: relative;
-  box-shadow: 0 0 30px rgba(0, 242, 254, 0.3);
+  box-shadow: 0 0 28px rgba(34, 211, 238, 0.22);
   animation: floatOrb 3s ease-in-out infinite;
 }
 
@@ -407,7 +410,7 @@ body.dark-theme {
 }
 
 .orb-icon {
-  font-size: 32px;
+  display: block;
 }
 
 .boot-os-title {
@@ -615,15 +618,16 @@ body.dark-theme {
   gap: 8px;
 }
 
-.gaja-status-glyph {
-  font-size: 14px;
-  filter: drop-shadow(0 0 6px rgba(124, 108, 255, 0.4));
+.indos-status-glyph {
+  display: inline-flex;
+  align-items: center;
+  color: #FFFFFF;
   cursor: pointer;
-  transition: transform 0.2s;
+  transition: transform 0.2s, opacity 0.2s;
 }
 
-.gaja-status-glyph:hover {
-  transform: scale(1.15);
+.indos-status-glyph:hover {
+  transform: scale(1.1);
 }
 
 .status-time {
@@ -702,17 +706,17 @@ body.dark-theme {
 }
 
 .lang-pill-btn.active {
-  background: #7C6CFF;
+  background: #2563EB;
   color: #FFFFFF;
-  box-shadow: 0 2px 8px rgba(124, 108, 255, 0.35);
+  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.38);
 }
 
 .intent-capsule {
   display: flex;
   align-items: center;
-  background: rgba(255, 255, 255, 0.06);
+  background: rgba(15, 23, 42, 0.78);
   backdrop-filter: blur(24px);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  border: 1px solid #1E2D4A;
   border-radius: 18px;
   padding: 6px 12px;
   gap: 10px;
@@ -721,9 +725,9 @@ body.dark-theme {
 }
 
 .intent-capsule:focus-within {
-  border-color: #7C6CFF;
-  background: rgba(255, 255, 255, 0.09);
-  box-shadow: 0 0 16px rgba(124, 108, 255, 0.35);
+  border-color: #22D3EE;
+  background: rgba(22, 32, 56, 0.9);
+  box-shadow: 0 0 14px rgba(34, 211, 238, 0.28);
 }
 
 .intent-mic-icon {
@@ -753,7 +757,7 @@ body.dark-theme {
 }
 
 .intent-send-btn {
-  background: #7C6CFF;
+  background: linear-gradient(135deg, #2563EB 0%, #22D3EE 100%);
   color: #FFFFFF;
   border: none;
   border-radius: 50%;
@@ -765,7 +769,7 @@ body.dark-theme {
   cursor: pointer;
   font-weight: bold;
   font-size: 12px;
-  box-shadow: 0 2px 8px rgba(124, 108, 255, 0.4);
+  box-shadow: 0 2px 8px rgba(34, 211, 238, 0.35);
   transition: transform 0.2s, background 0.2s;
 }
 
@@ -833,23 +837,28 @@ body.dark-theme {
   margin-top: 2px;
 }
 
-.gaja-mascot-card {
+.indos-brand-card {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 2px;
+  gap: 3px;
 }
 
-.gaja-avatar {
-  font-size: 24px;
-  filter: drop-shadow(0 2px 8px rgba(124, 108, 255, 0.4));
+.indos-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 6px;
+  border-radius: 10px;
+  background: #080D1A;
+  border: 1px solid rgba(34, 211, 238, 0.25);
 }
 
-.gaja-badge {
+.indos-badge {
   font-size: 8px;
   font-weight: 700;
-  color: #7C6CFF;
-  background: rgba(124, 108, 255, 0.18);
+  color: #93C5FD;
+  background: rgba(37, 99, 235, 0.18);
   padding: 1px 6px;
   border-radius: 8px;
 }
@@ -1017,7 +1026,7 @@ body.dark-theme {
 
 .proposal-icon {
   font-size: 14px;
-  color: #7C6CFF;
+  color: #22D3EE;
 }
 
 .proposal-title {
@@ -1059,13 +1068,13 @@ body.dark-theme {
 }
 
 .proposal-btn.apply-btn {
-  background: #7C6CFF;
+  background: #2563EB;
   color: #FFFFFF;
-  box-shadow: 0 2px 8px rgba(124, 108, 255, 0.3);
+  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.35);
 }
 
 .proposal-btn.apply-btn:hover {
-  background: #9184FF;
+  background: #3B82F6;
 }
 
 .proposal-btn.dismiss-btn {
@@ -1148,8 +1157,8 @@ body.dark-theme {
 }
 
 .chrome-back-btn:hover {
-  background: rgba(124, 108, 255, 0.25);
-  border-color: #7C6CFF;
+  background: rgba(34, 211, 238, 0.16);
+  border-color: #22D3EE;
   color: #FFFFFF;
 }
 
@@ -1317,8 +1326,8 @@ body.dark-theme {
 }
 
 .nav-home-pill-wrap:hover .nav-pill-handle {
-  background: #7C6CFF;
-  box-shadow: 0 0 10px rgba(124, 108, 255, 0.5);
+  background: #22D3EE;
+  box-shadow: 0 0 10px rgba(34, 211, 238, 0.5);
   width: 84px;
 }
 

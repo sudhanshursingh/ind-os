@@ -1,40 +1,45 @@
-# Cold Boot Animation Architecture Specification (120Hz/60Hz Double-Buffered Pipeline)
+# Cold Boot Animation Architecture Specification — Project: From Zero to Infinity
 
-## 1. Executive Summary & Provenance
-- **Subsystem:** Ind OS Visual Identity & Cold Boot Sequence (SP-77, INV-COMP-002, INV-BOOT-001)
-- **Target Hardware:** Motorola Moto G60 (`hanoip` / Qualcomm Snapdragon 732G / SM7150)
-- **Target Panel:** Tianma ILI7807S FHD+ (1080x2460, 120Hz/60Hz)
-- **Scanout Buffers:** Double-buffered DRAM scanout (`0x9c000000` / `0x9d000000`)
-- **Memory Constraint:** Zero dynamic heap allocation (`INV-COMP-002`); pre-allocated frame arrays and procedural rasterization.
-- **Timing Constraint:** Cold-boot animation duration $\le 2.5\text{s}$ (shell transition complete at $2.8\text{s}$).
+**Document ID:** `INDOS-SPEC-BOOT-ANIM-02` (Supersedes `v1` Silicon/Gaja 2.8s specification)  
+**Governing Change Request:** [CR-UX-002-boot-identity.md](file:///Users/dhan/IndOS/docs/DECISIONS/CR-UX-002-boot-identity.md)  
+**Storyboard:** [boot-animation-storyboard.md](file:///Users/dhan/IndOS/docs/architecture/boot-animation-storyboard.md)  
+**Target Hardware:** Motorola Moto G60 (`hanoip` / Qualcomm SM7150 Snapdragon 732G)  
+**Target Panel:** Tianma `ILI7807S` FHD+ (`1080 × 2460`, DSI Video Mode)  
+**Scanout Buffers:** ABL continuous splash (`0x9C00_0000` primary / `0x9D00_0000` mirror, mapped `PTE_ATTR_NORMAL_NC`)  
+**Memory Constraint:** Zero dynamic heap allocation (`INV-COMP-002`); bounded static `.rodata` asset & stack scratch buffers  
+**Target Duration:** `4,800 ms` (`4.8 s`, within the `4–6 s` design envelope) at `~30 FPS` (`33 ms` pacing via `CNTPCT_EL0`)
 
-## 2. Chronological Timeline & Subsystem Correlation
+---
 
+## 1. Chronological Five-Act Architecture
+
+```text
+0.00s ──────── 0.70s ──────── 1.45s ──────── 3.05s ──────── 3.90s ──────── 4.80s
+ [Act 1: Zero]  [Act 2: Awaken] [Act 3: Creation] [Act 4: Infinity] [Act 5: Arrival -> Shell]
+  #080D1A + dot   Upward arc +    Continuous      Traveling ribbon  "Ind OS" wordmark fade-in
+  at (540,1230)   trail -> i-dot  stroke reveal    luminance wave   -> transition to Home
 ```
-0.0s ──────────────── 0.8s ──────────────── 1.8s ──────────────── 2.5s ───> 2.8s
- [Microchip Circuit]     [Vector Mascot Assembly]   [Sovereignty Pulse]    [Status Bar Transition]
-   (aarch64-IndK)           (IndUS Services)          (AIS Sandbox)           (Ind Surface UI)
-```
 
-### Stage 1: Silicon Ignition ($0.0\text{s} \to 0.8\text{s}$)
-- **Visuals:** Background `#0A0D12` (`0xFF0A0D12`). Central microchip square outline illuminates in thin cyan lines (`#00F0FF` / `0xFF00F0FF`). Bright data pulses travel outward along PCB circuit traces across the screen.
-- **Kernel Lifecycle:** IndK initializes ARM64 MMU page tables, exception vectors, and Device Tree DRAM maps (`INV-BOOT-001`).
+1. **Act 1 — Zero: The Beginning (`0..700 ms`):** Dark `#080D1A` field with a single circular luminous dot (`r = 12 px`) at screen center `(540, 1230)` with a subtle cyan-blue halo.
+2. **Act 2 — The Awakening (`700..1,450 ms`):** Smooth upward cubic-eased arc to the `'i'`-dot anchor `(400, 1058)` with restrained fading light trail and intentional pause (`1,250..1,450 ms`).
+3. **Act 3 — The Creation (`1,450..3,050 ms`):** Unified parametric stroke reveal (`arc_t ∈ 0..255`) forming the official Ind OS ribbon from the `'i'` origin through the cyan/electric-blue `'n'` arch and diagonal, emerald/teal lower turn, and warm gold/orange infinity loop.
+4. **Act 4 — Infinity: The Expansion (`3,050..3,900 ms`):** Controlled traveling highlight along `arc_t` across the completed mark without distorting geometry.
+5. **Act 5 — The Arrival (`3,900..4,800 ms`):** Crisp white (`#FFFFFF`) `"Ind OS"` wordmark fades in beneath the symbol and holds briefly before entering `IndosShellState` (`ShellScreen::Home`).
 
-### Stage 2: Mascot Assembly ($0.8\text{s} \to 1.8\text{s}$)
-- **Visuals:** The circuit traces converge smoothly upward, drawing the glowing line-art silhouette of Gaja the Elephant. The Mandala ear geometry glows in warm gold (`#FFB300` / `0xFFFFB300`), symbolizing intelligence waking up.
-- **Userspace Lifecycle:** `indus-init` (PID 1) spawns core services (`logd`, `stored`, `devmgr`) and mounts IndFS on UFS storage.
+---
 
-### Stage 3: The Sovereignty Pulse ($1.8\text{s} \to 2.5\text{s}$)
-- **Visuals:** A soft circular energy ring expands outward from Gaja's forehead node across the entire display. The brand text fades in below in crisp vector typography:
-  $$\text{\textbf{Ind OS}}$$
-  $$\text{FAST • SECURE • PRIVATE • INTELLIGENT}$$
-- **Security Lifecycle:** The Enforcement Layer (ENF) locks down capability tables and verifies the signed AIS model sandbox (`INV-AIS-001`).
+## 2. Kernel & Framebuffer Execution Rules
 
-### Stage 4: Transition to Shell ($2.5\text{s} \to 2.8\text{s}$)
-- **Visuals:** The mascot logo smoothly morphs and shrinks upward into the top-left status bar `(60, 32)`, locking into position as the 2D monochrome Status Bar Icon. Simultaneously, the dark background clears to reveal the central Intent Bar and interactive home surface.
-- **Interactive UI Lifecycle:** Shell event loop activates FocalTech FT3518 touch digitizer and begins 120Hz compositing.
+- **Early Splash Safety (`platform_early_init`):** `hanoip_display::paint_indos_hardware_splash()` retains a clean fallback path and immediately replaces ABL's splash on `#080D1A` with the Act 1 Zero dot (`legacy_paint_indos_hardware_splash` preserved until physical validation passes).
+- **Non-Blocking Hardware Initialization:** `probe_display_panel()`, `init_finalized_touch_subsystem()`, `fs::mount_and_restore()`, and wireless probes are never skipped or weakened and run cleanly without exceeding the ~5s APCS hardware watchdog (`pet_watchdog()` invoked every frame and delay slice).
+- **Zero-Heap & Zero-Unsafe UI Core (`kernel/src/ui/`):** All animation state machine logic (`BootAnimationEngine`), official logo geometry/palette (`logo.rs`), and pixel-surface rendering live inside `#![forbid(unsafe_code)]`, zero-`alloc` `kernel/src/ui/` and `userspace/ux/src/boot_animation.rs`.
+- **Dirty-Rect Bandwidth Discipline:** Full `#080D1A` clear occurs once; Act 1–5 frames render strictly inside bounded dirty rects over `NORMAL_NC` DRAM using contiguous horizontal `u32` span writes.
+
+---
 
 ## 3. Invariants
-- `INV-ANIM-001`: Total cold-boot animation duration $\le 2800\text{ms}$.
-- `INV-ANIM-002`: Zero dynamic heap allocation in animation rendering loop.
-- `INV-ANIM-003`: Deterministic state transitions across all 4 stages.
+
+- `INV-ANIM-001`: Cold-boot animation duration targets `4,800 ms` (`4,000..6,000 ms` envelope), never blocking critical kernel initialization or watchdog petting.
+- `INV-ANIM-002`: Zero dynamic heap allocation (`extern crate alloc` / `Vec` / `Box` forbidden) in animation state machine and render loop.
+- `INV-ANIM-003`: Deterministic state and progress transitions across all 5 acts (`ZeroOrigin`, `Awakening`, `Creation`, `InfinityPulse`, `Arrival`, `Complete`).
+- `INV-BRAND-001`: One unified Ind OS symbol (`kernel/src/ui/logo.rs`, `assets/branding/indos-logo.svg`) shared across Boot Screen, Status Bar, About Ind OS, Settings, Launcher, and Lock Screen.

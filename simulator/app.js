@@ -239,14 +239,52 @@
   });
 
   document.getElementById('btn-play-boot-anim')?.addEventListener('click', () => {
-    appendSerialLog("[ANIMATION] Playing 120Hz Cold Boot Animation Sequence (2.8s)", 'milestone');
+    appendSerialLog("[ANIMATION] Playing Official Five-Act Cold Boot Sequence (4.8s • From Zero to Infinity)", 'milestone');
     playBootAnimation(() => {
       appendSerialLog("[ANIMATION] Cold Boot Animation finished: entered Ind Surface Shell", 'info');
     });
   });
 
-  // --- Cold Boot Animation Canvas Engine (120Hz/60Hz Double-Buffered) ---
+  // --- Official Five-Act Cold Boot Animation Canvas Engine ("From Zero to Infinity") ---
   let animFrameId = null;
+
+  function easeInOutCubic(t) {
+    const x = Math.max(0, Math.min(1, t));
+    return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+  }
+
+  function easeOutCubic(t) {
+    const x = Math.max(0, Math.min(1, t));
+    return 1 - Math.pow(1 - x, 3);
+  }
+
+  function drawGlowingDot(ctx, x, y, radius, alpha) {
+    if (alpha <= 0.005 || radius <= 0.2) return;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    const haloR = radius * 2.5;
+    const glow = ctx.createRadialGradient(x, y, radius * 0.2, x, y, haloR);
+    glow.addColorStop(0, 'rgba(34, 211, 238, 0.34)');
+    glow.addColorStop(0.55, 'rgba(37, 99, 235, 0.12)');
+    glow.addColorStop(1, 'rgba(8, 13, 26, 0)');
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(x, y, haloR, 0, Math.PI * 2);
+    ctx.fill();
+
+    const grad = ctx.createLinearGradient(
+      x - radius * 0.56, y - radius * 0.76,
+      x + radius * 0.56, y + radius * 0.84
+    );
+    grad.addColorStop(0, '#67E8F9');
+    grad.addColorStop(0.44, '#22D3EE');
+    grad.addColorStop(1, '#2563EB');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(x, y, radius, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
 
   function playBootAnimation(onComplete) {
     if (!animCanvas) {
@@ -257,7 +295,6 @@
     isPaused = true;
     if (animFrameId) cancelAnimationFrame(animFrameId);
 
-    // Switch to Animation Layer
     layerBootloader?.classList.add('hidden');
     layerG9?.classList.add('hidden');
     layerShell?.classList.add('hidden');
@@ -271,279 +308,199 @@
     animCanvas.height = h * dpr;
     ctx.scale(dpr, dpr);
 
+    // Exact official 480x380 Path2D vector definitions (with translate(12, 12) baked cleanly)
+    const loopPath = new Path2D('M 247,172 C 272,130 308,108 352,108 C 408,108 444,154 444,222 C 442,290 395,342 334,342 C 358,336 375,308 375,268 L 375,204 C 375,179 364,167 346,167 C 326,167 306,192 287,224 Z');
+    const ribbonPath = new Path2D('M 110,117 C 118,114 127,114 136,114 C 194,114 238,142 276,188 C 309,228 342,286 382,302 C 406,311 436,294 444,222 C 442,290 395,342 334,342 C 331,344 328,344 326,344 C 272,344 238,304 206,262 C 178,224 152,186 132,180 C 122,176 115,175 110,175 Z');
+    const stemPath = new Path2D('M 23,345 L 23,242 C 23,160 72,114 136,114 C 121,114 111,119 111,132 L 111,256 C 111,300 68,342 23,345 Z');
+
+    const scale = 0.42;
+    const logoOx = (w - 480 * scale) / 2;
+    const logoOy = h / 2 - (380 * scale) / 2 - 28;
+    const dotTargetX = logoOx + 100 * scale;
+    const dotTargetY = logoOy + 73 * scale;
+    const dotTargetR = 46.5 * scale;
+
+    function buildGradients(c) {
+      const dotG = c.createLinearGradient(88 - 26, 61 - 36, 88 + 26, 61 + 39);
+      dotG.addColorStop(0, '#67E8F9');
+      dotG.addColorStop(0.44, '#22D3EE');
+      dotG.addColorStop(1, '#2563EB');
+
+      const stemG = c.createLinearGradient(104, 132, 48, 336);
+      stemG.addColorStop(0, '#BAE6FD');
+      stemG.addColorStop(0.24, '#38BDF8');
+      stemG.addColorStop(0.60, '#2563EB');
+      stemG.addColorStop(1, '#4338CA');
+
+      const ribG = c.createLinearGradient(136, 146, 430, 312);
+      ribG.addColorStop(0, '#38BDF8');
+      ribG.addColorStop(0.24, '#22D3EE');
+      ribG.addColorStop(0.56, '#2563EB');
+      ribG.addColorStop(0.76, '#06B6D4');
+      ribG.addColorStop(0.88, '#10B981');
+      ribG.addColorStop(0.96, '#84CC16');
+      ribG.addColorStop(1, '#FBBF24');
+
+      const loopG = c.createLinearGradient(266, 214, 428, 236);
+      loopG.addColorStop(0, '#EA580C');
+      loopG.addColorStop(0.36, '#F97316');
+      loopG.addColorStop(0.76, '#FBBF24');
+      loopG.addColorStop(1, '#F59E0B');
+
+      return { dotG, stemG, ribG, loopG };
+    }
+
+    function drawLogoVectors(revealU = 1.0, pulseU = -1) {
+      ctx.save();
+      ctx.translate(logoOx + 12 * scale, logoOy + 12 * scale);
+      ctx.scale(scale, scale);
+      const { dotG, stemG, ribG, loopG } = buildGradients(ctx);
+
+      // 1. Infinity Return Loop behind crossing (revealed last: 0.62 -> 1.0)
+      const loopP = Math.max(0, Math.min(1, (revealU - 0.60) / 0.40));
+      if (loopP > 0.005) {
+        ctx.save();
+        if (loopP < 1.0) {
+          // Reveal upward & back leftward along return loop
+          ctx.beginPath();
+          ctx.moveTo(356, 224);
+          ctx.arc(356, 224, 240, Math.PI * 0.45, Math.PI * 0.45 - Math.PI * 1.55 * easeOutCubic(loopP), true);
+          ctx.closePath();
+          ctx.clip();
+        }
+        ctx.fillStyle = loopG;
+        ctx.fill(loopPath);
+        ctx.restore();
+      }
+
+      // 2. Continuous 'n' arch -> descending diagonal -> emerald lower turn -> gold wrap (0.20 -> 0.74)
+      const ribP = Math.max(0, Math.min(1, (revealU - 0.18) / 0.56));
+      if (ribP > 0.005) {
+        ctx.save();
+        if (ribP < 1.0) {
+          ctx.beginPath();
+          ctx.rect(108, 100, 345 * easeOutCubic(ribP), 260);
+          ctx.clip();
+        }
+        ctx.fillStyle = ribG;
+        ctx.fill(ribbonPath);
+        ctx.restore();
+      }
+
+      // 3. Foreground Folded 'i' Stem flowing downward from zero anchor (0.0 -> 0.34)
+      const stemP = Math.max(0, Math.min(1, revealU / 0.34));
+      if (stemP > 0.005) {
+        ctx.save();
+        if (stemP < 1.0) {
+          ctx.beginPath();
+          ctx.rect(18, 110, 125, 245 * easeOutCubic(stemP));
+          ctx.clip();
+        }
+        ctx.fillStyle = stemG;
+        ctx.fill(stemPath);
+        ctx.restore();
+      }
+
+      // Origin Dot ('i' zero crown)
+      ctx.fillStyle = dotG;
+      ctx.beginPath();
+      ctx.arc(88, 61, 46.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Act 4 subtle traveling luminous highlight clipped to complete logo
+      if (pulseU >= 0 && pulseU <= 1 && revealU >= 0.99) {
+        const px = 20 + pulseU * 440;
+        const crest = ctx.createLinearGradient(px - 65, 110, px + 65, 320);
+        crest.addColorStop(0, 'rgba(255,255,255,0)');
+        crest.addColorStop(0.5, 'rgba(224, 242, 254, 0.24)');
+        crest.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.fillStyle = crest;
+        ctx.fill(loopPath);
+        ctx.fill(ribbonPath);
+        ctx.fill(stemPath);
+        ctx.restore();
+      }
+
+      ctx.restore();
+    }
+
     const startTime = performance.now();
-    const DURATION = 2800; // 2.8s total
+    const DURATION = 4800; // 4.8s Five-Act cold boot experience
 
     function renderFrame(now) {
       const elapsed = Math.min(now - startTime, DURATION);
-      const progress = elapsed / DURATION;
 
-      // Clear dark background (#0A0D12)
-      ctx.fillStyle = '#0A0D12';
+      ctx.fillStyle = '#080D1A';
       ctx.fillRect(0, 0, w, h);
 
       const cx = w / 2;
-      const cy = h / 2 - 20;
+      const cy = h / 2;
 
-      if (elapsed < 800) {
-        // ==========================================
-        // STAGE 1: SILICON IGNITION (0.0s -> 0.8s)
-        // ==========================================
-        const p1 = elapsed / 800;
-        if (animHudBadge) animHudBadge.textContent = `STAGE 1: SILICON IGNITION • ${(elapsed / 1000).toFixed(1)}s`;
+      if (elapsed < 700) {
+        // ACT 1 — ZERO: THE BEGINNING (0.00s -> 0.70s)
+        const p1 = elapsed / 700;
+        if (animHudBadge) animHudBadge.textContent = `ACT 1: ZERO — THE BEGINNING • ${(elapsed / 1000).toFixed(1)}s`;
+        const fade = Math.min(1, p1 / 0.35);
+        const r = 6.5 + 1.1 * Math.sin(p1 * Math.PI);
+        drawGlowingDot(ctx, cx, cy, r, fade);
+      } else if (elapsed < 1450) {
+        // ACT 2 — THE AWAKENING (0.70s -> 1.45s)
+        const p2 = (elapsed - 700) / 750;
+        if (animHudBadge) animHudBadge.textContent = `ACT 2: THE AWAKENING • ${(elapsed / 1000).toFixed(1)}s`;
+        const moveT = Math.min(1, p2 / 0.733);
+        const u = easeInOutCubic(moveT);
+        const trailFade = p2 > 0.733 ? Math.max(0, 1 - (p2 - 0.733) / 0.15) : 1;
 
-        // Central Microchip Square
-        const chipSize = 70;
-        ctx.strokeStyle = '#00F0FF';
-        ctx.lineWidth = 2;
-        ctx.shadowColor = '#00F0FF';
-        ctx.shadowBlur = 12 * p1;
-        ctx.strokeRect(cx - chipSize / 2, cy - chipSize / 2, chipSize, chipSize);
-
-        // Core Silicon Die
-        ctx.fillStyle = 'rgba(30, 41, 59, 0.8)';
-        ctx.fillRect(cx - 20, cy - 20, 40, 40);
-        ctx.fillStyle = '#00F0FF';
-        ctx.fillRect(cx - 10, cy - 10, 20, 20);
-
-        // Radiating PCB Circuit Traces
-        const maxTrace = (w / 2) * p1;
-        ctx.beginPath();
-        ctx.moveTo(cx + chipSize / 2, cy - 12);
-        ctx.lineTo(cx + chipSize / 2 + maxTrace, cy - 12);
-        ctx.moveTo(cx - chipSize / 2, cy + 12);
-        ctx.lineTo(cx - chipSize / 2 - maxTrace, cy + 12);
-        ctx.moveTo(cx - 15, cy - chipSize / 2);
-        ctx.lineTo(cx - 15, cy - chipSize / 2 - maxTrace * 0.8);
-        ctx.moveTo(cx + 15, cy + chipSize / 2);
-        ctx.lineTo(cx + 15, cy + chipSize / 2 + maxTrace * 0.8);
-        ctx.stroke();
-
-        // Traveling Light Data Pulses
-        const pulseOffset = maxTrace * 0.7;
-        if (pulseOffset > 10) {
-          ctx.fillStyle = '#FFFFFF';
-          ctx.beginPath();
-          ctx.arc(cx + chipSize / 2 + pulseOffset, cy - 12, 3, 0, Math.PI * 2);
-          ctx.arc(cx - chipSize / 2 - pulseOffset, cy + 12, 3, 0, Math.PI * 2);
-          ctx.fill();
+        for (let i = 0; i < 6; i++) {
+          const lag = (6 - i) * 0.045;
+          const lu = easeInOutCubic(Math.max(0, moveT - lag));
+          const tx = cx + (dotTargetX - cx) * lu;
+          const ty = cy + (dotTargetY - cy) * lu;
+          const tr = 4.2 + i * 1.4;
+          drawGlowingDot(ctx, tx, ty, tr, ((i + 1) * 0.055) * trailFade);
         }
-
-        // Subtitle
-        ctx.shadowBlur = 0;
-        ctx.fillStyle = '#00F0FF';
-        ctx.font = '600 11px Inter, sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillText('AARCH64-INDK SILICON IGNITION', cx, cy + 85);
-
-      } else if (elapsed < 1800) {
-        // ==========================================
-        // STAGE 2: MASCOT ASSEMBLY (0.8s -> 1.8s)
-        // ==========================================
-        const p2 = (elapsed - 800) / 1000;
-        if (animHudBadge) animHudBadge.textContent = `STAGE 2: MASCOT ASSEMBLY • ${(elapsed / 1000).toFixed(1)}s`;
-
-        ctx.save();
-        ctx.translate(cx, cy);
-
-        // Glowing Line-Art of Gaja the Elephant
-        ctx.strokeStyle = '#00F0FF';
-        ctx.lineWidth = 2.5;
-        ctx.shadowColor = '#00F0FF';
-        ctx.shadowBlur = 16 * p2;
-
-        // Brow & Crown Arches
-        ctx.beginPath();
-        ctx.arc(0, -35, 42, Math.PI * 0.9, Math.PI * 2.1);
-        ctx.stroke();
-
-        // Sweeping Curved Trunk
-        ctx.beginPath();
-        ctx.moveTo(-10, -5);
-        ctx.bezierCurveTo(-15, 30, -30 * p2, 50 * p2, -22 * p2, 60 * p2);
-        ctx.stroke();
-
-        // Mandala Ear Geometry (Gold #FFB300)
-        ctx.strokeStyle = '#FFB300';
-        ctx.shadowColor = '#FFB300';
-        ctx.shadowBlur = 14 * p2;
-
-        // Left Mandala Ear
-        ctx.beginPath();
-        ctx.ellipse(-52, -18, 30 * p2, 45 * p2, -0.2, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.ellipse(-52, -18, 16 * p2, 25 * p2, -0.2, 0, Math.PI * 2);
-        ctx.stroke();
-
-        // Right Mandala Ear
-        ctx.beginPath();
-        ctx.ellipse(52, -18, 30 * p2, 45 * p2, 0.2, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.ellipse(52, -18, 16 * p2, 25 * p2, 0.2, 0, Math.PI * 2);
-        ctx.stroke();
-
-        // Forward Tusks
-        ctx.strokeStyle = '#FFFFFF';
-        ctx.lineWidth = 3;
-        ctx.shadowColor = '#FFFFFF';
-        ctx.shadowBlur = 8;
-        ctx.beginPath();
-        ctx.moveTo(-18, 10);
-        ctx.lineTo(-24, 28);
-        ctx.moveTo(18, 10);
-        ctx.lineTo(24, 28);
-        ctx.stroke();
-
-        // Forehead Node (Ajna Chakra / Intelligence Node)
-        ctx.fillStyle = '#FFB300';
-        ctx.beginPath();
-        ctx.arc(0, -18, 6, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = '#FFFFFF';
-        ctx.beginPath();
-        ctx.arc(0, -18, 2.5, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.restore();
-
-        // Subtitle
-        ctx.shadowBlur = 0;
-        ctx.fillStyle = '#FFB300';
-        ctx.font = '600 11px Inter, sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillText('GAJA MASCOT VECTOR ASSEMBLY', cx, cy + 95);
-
-      } else if (elapsed < 2500) {
-        // ==========================================
-        // STAGE 3: THE SOVEREIGNTY PULSE (1.8s -> 2.5s)
-        // ==========================================
-        const p3 = (elapsed - 1800) / 700;
-        if (animHudBadge) animHudBadge.textContent = `STAGE 3: SOVEREIGNTY PULSE • ${(elapsed / 1000).toFixed(1)}s`;
-
-        // Draw Full Gaja Mascot
-        ctx.save();
-        ctx.translate(cx, cy);
-
-        ctx.strokeStyle = '#00F0FF';
-        ctx.lineWidth = 2.5;
-        ctx.shadowColor = '#00F0FF';
-        ctx.shadowBlur = 16;
-        ctx.beginPath();
-        ctx.arc(0, -35, 42, Math.PI * 0.9, Math.PI * 2.1);
-        ctx.stroke();
-
-        ctx.beginPath();
-        ctx.moveTo(-10, -5);
-        ctx.bezierCurveTo(-15, 30, -30, 50, -22, 60);
-        ctx.stroke();
-
-        ctx.strokeStyle = '#FFB300';
-        ctx.shadowColor = '#FFB300';
-        ctx.shadowBlur = 14;
-        ctx.beginPath();
-        ctx.ellipse(-52, -18, 30, 45, -0.2, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.ellipse(-52, -18, 16, 25, -0.2, 0, Math.PI * 2);
-        ctx.stroke();
-
-        ctx.beginPath();
-        ctx.ellipse(52, -18, 30, 45, 0.2, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.ellipse(52, -18, 16, 25, 0.2, 0, Math.PI * 2);
-        ctx.stroke();
-
-        ctx.strokeStyle = '#FFFFFF';
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.moveTo(-18, 10);
-        ctx.lineTo(-24, 28);
-        ctx.moveTo(18, 10);
-        ctx.lineTo(24, 28);
-        ctx.stroke();
-
-        ctx.fillStyle = '#FFB300';
-        ctx.beginPath();
-        ctx.arc(0, -18, 6, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = '#FFFFFF';
-        ctx.beginPath();
-        ctx.arc(0, -18, 2.5, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.restore();
-
-        // Expanding Energy Ring Shockwave
-        const pulseR = p3 * 180;
-        ctx.strokeStyle = `rgba(0, 240, 255, ${1 - p3})`;
-        ctx.lineWidth = 3;
-        ctx.shadowColor = '#00F0FF';
-        ctx.shadowBlur = 24 * (1 - p3);
-        ctx.beginPath();
-        ctx.arc(cx, cy - 18, pulseR, 0, Math.PI * 2);
-        ctx.stroke();
-
-        // Brand Typography
-        ctx.shadowBlur = 12 * p3;
-        ctx.shadowColor = 'rgba(255, 255, 255, 0.6)';
-        ctx.fillStyle = '#FFFFFF';
-        ctx.font = '800 24px Inter, sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillText('Ind OS', cx, cy + 105);
-
-        ctx.shadowBlur = 0;
-        ctx.fillStyle = '#00F0FF';
-        ctx.font = '600 9px Inter, monospace';
-        ctx.letterSpacing = '2px';
-        ctx.fillText('FAST • SECURE • PRIVATE • INTELLIGENT', cx, cy + 128);
-
+        const curX = cx + (dotTargetX - cx) * u;
+        const curY = cy + (dotTargetY - cy) * u;
+        const curR = 7.2 + (dotTargetR - 7.2) * u;
+        drawGlowingDot(ctx, curX, curY, curR, 1);
+      } else if (elapsed < 3050) {
+        // ACT 3 — THE CREATION (1.45s -> 3.05s)
+        const p3 = easeOutCubic((elapsed - 1450) / 1600);
+        if (animHudBadge) animHudBadge.textContent = `ACT 3: THE CREATION • ${(elapsed / 1000).toFixed(1)}s`;
+        drawLogoVectors(p3, -1);
+      } else if (elapsed < 3900) {
+        // ACT 4 — INFINITY: THE EXPANSION (3.05s -> 3.90s)
+        const p4 = easeInOutCubic((elapsed - 3050) / 850);
+        if (animHudBadge) animHudBadge.textContent = `ACT 4: INFINITY — THE EXPANSION • ${(elapsed / 1000).toFixed(1)}s`;
+        drawLogoVectors(1.0, p4);
       } else {
-        // ==========================================
-        // STAGE 4: TRANSITION TO SHELL (2.5s -> 2.8s)
-        // ==========================================
-        const p4 = (elapsed - 2500) / 300;
-        if (animHudBadge) animHudBadge.textContent = `STAGE 4: SHELL TRANSITION • ${(elapsed / 1000).toFixed(1)}s`;
+        // ACT 5 — THE ARRIVAL (3.90s -> 4.80s)
+        const p5 = (elapsed - 3900) / 900;
+        if (animHudBadge) animHudBadge.textContent = `ACT 5: THE ARRIVAL • ${(elapsed / 1000).toFixed(1)}s`;
+        drawLogoVectors(1.0, -1);
 
-        // Mascot smoothly interpolates from center (cx, cy) to top-left status bar (28, 22)
-        const targetX = 26;
-        const targetY = 22;
-        const curX = cx + (targetX - cx) * p4;
-        const curY = cy + (targetY - cy) * p4;
-        const scale = 1 - 0.75 * p4;
-
+        const wmAlpha = easeOutCubic(Math.min(1, p5 / 0.42));
         ctx.save();
-        ctx.translate(curX, curY);
-        ctx.scale(scale, scale);
-
-        // Draw simplified morphing icon
-        ctx.strokeStyle = '#FF6D00';
-        ctx.lineWidth = 3;
-        ctx.strokeRect(-12, -12, 24, 24);
-        ctx.strokeStyle = '#00F0FF';
-        ctx.strokeRect(-6, -6, 12, 12);
+        ctx.globalAlpha = wmAlpha;
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = '600 22px Inter, system-ui, -apple-system, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('Ind OS', cx, logoOy + 380 * scale + 30);
         ctx.restore();
-
-        // Reveal shell by fading in
-        if (layerShell) {
-          layerShell.classList.remove('hidden');
-          layerShell.style.opacity = p4;
-        }
       }
 
       if (elapsed < DURATION) {
         animFrameId = requestAnimationFrame(renderFrame);
       } else {
-        // Animation Complete -> Lock into Shell
-        if (animHudBadge) animHudBadge.textContent = 'COLD BOOT ANIMATION COMPLETE (2.8s)';
+        if (animHudBadge) animHudBadge.textContent = 'FROM ZERO TO INFINITY — READY (4.8s)';
         setTimeout(() => {
           layerBootAnim?.classList.add('hidden');
           layerShell?.classList.remove('hidden');
           if (layerShell) layerShell.style.opacity = '1';
           if (typeof onComplete === 'function') onComplete();
-        }, 150);
+        }, 180);
       }
     }
 
@@ -604,7 +561,7 @@
       appendSerialLog(`[AIS-PARSER] Intent parsed into task graph: "${query}" -> Capability Check [PASS]`, 'info');
       openDeviceModal('Intent Proposal', `
         <div style="line-height: 1.6;">
-          <div style="color: var(--tok-color-accent, #7C6CFF); font-weight: bold; margin-bottom: 8px;">
+          <div style="color: var(--tok-color-accent, #22D3EE); font-weight: bold; margin-bottom: 8px;">
             Intent Recognized: "${query}"
           </div>
           <div><strong>Synthesized Action:</strong> Ambient Task Pipeline</div>
@@ -905,21 +862,21 @@
   function openWhyExplorerApp(filter = 'all') {
     openDeviceModal('WhyExplorerApp (Causal Timeline)', `
       <div style="display: flex; flex-direction: column; gap: 10px; font-family: var(--font-mono); font-size: 10.5px;">
-        <div style="background: rgba(124, 108, 255, 0.12); padding: 8px 12px; border-radius: 8px; border: 1px solid rgba(124, 108, 255, 0.3);">
-          <div style="color: #7C6CFF; font-weight: 700;">✓ Audit-Log Read-Only Verification (§9.2)</div>
-          <div style="color: #9BA0AE; font-size: 9.5px; margin-top: 2px;">Causal Trace & Cryptographic ed25519 Signatures</div>
+        <div style="background: rgba(34, 211, 238, 0.12); padding: 8px 12px; border-radius: 8px; border: 1px solid rgba(34, 211, 238, 0.3);">
+          <div style="color: #22D3EE; font-weight: 700;">✓ Audit-Log Read-Only Verification (§9.2)</div>
+          <div style="color: #94A3B8; font-size: 9.5px; margin-top: 2px;">Causal Trace & Cryptographic ed25519 Signatures</div>
         </div>
 
-        <div style="border-left: 2px solid #7C6CFF; padding-left: 10px; display: flex; flex-direction: column; gap: 8px;">
+        <div style="border-left: 2px solid #2563EB; padding-left: 10px; display: flex; flex-direction: column; gap: 8px;">
           <div>
-            <div style="color: #4CD9A6; font-weight: 700;">Event #8491: AIS_DISP_60HZ_PROPOSAL</div>
-            <div style="color: #9BA0AE; font-size: 9.5px;">Trigger: TSENS inactive session > 45s</div>
+            <div style="color: #10B981; font-weight: 700;">Event #8491: AIS_DISP_60HZ_PROPOSAL</div>
+            <div style="color: #94A3B8; font-size: 9.5px;">Trigger: TSENS inactive session > 45s</div>
             <div style="color: #CBD5E1; font-size: 9px;">Receipt Hash: 0x7a89_f92c_b14e_338a [VALID]</div>
           </div>
 
           <div>
-            <div style="color: #7C6CFF; font-weight: 700;">Event #8490: GATE_G10_RATIFICATION</div>
-            <div style="color: #9BA0AE; font-size: 9.5px;">Trigger: 8/8 Acceptance Criteria Certified</div>
+            <div style="color: #22D3EE; font-weight: 700;">Event #8490: GATE_G10_RATIFICATION</div>
+            <div style="color: #94A3B8; font-size: 9.5px;">Trigger: 8/8 Acceptance Criteria Certified</div>
             <div style="color: #CBD5E1; font-size: 9px;">Receipt Hash: 0x5e8c_31a9_ff04_1120 [VALID]</div>
           </div>
 
@@ -941,7 +898,7 @@
           Live Transliteration-first IME (Hindi & Tamil). Zero-heap input path.
         </div>
         <div style="display: flex; gap: 6px; background: rgba(255,255,255,0.06); padding: 6px 10px; border-radius: 8px;">
-          <span style="font-size: 9.5px; color: #7C6CFF; font-weight: 700;">SUGGESTIONS:</span>
+          <span style="font-size: 9.5px; color: #22D3EE; font-weight: 700;">SUGGESTIONS:</span>
           <span id="ime-suggestion-1" style="font-size: 11px; color: #4CD9A6; cursor: pointer; font-weight: 600;">नमस्ते</span>
           <span id="ime-suggestion-2" style="font-size: 11px; color: #FFFFFF; cursor: pointer;">வணக்கம்</span>
           <span id="ime-suggestion-3" style="font-size: 11px; color: #CBD5E1; cursor: pointer;">dhanyavad</span>
@@ -986,7 +943,7 @@
   function openTerminalApp() {
     openDeviceModal('Ind OS Microkernel Shell', `
       <div class="in-modal-terminal" style="font-family: var(--font-mono); font-size: 11px;">
-        <div style="color: var(--tok-color-accent, #7C6CFF); margin-bottom: 6px;">Ind OS Sovereign Shell v2 (PID 4)</div>
+        <div style="color: var(--tok-color-accent, #22D3EE); margin-bottom: 6px;">Ind OS Sovereign Shell v2 (PID 4)</div>
         <div style="color: var(--text-dim, #64748B); margin-bottom: 10px;">Type 'help', 'ps', 'ls', 'version', 'caps', 'soak', or 'reboot'</div>
         <div id="modal-term-output" style="max-height: 200px; overflow-y: auto; white-space: pre-wrap; line-height: 1.4; color: #cbd5e1;"></div>
         <div style="display: flex; gap: 6px; margin-top: 10px; align-items: center;">
@@ -1118,9 +1075,9 @@
   function openMessagesApp() {
     openDeviceModal('Messages & SMS', `
       <div style="display: flex; flex-direction: column; gap: 10px;">
-        <div style="background: rgba(124, 108, 255, 0.1); padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(124, 108, 255, 0.25); display: flex; justify-content: space-between; align-items: center;">
+        <div style="background: rgba(37, 99, 235, 0.14); padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(34, 211, 238, 0.28); display: flex; justify-content: space-between; align-items: center;">
           <div>
-            <div style="color: #7C6CFF; font-size: 11px; font-weight: 700;">Suraksha Scam & OTP Shield Active</div>
+            <div style="color: #22D3EE; font-size: 11px; font-weight: 700;">Suraksha Scam & OTP Shield Active</div>
             <div style="color: #9BA0AE; font-size: 9px;">Zero Screen-Share Leakage • Encrypted Local Vault</div>
           </div>
           <span style="font-size: 14px;">🛡️</span>
