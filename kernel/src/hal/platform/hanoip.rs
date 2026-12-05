@@ -496,72 +496,59 @@ pub struct HanoipDmaAllocator;
 
 impl DmaAllocator for HanoipDmaAllocator {
     fn allocate_coherent(&mut self, size_bytes: usize, alignment: usize) -> Result<(u64, usize), HalError> {
-        if size_bytes == 0 {
-            return Err(HalError::DmaOutOfMemory);
-        }
-        if !alignment.is_power_of_two() {
-            return Err(HalError::DmaAlignmentError);
-        }
-        Ok((HANOIP_DMA_BASE, size_bytes))
+        super::hanoip_resources::alloc_coherent_dma(size_bytes, alignment)
     }
 
-    fn free_coherent(&mut self, _paddr: u64, _size_bytes: usize) -> Result<(), HalError> {
-        Ok(())
+    fn free_coherent(&mut self, paddr: u64, size_bytes: usize) -> Result<(), HalError> {
+        super::hanoip_resources::free_coherent_dma(paddr, size_bytes)
     }
 
-    fn flush_cache(&self, _paddr: u64, _size_bytes: usize) -> Result<(), HalError> {
-        #[cfg(not(test))]
-        unsafe { core::arch::asm!("dsb sy", options(nostack)); }
-        Ok(())
+    fn flush_cache(&self, paddr: u64, size_bytes: usize) -> Result<(), HalError> {
+        super::hanoip_resources::clean_dcache_phys_range(paddr, size_bytes)
     }
 
-    fn invalidate_cache(&self, _paddr: u64, _size_bytes: usize) -> Result<(), HalError> {
-        #[cfg(not(test))]
-        unsafe { core::arch::asm!("dsb sy", options(nostack)); }
-        Ok(())
+    fn invalidate_cache(&self, paddr: u64, size_bytes: usize) -> Result<(), HalError> {
+        super::hanoip_resources::flush_inv_dcache_phys_range(paddr, size_bytes)
     }
 }
 
-/// Qualcomm GCC (Global Clock Controller) interface.
+/// Qualcomm GCC (Global Clock Controller) interface backed by `hanoip_resources`.
 #[derive(Debug, Clone)]
 pub struct HanoipClockReset;
 
 impl ClockResetController for HanoipClockReset {
-    fn enable_clock(&mut self, _clock_id: u32) -> Result<(), HalError> {
-        Ok(())
+    fn enable_clock(&mut self, clock_id: u32) -> Result<(), HalError> {
+        super::hanoip_resources::enable_managed_clock(clock_id)
     }
 
-    fn disable_clock(&mut self, _clock_id: u32) -> Result<(), HalError> {
-        Ok(())
+    fn disable_clock(&mut self, clock_id: u32) -> Result<(), HalError> {
+        super::hanoip_resources::disable_managed_clock(clock_id)
     }
 
-    fn assert_reset(&mut self, _reset_id: u32) -> Result<(), HalError> {
-        Ok(())
+    fn assert_reset(&mut self, reset_id: u32) -> Result<(), HalError> {
+        super::hanoip_resources::reset_managed_block(reset_id, true)
     }
 
-    fn deassert_reset(&mut self, _reset_id: u32) -> Result<(), HalError> {
-        Ok(())
+    fn deassert_reset(&mut self, reset_id: u32) -> Result<(), HalError> {
+        super::hanoip_resources::reset_managed_block(reset_id, false)
     }
 
     fn get_frequency_hz(&self, clock_id: u32) -> Result<u64, HalError> {
-        match clock_id {
-            1 => Ok(19_200_000), // Qualcomm TCXO 19.2 MHz
-            _ => Ok(100_000_000),
-        }
+        super::hanoip_resources::get_managed_clock_rate_hz(clock_id)
     }
 }
 
-/// Qualcomm RPMh / PSCI power controller descriptor.
+/// Qualcomm GCC/DISP_CC GDSC power domain controller backed by `hanoip_resources`.
 #[derive(Debug, Clone)]
 pub struct HanoipPower;
 
 impl PowerController for HanoipPower {
-    fn set_domain_power(&mut self, _domain_id: u32, _state: PowerState) -> Result<(), HalError> {
-        Ok(())
+    fn set_domain_power(&mut self, domain_id: u32, state: PowerState) -> Result<(), HalError> {
+        super::hanoip_resources::set_managed_power_domain(domain_id, state)
     }
 
-    fn get_domain_power(&self, _domain_id: u32) -> Result<PowerState, HalError> {
-        Ok(PowerState::Active)
+    fn get_domain_power(&self, domain_id: u32) -> Result<PowerState, HalError> {
+        super::hanoip_resources::get_managed_power_domain(domain_id)
     }
 }
 
@@ -606,7 +593,8 @@ impl HalDevice for HanoipHalDevice {
     }
 }
 
-/// Triggers an ARM PSCI v1.0 `SYSTEM_RESET` (`0x8400_0009`) warm restart via SM7150 EL3 `smc #0`.
+/// Triggers an ARM PSCI v1.0 `SYSTEM_RESET` (`0x8400_0009`) warm restart via SM7150 EL3 `smc #0`,
+/// with `MPM_PS_HOLD` (`0x0C26_4000 = 0`) fallback if EL3 PSCI returns.
 pub fn psci_system_reset() -> ! {
     #[cfg(all(not(test), target_arch = "aarch64"))]
     unsafe {
@@ -620,6 +608,13 @@ pub fn psci_system_reset() -> ! {
             options(nomem, nostack)
         );
     }
+    #[cfg(not(test))]
+    {
+        for _ in 0..200_000 {
+            core::hint::spin_loop();
+        }
+        super::hanoip_resources::deassert_ps_hold();
+    }
     loop {
         #[cfg(all(not(test), target_arch = "aarch64"))]
         unsafe {
@@ -630,8 +625,23 @@ pub fn psci_system_reset() -> ! {
     }
 }
 
-/// Triggers an ARM PSCI v1.0 `SYSTEM_OFF` (`0x8400_0008`) clean shutdown via SM7150 EL3 `smc #0`.
+/// Writes Qualcomm ABL `bootloader` restart magic into MSM IMEM (`0x146AA65C`)
+/// and issues ARM PSCI `SYSTEM_RESET` (`0x8400_0009`) to enter `fastboot` cleanly.
+pub fn psci_reboot_bootloader() -> ! {
+    #[cfg(not(test))]
+    {
+        let _ = super::hanoip_resources::arm_imem_reboot_bootloader();
+    }
+    psci_system_reset()
+}
+
+/// Triggers an ARM PSCI v1.0 `SYSTEM_OFF` (`0x8400_0008`) clean shutdown via SM7150 EL3 `smc #0`,
+/// with `MPM_PS_HOLD` (`0x0C26_4000 = 0`) fallback if EL3 PSCI returns.
 pub fn psci_system_off() -> ! {
+    #[cfg(not(test))]
+    {
+        super::hanoip_resources::clear_imem_restart_reason();
+    }
     #[cfg(all(not(test), target_arch = "aarch64"))]
     unsafe {
         core::arch::asm!(
@@ -643,6 +653,13 @@ pub fn psci_system_off() -> ! {
             in("x3") 0_u64,
             options(nomem, nostack)
         );
+    }
+    #[cfg(not(test))]
+    {
+        for _ in 0..200_000 {
+            core::hint::spin_loop();
+        }
+        super::hanoip_resources::deassert_ps_hold();
     }
     loop {
         #[cfg(all(not(test), target_arch = "aarch64"))]
@@ -680,5 +697,19 @@ mod tests {
         let mut irq = HanoipIrqController;
         assert!(irq.register_handler(18, 1).is_ok());
         assert!(irq.register_handler(1023, 1).is_err());
+
+        let mut dma = HanoipDmaAllocator;
+        let (a1, sz1) = dma.allocate_coherent(512, 64).expect("dma1");
+        let (a2, sz2) = dma.allocate_coherent(512, 64).expect("dma2");
+        assert_ne!(a1, a2);
+        assert!(dma.flush_cache(a1, sz1).is_ok());
+        assert!(dma.invalidate_cache(a1, sz1).is_ok());
+        assert!(dma.free_coherent(a1, sz1).is_ok());
+        assert!(dma.free_coherent(a2, sz2).is_ok());
+
+        let mut clk = HanoipClockReset;
+        assert_eq!(clk.get_frequency_hz(super::hanoip_resources::ClockId::Wrap0Se3Uart as u32), Ok(19_200_000));
+        assert!(clk.enable_clock(super::hanoip_resources::ClockId::Usb30PrimMaster as u32).is_ok());
+        assert!(clk.disable_clock(super::hanoip_resources::ClockId::Usb30PrimMaster as u32).is_ok());
     }
 }

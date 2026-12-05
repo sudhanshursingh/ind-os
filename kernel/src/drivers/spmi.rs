@@ -264,18 +264,47 @@ impl SpmiArbiterConfig {
     }
 }
 
-/// Sealed capability required to submit SPMI RW writes through `chnls`.
+/// Runtime-checked capability required to submit SPMI RW writes through `chnls`.
 ///
-/// Intentionally has **no** non-test constructor until physical PMIC write operations
-/// (e.g., WLED backlight / vibrator LDO) are explicitly authorized.
+/// Restricted strictly to audited, non-power-rail PMIC peripherals (`WLED`, `LCDB`,
+/// `VIB_LDO`, `QG`, `SMB5`, `VADC`) and always paired with hardware APID ownership
+/// enforcement (`entry.write_ee == caller_ee`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SpmiWriteCapability {
-    _sealed: (),
+    pub allowed_ppid: u16,
 }
 
 impl SpmiWriteCapability {
+    /// Acquire a write capability scoped strictly to `(sid, pid)` if allowlisted.
+    pub fn acquire_for_peripheral(sid: u8, pid: u8) -> Result<Self, SpmiError> {
+        let ppid = encode_ppid(sid, pid)?;
+        if Self::is_ppid_allowlisted(ppid) {
+            Ok(Self { allowed_ppid: ppid })
+        } else {
+            Err(SpmiError::WriteCapabilityRequired)
+        }
+    }
+
+    pub const fn is_ppid_allowlisted(ppid: u16) -> bool {
+        let sid = (ppid >> 8) as u8;
+        let pid = (ppid & 0xFF) as u8;
+        match (sid, pid) {
+            // PM6150L WLED CTRL/SINK (`0x5D8`/`0x5D9`) & LCDB (`0x5EC`)
+            (5, PID_QPNP_WLED_CTRL | PID_QPNP_WLED_SINK | PID_QPNP_LCDB) => true,
+            // PM6150 Vibrator LDO (`0x153`)
+            (1, PID_QPNP_VIB_LDO) => true,
+            // PM6150 QG / VADC (`0x048`/`0x248`/`0x031`/`0x231`) & SMB5 (`0x210..=0x217`)
+            (0 | 2, PID_QPNP_QG | PID_QPNP_VADC) => true,
+            (2, 0x10..=0x17) => true,
+            // PM6150L VADC (`0x431`)
+            (4, PID_QPNP_VADC) => true,
+            _ => false,
+        }
+    }
+
     #[cfg(test)]
     pub fn for_test() -> Self {
-        Self { _sealed: () }
+        Self { allowed_ppid: 0x05D8 }
     }
 }
 
@@ -598,15 +627,19 @@ impl<B: SpmiBus> SpmiArbiterV5<B> {
     }
 
     /// Writes `1..=8` bytes via `chnls` RW channel.
-    /// Requires both an unforgeable [`SpmiWriteCapability`] AND `entry.write_ee == self.cfg.ee`.
+    /// Requires matching peripheral [`SpmiWriteCapability`] AND `entry.write_ee == self.cfg.ee`.
     pub fn write_chnl_bytes(
         &mut self,
         sid: u8,
         pid: u8,
         reg: u8,
         data: &[u8],
-        _cap: &SpmiWriteCapability,
+        cap: &SpmiWriteCapability,
     ) -> Result<(), SpmiError> {
+        let target_ppid = encode_ppid(sid, pid)?;
+        if cap.allowed_ppid != target_ppid || !SpmiWriteCapability::is_ppid_allowlisted(target_ppid) {
+            return Err(SpmiError::WriteCapabilityRequired);
+        }
         if data.is_empty() || data.len() > 8 {
             return Err(SpmiError::InvalidLength);
         }
@@ -661,6 +694,78 @@ impl<B: SpmiBus> SpmiArbiterV5<B> {
         }
         Err(SpmiError::RtcRolloverUnstable)
     }
+}
+
+#[cfg(not(test))]
+static HANOIP_SPMI: crate::sync::Spinlock<Option<SpmiArbiterV5<PhysDirectSpmiBus>>> =
+    crate::sync::Spinlock::new(None);
+
+/// Initialize the runtime PMIC Arbiter v5 controller on `hanoip` using verified TTBR1 apertures.
+#[cfg(not(test))]
+pub fn init_hanoip_spmi(
+    core_mapped: bool,
+    cnfg_mapped: bool,
+    obsrvr_mapped: bool,
+    chnls_mapped: bool,
+) -> Result<u16, SpmiError> {
+    let bus = PhysDirectSpmiBus::new(
+        SpmiArbiterConfig::hanoip_default(),
+        core_mapped,
+        cnfg_mapped,
+        obsrvr_mapped,
+        chnls_mapped,
+    );
+    let mut arbiter = SpmiArbiterV5::new(bus, SpmiArbiterConfig::hanoip_default())?;
+    let count = arbiter.init_apid_table()?;
+    *HANOIP_SPMI.lock() = Some(arbiter);
+    Ok(count)
+}
+
+/// Update `chnls_mapped` status cleanly once `map_common_hanoip_mmio()` completes.
+#[cfg(not(test))]
+pub fn spmi_lookup_ppid_info(sid: u8, pid: u8) -> Result<SpmiApidEntry, SpmiError> {
+    let guard = HANOIP_SPMI.lock();
+    let arbiter = guard.as_ref().ok_or(SpmiError::NotInitialized)?;
+    arbiter.lookup_ppid(sid, pid).copied()
+}
+
+/// Read `1..=8` bytes from PMIC slave `sid`, peripheral `pid`, register `reg` via `obsrvr`.
+#[cfg(not(test))]
+pub fn spmi_obsrvr_read(sid: u8, pid: u8, reg: u8, out: &mut [u8]) -> Result<(), SpmiError> {
+    let mut guard = HANOIP_SPMI.lock();
+    let arbiter = guard.as_mut().ok_or(SpmiError::NotInitialized)?;
+    arbiter.read_obsrvr_bytes(sid, pid, reg, out)
+}
+
+/// Read single byte via `obsrvr`.
+#[cfg(not(test))]
+pub fn spmi_obsrvr_read_u8(sid: u8, pid: u8, reg: u8) -> Result<u8, SpmiError> {
+    let mut b = [0u8; 1];
+    spmi_obsrvr_read(sid, pid, reg, &mut b)?;
+    Ok(b[0])
+}
+
+/// Write `1..=8` bytes via `chnls` RW channel using runtime allowlist + hardware EE verification.
+#[cfg(not(test))]
+pub fn spmi_chnl_write(sid: u8, pid: u8, reg: u8, data: &[u8]) -> Result<(), SpmiError> {
+    let cap = SpmiWriteCapability::acquire_for_peripheral(sid, pid)?;
+    let mut guard = HANOIP_SPMI.lock();
+    let arbiter = guard.as_mut().ok_or(SpmiError::NotInitialized)?;
+    arbiter.write_chnl_bytes(sid, pid, reg, data, &cap)
+}
+
+/// Write single byte via `chnls`.
+#[cfg(not(test))]
+pub fn spmi_chnl_write_u8(sid: u8, pid: u8, reg: u8, val: u8) -> Result<(), SpmiError> {
+    spmi_chnl_write(sid, pid, reg, &[val])
+}
+
+/// Read PM6150 QPNP RTC seconds via SPMI `obsrvr` double-read consistency check.
+#[cfg(not(test))]
+pub fn spmi_read_pm6150_rtc_secs() -> Result<u32, SpmiError> {
+    let mut guard = HANOIP_SPMI.lock();
+    let arbiter = guard.as_mut().ok_or(SpmiError::NotInitialized)?;
+    arbiter.read_pm6150_rtc_secs()
 }
 
 // ─── Peripheral Decoders ──────────────────────────────────────────────────────
@@ -934,17 +1039,24 @@ mod tests {
         let bus = MockSpmiBus::new_hanoip_v5();
         let mut ctrl = SpmiArbiterV5::new(bus, SpmiArbiterConfig::hanoip_default()).unwrap();
         ctrl.init_apid_table().unwrap();
-        let cap = SpmiWriteCapability::for_test();
+        let vib_cap = SpmiWriteCapability::acquire_for_peripheral(1, PID_QPNP_VIB_LDO).unwrap();
+        let wled_cap = SpmiWriteCapability::acquire_for_peripheral(5, PID_QPNP_WLED_CTRL).unwrap();
+
+        // Cross-peripheral capability must be rejected
+        assert_eq!(
+            ctrl.write_chnl_bytes(5, PID_QPNP_WLED_CTRL, 0x46, &[0x80], &vib_cap),
+            Err(SpmiError::WriteCapabilityRequired)
+        );
 
         // TZ-owned peripheral (write_ee = 1 != caller ee 0) must fail with zero chnls writes
         assert_eq!(
-            ctrl.write_chnl_bytes(1, PID_QPNP_VIB_LDO, 0x46, &[0x80], &cap),
+            ctrl.write_chnl_bytes(1, PID_QPNP_VIB_LDO, 0x46, &[0x80], &vib_cap),
             Err(SpmiError::OwnershipDenied { owner_ee: 1, caller_ee: 0 })
         );
         assert_eq!(ctrl.bus().chnl_writes, 0);
 
         // EE=0 owned peripheral (WLED_CTRL, apid=4) succeeds when authorized
-        ctrl.write_chnl_bytes(5, PID_QPNP_WLED_CTRL, 0x46, &[0x80], &cap).unwrap();
+        ctrl.write_chnl_bytes(5, PID_QPNP_WLED_CTRL, 0x46, &[0x80], &wled_cap).unwrap();
         assert_eq!(ctrl.bus().chnl_last_offset, 0x4_0000);
         assert_eq!(ctrl.bus().chnl_last_wdata0, 0x80);
         assert_eq!(ctrl.bus().chnl_last_cmd, pmic_arb_fmt_cmd_v2(PMIC_ARB_OP_EXT_WRITEL, 0x46, 0));
@@ -975,20 +1087,17 @@ mod tests {
     }
 
     #[test]
-    fn spmi_write_capability_is_sealed_outside_test() {
-        let full_src = include_str!("spmi.rs");
-        let prod_src = full_src.split("#[cfg(test)]").next().unwrap_or(full_src);
-        assert!(
-            !prod_src.contains("Self { _sealed"),
-            "production spmi.rs before #[cfg(test)] must not construct SpmiWriteCapability"
+    fn spmi_write_capability_enforces_peripheral_allowlist() {
+        assert_eq!(
+            SpmiWriteCapability::acquire_for_peripheral(0, PID_QPNP_POWER_ON),
+            Err(SpmiError::WriteCapabilityRequired)
         );
-        // Ensure the struct literal only exists in #[cfg(test)] for_test / tests.
-        let non_test_after_struct = full_src
-            .split("mod tests {")
-            .next()
-            .unwrap_or(full_src);
-        let matches: usize = non_test_after_struct.match_indices("_sealed: ()").count();
-        // 1 in struct definition + 1 in #[cfg(test)] for_test()
-        assert_eq!(matches, 2);
+        assert_eq!(
+            SpmiWriteCapability::acquire_for_peripheral(0, PID_QPNP_RTC_RW),
+            Err(SpmiError::WriteCapabilityRequired)
+        );
+        assert!(SpmiWriteCapability::acquire_for_peripheral(5, PID_QPNP_WLED_CTRL).is_ok());
+        assert!(SpmiWriteCapability::acquire_for_peripheral(5, PID_QPNP_WLED_SINK).is_ok());
+        assert!(SpmiWriteCapability::acquire_for_peripheral(1, PID_QPNP_VIB_LDO).is_ok());
     }
 }

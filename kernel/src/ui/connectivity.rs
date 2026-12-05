@@ -110,14 +110,14 @@ impl WifiRadioPhase {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Disabled => "Off",
-            Self::HardwareUnavailable => "HW Pending",
-            Self::Enabling => "Enabling...",
+            Self::HardwareUnavailable => "Not started",
+            Self::Enabling => "Starting",
             Self::Ready => "Ready",
-            Self::Scanning => "Scanning...",
-            Self::Authenticating => "Authenticating...",
+            Self::Scanning => "Scanning",
+            Self::Authenticating => "Connecting...",
             Self::DhcpWait => "DHCP Wait...",
             Self::Connected => "Connected",
-            Self::ErrorTimeout => "Timed Out",
+            Self::ErrorTimeout => "Failed",
         }
     }
 }
@@ -336,6 +336,17 @@ impl WifiConfigState {
         self.active_field = WifiEditorField::Ssid;
         self.last_error = None;
         self.view = WifiView::AddProfile;
+    }
+
+    pub fn begin_add_profile_with(&mut self, ssid: &str, security: WifiSecurityKind) {
+        self.begin_add_profile();
+        self.draft_ssid_len = copy_ascii_clean(ssid.trim(), &mut self.draft_ssid);
+        self.draft_security = security;
+        self.active_field = if security.requires_psk() && self.draft_ssid_len > 0 {
+            WifiEditorField::Psk
+        } else {
+            WifiEditorField::Ssid
+        };
     }
 
     pub fn draft_push_byte(&mut self, ch: u8) {
@@ -785,13 +796,13 @@ impl BtRadioPhase {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Disabled => "Off",
-            Self::HardwareUnavailable => "HW Pending",
-            Self::HciResetting => "HCI Reset...",
+            Self::HardwareUnavailable => "Not started",
+            Self::HciResetting => "Initializing controller",
             Self::Ready => "Ready",
-            Self::Scanning => "Scanning...",
+            Self::Scanning => "Scanning",
             Self::Pairing => "Pairing...",
             Self::Connected => "Connected",
-            Self::ErrorTimeout => "HCI Timeout",
+            Self::ErrorTimeout => "Failed",
         }
     }
 }
@@ -826,6 +837,7 @@ pub struct BtPairedDevice {
     pub id: u32,
     pub active: bool,
     pub auto_connect: bool,
+    pub is_ble: bool,
     pub class: BtDeviceClass,
     pub link_key_present: bool,
     pub addr: [u8; 6],
@@ -839,6 +851,7 @@ impl BtPairedDevice {
             id: 0,
             active: false,
             auto_connect: false,
+            is_ble: true,
             class: BtDeviceClass::Peripheral,
             link_key_present: false,
             addr: [0; 6],
@@ -855,6 +868,7 @@ impl BtPairedDevice {
         self.id = 0;
         self.active = false;
         self.auto_connect = false;
+        self.is_ble = false;
         self.class = BtDeviceClass::Peripheral;
         self.link_key_present = false;
         self.addr.fill(0);
@@ -947,6 +961,17 @@ impl BtConfigState {
         class: BtDeviceClass,
         auto_connect: bool,
     ) -> Result<u32, BtError> {
+        self.add_paired_record_with_type(name, addr, class, auto_connect, true)
+    }
+
+    pub fn add_paired_record_with_type(
+        &mut self,
+        name: &str,
+        addr: [u8; 6],
+        class: BtDeviceClass,
+        auto_connect: bool,
+        is_ble: bool,
+    ) -> Result<u32, BtError> {
         let trim = name.trim();
         if trim.is_empty() {
             return Err(BtError::EmptyName);
@@ -955,6 +980,7 @@ impl BtConfigState {
             existing.name_len = copy_ascii_clean(trim, &mut existing.name);
             existing.class = class;
             existing.auto_connect = auto_connect;
+            existing.is_ble = is_ble;
             return Ok(existing.id);
         }
         let Some(slot) = self.devices.iter().position(|d| !d.active) else {
@@ -967,6 +993,7 @@ impl BtConfigState {
         dev.active = true;
         dev.auto_connect = auto_connect;
         dev.class = class;
+        dev.is_ble = is_ble;
         dev.link_key_present = false;
         dev.addr = addr;
         dev.name_len = copy_ascii_clean(trim, &mut dev.name);
@@ -1135,7 +1162,9 @@ impl BtConfigState {
             let d = &self.devices[i];
             let base = NETCFG_WIFI_LEN + i * BT_SLOT_BYTES;
             payload[base..base + 4].copy_from_slice(&d.id.to_le_bytes());
-            payload[base + 4] = u8::from(d.active) | (u8::from(d.auto_connect) << 1);
+            payload[base + 4] = u8::from(d.active)
+                | (u8::from(d.auto_connect) << 1)
+                | (u8::from(!d.is_ble) << 2);
             payload[base + 5] = d.class as u8;
             payload[base + 6] = d.name_len;
             payload[base + 7] = u8::from(d.link_key_present);
@@ -1167,6 +1196,7 @@ impl BtConfigState {
                 ]);
                 d.active = true;
                 d.auto_connect = (flags & 2) != 0;
+                d.is_ble = (flags & 4) == 0;
                 d.class = BtDeviceClass::from_code(payload[base + 5]);
                 d.name_len = payload[base + 6].min(BT_NAME_CAP as u8);
                 d.link_key_present = payload[base + 7] != 0;

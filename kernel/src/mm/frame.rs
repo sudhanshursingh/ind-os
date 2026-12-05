@@ -196,6 +196,43 @@ impl PageFrameAllocator {
         self.total_frames.saturating_sub(self.allocated_count)
     }
 
+    /// Allocate `count` physically contiguous 16 KB frames cleanly from the bitmap.
+    pub fn alloc_contiguous_frames(&mut self, count: usize) -> Result<PhysFrame, MemoryError> {
+        if count == 0 {
+            return Err(MemoryError::InvalidFrameAddress(0));
+        }
+        if count == 1 {
+            return self.alloc_frame();
+        }
+        if count > self.total_frames {
+            return Err(MemoryError::OutOfMemory);
+        }
+
+        let mut run = 0usize;
+        let mut run_start = 0usize;
+        for idx in 0..self.total_frames {
+            let word = idx / 64;
+            let bit = idx % 64;
+            if (self.bitmap[word] & (1 << bit)) == 0 {
+                if run == 0 {
+                    run_start = idx;
+                }
+                run += 1;
+                if run == count {
+                    for mark_idx in run_start..run_start + count {
+                        self.bitmap[mark_idx / 64] |= 1 << (mark_idx % 64);
+                    }
+                    self.allocated_count += count;
+                    return Ok(PhysFrame(self.ram_base + (run_start * PAGE_SIZE)));
+                }
+            } else {
+                run = 0;
+            }
+        }
+
+        Err(MemoryError::OutOfMemory)
+    }
+
     pub fn is_frame_allocated(&self, frame: PhysFrame) -> bool {
         if let Some(idx) = self.addr_to_frame_idx(frame.addr()) {
             let word = idx / 64;
@@ -292,5 +329,25 @@ mod tests {
         // Tail padding / overflow range check
         assert!(!alloc.is_range_allocatable(0x8002_0000, PAGE_SIZE));
         assert!(!alloc.is_range_allocatable(usize::MAX - 0x100, 0x200));
+    }
+
+    #[test]
+    fn test_alloc_contiguous_frames_skips_reserved_holes() {
+        let mut alloc = PageFrameAllocator::new();
+        // 8 frames: [0x8040_0000 .. 0x8042_0000)
+        alloc.init(0x8040_0000, 8 * PAGE_SIZE);
+        // Reserve frame #1 -> single hole leaves frame #0 isolated, contiguous run of 3 must start at frame #2 (0x8040_8000)
+        alloc.mark_reserved(0x8040_4000, PAGE_SIZE);
+        let run3 = alloc.alloc_contiguous_frames(3).expect("contiguous 3 frames should succeed");
+        assert_eq!(run3.addr(), 0x8040_8000);
+        assert!(alloc.is_frame_allocated(PhysFrame::from_addr(0x8040_8000)));
+        assert!(alloc.is_frame_allocated(PhysFrame::from_addr(0x8040_C000)));
+        assert!(alloc.is_frame_allocated(PhysFrame::from_addr(0x8041_0000)));
+        // Only 3 contiguous frames remain (#5..#7), so asking for 4 fails cleanly
+        assert_eq!(alloc.alloc_contiguous_frames(4), Err(MemoryError::OutOfMemory));
+        // Free middle frame #3 -> max contiguous left at #5..#7 is still 3
+        alloc.free_frame(PhysFrame::from_addr(0x8040_C000)).unwrap();
+        let tail3 = alloc.alloc_contiguous_frames(3).expect("tail 3 frames should succeed");
+        assert_eq!(tail3.addr(), 0x8041_4000);
     }
 }

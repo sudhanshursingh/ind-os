@@ -11,9 +11,11 @@
 pub enum WallClockSource {
     /// Hardware ARM PL031 RTC (`0x0901_0000` on QEMU virt) + `CNTPCT_EL0` progression.
     QemuPl031Rtc,
+    /// Hardware Qualcomm PM6150 QPNP RTC over SPMI v5 + `CNTPCT_EL0` progression.
+    Pm6150Rtc,
     /// Explicitly configured by user via Clock UI + `CNTPCT_EL0` progression.
     UserConfigured,
-    /// No readable hardware RTC and no user clock configured yet (`hanoip` before SPMI driver).
+    /// No readable hardware RTC and no user clock configured yet.
     UnsetMonotonicOnly,
 }
 
@@ -23,6 +25,7 @@ impl WallClockSource {
             Self::UnsetMonotonicOnly => 0,
             Self::QemuPl031Rtc => 1,
             Self::UserConfigured => 2,
+            Self::Pm6150Rtc => 3,
         }
     }
 
@@ -30,6 +33,7 @@ impl WallClockSource {
         match code {
             1 => Self::QemuPl031Rtc,
             2 => Self::UserConfigured,
+            3 => Self::Pm6150Rtc,
             _ => Self::UnsetMonotonicOnly,
         }
     }
@@ -41,6 +45,7 @@ impl WallClockSource {
     pub const fn label(self) -> &'static str {
         match self {
             Self::QemuPl031Rtc => "PL031 RTC + CNTPCT",
+            Self::Pm6150Rtc => "PM6150 RTC + CNTPCT",
             Self::UserConfigured => "Manual + CNTPCT",
             Self::UnsetMonotonicOnly => "UNSET (MONOTONIC)",
         }
@@ -49,6 +54,7 @@ impl WallClockSource {
     pub const fn short_label(self) -> &'static str {
         match self {
             Self::QemuPl031Rtc => "PL031 RTC",
+            Self::Pm6150Rtc => "PM6150 RTC",
             Self::UserConfigured => "Manual Clock",
             Self::UnsetMonotonicOnly => "Time Unset",
         }

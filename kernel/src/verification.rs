@@ -266,6 +266,8 @@ pub fn run_early_bootstrap(dtb_addr: usize) -> (usize, arch::aarch64::CpuFeature
         let _ = kernel_pt_mgr.map_device_mmio_region(0x0AE9_4000, 0x4000);
         // SP-80/82/84: Strictly read-only silicon observer MMIO apertures (SPMI Core, TSENS0/1 SROT+TM, USB DWC3)
         let _ = crate::hal::platform::hanoip_probes::map_hanoip_probe_apertures(&mut kernel_pt_mgr);
+        // Common hardware integration MMIO windows (SPMI chnls/cnfg, MDSS, DSI0, DISP_CC, QUP0, USB PHY, IMEM, SDHCI)
+        let _ = crate::hal::platform::hanoip_resources::map_common_hanoip_mmio(&mut kernel_pt_mgr);
     }
     let _ = crate::time::map_wall_clock_mmio(&mut kernel_pt_mgr);
 
@@ -3603,7 +3605,7 @@ fn run_persistent_os_storage_stage() {
 
     if seed_mode {
         let mut noop = || {};
-        execute_ui_action(&mut ui, UiAction::SelectTheme(ThemeId::IndigoDark), true, &mut noop);
+        execute_ui_action(&mut ui, UiAction::SelectTheme(ThemeId::DaylightCrisp), true, &mut noop);
         execute_ui_action(&mut ui, UiAction::CycleLocale, true, &mut noop); // English -> Hindi
         execute_ui_action(&mut ui, UiAction::CycleTimezone, true, &mut noop); // Ist -> Utc
         execute_ui_action(&mut ui, UiAction::ToggleClock24h, true, &mut noop); // 24h -> 12h
@@ -3691,7 +3693,7 @@ fn run_persistent_os_storage_stage() {
         assert_eq!(boot_rep.loaded_wifi_profiles, 1, "1 persisted Wi-Fi profile expected across reboot");
         assert!(boot_rep.loaded_notes, "notes.db must load across reboot");
         assert_eq!(ui.settings.persistence_posture(), PersistencePosture::IndFsPersistent);
-        assert_eq!(ui.settings.theme(), ThemeId::IndigoDark);
+        assert_eq!(ui.settings.theme(), ThemeId::DaylightCrisp);
         assert_eq!(ui.settings.locale(), LocaleId::Hindi);
         assert_eq!(ui.settings.timezone(), TimezoneId::Utc);
         assert!(!ui.settings.clock_24h());

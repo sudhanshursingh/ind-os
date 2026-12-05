@@ -177,6 +177,12 @@ pub fn init_wall_clock() -> SystemTimeSnapshot {
         "ABSENT ON QEMU VIRT"
     };
 
+    let pmic_rtc_secs = if env!("INDK_PLATFORM") == "hanoip" {
+        crate::drivers::spmi::spmi_read_pm6150_rtc_secs().ok()
+    } else {
+        None
+    };
+
     {
         let mut wc = WALL_CLOCK.lock();
         wc.boot_cntpct = now_ticks;
@@ -189,6 +195,9 @@ pub fn init_wall_clock() -> SystemTimeSnapshot {
         if let (Some(epoch), true) = (rtc_epoch_opt, freq_hz > 0) {
             wc.source = WallClockSource::QemuPl031Rtc;
             wc.anchor_utc_sec = epoch;
+        } else if let (Some(pmic_sec), true) = (pmic_rtc_secs, freq_hz > 0) {
+            wc.source = WallClockSource::Pm6150Rtc;
+            wc.anchor_utc_sec = pmic_sec as i64;
         } else {
             wc.source = WallClockSource::UnsetMonotonicOnly;
             wc.anchor_utc_sec = 0;

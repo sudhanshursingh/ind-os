@@ -3,6 +3,7 @@
 
 pub mod block;
 pub mod crc32;
+pub mod ext4_ro;
 pub mod fsck;
 pub mod indfs;
 pub mod journal;

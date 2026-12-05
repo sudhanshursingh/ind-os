@@ -286,9 +286,9 @@ const fn fnv_mix_u64(mut hash: u64, val: u64) -> u64 {
 
 const fn theme_code(t: ThemeId) -> u64 {
     match t {
-        ThemeId::LightCrisp => 1,
-        ThemeId::IndigoDark => 2,
-        ThemeId::OledBlack => 3,
+        ThemeId::DaylightCrisp => 1,
+        ThemeId::MidnightZero => 2,
+        ThemeId::OledObsidian => 3,
         ThemeId::AmberNight => 4,
     }
 }
@@ -318,9 +318,9 @@ const fn reticle_code(r: ShellReticleMode) -> u64 {
 
 const fn theme_from_code(c: u8) -> Option<ThemeId> {
     match c {
-        1 => Some(ThemeId::LightCrisp),
-        2 => Some(ThemeId::IndigoDark),
-        3 => Some(ThemeId::OledBlack),
+        1 => Some(ThemeId::DaylightCrisp),
+        2 => Some(ThemeId::MidnightZero),
+        3 => Some(ThemeId::OledObsidian),
         4 => Some(ThemeId::AmberNight),
         _ => None,
     }
@@ -410,7 +410,7 @@ impl SystemSettingsStore {
 
     pub const fn new() -> Self {
         let mut s = Self {
-            theme: ThemeId::LightCrisp,
+            theme: ThemeId::MidnightZero,
             text_scale: TextScale::Standard,
             locale: LocaleId::English,
             reticle_mode: ShellReticleMode::PressOrKey,
@@ -576,16 +576,37 @@ impl SystemSettingsStore {
     pub fn effective_palette(&self) -> ThemePalette {
         let mut pal = self.theme.palette();
         if self.high_contrast {
-            pal.text1 = pal.text0;
-            pal.surface_alt = pal.shadow_lip;
-            if self.theme == ThemeId::LightCrisp {
-                pal.border_subtle = 0xFF2B_2860;
-                pal.border_focus = 0xFF1A_1466;
-                pal.disabled_fg = 0xFF4D_4F5C;
-            } else {
-                pal.border_subtle = 0xFFDC_D8FF;
-                pal.border_focus = 0xFFFF_FFFF;
-                pal.disabled_fg = 0xFFB0_B5C8;
+            // Preserve primary-vs-secondary hierarchy and positive well elevation
+            // while boosting structural borders and disabled legibility.
+            match self.theme {
+                ThemeId::DaylightCrisp => {
+                    pal.text1 = 0xFF1E_293B;
+                    pal.surface_alt = 0xFFD9_E4F2;
+                    pal.border_subtle = 0xFF08_0D1A;
+                    pal.border_focus = 0xFF1D_4ED8;
+                    pal.disabled_fg = 0xFF33_4155;
+                }
+                ThemeId::AmberNight => {
+                    pal.text1 = 0xFFF3_E3C3;
+                    pal.surface_alt = 0xFF35_2B1E;
+                    pal.border_subtle = 0xFFFB_BF24;
+                    pal.border_focus = 0xFFFF_F4E0;
+                    pal.disabled_fg = 0xFFD2_BE98;
+                }
+                ThemeId::OledObsidian => {
+                    pal.text1 = 0xFFE2_E8F0;
+                    pal.surface_alt = 0xFF18_233D;
+                    pal.border_subtle = 0xFF93_C5FD;
+                    pal.border_focus = 0xFF22_D3EE;
+                    pal.disabled_fg = 0xFFCB_D5E1;
+                }
+                ThemeId::MidnightZero => {
+                    pal.text1 = 0xFFE2_E8F0;
+                    pal.surface_alt = 0xFF1C_2947;
+                    pal.border_subtle = 0xFF93_C5FD;
+                    pal.border_focus = 0xFF22_D3EE;
+                    pal.disabled_fg = 0xFFCB_D5E1;
+                }
             }
         }
         pal
@@ -1016,7 +1037,7 @@ mod tests {
     fn inv_str_001_002_integrity_capabilities_and_recovery() {
         let mut store = SystemSettingsStore::new();
         assert!(store.verify_integrity());
-        assert_eq!(store.theme(), ThemeId::LightCrisp);
+        assert_eq!(store.theme(), ThemeId::MidnightZero);
         assert_eq!(store.timezone(), crate::ui::clock::TimezoneId::Ist);
         assert!(store.clock_24h());
         assert_eq!(
@@ -1032,12 +1053,12 @@ mod tests {
 
         assert_eq!(store.read_theme(0), Err(StoreError::MissingReadCapability));
         assert_eq!(
-            store.set_theme(CAP_STORE_READ, ThemeId::IndigoDark),
+            store.set_theme(CAP_STORE_READ, ThemeId::DaylightCrisp),
             Err(StoreError::MissingWriteCapability)
         );
 
-        store.set_theme(STORE_ALL_CAPS, ThemeId::IndigoDark).unwrap();
-        assert_eq!(store.read_theme(CAP_STORE_READ).unwrap(), ThemeId::IndigoDark);
+        store.set_theme(STORE_ALL_CAPS, ThemeId::DaylightCrisp).unwrap();
+        assert_eq!(store.read_theme(CAP_STORE_READ).unwrap(), ThemeId::DaylightCrisp);
 
         assert_eq!(
             store.toggle_consent(CAP_STORE_WRITE, ConsentScope::AisAdvisory, 10),
@@ -1063,7 +1084,7 @@ mod tests {
         let rev = store.restore_defaults(CAP_STORE_ADMIN).unwrap();
         assert!(rev > 2);
         assert!(store.verify_integrity());
-        assert_eq!(store.theme(), ThemeId::LightCrisp);
+        assert_eq!(store.theme(), ThemeId::MidnightZero);
         assert_eq!(store.timezone(), crate::ui::clock::TimezoneId::Ist);
         assert!(store.clock_24h());
         assert!(store.is_consent_granted(ConsentScope::AisAdvisory));
@@ -1073,7 +1094,7 @@ mod tests {
     fn settings_block_serialization_and_tamper_rejection() {
         let mut src = SystemSettingsStore::new();
         src.set_persistence_posture(PersistencePosture::IndFsPersistent);
-        src.set_theme(STORE_ALL_CAPS, ThemeId::IndigoDark).unwrap();
+        src.set_theme(STORE_ALL_CAPS, ThemeId::DaylightCrisp).unwrap();
         src.set_locale(STORE_ALL_CAPS, LocaleId::Hindi).unwrap();
         src.set_timezone(STORE_ALL_CAPS, crate::ui::clock::TimezoneId::Utc).unwrap();
         src.set_clock_24h(STORE_ALL_CAPS, false).unwrap();
@@ -1089,7 +1110,7 @@ mod tests {
         let mut dst = SystemSettingsStore::new();
         let rev = dst.deserialize_block(&blk).unwrap();
         assert_eq!(rev, src.revision());
-        assert_eq!(dst.theme(), ThemeId::IndigoDark);
+        assert_eq!(dst.theme(), ThemeId::DaylightCrisp);
         assert_eq!(dst.locale(), LocaleId::Hindi);
         assert_eq!(dst.timezone(), crate::ui::clock::TimezoneId::Utc);
         assert!(!dst.clock_24h());
@@ -1102,7 +1123,7 @@ mod tests {
         // Single bit flip in serialized block must fail CRC32C check atomically.
         blk[24] ^= 0x1;
         assert_eq!(dst.deserialize_block(&blk), Err(StoreError::IntegrityCorrupted));
-        assert_eq!(dst.theme(), ThemeId::IndigoDark);
+        assert_eq!(dst.theme(), ThemeId::DaylightCrisp);
     }
 
     #[test]

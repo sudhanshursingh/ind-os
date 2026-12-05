@@ -10,6 +10,7 @@ pub mod spmi;
 pub mod timer;
 pub mod ufshci;
 pub mod ufs_queue_lifecycle;
+pub mod usb_dwc3;
 pub mod virtio_blk;
 pub mod wcn3990_bt;
 pub mod wcn3990_wifi;

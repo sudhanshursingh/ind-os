@@ -160,6 +160,11 @@ pub extern "C" fn handle_irq_dispatch() -> bool {
             gicv3::end_of_interrupt_ns(irq);
             return true;
         }
+        if gicv3::dispatch_registered_spi(irq) {
+            crate::hal::platform::hanoip_resources::record_hardware_irq_serviced();
+            gicv3::end_of_interrupt_ns(irq);
+            return true;
+        }
         // Quiesce any unexpected active source before EOI to prevent IRQ storms
         UNEXPECTED_INTERRUPTS.fetch_add(1, Ordering::Relaxed);
         gicv3::disable_irq_lockfree(irq);

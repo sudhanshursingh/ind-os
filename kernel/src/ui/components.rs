@@ -5,19 +5,59 @@
 //! chrome for the Status Bar and Navigation Bar.
 
 use crate::ui::font::{
-    char_advance_px, draw_icon, draw_prop_char_aa, measure_str_px, IconKind,
+    char_advance_px, draw_icon, draw_prop_char_aa, draw_unicode_str_aa, measure_str_px, IconKind,
 };
 use crate::ui::notifications::AisSafetyMode;
 use crate::ui::tokens::{
-    ThemePalette, HANOIP_WIDTH, NAV_BAR_H, NAV_BAR_Y, PUNCH_HOLE_X0, PUNCH_HOLE_X1,
-    SCREEN_MARGIN_X, STATUS_BAR_H,
+    ThemePalette, CONTENT_W, HANOIP_WIDTH, MAIN_CANVAS_Y, NAV_BAR_H, NAV_BAR_Y, PUNCH_HOLE_X0,
+    PUNCH_HOLE_X1, RADIUS_L, RADIUS_M, RADIUS_XL, SCREEN_MARGIN_X, STATUS_BAR_H,
 };
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiConditionKind {
+    Loading,
+    Empty,
+    Unavailable,
+    Error,
+}
+
+impl UiConditionKind {
+    pub const fn badge_label(self) -> &'static str {
+        match self {
+            Self::Loading => "Loading",
+            Self::Empty => "Empty",
+            Self::Unavailable => "Unavailable",
+            Self::Error => "Error",
+        }
+    }
+}
 
 pub trait PixelSurface {
     fn width(&self) -> usize;
     fn height(&self) -> usize;
     fn fill_rect(&mut self, x: usize, y: usize, w: usize, h: usize, color: u32);
     fn draw_char(&mut self, x: usize, y: usize, c: u8, color: u32, scale: usize);
+
+    /// Contiguous horizontal span blit (`0xAARRGGBB` words).
+    /// Implementations targeting uncached scanout memory should override this for write-combining throughput.
+    fn blit_row(&mut self, x: usize, y: usize, row: &[u32]) {
+        let w = self.width();
+        let h = self.height();
+        if y >= h || x >= w || row.is_empty() {
+            return;
+        }
+        let max_len = (w - x).min(row.len());
+        let mut i = 0usize;
+        while i < max_len {
+            let color = row[i];
+            let run_start = i;
+            i += 1;
+            while i < max_len && row[i] == color {
+                i += 1;
+            }
+            self.fill_rect(x + run_start, y, i - run_start, 1, color);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -154,7 +194,7 @@ pub fn draw_border<S: PixelSurface + ?Sized>(
     surf.fill_rect(x + w.saturating_sub(t), y, t, h, color);
 }
 
-/// Soft borderless elevated surface card (with optional gentle bottom ambient lip and press/focus highlight).
+/// Crisp tonal surface card framed by subtle border (`INV-TOK-001` Appendix A.2 — zero offset drop shadow).
 pub fn draw_elevated_card<S: PixelSurface + ?Sized>(
     surf: &mut S,
     x: usize,
@@ -168,12 +208,46 @@ pub fn draw_elevated_card<S: PixelSurface + ?Sized>(
     pal: &ThemePalette,
 ) {
     let fill = if pressed { pal.accent_soft } else { bg };
-    if !pressed {
-        fill_rounded_rect(surf, x + 2, y + 3, w.saturating_sub(4), h, radius, pal.shadow_lip);
-    }
     fill_rounded_rect(surf, x, y, w, h, radius, fill);
     if pressed || focused {
         draw_rounded_ring(surf, x, y, w, h, radius, 3, pal.border_focus);
+    } else if pal.border_subtle != fill {
+        draw_rounded_ring(surf, x, y, w, h, radius, 1, pal.border_subtle);
+    }
+}
+
+/// Renders the restrained official 5-stop Ind OS brand spectrum pill (`Cyan -> Blue -> Emerald -> Gold -> Orange`).
+pub fn draw_brand_spectrum_bar<S: PixelSurface + ?Sized>(
+    surf: &mut S,
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+) {
+    use crate::ui::tokens::{
+        BRAND_TOK_BLUE, BRAND_TOK_CYAN, BRAND_TOK_EMERALD, BRAND_TOK_GOLD, BRAND_TOK_ORANGE,
+    };
+    if w == 0 || h == 0 || x >= surf.width() || y >= surf.height() {
+        return;
+    }
+    let span = w.min(surf.width() - x).min(1024);
+    let ch = h.min(surf.height() - y);
+    let mut row_buf = [BRAND_TOK_BLUE; 1024];
+    let denom = span.saturating_sub(1).max(1) as u32;
+    for i in 0..span {
+        let p = ((i as u32) * 1000) / denom;
+        row_buf[i] = if p < 280 {
+            mix_rgb(BRAND_TOK_BLUE, BRAND_TOK_CYAN, (p * 255) / 280)
+        } else if p < 580 {
+            mix_rgb(BRAND_TOK_EMERALD, BRAND_TOK_BLUE, ((p - 280) * 255) / 300)
+        } else if p < 800 {
+            mix_rgb(BRAND_TOK_GOLD, BRAND_TOK_EMERALD, ((p - 580) * 255) / 220)
+        } else {
+            mix_rgb(BRAND_TOK_ORANGE, BRAND_TOK_GOLD, ((p - 800) * 255) / 200)
+        };
+    }
+    for r in 0..ch {
+        surf.blit_row(x, y + r, &row_buf[..span]);
     }
 }
 
@@ -214,7 +288,7 @@ pub fn draw_string_centered_aa<S: PixelSurface + ?Sized>(
     scale: usize,
 ) {
     let tw = measure_str_px(text, scale);
-    let th = 12 * scale;
+    let th = crate::ui::font::prop_cell_height_px(scale);
     let px = rx + rw.saturating_sub(tw) / 2;
     let py = ry + rh.saturating_sub(th) / 2;
     draw_string_aa(surf, px, py, text, fg, bg_hint, scale);
@@ -229,6 +303,10 @@ pub fn draw_mono_string<S: PixelSurface + ?Sized>(
     color: u32,
     scale: usize,
 ) {
+    if !text.is_ascii() {
+        draw_unicode_str_aa(surf, x, y, text, color, None, scale);
+        return;
+    }
     let adv = char_advance_px(scale);
     let max_w = surf.width();
     let mut cx = x;
@@ -275,14 +353,14 @@ pub fn draw_pill_button<S: PixelSurface + ?Sized>(
     let (bg, fg) = match role {
         ButtonRole::Primary => {
             if pressed {
-                (pal.border_focus, pal.on_accent)
+                (mix_rgb(pal.cyan, pal.accent, 64), pal.on_accent)
             } else {
                 (pal.accent, pal.on_accent)
             }
         }
         ButtonRole::Secondary => {
             if pressed {
-                (pal.accent_soft, pal.accent)
+                (pal.accent_soft, pal.border_focus)
             } else {
                 (pal.base1, pal.text0)
             }
@@ -294,15 +372,16 @@ pub fn draw_pill_button<S: PixelSurface + ?Sized>(
                 (pal.surface_alt, pal.text0)
             }
         }
-        ButtonRole::Destructive => (pal.surface_alt, pal.alert),
+        ButtonRole::Destructive => (mix_rgb(pal.alert, pal.surface_alt, 38), pal.alert),
         ButtonRole::Unavailable => (pal.disabled_bg, pal.disabled_fg),
     };
-    if role == ButtonRole::Secondary && !pressed {
-        fill_rounded_rect(surf, x + 2, y + 3, w.saturating_sub(4), h, radius, pal.shadow_lip);
-    }
     fill_rounded_rect(surf, x, y, w, h, radius, bg);
-    if focused {
+    if focused || pressed {
         draw_rounded_ring(surf, x, y, w, h, radius, 3, pal.border_focus);
+    } else if role == ButtonRole::Secondary && pal.border_subtle != bg {
+        draw_rounded_ring(surf, x, y, w, h, radius, 1, pal.border_subtle);
+    } else if role == ButtonRole::Destructive {
+        draw_rounded_ring(surf, x, y, w, h, radius, 1, mix_rgb(pal.alert, bg, 110));
     }
     draw_string_centered_aa(surf, x, y, w, h, label, fg, bg, scale);
 }
@@ -444,7 +523,7 @@ pub fn draw_status_bar<S: PixelSurface + ?Sized>(
     clock_24h: bool,
     touch_ready: bool,
     on_home: bool,
-    theme_short: &str,
+    _theme_short: &str,
     unread_notifs: usize,
     dnd_enabled: bool,
     ais_mode: AisSafetyMode,
@@ -461,14 +540,24 @@ pub fn draw_status_bar<S: PixelSurface + ?Sized>(
         "--:--"
     };
 
-    // Left of punch-hole (`x = 36..440`): refined Ind OS signature mark on Home, crisp time in apps
+    // Left of punch-hole (`x = 36..440`): official compact emblem + time on Home, crisp time in apps
     let badge_x = if on_home {
-        fill_rounded_rect(surf, SCREEN_MARGIN_X, 24, 14, 14, 7, pal.accent);
-        draw_string_aa(surf, SCREEN_MARGIN_X + 24, 18, "Ind OS", pal.text0, pal.status_bar_bg, 2);
-        180usize
+        let light_bar = ((pal.status_bar_bg >> 8) & 0xFF) > 0xA0;
+        let logo_mono = if light_bar { Some(pal.text0) } else { None };
+        crate::ui::logo::draw_indos_logo_scaled(
+            surf,
+            SCREEN_MARGIN_X,
+            19,
+            32,
+            25,
+            pal.status_bar_bg,
+            logo_mono,
+        );
+        draw_string_aa(surf, SCREEN_MARGIN_X + 40, 18, clk, pal.text0, pal.status_bar_bg, 2);
+        196usize
     } else {
         draw_string_aa(surf, SCREEN_MARGIN_X, 18, clk, pal.text0, pal.status_bar_bg, 2);
-        196usize
+        180usize
     };
 
     if unread_notifs > 0 {
@@ -481,7 +570,7 @@ pub fn draw_status_bar<S: PixelSurface + ?Sized>(
     // Center camera cutout clearance (`460..620`) explicitly clean
     let _ = (PUNCH_HOLE_X0, PUNCH_HOLE_X1);
 
-    // Right of punch-hole (`x = 640..1044`): clear consumer indicators + pull chevron
+    // Right of punch-hole (`x = 640..1044`): clear consumer indicators + pull chevron (retires theme label)
     match ais_mode {
         AisSafetyMode::Killed => {
             let _ = draw_pill_badge(surf, 650, 15, 34, "AI Off", pal.alert, pal.on_accent, 2);
@@ -491,13 +580,10 @@ pub fn draw_status_bar<S: PixelSurface + ?Sized>(
         }
         AisSafetyMode::Active => {
             if !touch_ready && !on_home {
-                fill_rounded_rect(surf, 760, 26, 10, 10, 5, pal.warn);
+                fill_rounded_rect(surf, 964, 26, 10, 10, 5, pal.warn);
             }
         }
     }
-    let th_w = measure_str_px(theme_short, 2);
-    let th_x = 976usize.saturating_sub(th_w);
-    draw_string_aa(surf, th_x, 18, theme_short, pal.text1, pal.status_bar_bg, 2);
     draw_icon(surf, 996, 16, 32, IconKind::ChevronDown, pal.text1);
 }
 
@@ -531,7 +617,7 @@ pub fn draw_navigation_bar<S: PixelSurface + ?Sized>(
         let fg = if !enabled {
             pal.disabled_fg
         } else if pressed || active {
-            pal.accent
+            pal.border_focus
         } else {
             pal.text1
         };
@@ -569,5 +655,143 @@ pub fn draw_pointer_reticle<S: PixelSurface + ?Sized>(
     draw_rounded_ring(surf, x0, y0, rad * 2 + 1, rad * 2 + 1, rad, if down { 3 } else { 2 }, color);
     if down {
         fill_rounded_rect(surf, px.saturating_sub(4), py.saturating_sub(4), 9, 9, 4, pal.saffron);
+    }
+}
+
+/// Shared UI condition card distinguishing Loading, Empty, Unavailable, and Error states cleanly.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_status_state_card<S: PixelSurface + ?Sized>(
+    surf: &mut S,
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    kind: UiConditionKind,
+    title: &str,
+    detail: &str,
+    hint: Option<&str>,
+    scale: usize,
+    pal: &ThemePalette,
+) {
+    let (card_bg, accent_bar, badge_bg, badge_fg, title_fg) = match kind {
+        UiConditionKind::Loading => (pal.base1, pal.cyan, pal.accent_soft, pal.text0, pal.text0),
+        UiConditionKind::Empty => (pal.surface_alt, pal.border_subtle, pal.base1, pal.text1, pal.text0),
+        UiConditionKind::Unavailable => (pal.disabled_bg, pal.warn, pal.surface_alt, pal.text0, pal.text0),
+        UiConditionKind::Error => (pal.base1, pal.alert, pal.alert, pal.on_accent, pal.alert),
+    };
+    draw_elevated_card(surf, x, y, w, h, RADIUS_L, card_bg, false, false, pal);
+    fill_rounded_rect(surf, x + 16, y + 20, 8, h.saturating_sub(40), 4, accent_bar);
+
+    let bx = x + 40;
+    let bw = draw_pill_badge(surf, bx, y + 22, 38, kind.badge_label(), badge_bg, badge_fg, 2);
+    draw_string_aa(surf, bx + bw + 18, y + 26, title, title_fg, card_bg, scale.min(3));
+    draw_string_aa(surf, bx, y + 78, detail, pal.text1, card_bg, 2);
+
+    if kind == UiConditionKind::Loading && h >= 148 {
+        let track_w = w.saturating_sub(80);
+        fill_rounded_rect(surf, bx, y + 122, track_w, 10, 5, pal.surface_alt);
+        fill_rounded_rect(surf, bx, y + 122, (track_w * 3) / 8, 10, 5, pal.cyan);
+    } else if let Some(h_txt) = hint {
+        let hint_y = y + h.saturating_sub(46);
+        draw_string_aa(surf, bx, hint_y, h_txt, pal.accent, card_bg, 2);
+    }
+}
+
+/// Reusable centered confirmation modal overlay using write-only scrim fill (`zero fb reads`).
+#[allow(clippy::too_many_arguments)]
+pub fn draw_confirm_modal<S: PixelSurface + ?Sized>(
+    surf: &mut S,
+    badge: &str,
+    title: &str,
+    body_line1: &str,
+    body_line2: &str,
+    cancel_label: &str,
+    confirm_label: &str,
+    confirm_role: ButtonRole,
+    cancel_pressed: bool,
+    cancel_focused: bool,
+    confirm_pressed: bool,
+    confirm_focused: bool,
+    scrim_focused: bool,
+    scale: usize,
+    pal: &ThemePalette,
+) {
+    // Write-only darkened backdrop covering main canvas (`y = 64..2332`)
+    surf.fill_rect(
+        0,
+        MAIN_CANVAS_Y,
+        HANOIP_WIDTH,
+        NAV_BAR_Y.saturating_sub(MAIN_CANVAS_Y),
+        pal.shadow_lip,
+    );
+
+    let card_x = SCREEN_MARGIN_X;
+    let card_y = 744usize;
+    let card_w = CONTENT_W;
+    let card_h = 652usize;
+    draw_elevated_card(
+        surf,
+        card_x,
+        card_y,
+        card_w,
+        card_h,
+        RADIUS_XL,
+        pal.base1,
+        false,
+        true,
+        pal,
+    );
+    draw_brand_spectrum_bar(surf, card_x + 40, card_y + 24, card_w - 80, 4);
+
+    let (b_bg, b_fg) = if confirm_role == ButtonRole::Destructive {
+        (pal.saffron_soft, pal.text0)
+    } else {
+        (pal.accent_soft, pal.text0)
+    };
+    let _ = draw_pill_badge(surf, card_x + 40, card_y + 52, 42, badge, b_bg, b_fg, 2);
+    draw_string_aa(surf, card_x + 40, card_y + 120, title, pal.text0, pal.base1, scale.max(3).min(4));
+    draw_string_aa(surf, card_x + 40, card_y + 206, body_line1, pal.text1, pal.base1, 2);
+    draw_string_aa(surf, card_x + 40, card_y + 252, body_line2, pal.text1, pal.base1, 2);
+    draw_string_aa(
+        surf,
+        card_x + 40,
+        card_y + 334,
+        "Tap outside this dialog or press Back to cancel.",
+        pal.text1,
+        pal.base1,
+        2,
+    );
+
+    draw_pill_button(
+        surf,
+        76,
+        1236,
+        448,
+        104,
+        RADIUS_M,
+        cancel_label,
+        ButtonRole::Secondary,
+        cancel_pressed,
+        cancel_focused,
+        scale,
+        pal,
+    );
+    draw_pill_button(
+        surf,
+        556,
+        1236,
+        448,
+        104,
+        RADIUS_M,
+        confirm_label,
+        confirm_role,
+        confirm_pressed,
+        confirm_focused,
+        scale,
+        pal,
+    );
+
+    if scrim_focused {
+        draw_rounded_ring(surf, 16, 80, HANOIP_WIDTH - 32, 648, RADIUS_L, 3, pal.border_focus);
     }
 }

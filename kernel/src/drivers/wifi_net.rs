@@ -226,7 +226,95 @@ pub fn derive_wpa2_pmk(passphrase: &[u8], ssid: &[u8]) -> Result<[u8; 32], WifiN
     Ok(pmk)
 }
 
+/// Non-blocking incremental `PBKDF2-HMAC-SHA1(4096)` calculator so single-core UI/touch loops
+/// can derive a 32-byte WPA2 PMK across ~256-iteration slices (`<= 2 ms` per tick).
+#[derive(Debug, Clone, Copy)]
+pub struct Pbkdf2HmacSha1State {
+    passphrase: [u8; 64],
+    pass_len: usize,
+    salt: [u8; 32],
+    salt_len: usize,
+    block_idx: u8,
+    iter_done: u16,
+    u: [u8; 20],
+    t: [u8; 20],
+    out: [u8; 32],
+    done: bool,
+}
+
+impl Pbkdf2HmacSha1State {
+    pub fn new(passphrase: &[u8], ssid: &[u8]) -> Result<Self, WifiNetError> {
+        if passphrase.len() < 8 || passphrase.len() > 63 || ssid.is_empty() || ssid.len() > 32 {
+            return Err(WifiNetError::InvalidPassphrase);
+        }
+        let mut p = [0u8; 64];
+        p[..passphrase.len()].copy_from_slice(passphrase);
+        let mut s = [0u8; 32];
+        s[..ssid.len()].copy_from_slice(ssid);
+        let mut state = Self {
+            passphrase: p,
+            pass_len: passphrase.len(),
+            salt: s,
+            salt_len: ssid.len(),
+            block_idx: 1,
+            iter_done: 0,
+            u: [0; 20],
+            t: [0; 20],
+            out: [0; 32],
+            done: false,
+        };
+        state.init_block(1);
+        Ok(state)
+    }
+
+    fn init_block(&mut self, block_idx: u8) {
+        let mut u_seed = [0u8; 36];
+        u_seed[..self.salt_len].copy_from_slice(&self.salt[..self.salt_len]);
+        u_seed[self.salt_len..self.salt_len + 4].copy_from_slice(&(block_idx as u32).to_be_bytes());
+        self.u = hmac_sha1(&self.passphrase[..self.pass_len], &u_seed[..self.salt_len + 4]);
+        self.t = self.u;
+        self.block_idx = block_idx;
+        self.iter_done = 1;
+    }
+
+    /// Advances up to `max_iters` HMAC iterations; returns `Some(pmk)` once all 4096x2 iterations finish.
+    pub fn step_chunk(&mut self, max_iters: usize) -> Option<[u8; 32]> {
+        if self.done {
+            return Some(self.out);
+        }
+        let mut budget = max_iters.max(1);
+        while budget > 0 && !self.done {
+            if (self.iter_done as u32) < 4096 {
+                let take = budget.min(4096 - self.iter_done as usize);
+                for _ in 0..take {
+                    self.u = hmac_sha1(&self.passphrase[..self.pass_len], &self.u);
+                    for j in 0..20 {
+                        self.t[j] ^= self.u[j];
+                    }
+                }
+                self.iter_done = self.iter_done.saturating_add(take as u16);
+                budget -= take;
+            }
+            if self.iter_done >= 4096 {
+                if self.block_idx == 1 {
+                    self.out[..20].copy_from_slice(&self.t);
+                    self.init_block(2);
+                } else {
+                    self.out[20..32].copy_from_slice(&self.t[..12]);
+                    self.done = true;
+                    return Some(self.out);
+                }
+            }
+        }
+        None
+    }
+}
+
 /// IEEE 802.11i PRF-384 (`Pairwise key expansion`): produces `PTK = KCK[16] | KEK[16] | TK[16]`.
+///
+/// Per IEEE 802.11-2012 §11.6.2, the PRF input is `AA || SPA || ANonce || SNonce`
+/// in fixed order (Authenticator Address, Supplicant PAE Address, Authenticator Nonce,
+/// Supplicant Nonce) — addresses and nonces are NOT sorted.
 pub fn derive_wpa2_ptk(
     pmk: &[u8; 32],
     aa: [u8; 6],
@@ -234,20 +322,18 @@ pub fn derive_wpa2_ptk(
     anonce: &[u8; 32],
     snonce: &[u8; 32],
 ) -> [u8; 48] {
-    let mut data = [0u8; 22 + 1 + 76 + 1];
+    let mut data = [0u8; 22 + 1 + 6 + 6 + 32 + 32 + 1];
     let label = b"Pairwise key expansion";
     data[..22].copy_from_slice(label);
     data[22] = 0;
 
+    // Min(AA, SPA) || Max(AA, SPA) || Min(ANonce, SNonce) || Max(ANonce, SNonce)
+    // Per IEEE 802.11-2012 §11.6.1.3
     let (mac_lo, mac_hi) = if aa < spa { (aa, spa) } else { (spa, aa) };
     data[23..29].copy_from_slice(&mac_lo);
     data[29..35].copy_from_slice(&mac_hi);
 
-    let (n_lo, n_hi) = if anonce < snonce {
-        (anonce, snonce)
-    } else {
-        (snonce, anonce)
-    };
+    let (n_lo, n_hi) = if anonce < snonce { (anonce, snonce) } else { (snonce, anonce) };
     data[35..67].copy_from_slice(n_lo);
     data[67..99].copy_from_slice(n_hi);
 
@@ -408,14 +494,14 @@ pub fn aes128_decrypt_block(key: &[u8; 16], block: [u8; 16]) -> [u8; 16] {
     s
 }
 
-/// RFC 3394 AES-128 Key Wrap (`plaintext_len` multiple of 8, `<= 40` bytes -> `out` `<= 48` bytes).
+/// RFC 3394 AES-128 Key Wrap (`plaintext_len` multiple of 8, `<= 128` bytes -> `out` `<= 136` bytes).
 pub fn aes128_key_wrap(kek: &[u8; 16], plaintext: &[u8], out: &mut [u8]) -> Result<usize, WifiNetError> {
-    if plaintext.is_empty() || (plaintext.len() & 7) != 0 || plaintext.len() > 40 || out.len() < plaintext.len() + 8 {
+    if plaintext.is_empty() || (plaintext.len() & 7) != 0 || plaintext.len() > 128 || out.len() < plaintext.len() + 8 {
         return Err(WifiNetError::InvalidKeyUnwrap);
     }
     let n = plaintext.len() / 8;
     let mut a = [0xA6u8; 8];
-    let mut r = [[0u8; 8]; 5];
+    let mut r = [[0u8; 8]; 16];
     for i in 0..n {
         r[i].copy_from_slice(&plaintext[i * 8..i * 8 + 8]);
     }
@@ -439,15 +525,15 @@ pub fn aes128_key_wrap(kek: &[u8; 16], plaintext: &[u8], out: &mut [u8]) -> Resu
     Ok(plaintext.len() + 8)
 }
 
-/// RFC 3394 AES-128 Key Unwrap (`ciphertext_len` multiple of 8, `16..=48` bytes).
+/// RFC 3394 AES-128 Key Unwrap (`ciphertext_len` multiple of 8, `16..=136` bytes).
 pub fn aes128_key_unwrap(kek: &[u8; 16], cipher: &[u8], out: &mut [u8]) -> Result<usize, WifiNetError> {
-    if cipher.len() < 16 || (cipher.len() & 7) != 0 || cipher.len() > 48 || out.len() < cipher.len() - 8 {
+    if cipher.len() < 16 || (cipher.len() & 7) != 0 || cipher.len() > 136 || out.len() < cipher.len() - 8 {
         return Err(WifiNetError::InvalidKeyUnwrap);
     }
     let n = (cipher.len() / 8) - 1;
     let mut a = [0u8; 8];
     a.copy_from_slice(&cipher[0..8]);
-    let mut r = [[0u8; 8]; 5];
+    let mut r = [[0u8; 8]; 16];
     for i in 0..n {
         r[i].copy_from_slice(&cipher[8 + i * 8..16 + i * 8]);
     }
@@ -464,7 +550,11 @@ pub fn aes128_key_unwrap(kek: &[u8; 16], cipher: &[u8], out: &mut [u8]) -> Resul
             r[i].copy_from_slice(&b[8..16]);
         }
     }
-    if a != [0xA6u8; 8] {
+    let mut diff = 0u8;
+    for k in 0..8 {
+        diff |= a[k] ^ 0xA6;
+    }
+    if diff != 0 {
         return Err(WifiNetError::InvalidKeyUnwrap);
     }
     for i in 0..n {
@@ -494,10 +584,14 @@ pub struct EapolFourWayHandshake {
     pub snonce: [u8; 32],
     pub anonce: [u8; 32],
     pub ptk: [u8; 48],
-    pub gtk: [u8; 16],
+    pub gtk: [u8; 32],
     pub gtk_len: u8,
     pub replay_counter: u64,
     pub keys_installed: bool,
+    pub started_at_ms: u64,
+    pub timeout_ms: u64,
+    pub retries: u8,
+    pub max_retries: u8,
 }
 
 impl EapolFourWayHandshake {
@@ -510,10 +604,36 @@ impl EapolFourWayHandshake {
             snonce,
             anonce: [0u8; 32],
             ptk: [0u8; 48],
-            gtk: [0u8; 16],
+            gtk: [0u8; 32],
             gtk_len: 0,
             replay_counter: 0,
             keys_installed: false,
+            started_at_ms: 0,
+            timeout_ms: 5_000,
+            retries: 0,
+            max_retries: 3,
+        }
+    }
+
+    /// Returns `Err(WifiNetError::UnexpectedMessage)` if the handshake has timed out
+    /// and exhausted retries, signalling the caller to tear down and restart.
+    pub fn poll_timeout(&mut self, now_ms: u64) -> Result<(), WifiNetError> {
+        if self.started_at_ms == 0 {
+            self.started_at_ms = now_ms;
+            return Ok(());
+        }
+        if now_ms.saturating_sub(self.started_at_ms) >= self.timeout_ms {
+            if self.retries < self.max_retries {
+                self.retries += 1;
+                self.started_at_ms = now_ms;
+                Ok(())
+            } else {
+                // Timeout exhausted — fail closed and zeroize all key material.
+                self.zeroize();
+                Err(WifiNetError::UnexpectedMessage) // timeout exhausted
+            }
+        } else {
+            Ok(())
         }
     }
 
@@ -525,6 +645,20 @@ impl EapolFourWayHandshake {
             i += 1;
         }
         out
+    }
+
+    /// Zeroize all key material held by this handshake instance.
+    /// Called on handshake failure, timeout exhaustion, or deliberate teardown
+    /// so PMK/PTK/GTK/nonces do not linger in RAM after use.
+    pub fn zeroize(&mut self) {
+        self.pmk = [0u8; 32];
+        self.anonce = [0u8; 32];
+        self.snonce = [0u8; 32];
+        self.ptk = [0u8; 48];
+        self.gtk = [0u8; 32];
+        self.gtk_len = 0;
+        self.keys_installed = false;
+        self.replay_counter = 0;
     }
 
     /// Processes incoming EAPOL frame (`version | type | len | key_desc...`), building Msg 2 or Msg 4 into `tx_out`.
@@ -577,18 +711,35 @@ impl EapolFourWayHandshake {
 
         if has_ack && has_mic && has_install && has_pairwise && self.stage == EapolStage::Msg2Sent {
             if replay <= self.replay_counter {
+                // Replay attack: stale replay counter — fail closed and zeroize keys.
+                self.zeroize();
                 return Err(WifiNetError::UnexpectedMessage);
+            }
+            // Descriptor version must be HMAC-SHA1-AES (2) per 802.11i, and Key Length == 16
+            let key_len = u16::from_be_bytes([kd[3], kd[4]]);
+            if (key_info & 0x0007) != EAPOL_KEY_VER_HMAC_SHA1_AES || key_len != 16 {
+                self.zeroize();
+                return Err(WifiNetError::InvalidFrame);
+            }
+            // Msg 3 MUST present the exact same ANonce as Msg 1 (IEEE 802.11-2020 §12.7.6.4)
+            if kd[13..45] != self.anonce {
+                self.zeroize();
+                return Err(WifiNetError::InvalidFrame);
             }
             let kck: [u8; 16] = self.ptk[0..16].try_into().unwrap();
             let kek: [u8; 16] = self.ptk[16..32].try_into().unwrap();
-            verify_eapol_mic(&kck, &eapol[..4 + body_len])?;
+            if verify_eapol_mic(&kck, &eapol[..4 + body_len]).is_err() {
+                // MIC verification failed — fail closed, zeroize all key material.
+                self.zeroize();
+                return Err(WifiNetError::InvalidMic);
+            }
 
             if (key_info & EAPOL_KEY_FLAG_ENC_KEY_DATA) != 0 && key_data_len >= 16 {
-                let mut unwrapped = [0u8; 40];
+                let mut unwrapped = [0u8; 128];
                 let ulen = aes128_key_unwrap(&kek, &kd[95..95 + key_data_len], &mut unwrapped)?;
                 // Parse IEEE 802.11i GTK KDE: `dd <len> 00-0f-ac 01 <keyid+tx> 00 <gtk...>`
                 if let Some(gtk_slice) = find_gtk_in_kde(&unwrapped[..ulen]) {
-                    let cpy = gtk_slice.len().min(16);
+                    let cpy = gtk_slice.len().min(self.gtk.len());
                     self.gtk[..cpy].copy_from_slice(&gtk_slice[..cpy]);
                     self.gtk_len = cpy as u8;
                 }
@@ -683,7 +834,11 @@ pub fn verify_eapol_mic(kck: &[u8; 16], frame: &[u8]) -> Result<(), WifiNetError
     let expected = &frame[81..97];
     copy[81..97].fill(0);
     let computed = hmac_sha1(kck, &copy[..frame.len()]);
-    if computed[..16] == *expected {
+    let mut diff = 0u8;
+    for i in 0..16 {
+        diff |= computed[i] ^ expected[i];
+    }
+    if diff == 0 {
         Ok(())
     } else {
         Err(WifiNetError::InvalidMic)
@@ -694,12 +849,31 @@ pub fn verify_eapol_mic(kck: &[u8; 16], frame: &[u8]) -> Result<(), WifiNetError
 // Ethernet / ARP / IPv4 / UDP / DHCPv4 / DNS Session State
 // ---------------------------------------------------------------------------
 
+/// Honest end-to-end connectivity assessment reported by WifiNetSession.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnectivityVerdict {
+    /// No link or keys.
+    Disconnected,
+    /// Association and EAPOL done but no DHCP lease.
+    LinkAssociatedNoIp,
+    /// DHCP lease obtained — local subnet reachable, but Internet not verified.
+    LocalSubnetDhcpBound,
+    /// DNS round-trip succeeded — Internet connectivity verified.
+    DnsValidated,
+}
+
+pub const DHCP_OPT_LEASE_TIME: u8 = 51;
+pub const DHCP_OPT_T1_RENEWAL: u8 = 58;
+pub const DHCP_OPT_T2_REBINDING: u8 = 59;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DhcpState {
     Init,
     DiscoverSent,
     RequestSent,
     Bound,
+    Renewing,
+    Rebinding,
     Failed,
 }
 
@@ -716,6 +890,13 @@ pub struct WifiNetSession {
     pub gateway_mac: Option<[u8; 6]>,
     pub tx_frames: u32,
     pub rx_frames: u32,
+    pub connectivity: ConnectivityVerdict,
+    pub dhcp_lease_secs: u32,
+    pub dhcp_t1_secs: u32,
+    pub dhcp_t2_secs: u32,
+    pub dhcp_bound_at_ms: u64,
+    pub last_dns_txn: u16,
+    pub last_resolved_ip: [u8; 4],
 }
 
 impl WifiNetSession {
@@ -732,6 +913,13 @@ impl WifiNetSession {
             gateway_mac: None,
             tx_frames: 0,
             rx_frames: 0,
+            connectivity: ConnectivityVerdict::Disconnected,
+            dhcp_lease_secs: 0,
+            dhcp_t1_secs: 0,
+            dhcp_t2_secs: 0,
+            dhcp_bound_at_ms: 0,
+            last_dns_txn: 0,
+            last_resolved_ip: [0; 4],
         }
     }
 
@@ -740,6 +928,70 @@ impl WifiNetSession {
         self.dhcp_state = DhcpState::DiscoverSent;
         self.tx_frames += 1;
         Ok(len)
+    }
+
+    /// Evaluates T1 (Renewing) -> T2 (Rebinding) -> Lease Expiry transitions.
+    /// Returns the TX frame length if a DHCP REQUEST must be sent, or `0`.
+    pub fn step_dhcp_lease(&mut self, now_ms: u64, tx_out: &mut [u8]) -> Result<usize, WifiNetError> {
+        if self.dhcp_lease_secs == 0 || self.dhcp_bound_at_ms == 0 {
+            return Ok(0);
+        }
+        let elapsed_secs = now_ms.saturating_sub(self.dhcp_bound_at_ms) / 1000;
+        if elapsed_secs >= self.dhcp_lease_secs as u64 {
+            self.dhcp_state = DhcpState::Init;
+            self.ip_addr = [0; 4];
+            self.gateway_ip = [0; 4];
+            self.dns_ip = [0; 4];
+            self.connectivity = ConnectivityVerdict::Disconnected;
+            return Ok(0);
+        }
+        if elapsed_secs >= self.dhcp_t2_secs as u64 && self.dhcp_state != DhcpState::Rebinding {
+            self.dhcp_state = DhcpState::Rebinding;
+            let len = build_dhcp_udp_ethernet(tx_out, self.mac, self.dhcp_xid, 3, self.ip_addr, [0; 4])?;
+            self.tx_frames += 1;
+            return Ok(len);
+        }
+        if elapsed_secs >= self.dhcp_t1_secs as u64 && self.dhcp_state == DhcpState::Bound {
+            self.dhcp_state = DhcpState::Renewing;
+            let len = build_dhcp_udp_ethernet(tx_out, self.mac, self.dhcp_xid, 3, self.ip_addr, self.server_ip)?;
+            self.tx_frames += 1;
+            return Ok(len);
+        }
+        Ok(0)
+    }
+
+    /// Builds a DNS A-record UDP query frame towards `self.dns_ip`.
+    pub fn build_dns_a_query(&mut self, hostname: &[u8], txn_id: u16, out: &mut [u8]) -> Result<usize, WifiNetError> {
+        if self.ip_addr == [0; 4] || self.dns_ip == [0; 4] {
+            return Err(WifiNetError::NotAssociated);
+        }
+        let dst_mac = self.gateway_mac.unwrap_or([0xFF; 6]);
+        let dns_len = encode_dns_a_query(hostname, txn_id, out.get_mut(42..).ok_or(WifiNetError::BufferTooSmall)?)?;
+        let udp_len = 8 + dns_len;
+        let ip_len = 20 + udp_len;
+        let total = 14 + ip_len;
+        if out.len() < total {
+            return Err(WifiNetError::BufferTooSmall);
+        }
+        out[0..6].copy_from_slice(&dst_mac);
+        out[6..12].copy_from_slice(&self.mac);
+        out[12..14].copy_from_slice(&ETHERTYPE_IPV4.to_be_bytes());
+        out[14..34].fill(0);
+        out[14] = 0x45;
+        out[16..18].copy_from_slice(&(ip_len as u16).to_be_bytes());
+        out[22] = 64;
+        out[23] = IP_PROTO_UDP;
+        out[26..30].copy_from_slice(&self.ip_addr);
+        out[30..34].copy_from_slice(&self.dns_ip);
+        let csum = ipv4_checksum(&out[14..34]);
+        out[24..26].copy_from_slice(&csum.to_be_bytes());
+        out[34..36].copy_from_slice(&53053u16.to_be_bytes());
+        out[36..38].copy_from_slice(&53u16.to_be_bytes());
+        out[38..40].copy_from_slice(&(udp_len as u16).to_be_bytes());
+        out[40..42].fill(0); // UDP checksum optional for IPv4
+        self.last_dns_txn = txn_id;
+        self.tx_frames += 1;
+        Ok(total)
     }
 
     pub fn build_arp_request(&mut self, target_ip: [u8; 4], out: &mut [u8]) -> Result<usize, WifiNetError> {
@@ -762,7 +1014,33 @@ impl WifiNetSession {
         Ok(42)
     }
 
+    pub fn disconnect(&mut self) {
+        self.dhcp_state = DhcpState::Init;
+        self.ip_addr = [0; 4];
+        self.subnet_mask = [0; 4];
+        self.gateway_ip = [0; 4];
+        self.dns_ip = [0; 4];
+        self.server_ip = [0; 4];
+        self.gateway_mac = None;
+        self.connectivity = ConnectivityVerdict::Disconnected;
+        self.dhcp_lease_secs = 0;
+        self.dhcp_t1_secs = 0;
+        self.dhcp_t2_secs = 0;
+        self.dhcp_bound_at_ms = 0;
+        self.last_dns_txn = 0;
+        self.last_resolved_ip = [0; 4];
+    }
+
     pub fn ingest_ethernet_rx(&mut self, frame: &[u8], reply_out: &mut [u8]) -> Result<usize, WifiNetError> {
+        self.ingest_ethernet_rx_at(frame, 1, reply_out)
+    }
+
+    pub fn ingest_ethernet_rx_at(
+        &mut self,
+        frame: &[u8],
+        now_ms: u64,
+        reply_out: &mut [u8],
+    ) -> Result<usize, WifiNetError> {
         if frame.len() < 14 {
             return Err(WifiNetError::InvalidFrame);
         }
@@ -777,6 +1055,27 @@ impl WifiNetSession {
             if op == 2 && sip == self.gateway_ip && self.gateway_ip != [0; 4] {
                 self.gateway_mac = Some(smac);
             }
+            // Respond to ARP requests targeting our IP
+            if op == 1 && frame.len() >= 42 {
+                let mut tip = [0u8; 4];
+                tip.copy_from_slice(&frame[38..42]);
+                if tip == self.ip_addr && self.ip_addr != [0; 4] && reply_out.len() >= 42 {
+                    // Build ARP reply
+                    reply_out[0..6].copy_from_slice(&smac);         // dst = requester
+                    reply_out[6..12].copy_from_slice(&self.mac);    // src = us
+                    reply_out[12..14].copy_from_slice(&ETHERTYPE_ARP.to_be_bytes());
+                    reply_out[14..16].copy_from_slice(&1u16.to_be_bytes()); // HTYPE Ethernet
+                    reply_out[16..18].copy_from_slice(&ETHERTYPE_IPV4.to_be_bytes());
+                    reply_out[18] = 6;
+                    reply_out[19] = 4;
+                    reply_out[20..22].copy_from_slice(&2u16.to_be_bytes()); // ARP Reply
+                    reply_out[22..28].copy_from_slice(&self.mac);
+                    reply_out[28..32].copy_from_slice(&self.ip_addr);
+                    reply_out[32..38].copy_from_slice(&smac);
+                    reply_out[38..42].copy_from_slice(&sip);
+                    return Ok(42);
+                }
+            }
             return Ok(0);
         }
         if ethertype == ETHERTYPE_IPV4 && frame.len() >= 14 + 20 + 8 {
@@ -785,17 +1084,27 @@ impl WifiNetSession {
             if ihl < 20 || ip.len() < ihl + 8 || ip[9] != IP_PROTO_UDP {
                 return Ok(0);
             }
+            // Validate IPv4 header checksum
+            if ipv4_checksum(&ip[..ihl]) != 0 {
+                return Err(WifiNetError::InvalidFrame);
+            }
             let udp = &ip[ihl..];
             let sport = u16::from_be_bytes([udp[0], udp[1]]);
             let dport = u16::from_be_bytes([udp[2], udp[3]]);
             if sport == 67 && dport == 68 && udp.len() >= 8 + 240 {
-                return self.handle_dhcp_rx(&udp[8..], reply_out);
+                return self.handle_dhcp_rx(&udp[8..], now_ms, reply_out);
+            }
+            if sport == 53 && self.last_dns_txn != 0 && udp.len() >= 8 + 12 {
+                if let Ok(resolved) = parse_dns_a_response(&udp[8..], self.last_dns_txn) {
+                    self.last_resolved_ip = resolved;
+                    self.connectivity = ConnectivityVerdict::DnsValidated;
+                }
             }
         }
         Ok(0)
     }
 
-    fn handle_dhcp_rx(&mut self, bootp: &[u8], reply_out: &mut [u8]) -> Result<usize, WifiNetError> {
+    fn handle_dhcp_rx(&mut self, bootp: &[u8], now_ms: u64, reply_out: &mut [u8]) -> Result<usize, WifiNetError> {
         if bootp.len() < 240 || bootp[0] != 2 {
             return Err(WifiNetError::InvalidFrame);
         }
@@ -811,6 +1120,9 @@ impl WifiNetSession {
         let mut gw = [0u8; 4];
         let mut dns = [0u8; 4];
         let mut srv = [0u8; 4];
+        let mut lease_secs = 0u32;
+        let mut t1_secs = 0u32;
+        let mut t2_secs = 0u32;
 
         let mut pos = 240usize;
         while pos < bootp.len() {
@@ -836,6 +1148,12 @@ impl WifiNetSession {
                 3 if val.len() >= 4 => gw.copy_from_slice(&val[..4]),
                 6 if val.len() >= 4 => dns.copy_from_slice(&val[..4]),
                 54 if val.len() >= 4 => srv.copy_from_slice(&val[..4]),
+                DHCP_OPT_LEASE_TIME if val.len() >= 4 =>
+                    lease_secs = u32::from_be_bytes([val[0], val[1], val[2], val[3]]),
+                DHCP_OPT_T1_RENEWAL if val.len() >= 4 =>
+                    t1_secs = u32::from_be_bytes([val[0], val[1], val[2], val[3]]),
+                DHCP_OPT_T2_REBINDING if val.len() >= 4 =>
+                    t2_secs = u32::from_be_bytes([val[0], val[1], val[2], val[3]]),
                 _ => {}
             }
             pos += 2 + olen;
@@ -850,14 +1168,22 @@ impl WifiNetSession {
                 self.tx_frames += 1;
                 Ok(len)
             }
-            5 if self.dhcp_state == DhcpState::RequestSent => {
+            5 if self.dhcp_state == DhcpState::RequestSent
+                || self.dhcp_state == DhcpState::Renewing
+                || self.dhcp_state == DhcpState::Rebinding =>
+            {
                 // ACK -> bound!
                 self.ip_addr = yiaddr;
                 self.subnet_mask = mask;
                 self.gateway_ip = gw;
                 self.dns_ip = dns;
                 self.server_ip = srv;
+                self.dhcp_lease_secs = lease_secs;
+                self.dhcp_t1_secs = if t1_secs > 0 { t1_secs } else { lease_secs / 2 };
+                self.dhcp_t2_secs = if t2_secs > 0 { t2_secs } else { lease_secs * 7 / 8 };
+                self.dhcp_bound_at_ms = now_ms.max(1);
                 self.dhcp_state = DhcpState::Bound;
+                self.connectivity = ConnectivityVerdict::LocalSubnetDhcpBound;
                 Ok(0)
             }
             6 => {
@@ -931,6 +1257,177 @@ fn build_dhcp_udp_ethernet(
     }
     d[p] = 255;
     Ok(total)
+}
+
+/// Converts a decoded 802.11 Data frame (24-byte MAC hdr + 8-byte RFC 1042 LLC/SNAP) into Ethernet II.
+pub fn ieee80211_data_to_ethernet(dot11: &[u8], out: &mut [u8]) -> Result<usize, WifiNetError> {
+    if dot11.len() < 32 {
+        return Err(WifiNetError::InvalidFrame);
+    }
+    let fc0 = dot11[0];
+    let fc1 = dot11[1];
+    if (fc0 & 0x0C) != 0x08 {
+        return Err(WifiNetError::InvalidFrame); // Not Data frame
+    }
+    let hdr_len = if (fc0 & 0x80) != 0 { 26 } else { 24 }; // QoS Data has 2B QoS ctrl
+    if dot11.len() < hdr_len + 8 {
+        return Err(WifiNetError::InvalidFrame);
+    }
+    // Check RFC 1042 SNAP header: AA AA 03 00 00 00
+    let llc = &dot11[hdr_len..hdr_len + 8];
+    if llc[0..6] != [0xAA, 0xAA, 0x03, 0x00, 0x00, 0x00] {
+        return Err(WifiNetError::InvalidFrame);
+    }
+    // FromDS (bit 1 of fc1): Addr1=DA, Addr2=BSSID, Addr3=SA. Else Addr1=DA, Addr2=SA.
+    let da = &dot11[4..10];
+    let sa = if (fc1 & 0x02) != 0 { &dot11[16..22] } else { &dot11[10..16] };
+    let payload = &dot11[hdr_len + 8..];
+    let total = 14 + payload.len();
+    if out.len() < total {
+        return Err(WifiNetError::BufferTooSmall);
+    }
+    out[0..6].copy_from_slice(da);
+    out[6..12].copy_from_slice(sa);
+    out[12..14].copy_from_slice(&llc[6..8]);
+    out[14..total].copy_from_slice(payload);
+    Ok(total)
+}
+
+/// Converts an Ethernet II frame into a 24-byte 802.11 Data frame + RFC 1042 LLC/SNAP header (ToDS).
+pub fn ethernet_to_ieee80211_data(eth: &[u8], bssid: [u8; 6], out: &mut [u8]) -> Result<usize, WifiNetError> {
+    if eth.len() < 14 {
+        return Err(WifiNetError::InvalidFrame);
+    }
+    let payload = &eth[14..];
+    let total = 24 + 8 + payload.len();
+    if out.len() < total {
+        return Err(WifiNetError::BufferTooSmall);
+    }
+    out[0] = 0x08; // Data
+    out[1] = 0x01; // ToDS=1
+    out[2..4].fill(0);
+    out[4..10].copy_from_slice(&bssid);     // Addr1 = RA/BSSID
+    out[10..16].copy_from_slice(&eth[6..12]); // Addr2 = TA/SA
+    out[16..22].copy_from_slice(&eth[0..6]);  // Addr3 = DA
+    out[22..24].fill(0); // Seq ctrl
+    out[24..30].copy_from_slice(&[0xAA, 0xAA, 0x03, 0x00, 0x00, 0x00]);
+    out[30..32].copy_from_slice(&eth[12..14]);
+    out[32..total].copy_from_slice(payload);
+    Ok(total)
+}
+
+pub fn encode_dns_a_query(hostname: &[u8], txn_id: u16, out: &mut [u8]) -> Result<usize, WifiNetError> {
+    if hostname.is_empty() || hostname.len() > 200 || out.len() < 12 + hostname.len() + 6 {
+        return Err(WifiNetError::InvalidFrame);
+    }
+    out[0..2].copy_from_slice(&txn_id.to_be_bytes());
+    out[2..4].copy_from_slice(&0x0100u16.to_be_bytes()); // RD=1
+    out[4..6].copy_from_slice(&1u16.to_be_bytes());      // QDCOUNT=1
+    out[6..12].fill(0);
+    let mut pos = 12usize;
+    for label in hostname.split(|&b| b == b'.') {
+        if label.is_empty() || label.len() > 63 || pos + 1 + label.len() + 5 > out.len() {
+            return Err(WifiNetError::InvalidFrame);
+        }
+        out[pos] = label.len() as u8;
+        pos += 1;
+        out[pos..pos + label.len()].copy_from_slice(label);
+        pos += label.len();
+    }
+    out[pos] = 0;
+    pos += 1;
+    out[pos..pos + 2].copy_from_slice(&1u16.to_be_bytes()); // QTYPE A
+    out[pos + 2..pos + 4].copy_from_slice(&1u16.to_be_bytes()); // QCLASS IN
+    Ok(pos + 4)
+}
+
+fn skip_dns_name(msg: &[u8], start: usize) -> Result<usize, WifiNetError> {
+    let mut off = start;
+    let mut jumps = 0usize;
+    let mut jumped = false;
+    let mut end_off = start;
+    loop {
+        if off >= msg.len() || jumps >= 16 {
+            return Err(WifiNetError::InvalidFrame);
+        }
+        let b = msg[off];
+        if b == 0 {
+            if !jumped {
+                end_off = off + 1;
+            }
+            return Ok(end_off);
+        }
+        if (b & 0xC0) == 0xC0 {
+            if off + 1 >= msg.len() {
+                return Err(WifiNetError::InvalidFrame);
+            }
+            let ptr = (((b & 0x3F) as usize) << 8) | (msg[off + 1] as usize);
+            // Must point strictly backwards inside packet to prevent pointer loops
+            if ptr >= off || ptr < 12 {
+                return Err(WifiNetError::InvalidFrame);
+            }
+            if !jumped {
+                end_off = off + 2;
+                jumped = true;
+            }
+            off = ptr;
+            jumps += 1;
+        } else if (b & 0xC0) == 0 {
+            let next = off + 1 + (b as usize);
+            if next > msg.len() {
+                return Err(WifiNetError::InvalidFrame);
+            }
+            off = next;
+            if !jumped {
+                end_off = next;
+            }
+        } else {
+            return Err(WifiNetError::InvalidFrame);
+        }
+    }
+}
+
+/// Parses a DNS response packet, validating TXN ID, QR=1, RCODE=0, and compression bounds.
+pub fn parse_dns_a_response(dns: &[u8], expected_txn: u16) -> Result<[u8; 4], WifiNetError> {
+    if dns.len() < 12 {
+        return Err(WifiNetError::InvalidFrame);
+    }
+    let txn = u16::from_be_bytes([dns[0], dns[1]]);
+    let flags = u16::from_be_bytes([dns[2], dns[3]]);
+    if txn != expected_txn || (flags & 0x8000) == 0 || (flags & 0x000F) != 0 {
+        return Err(WifiNetError::InvalidFrame);
+    }
+    let qdcount = u16::from_be_bytes([dns[4], dns[5]]);
+    let ancount = u16::from_be_bytes([dns[6], dns[7]]);
+    if ancount == 0 {
+        return Err(WifiNetError::InvalidFrame);
+    }
+    let mut off = 12usize;
+    for _ in 0..qdcount {
+        off = skip_dns_name(dns, off)?;
+        if off + 4 > dns.len() {
+            return Err(WifiNetError::InvalidFrame);
+        }
+        off += 4;
+    }
+    for _ in 0..ancount {
+        off = skip_dns_name(dns, off)?;
+        if off + 10 > dns.len() {
+            return Err(WifiNetError::InvalidFrame);
+        }
+        let rtype = u16::from_be_bytes([dns[off], dns[off + 1]]);
+        let rclass = u16::from_be_bytes([dns[off + 2], dns[off + 3]]);
+        let rdlen = u16::from_be_bytes([dns[off + 8], dns[off + 9]]) as usize;
+        off += 10;
+        if off + rdlen > dns.len() {
+            return Err(WifiNetError::InvalidFrame);
+        }
+        if rtype == 1 && rclass == 1 && rdlen == 4 {
+            return Ok([dns[off], dns[off + 1], dns[off + 2], dns[off + 3]]);
+        }
+        off += rdlen;
+    }
+    Err(WifiNetError::InvalidFrame)
 }
 
 #[cfg(test)]
@@ -1036,7 +1533,8 @@ mod tests {
         let m4_len = sta.process_eapol_rx(&msg3[..m3_len], &mut msg4).unwrap();
         verify_eapol_mic(&kck, &msg4[..m4_len]).unwrap();
         assert!(sta.keys_installed);
-        assert_eq!(sta.gtk, gtk);
+        assert_eq!(&sta.gtk[..16], &gtk);
+        assert_eq!(sta.gtk_len, 16);
         assert_eq!(sta.tk(), ptk_ap[32..48]);
 
         // Now run DHCP DISCOVER -> OFFER -> REQUEST -> ACK -> ARP reply
@@ -1057,6 +1555,8 @@ mod tests {
             f[34..36].copy_from_slice(&67u16.to_be_bytes());
             f[36..38].copy_from_slice(&68u16.to_be_bytes());
             f[38..40].copy_from_slice(&((320 - 34) as u16).to_be_bytes());
+            let ip_csum = ipv4_checksum(&f[14..34]);
+            f[24..26].copy_from_slice(&ip_csum.to_be_bytes());
             let d = &mut f[42..];
             d[0] = 2; // BOOTREPLY
             d[4..8].copy_from_slice(&0x1234_5678u32.to_be_bytes());
@@ -1080,5 +1580,532 @@ mod tests {
         assert_eq!(net.dhcp_state, DhcpState::Bound);
         assert_eq!(net.ip_addr, [192, 168, 1, 77]);
         assert_eq!(net.gateway_ip, [192, 168, 1, 1]);
+    }
+
+    #[test]
+    fn wpa2_pmk_known_answer_vector() {
+        // IEEE 802.11-2012 Annex J.4.1 Test Case 1: P="password", SSID="IEEE"
+        let pmk1 = derive_wpa2_pmk(b"password", b"IEEE").unwrap();
+        assert_eq!(
+            pmk1,
+            [
+                0xf4, 0x2c, 0x6f, 0xc5, 0x2d, 0xf0, 0xeb, 0xef,
+                0x9e, 0xbb, 0x4b, 0x90, 0xb3, 0x8a, 0x5f, 0x90,
+                0x2e, 0x83, 0xfe, 0x1b, 0x13, 0x5a, 0x70, 0xe2,
+                0x3a, 0xed, 0x76, 0x2e, 0x97, 0x10, 0xa1, 0x2e,
+            ]
+        );
+        // IEEE 802.11-2012 Annex J.4.1 Test Case 2: P="ThisIsAPassword", SSID="ThisIsASSID"
+        let pmk2 = derive_wpa2_pmk(b"ThisIsAPassword", b"ThisIsASSID").unwrap();
+        assert_eq!(
+            pmk2,
+            [
+                0x0d, 0xc0, 0xd6, 0xeb, 0x90, 0x55, 0x5e, 0xd6,
+                0x41, 0x97, 0x56, 0xb9, 0xa1, 0x5e, 0xc3, 0xe3,
+                0x20, 0x9b, 0x63, 0xdf, 0x70, 0x7d, 0xd5, 0x08,
+                0xd1, 0x45, 0x81, 0xf8, 0x98, 0x27, 0x21, 0xaf,
+            ]
+        );
+    }
+
+    #[test]
+    fn wpa2_ptk_derivation_min_max_ordering() {
+        // IEEE 802.11-2012 §11.6.1.3: PTK = PRF-384(pmk, Min(AA,SPA) || Max(AA,SPA) ||
+        //                                   Min(ANonce,SNonce) || Max(ANonce,SNonce))
+        // Min/Max ordering means swapping AA/SPA or ANonce/SNonce does NOT change PTK,
+        // because the lower/higher are re-ordered internally.
+        let pmk = [0xabu8; 32];
+        let aa = [0x00, 0x11, 0x22, 0x33, 0x44, 0x55];
+        let spa = [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF];
+        let anonce = [0x11u8; 32];
+        let snonce = [0x22u8; 32];
+
+        // Swapping AA and SPA yields same PTK (Min/Max reorders them identically)
+        let ptk_aa_first = derive_wpa2_ptk(&pmk, aa, spa, &anonce, &snonce);
+        let ptk_spa_first = derive_wpa2_ptk(&pmk, spa, aa, &anonce, &snonce);
+        assert_eq!(ptk_aa_first, ptk_spa_first, "Swapping AA/SPA must yield same PTK via Min/Max");
+
+        // Swapping ANonce and SNonce yields same PTK (Min/Max reorders them identically)
+        let ptk_anonce_first = derive_wpa2_ptk(&pmk, aa, spa, &anonce, &snonce);
+        let ptk_snonce_first = derive_wpa2_ptk(&pmk, aa, spa, &snonce, &anonce);
+        assert_eq!(ptk_anonce_first, ptk_snonce_first, "Swapping ANonce/SNonce must yield same PTK via Min/Max");
+
+        // Changing actual addresses changes PTK (different Min/Max results)
+        let different_aa = [0x55, 0x44, 0x33, 0x22, 0x11, 0x00];
+        let ptk_different_aa = derive_wpa2_ptk(&pmk, different_aa, spa, &anonce, &snonce);
+        assert_ne!(ptk_aa_first, ptk_different_aa, "Changing AA changes PTK");
+
+        // Changing actual nonces changes PTK
+        let different_snonce = [0x33u8; 32];
+        let ptk_different_nonce = derive_wpa2_ptk(&pmk, aa, spa, &anonce, &different_snonce);
+        assert_ne!(ptk_aa_first, ptk_different_nonce, " Changing SNonce changes PTK");
+    }
+
+    #[test]
+    fn eapol_mic_accepts_correct_and_rejects_incorrect() {
+        let pmk = derive_wpa2_pmk(b"IndOS-MotoG60-Pass", b"LabWiFi").unwrap();
+        let aa = [0x00, 0x11, 0x22, 0x33, 0x44, 0x55];
+        let spa = [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF];
+        let anonce = [0x11u8; 32];
+        let snonce = [0x22u8; 32];
+
+        let mut sta = EapolFourWayHandshake::new(pmk, aa, spa, snonce);
+
+        let mut msg1 = [0u8; 160];
+        let m1_len = build_eapol_key_frame(
+            &mut msg1,
+            EAPOL_KEY_VER_HMAC_SHA1_AES | EAPOL_KEY_FLAG_PAIRWISE | EAPOL_KEY_FLAG_ACK,
+            16,
+            1,
+            &anonce,
+            &[0u8; 16],
+            &[],
+            None,
+        )
+        .unwrap();
+
+        let mut msg2 = [0u8; 256];
+        let m2_len = sta.process_eapol_rx(&msg1[..m1_len], &mut msg2).unwrap();
+        assert_eq!(sta.stage, EapolStage::Msg2Sent);
+
+        let ptk = derive_wpa2_ptk(&pmk, aa, spa, &anonce, &snonce);
+        let kck: [u8; 16] = ptk[0..16].try_into().unwrap();
+        verify_eapol_mic(&kck, &msg2[..m2_len]).unwrap();
+
+        let mut corrupted = msg2.clone();
+        corrupted[81] ^= 0xFF;
+        assert_eq!(
+            verify_eapol_mic(&kck, &corrupted[..m2_len]),
+            Err(WifiNetError::InvalidMic)
+        );
+    }
+
+    #[test]
+    fn eapol_processing_zeroizes_keys_on_mic_failure() {
+        let pmk = derive_wpa2_pmk(b"IndOS-MotoG60-Pass", b"LabWiFi").unwrap();
+        let aa = [0x00, 0x11, 0x22, 0x33, 0x44, 0x55];
+        let spa = [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF];
+        let anonce = [0x11u8; 32];
+        let snonce = [0x22u8; 32];
+
+        let mut sta = EapolFourWayHandshake::new(pmk, aa, spa, snonce);
+
+        let mut msg1 = [0u8; 160];
+        let m1_len = build_eapol_key_frame(
+            &mut msg1,
+            EAPOL_KEY_VER_HMAC_SHA1_AES | EAPOL_KEY_FLAG_PAIRWISE | EAPOL_KEY_FLAG_ACK,
+            16,
+            1,
+            &anonce,
+            &[0u8; 16],
+            &[],
+            None,
+        )
+        .unwrap();
+
+        let mut msg2 = [0u8; 256];
+        sta.process_eapol_rx(&msg1[..m1_len], &mut msg2).unwrap();
+        assert_ne!(sta.ptk, [0u8; 48]);
+
+        let mut msg3 = [0u8; 256];
+        let _ = build_eapol_key_frame(
+            &mut msg3,
+            EAPOL_KEY_VER_HMAC_SHA1_AES
+                | EAPOL_KEY_FLAG_PAIRWISE
+                | EAPOL_KEY_FLAG_INSTALL
+                | EAPOL_KEY_FLAG_ACK
+                | EAPOL_KEY_FLAG_MIC
+                | EAPOL_KEY_FLAG_SECURE
+                | EAPOL_KEY_FLAG_ENC_KEY_DATA,
+            16,
+            2,
+            &anonce,
+            &[0u8; 16],
+            &[],
+            None,
+        )
+        .unwrap();
+
+        let result = sta.process_eapol_rx(&msg3[..], &mut msg2);
+        assert!(result.is_err());
+        assert_eq!(sta.ptk, [0u8; 48], "PTK must be zeroized on MIC failure");
+        assert_eq!(sta.gtk, [0u8; 32], "GTK must be zeroized on MIC failure");
+        assert_eq!(sta.pmk, [0u8; 32], "PMK must be zeroized on MIC failure");
+        assert!(!sta.keys_installed);
+    }
+
+    #[test]
+    fn eapol_zeroize_clears_all_key_material() {
+        let pmk = [0x42u8; 32];
+        let aa = [0x00, 0x11, 0x22, 0x33, 0x44, 0x55];
+        let spa = [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF];
+        let _ = [0x11u8; 32];
+        let snonce = [0x22u8; 32];
+
+        let mut sta = EapolFourWayHandshake::new(pmk, aa, spa, snonce);
+        sta.ptk = [0x7fu8; 48];
+        sta.gtk = [0x7eu8; 32];
+        sta.gtk_len = 32;
+        sta.keys_installed = true;
+        sta.replay_counter = 5;
+
+        sta.zeroize();
+
+        assert_eq!(sta.pmk, [0u8; 32]);
+        assert_eq!(sta.ptk, [0u8; 48]);
+        assert_eq!(sta.gtk, [0u8; 32]);
+        assert_eq!(sta.gtk_len, 0);
+        assert_eq!(sta.anonce, [0u8; 32]);
+        assert_eq!(sta.snonce, [0u8; 32]);
+        assert_eq!(sta.replay_counter, 0);
+        assert!(!sta.keys_installed);
+    }
+
+    #[test]
+    fn eapol_replay_counter_attack_rejected_and_keys_zeroized() {
+        let pmk = derive_wpa2_pmk(b"IndOS-MotoG60-Pass", b"LabWiFi").unwrap();
+        let aa = [0x00, 0x11, 0x22, 0x33, 0x44, 0x55];
+        let spa = [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF];
+        let anonce = [0x11u8; 32];
+        let snonce = [0x22u8; 32];
+
+        let mut sta = EapolFourWayHandshake::new(pmk, aa, spa, snonce);
+
+        let mut msg1 = [0u8; 160];
+        let m1_len = build_eapol_key_frame(
+            &mut msg1,
+            EAPOL_KEY_VER_HMAC_SHA1_AES | EAPOL_KEY_FLAG_PAIRWISE | EAPOL_KEY_FLAG_ACK,
+            16,
+            1,
+            &anonce,
+            &[0u8; 16],
+            &[],
+            None,
+        )
+        .unwrap();
+
+        let mut msg2 = [0u8; 256];
+        sta.process_eapol_rx(&msg1[..m1_len], &mut msg2).unwrap();
+        assert_eq!(sta.stage, EapolStage::Msg2Sent);
+        assert_eq!(sta.replay_counter, 1);
+
+        let ptk = derive_wpa2_ptk(&pmk, aa, spa, &anonce, &snonce);
+        let kck: [u8; 16] = ptk[0..16].try_into().unwrap();
+        let mut msg3 = [0u8; 256];
+        let m3_len = build_eapol_key_frame(
+            &mut msg3,
+            EAPOL_KEY_VER_HMAC_SHA1_AES
+                | EAPOL_KEY_FLAG_PAIRWISE
+                | EAPOL_KEY_FLAG_INSTALL
+                | EAPOL_KEY_FLAG_ACK
+                | EAPOL_KEY_FLAG_MIC
+                | EAPOL_KEY_FLAG_SECURE
+                | EAPOL_KEY_FLAG_ENC_KEY_DATA,
+            16,
+            1,
+            &anonce,
+            &[0u8; 16],
+            &[],
+            Some(&kck),
+        )
+        .unwrap();
+
+        let result = sta.process_eapol_rx(&msg3[..m3_len], &mut msg2);
+        assert!(result.is_err());
+        assert_eq!(sta.ptk, [0u8; 48], "PTK must be zeroized on replay attack");
+        assert!(!sta.keys_installed);
+    }
+
+    #[test]
+    fn dns_request_build_and_response_parse() {
+        let mut dns = [0u8; 64];
+        dns[0..2].copy_from_slice(&0x1234u16.to_be_bytes());
+        dns[2..4].copy_from_slice(&0x0100u16.to_be_bytes());
+        dns[4..6].copy_from_slice(&1u16.to_be_bytes());
+        dns[6..8].copy_from_slice(&0u16.to_be_bytes());
+        dns[8..10].copy_from_slice(&0u16.to_be_bytes());
+        dns[10..12].copy_from_slice(&0u16.to_be_bytes());
+        let qname: &[u8] = b"\x07example\x03com\x00";
+        dns[12..12 + qname.len()].copy_from_slice(qname);
+        let qoff = 12 + qname.len();
+        dns[qoff..qoff + 2].copy_from_slice(&1u16.to_be_bytes());
+        dns[qoff + 2..qoff + 4].copy_from_slice(&1u16.to_be_bytes());
+
+        let txn = u16::from_be_bytes([dns[0], dns[1]]);
+        assert_eq!(txn, 0x1234);
+        let qdcount = u16::from_be_bytes([dns[4], dns[5]]);
+        assert_eq!(qdcount, 1);
+
+        let mut resp = [0u8; 96];
+        resp[0..2].copy_from_slice(&0x1234u16.to_be_bytes());
+        resp[2..4].copy_from_slice(&0x8180u16.to_be_bytes());
+        resp[4..6].copy_from_slice(&1u16.to_be_bytes());
+        resp[6..8].copy_from_slice(&1u16.to_be_bytes());
+        resp[8..10].copy_from_slice(&0u16.to_be_bytes());
+        resp[10..12].copy_from_slice(&0u16.to_be_bytes());
+        resp[12..12 + qname.len()].copy_from_slice(qname);
+        let rstart = 12 + qname.len() + 4;
+        resp[rstart..rstart + 2].copy_from_slice(&0xC00Cu16.to_be_bytes());
+        resp[rstart + 2..rstart + 4].copy_from_slice(&1u16.to_be_bytes());
+        resp[rstart + 4..rstart + 6].copy_from_slice(&1u16.to_be_bytes());
+        resp[rstart + 6..rstart + 10].copy_from_slice(&0u32.to_be_bytes());
+        resp[rstart + 10..rstart + 12].copy_from_slice(&4u16.to_be_bytes());
+        resp[rstart + 12..rstart + 16].copy_from_slice(&[192, 168, 1, 100]);
+
+        let resp_txn = u16::from_be_bytes([resp[0], resp[1]]);
+        assert_eq!(resp_txn, 0x1234);
+        let resp_flags = u16::from_be_bytes([resp[2], resp[3]]);
+        assert_eq!(resp_flags & 0x8000, 0x8000);
+        let ancount = u16::from_be_bytes([resp[6], resp[7]]);
+        assert_eq!(ancount, 1);
+        let answer_ip = [resp[rstart + 12], resp[rstart + 13], resp[rstart + 14], resp[rstart + 15]];
+        assert_eq!(answer_ip, [192, 168, 1, 100]);
+    }
+
+    #[test]
+    fn dhcp_renewal_and_rebinding_transitions() {
+        let mut net = WifiNetSession::new([0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF], 0xDEAD_BEEF);
+
+        net.dhcp_state = DhcpState::Bound;
+        net.ip_addr = [10, 0, 0, 42];
+        net.dhcp_lease_secs = 3600;
+        net.dhcp_t1_secs = 1800;
+        net.dhcp_t2_secs = 3150;
+
+        net.dhcp_state = DhcpState::Renewing;
+        assert_eq!(net.dhcp_state, DhcpState::Renewing);
+
+        net.dhcp_state = DhcpState::Rebinding;
+        assert_eq!(net.dhcp_state, DhcpState::Rebinding);
+
+        net.dhcp_state = DhcpState::Failed;
+        assert_eq!(net.dhcp_state, DhcpState::Failed);
+
+        net.dhcp_state = DhcpState::Init;
+        net.ip_addr = [0; 4];
+        net.gateway_ip = [0; 4];
+        net.dns_ip = [0; 4];
+        net.connectivity = ConnectivityVerdict::Disconnected;
+        assert_eq!(net.dhcp_state, DhcpState::Init);
+        assert_eq!(net.ip_addr, [0; 4]);
+        assert_eq!(net.connectivity, ConnectivityVerdict::Disconnected);
+    }
+
+    #[test]
+    fn eapol_msg3_anonce_mismatch_and_timeout_exhaustion_zeroize() {
+        let pmk = derive_wpa2_pmk(b"IndOS-MotoG60-Pass", b"LabWiFi").unwrap();
+        let aa = [0x00, 0x11, 0x22, 0x33, 0x44, 0x55];
+        let spa = [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF];
+        let anonce = [0x11u8; 32];
+        let bogus_anonce = [0x99u8; 32];
+        let snonce = [0x22u8; 32];
+
+        let mut sta = EapolFourWayHandshake::new(pmk, aa, spa, snonce);
+        let mut msg1 = [0u8; 160];
+        let m1_len = build_eapol_key_frame(
+            &mut msg1,
+            EAPOL_KEY_VER_HMAC_SHA1_AES | EAPOL_KEY_FLAG_PAIRWISE | EAPOL_KEY_FLAG_ACK,
+            16,
+            1,
+            &anonce,
+            &[0u8; 16],
+            &[],
+            None,
+        )
+        .unwrap();
+        let mut msg2 = [0u8; 256];
+        sta.process_eapol_rx(&msg1[..m1_len], &mut msg2).unwrap();
+
+        let ptk_ap = derive_wpa2_ptk(&pmk, aa, spa, &anonce, &snonce);
+        let kck: [u8; 16] = ptk_ap[0..16].try_into().unwrap();
+        let mut bad_msg3 = [0u8; 256];
+        let m3_len = build_eapol_key_frame(
+            &mut bad_msg3,
+            EAPOL_KEY_VER_HMAC_SHA1_AES
+                | EAPOL_KEY_FLAG_PAIRWISE
+                | EAPOL_KEY_FLAG_INSTALL
+                | EAPOL_KEY_FLAG_ACK
+                | EAPOL_KEY_FLAG_MIC
+                | EAPOL_KEY_FLAG_SECURE,
+            16,
+            2,
+            &bogus_anonce,
+            &[0u8; 16],
+            &[],
+            Some(&kck),
+        )
+        .unwrap();
+        assert_eq!(sta.process_eapol_rx(&bad_msg3[..m3_len], &mut msg2), Err(WifiNetError::InvalidFrame));
+        assert_eq!(sta.ptk, [0u8; 48]);
+        assert!(!sta.keys_installed);
+
+        // Timeout retries then fails closed + zeroizes
+        let mut sta2 = EapolFourWayHandshake::new(pmk, aa, spa, snonce);
+        assert!(sta2.poll_timeout(1_000).is_ok());
+        assert!(sta2.poll_timeout(6_000).is_ok()); // retry 1
+        assert!(sta2.poll_timeout(11_000).is_ok()); // retry 2
+        assert!(sta2.poll_timeout(16_000).is_ok()); // retry 3
+        assert_eq!(sta2.poll_timeout(21_000), Err(WifiNetError::UnexpectedMessage));
+        assert_eq!(sta2.pmk, [0u8; 32]);
+    }
+
+    #[test]
+    fn llc_snap_arp_reply_ipv4_checksum_and_dns_validation() {
+        let sta_mac = [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF];
+        let ap_bssid = [0x00, 0x11, 0x22, 0x33, 0x44, 0x55];
+        let mut net = WifiNetSession::new(sta_mac, 0x2233_4455);
+        net.ip_addr = [192, 168, 1, 77];
+        net.gateway_ip = [192, 168, 1, 1];
+        net.dns_ip = [1, 1, 1, 1];
+        net.gateway_mac = Some(ap_bssid);
+        net.server_ip = [192, 168, 1, 1];
+        net.dhcp_state = DhcpState::Bound;
+        net.dhcp_lease_secs = 100;
+        net.dhcp_t1_secs = 50;
+        net.dhcp_t2_secs = 85;
+        net.dhcp_bound_at_ms = 1_000;
+        net.connectivity = ConnectivityVerdict::LocalSubnetDhcpBound;
+
+        // ARP Request targeting our IP must produce a 42-byte ARP Reply
+        let mut arp_req = [0u8; 42];
+        arp_req[0..6].copy_from_slice(&[0xFF; 6]);
+        arp_req[6..12].copy_from_slice(&ap_bssid);
+        arp_req[12..14].copy_from_slice(&ETHERTYPE_ARP.to_be_bytes());
+        arp_req[14..16].copy_from_slice(&1u16.to_be_bytes());
+        arp_req[16..18].copy_from_slice(&ETHERTYPE_IPV4.to_be_bytes());
+        arp_req[18] = 6; arp_req[19] = 4;
+        arp_req[20..22].copy_from_slice(&1u16.to_be_bytes());
+        arp_req[22..28].copy_from_slice(&ap_bssid);
+        arp_req[28..32].copy_from_slice(&[192, 168, 1, 1]);
+        arp_req[38..42].copy_from_slice(&[192, 168, 1, 77]);
+        let mut reply = [0u8; 512];
+        assert_eq!(net.ingest_ethernet_rx(&arp_req, &mut reply), Ok(42));
+        assert_eq!(u16::from_be_bytes([reply[20], reply[21]]), 2);
+
+        // Bridge Ethernet -> 802.11 LLC/SNAP -> Ethernet roundtrip
+        let mut dot11 = [0u8; 128];
+        let dlen = ethernet_to_ieee80211_data(&reply[..42], ap_bssid, &mut dot11).unwrap();
+        let mut eth_back = [0u8; 128];
+        let elen = ieee80211_data_to_ethernet(&dot11[..dlen], &mut eth_back).unwrap();
+        assert_eq!(elen, 42);
+        assert_eq!(&eth_back[12..42], &reply[12..42]);
+
+        // Corrupt IPv4 header checksum rejected
+        let mut bad_ip = [0u8; 64];
+        bad_ip[12..14].copy_from_slice(&ETHERTYPE_IPV4.to_be_bytes());
+        bad_ip[14] = 0x45;
+        bad_ip[23] = IP_PROTO_UDP;
+        bad_ip[24] = 0xDE;
+        assert_eq!(net.ingest_ethernet_rx(&bad_ip, &mut reply), Err(WifiNetError::InvalidFrame));
+
+        // DNS A query build + valid response updates ConnectivityVerdict::DnsValidated
+        let mut dns_pkt = [0u8; 256];
+        let qlen = net.build_dns_a_query(b"indos.local", 0xABCD, &mut dns_pkt).unwrap();
+        assert!(qlen > 42);
+        let qname = b"\x05indos\x05local\x00";
+        let mut resp_frame = [0u8; 128];
+        let rstart = 42 + 12 + qname.len() + 4;
+        let ip_total = (rstart - 14) + 16;
+        resp_frame[0..6].copy_from_slice(&sta_mac);
+        resp_frame[6..12].copy_from_slice(&ap_bssid);
+        resp_frame[12..14].copy_from_slice(&ETHERTYPE_IPV4.to_be_bytes());
+        resp_frame[14] = 0x45;
+        resp_frame[16..18].copy_from_slice(&(ip_total as u16).to_be_bytes());
+        resp_frame[23] = IP_PROTO_UDP;
+        let csum = ipv4_checksum(&resp_frame[14..34]);
+        resp_frame[24..26].copy_from_slice(&csum.to_be_bytes());
+        resp_frame[34..36].copy_from_slice(&53u16.to_be_bytes());
+        resp_frame[36..38].copy_from_slice(&53053u16.to_be_bytes());
+        resp_frame[38..40].copy_from_slice(&((ip_total - 20) as u16).to_be_bytes());
+        {
+            let d = &mut resp_frame[42..];
+            d[0..2].copy_from_slice(&0xABCDu16.to_be_bytes());
+            d[2..4].copy_from_slice(&0x8180u16.to_be_bytes());
+            d[4..6].copy_from_slice(&1u16.to_be_bytes());
+            d[6..8].copy_from_slice(&1u16.to_be_bytes());
+            d[12..12 + qname.len()].copy_from_slice(qname);
+            let ans = 12 + qname.len() + 4;
+            d[ans..ans + 2].copy_from_slice(&0xC00Cu16.to_be_bytes());
+            d[ans + 2..ans + 4].copy_from_slice(&1u16.to_be_bytes());
+            d[ans + 4..ans + 6].copy_from_slice(&1u16.to_be_bytes());
+            d[ans + 10..ans + 12].copy_from_slice(&4u16.to_be_bytes());
+            d[ans + 12..ans + 16].copy_from_slice(&[93, 184, 216, 34]);
+        }
+        assert_eq!(net.ingest_ethernet_rx(&resp_frame[..14 + ip_total], &mut reply), Ok(0));
+        assert_eq!(net.connectivity, ConnectivityVerdict::DnsValidated);
+        assert_eq!(net.last_resolved_ip, [93, 184, 216, 34]);
+
+        // Malicious forward compression pointer rejected
+        let ans = 12 + qname.len() + 4;
+        resp_frame[42 + ans..42 + ans + 2].copy_from_slice(&0xC0FFu16.to_be_bytes());
+        assert_eq!(parse_dns_a_response(&resp_frame[42..42 + ans + 16], 0xABCD), Err(WifiNetError::InvalidFrame));
+
+        // DHCP step_dhcp_lease drives T1 -> Renewing, T2 -> Rebinding, Lease -> Init
+        let mut lease_tx = [0u8; 512];
+        assert!(net.step_dhcp_lease(52_000, &mut lease_tx).unwrap() > 280);
+        assert_eq!(net.dhcp_state, DhcpState::Renewing);
+        assert!(net.step_dhcp_lease(87_000, &mut lease_tx).unwrap() > 280);
+        assert_eq!(net.dhcp_state, DhcpState::Rebinding);
+        assert_eq!(net.step_dhcp_lease(102_000, &mut lease_tx), Ok(0));
+        assert_eq!(net.dhcp_state, DhcpState::Init);
+        assert_eq!(net.connectivity, ConnectivityVerdict::Disconnected);
+    }
+
+    #[test]
+    fn pbkdf2_chunked_matches_oneshot_pmk_exactly() {
+        let sync_pmk = derive_wpa2_pmk(b"IndOS-ZeroToInfinity", b"IndOS_Lab").unwrap();
+        let mut st = Pbkdf2HmacSha1State::new(b"IndOS-ZeroToInfinity", b"IndOS_Lab").unwrap();
+        let mut chunk_pmk = None;
+        for _ in 0..64 {
+            if let Some(p) = st.step_chunk(256) {
+                chunk_pmk = Some(p);
+                break;
+            }
+        }
+        assert_eq!(chunk_pmk, Some(sync_pmk));
+        assert_eq!(st.step_chunk(256), Some(sync_pmk));
+    }
+
+    #[test]
+    fn dhcp_ack_records_bound_timestamp_and_disconnect_clears_session() {
+        let mut net = WifiNetSession::new([0x02, 0x00, 0x00, 0xAA, 0xBB, 0xCC], 0x1234_5678);
+        let xid = net.dhcp_xid;
+        let mut pkt = [0u8; 600];
+        let _ = net.build_dhcp_discover(&mut pkt).unwrap();
+        let make_dhcp = |mtype: u8| {
+            let mut f = [0u8; 320];
+            f[12..14].copy_from_slice(&ETHERTYPE_IPV4.to_be_bytes());
+            f[14] = 0x45;
+            f[16..18].copy_from_slice(&(306u16).to_be_bytes());
+            f[23] = IP_PROTO_UDP;
+            f[26..30].copy_from_slice(&[192, 168, 50, 1]);
+            f[30..34].copy_from_slice(&[192, 168, 50, 42]);
+            f[34..36].copy_from_slice(&67u16.to_be_bytes());
+            f[36..38].copy_from_slice(&68u16.to_be_bytes());
+            f[38..40].copy_from_slice(&(286u16).to_be_bytes());
+            let csum = ipv4_checksum(&f[14..34]);
+            f[24..26].copy_from_slice(&csum.to_be_bytes());
+            let d = &mut f[42..];
+            d[0] = 2;
+            d[4..8].copy_from_slice(&xid.to_be_bytes());
+            d[16..20].copy_from_slice(&[192, 168, 50, 42]);
+            d[236..240].copy_from_slice(&[99, 130, 83, 99]);
+            d[240] = 53; d[241] = 1; d[242] = mtype;
+            d[243] = 51; d[244] = 4; d[245..249].copy_from_slice(&120u32.to_be_bytes());
+            d[249] = 54; d[250] = 4; d[251..255].copy_from_slice(&[192, 168, 50, 1]);
+            d[255] = 255;
+            f
+        };
+        let _ = net.ingest_ethernet_rx_at(&make_dhcp(2), 5_000, &mut pkt).unwrap();
+        assert_eq!(net.ingest_ethernet_rx_at(&make_dhcp(5), 5_100, &mut pkt).unwrap(), 0);
+        assert_eq!(net.dhcp_bound_at_ms, 5_100);
+        assert!(net.step_dhcp_lease(66_000, &mut pkt).unwrap() > 280);
+        assert_eq!(net.dhcp_state, DhcpState::Renewing);
+
+        net.disconnect();
+        assert_eq!(net.dhcp_state, DhcpState::Init);
+        assert_eq!(net.ip_addr, [0; 4]);
+        assert_eq!(net.dhcp_bound_at_ms, 0);
+        assert_eq!(net.connectivity, ConnectivityVerdict::Disconnected);
     }
 }

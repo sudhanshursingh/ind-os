@@ -5,7 +5,13 @@
 //! - Provides smooth rounded-bar geometric Hero Clock numerals (`draw_hero_clock`) for Home.
 //! - Provides harmonious rounded-squircle App Icons (`AppIconKind`, `draw_app_icon`) and geometric system icons.
 
-use crate::ui::components::{draw_line_segment, draw_border, fill_rounded_rect, mix_rgb, PixelSurface};
+use crate::ui::components::{
+    draw_line_segment, draw_rounded_ring, fill_rounded_rect, mix_rgb, PixelSurface,
+};
+use crate::ui::font_data::{
+    AaGlyphMeta, BODY_FONT_ALPHA, BODY_FONT_CELL_H, BODY_FONT_METRICS, HEAD_FONT_ALPHA,
+    HEAD_FONT_CELL_H, HEAD_FONT_METRICS, HERO_CHAR_ORDER, HERO_FONT_ALPHA, HERO_FONT_METRICS,
+};
 use crate::ui::tokens::ThemePalette;
 
 pub const GLYPH_W: usize = 8;
@@ -506,6 +512,7 @@ pub fn draw_unicode_str_aa<S: PixelSurface + ?Sized>(
     let mut prev_x = x;
     let mut prev_w = 0usize;
     let mut has_prev_base = false;
+    let mut overlay_count = 0u8;
     let mut buf = ['\0'; 96];
 
     for word in text.split_inclusive(|ch: char| ch.is_ascii()) {
@@ -517,23 +524,33 @@ pub fn draw_unicode_str_aa<S: PixelSurface + ?Sized>(
             if ch.is_ascii() {
                 let adv = draw_prop_char_aa(surf, cx, y, ch as u8, fg, bg_hint, scale);
                 has_prev_base = false;
+                overlay_count = 0;
                 cx = cx.saturating_add(adv);
             } else if let Some(bm) = indic_glyph_bitmap(ch) {
                 let (left_trim, ink_w) = indic_glyph_bounds(bm);
                 let gw = ink_w * scale;
                 if is_indic_combining_overlay(ch) && has_prev_base {
-                    let ox = prev_x.saturating_add(prev_w.saturating_sub(gw) / 2);
+                    let mut ox = prev_x.saturating_add(prev_w.saturating_sub(gw) / 2);
+                    // Avoid colliding stacked top marks (e.g., vowel sign + anusvara) on the same column.
+                    if overlay_count > 0 && prev_w > gw {
+                        ox = ox
+                            .saturating_add((overlay_count as usize) * 3 * scale.max(1))
+                            .min(prev_x.saturating_add(prev_w.saturating_sub(gw)));
+                    }
+                    overlay_count = overlay_count.saturating_add(1);
                     draw_indic_glyph_12x16_aa(surf, ox, y, bm, left_trim, ink_w, fg, aa_half, scale);
                 } else {
                     draw_indic_glyph_12x16_aa(surf, cx, y, bm, left_trim, ink_w, fg, aa_half, scale);
                     prev_x = cx;
                     prev_w = gw;
                     has_prev_base = true;
+                    overlay_count = 0;
                     cx = cx.saturating_add(gw + scale.max(1));
                 }
             } else {
                 let adv = draw_prop_char_aa(surf, cx, y, b'?', fg, bg_hint, scale);
                 has_prev_base = false;
+                overlay_count = 0;
                 cx = cx.saturating_add(adv);
             }
         }
@@ -571,10 +588,102 @@ pub fn glyph_bounds(c: u8) -> (usize, usize) {
 }
 
 #[inline]
+fn body_glyph_meta(c: u8) -> AaGlyphMeta {
+    let idx = if (0x20..=0x7E).contains(&c) {
+        (c - 0x20) as usize
+    } else {
+        0
+    };
+    BODY_FONT_METRICS[idx]
+}
+
+#[inline]
+fn head_glyph_meta(c: u8) -> AaGlyphMeta {
+    let idx = if (0x20..=0x7E).contains(&c) {
+        (c - 0x20) as usize
+    } else {
+        0
+    };
+    HEAD_FONT_METRICS[idx]
+}
+
+#[inline]
+fn hero_glyph_meta(c: u8) -> Option<AaGlyphMeta> {
+    let mut i = 0usize;
+    while i < HERO_CHAR_ORDER.len() {
+        if HERO_CHAR_ORDER[i] == c {
+            return Some(HERO_FONT_METRICS[i]);
+        }
+        i += 1;
+    }
+    None
+}
+
+#[inline]
+fn sample_nibble(alpha_table: &[u8], m: AaGlyphMeta, gx: usize, gy: usize) -> u32 {
+    if gx >= m.w as usize || gy >= m.h as usize {
+        return 0;
+    }
+    let idx = gy * (m.w as usize) + gx;
+    let byte = alpha_table[(m.offset as usize) + (idx >> 1)];
+    let nib = if (idx & 1) == 0 { byte >> 4 } else { byte & 0xF };
+    (nib as u32 * 255) / 15
+}
+
+/// Bilinearly samples a 4-bpp packed glyph alpha map at fixed-point `[0..w] << 8`.
+#[inline]
+fn sample_nibble_bilinear(alpha_table: &[u8], m: AaGlyphMeta, fx_256: usize, fy_256: usize) -> u32 {
+    let w = m.w as usize;
+    let h = m.h as usize;
+    if w == 0 || h == 0 {
+        return 0;
+    }
+    let x0 = (fx_256 >> 8).min(w - 1);
+    let y0 = (fy_256 >> 8).min(h - 1);
+    let x1 = (x0 + 1).min(w - 1);
+    let y1 = (y0 + 1).min(h - 1);
+    let tx = fx_256 & 0xFF;
+    let ty = fy_256 & 0xFF;
+    let itx = 256 - tx;
+    let ity = 256 - ty;
+
+    let a00 = sample_nibble(alpha_table, m, x0, y0);
+    let a10 = sample_nibble(alpha_table, m, x1, y0);
+    let a01 = sample_nibble(alpha_table, m, x0, y1);
+    let a11 = sample_nibble(alpha_table, m, x1, y1);
+
+    let top = (a00 * itx as u32 + a10 * tx as u32) >> 8;
+    let bot = (a01 * itx as u32 + a11 * tx as u32) >> 8;
+    (top * ity as u32 + bot * ty as u32) >> 8
+}
+
+#[inline]
 pub fn prop_char_advance_px(c: u8, scale: usize) -> usize {
-    let (_, ink_w) = glyph_bounds(c);
-    let gap = if c == b' ' { scale } else { (scale + 1).max(2) };
-    ink_w * scale + gap
+    if scale <= 1 {
+        let (_, ink_w) = glyph_bounds(c);
+        return ink_w + if c == b' ' { 2 } else { 2 };
+    }
+    if scale == 2 {
+        return body_glyph_meta(c).advance as usize;
+    }
+    let m = head_glyph_meta(c);
+    if scale == 3 {
+        return m.advance as usize;
+    }
+    ((m.advance as usize) * scale + 1) / 3
+}
+
+#[inline]
+pub const fn prop_cell_height_px(scale: usize) -> usize {
+    if scale <= 1 {
+        GLYPH_H
+    } else if scale == 2 {
+        BODY_FONT_CELL_H
+    } else if scale == 3 {
+        HEAD_FONT_CELL_H
+    } else {
+        (HEAD_FONT_CELL_H * scale + 1) / 3
+    }
 }
 
 #[inline]
@@ -589,13 +698,8 @@ pub fn measure_str_px(text: &str, scale: usize) -> usize {
     }
     if text.is_ascii() {
         let mut total = 0usize;
-        let bytes = text.as_bytes();
-        for (i, &b) in bytes.iter().enumerate() {
-            let (_, ink_w) = glyph_bounds(b);
-            total = total.saturating_add(ink_w * scale);
-            if i + 1 < bytes.len() {
-                total = total.saturating_add(if b == b' ' { scale } else { (scale + 1).max(2) });
-            }
+        for &b in text.as_bytes() {
+            total = total.saturating_add(prop_char_advance_px(b, scale));
         }
         return total;
     }
@@ -607,10 +711,8 @@ pub fn measure_str_px(text: &str, scale: usize) -> usize {
         let len = shape_indic_segment(word, &mut buf);
         for &ch in &buf[..len] {
             if ch.is_ascii() {
-                let b = ch as u8;
-                let (_, ink_w) = glyph_bounds(b);
-                total = total.saturating_add(pending_gap + ink_w * scale);
-                pending_gap = if b == b' ' { scale } else { (scale + 1).max(2) };
+                total = total.saturating_add(pending_gap + prop_char_advance_px(ch as u8, scale));
+                pending_gap = 0;
                 has_prev_base = false;
             } else if let Some(bm) = indic_glyph_bitmap(ch) {
                 if is_indic_combining_overlay(ch) && has_prev_base {
@@ -621,9 +723,8 @@ pub fn measure_str_px(text: &str, scale: usize) -> usize {
                 pending_gap = scale.max(1);
                 has_prev_base = true;
             } else {
-                let (_, ink_w) = glyph_bounds(b'?');
-                total = total.saturating_add(pending_gap + ink_w * scale);
-                pending_gap = (scale + 1).max(2);
+                total = total.saturating_add(pending_gap + prop_char_advance_px(b'?', scale));
+                pending_gap = 0;
                 has_prev_base = false;
             }
         }
@@ -631,7 +732,99 @@ pub fn measure_str_px(text: &str, scale: usize) -> usize {
     total
 }
 
-/// Renders one anti-aliased proportional character using write-only edge blending.
+fn draw_4bpp_glyph<S: PixelSurface + ?Sized>(
+    surf: &mut S,
+    x: usize,
+    y: usize,
+    m: AaGlyphMeta,
+    alpha_table: &[u8],
+    scale_num: usize,
+    scale_den: usize,
+    fg: u32,
+    bg_hint: Option<u32>,
+) {
+    let gw_src = m.w as usize;
+    let gh_src = m.h as usize;
+    if gw_src == 0 || gh_src == 0 || scale_num == 0 || scale_den == 0 {
+        return;
+    }
+
+    let ox = x + (m.x_off as usize * scale_num) / scale_den;
+    let oy = y + (m.y_off as usize * scale_num) / scale_den;
+    let sw = surf.width();
+    let sh = surf.height();
+    if ox >= sw || oy >= sh {
+        return;
+    }
+
+    if scale_num == scale_den {
+        let draw_w = gw_src.min(sw - ox);
+        let draw_h = gh_src.min(sh - oy);
+        if let Some(bg) = bg_hint {
+            let mut row_buf = [bg; 128];
+            let safe_w = draw_w.min(row_buf.len());
+            for row in 0..draw_h {
+                for col in 0..safe_w {
+                    let a = sample_nibble(alpha_table, m, col, row);
+                    row_buf[col] = if a >= 253 {
+                        fg
+                    } else if a <= 4 {
+                        bg
+                    } else {
+                        mix_rgb(fg, bg, a)
+                    };
+                }
+                surf.blit_row(ox, oy + row, &row_buf[..safe_w]);
+            }
+        } else {
+            for row in 0..draw_h {
+                for col in 0..draw_w {
+                    if sample_nibble(alpha_table, m, col, row) >= 120 {
+                        surf.fill_rect(ox + col, oy + row, 1, 1, fg);
+                    }
+                }
+            }
+        }
+        return;
+    }
+
+    let out_w = ((gw_src * scale_num + scale_den - 1) / scale_den).min(sw - ox).min(128);
+    let out_h = ((gh_src * scale_num + scale_den - 1) / scale_den).min(sh - oy);
+    if out_w == 0 || out_h == 0 {
+        return;
+    }
+
+    if let Some(bg) = bg_hint {
+        let mut row_buf = [bg; 128];
+        for row in 0..out_h {
+            let fy_256 = (row * scale_den * 256) / scale_num;
+            for col in 0..out_w {
+                let fx_256 = (col * scale_den * 256) / scale_num;
+                let a = sample_nibble_bilinear(alpha_table, m, fx_256, fy_256);
+                row_buf[col] = if a >= 250 {
+                    fg
+                } else if a <= 6 {
+                    bg
+                } else {
+                    mix_rgb(fg, bg, a)
+                };
+            }
+            surf.blit_row(ox, oy + row, &row_buf[..out_w]);
+        }
+    } else {
+        for row in 0..out_h {
+            let fy_256 = (row * scale_den * 256) / scale_num;
+            for col in 0..out_w {
+                let fx_256 = (col * scale_den * 256) / scale_num;
+                if sample_nibble_bilinear(alpha_table, m, fx_256, fy_256) >= 120 {
+                    surf.fill_rect(ox + col, oy + row, 1, 1, fg);
+                }
+            }
+        }
+    }
+}
+
+/// Renders one smooth 4-bpp geometric proportional character using write-only span blending.
 pub fn draw_prop_char_aa<S: PixelSurface + ?Sized>(
     surf: &mut S,
     x: usize,
@@ -641,86 +834,162 @@ pub fn draw_prop_char_aa<S: PixelSurface + ?Sized>(
     bg_hint: Option<u32>,
     scale: usize,
 ) -> usize {
-    let (left_trim, ink_w) = glyph_bounds(c);
-    if c == b' ' {
-        return 3 * scale + scale;
-    }
-    let bm = glyph_bitmap(c);
-    let aa_half = bg_hint.map(|bg| mix_rgb(fg, bg, 128));
-    let aa_edge = scale / 2;
-
-    for row in 0..GLYPH_H {
-        let byte = bm[row];
-        let prev_row = if row > 0 { bm[row - 1] } else { 0 };
-        let next_row = if row + 1 < GLYPH_H { bm[row + 1] } else { 0 };
-
-        if byte == 0 && (prev_row == 0 && next_row == 0 || aa_half.is_none()) {
-            continue;
+    if scale <= 1 {
+        let (left_trim, ink_w) = glyph_bounds(c);
+        if c == b' ' {
+            return 5;
         }
-        let mut col = left_trim;
-        let end_col = left_trim + ink_w;
-        while col < end_col {
-            let bit = 0x80u8 >> col;
-            let px = x + (col - left_trim) * scale;
-            let py = y + row * scale;
-
-            if (byte & bit) != 0 {
-                // Coalesce horizontal run of filled source pixels
-                let run_start = col;
-                while col < end_col && (byte & (0x80u8 >> col)) != 0 {
+        let bm = glyph_bitmap(c);
+        for row in 0..GLYPH_H {
+            let byte = bm[row];
+            if byte == 0 {
+                continue;
+            }
+            let mut col = left_trim;
+            let end_col = left_trim + ink_w;
+            while col < end_col {
+                if (byte & (0x80u8 >> col)) != 0 {
+                    let rs = col;
+                    while col < end_col && (byte & (0x80u8 >> col)) != 0 {
+                        col += 1;
+                    }
+                    surf.fill_rect(x + (rs - left_trim), y + row, col - rs, 1, fg);
+                } else {
                     col += 1;
                 }
-                surf.fill_rect(px, py, (col - run_start) * scale, scale, fg);
-            } else {
-                // Smooth diagonal corners orthogonally bridged in empty pixels (no FB read)
-                if let Some(blend_col) = aa_half {
-                    if aa_edge >= 1 && scale >= 2 {
-                        let up = (prev_row & bit) != 0;
-                        let dn = (next_row & bit) != 0;
-                        let lt = col > 0 && (byte & (bit << 1)) != 0;
-                        let rt = col + 1 < 8 && (byte & (bit >> 1)) != 0;
-                        if up && lt {
-                            surf.fill_rect(px, py, aa_edge, aa_edge, blend_col);
-                        }
-                        if up && rt {
-                            surf.fill_rect(px + scale - aa_edge, py, aa_edge, aa_edge, blend_col);
-                        }
-                        if dn && lt {
-                            surf.fill_rect(px, py + scale - aa_edge, aa_edge, aa_edge, blend_col);
-                        }
-                        if dn && rt {
-                            surf.fill_rect(px + scale - aa_edge, py + scale - aa_edge, aa_edge, aa_edge, blend_col);
-                        }
-                    }
-                }
-                col += 1;
             }
         }
+        return ink_w + 2;
     }
-    ink_w * scale + (scale + 1).max(2)
+
+    if scale == 2 {
+        let m = body_glyph_meta(c);
+        draw_4bpp_glyph(surf, x, y, m, &BODY_FONT_ALPHA, 1, 1, fg, bg_hint);
+        return m.advance as usize;
+    }
+
+    let m = head_glyph_meta(c);
+    if scale == 3 {
+        draw_4bpp_glyph(surf, x, y, m, &HEAD_FONT_ALPHA, 1, 1, fg, bg_hint);
+        return m.advance as usize;
+    }
+
+    draw_4bpp_glyph(surf, x, y, m, &HEAD_FONT_ALPHA, scale, 3, fg, bg_hint);
+    ((m.advance as usize) * scale + 1) / 3
+}
+
+#[inline]
+pub fn measure_hero_digits_with_h(digits_text: &str, dh: usize) -> usize {
+    let mut total = 0usize;
+    for &b in digits_text.as_bytes() {
+        if let Some(m) = hero_glyph_meta(b) {
+            total += ((m.advance as usize) * dh + 37) / 74;
+        } else {
+            total += prop_char_advance_px(b, (dh / 24).max(3));
+        }
+    }
+    total
 }
 
 /// Measures width of geometric numerals rendered by `draw_hero_digits`.
 pub fn measure_hero_digits_px(digits_text: &str, dw: usize, gap: usize, colon_w: usize) -> usize {
-    let mut total_w = 0usize;
-    let bytes = digits_text.as_bytes();
-    for (i, &b) in bytes.iter().enumerate() {
-        let w = if b == b':' {
-            colon_w
-        } else if b == b'1' {
-            (dw * 3) / 4
-        } else {
-            dw
-        };
-        total_w += w;
-        if i + 1 < bytes.len() {
-            total_w += gap;
-        }
-    }
-    total_w
+    let _ = (dw, gap, colon_w);
+    measure_hero_digits_with_h(digits_text, 132)
 }
 
-/// Renders crisp large geometric numerals left-aligned at `(x, y)` with bespoke dimensions.
+/// Renders crisp circular 4-bpp geometric numerals left-aligned at `(x, y)` scaled smoothly to height `dh`
+/// with optional `bg_hint` write-only scanline AA blending (`surf.blit_row`).
+pub fn draw_hero_digits_aa<S: PixelSurface + ?Sized>(
+    surf: &mut S,
+    x: usize,
+    y: usize,
+    dh: usize,
+    _dw: usize,
+    _thick: usize,
+    _gap: usize,
+    digits_text: &str,
+    fg: u32,
+    colon_color: u32,
+    bg_hint: Option<u32>,
+) -> usize {
+    let mut cur_x = x;
+    let sw = surf.width();
+    let sh = surf.height();
+    let top_trim = (14 * dh) / 74;
+
+    for &b in digits_text.as_bytes() {
+        let Some(m) = hero_glyph_meta(b) else {
+            let adv = prop_char_advance_px(b, (dh / 24).max(3));
+            cur_x += adv;
+            continue;
+        };
+        let col = if b == b':' { colon_color } else { fg };
+        let gw_src = m.w as usize;
+        let gh_src = m.h as usize;
+        let out_w = (gw_src * dh + 37) / 74;
+        let out_h = (gh_src * dh + 37) / 74;
+        let adv = ((m.advance as usize) * dh + 37) / 74;
+        let ox = cur_x + ((m.x_off as usize) * dh + 37) / 74;
+        let oy = if b == b':' {
+            // Optically center colon vertically inside hero digit cap height
+            y + dh.saturating_sub(out_h) / 2
+        } else {
+            let raw_oy = y + ((m.y_off as usize) * dh + 37) / 74;
+            raw_oy.saturating_sub(top_trim)
+        };
+
+        if out_w > 0 && out_h > 0 && ox < sw && oy < sh {
+            let cw = out_w.min(sw - ox).min(192);
+            let ch = out_h.min(sh - oy);
+            if let Some(bg) = bg_hint {
+                let mut row_buf = [bg; 192];
+                for r in 0..ch {
+                    let fy_256 = (r * 74 * 256) / dh.max(1);
+                    let mut any = false;
+                    for ci in 0..cw {
+                        let fx_256 = (ci * 74 * 256) / dh.max(1);
+                        let a = sample_nibble_bilinear(&HERO_FONT_ALPHA, m, fx_256, fy_256);
+                        if a <= 6 {
+                            row_buf[ci] = bg;
+                        } else {
+                            any = true;
+                            row_buf[ci] = if a >= 250 { col } else { mix_rgb(col, bg, a) };
+                        }
+                    }
+                    if any {
+                        surf.blit_row(ox, oy + r, &row_buf[..cw]);
+                    }
+                }
+            } else {
+                for r in 0..ch {
+                    let fy_256 = (r * 74 * 256) / dh.max(1);
+                    let mut c_idx = 0usize;
+                    while c_idx < cw {
+                        let fx_256 = (c_idx * 74 * 256) / dh.max(1);
+                        let a = sample_nibble_bilinear(&HERO_FONT_ALPHA, m, fx_256, fy_256);
+                        if a >= 140 {
+                            let rs = c_idx;
+                            c_idx += 1;
+                            while c_idx < cw
+                                && sample_nibble_bilinear(&HERO_FONT_ALPHA, m, (c_idx * 74 * 256) / dh.max(1), fy_256)
+                                    >= 140
+                            {
+                                c_idx += 1;
+                            }
+                            surf.fill_rect(ox + rs, oy + r, c_idx - rs, 1, col);
+                        } else {
+                            c_idx += 1;
+                        }
+                    }
+                }
+            }
+        }
+        cur_x += adv;
+    }
+    cur_x.saturating_sub(x)
+}
+
+/// Renders crisp circular 4-bpp geometric numerals left-aligned at `(x, y)` scaled smoothly to height `dh`.
 pub fn draw_hero_digits<S: PixelSurface + ?Sized>(
     surf: &mut S,
     x: usize,
@@ -733,85 +1002,10 @@ pub fn draw_hero_digits<S: PixelSurface + ?Sized>(
     fg: u32,
     colon_color: u32,
 ) -> usize {
-    let colon_w = (thick + 8).min(dw / 2);
-    let mut cur_x = x;
-    let bytes = digits_text.as_bytes();
-    for (i, &b) in bytes.iter().enumerate() {
-        if b == b':' {
-            let dot_sz = thick.max(10);
-            let dot_x = cur_x + colon_w.saturating_sub(dot_sz) / 2;
-            fill_rounded_rect(surf, dot_x, y + (dh * 32) / 100 - dot_sz / 2, dot_sz, dot_sz, dot_sz / 2, colon_color);
-            fill_rounded_rect(surf, dot_x, y + (dh * 68) / 100 - dot_sz / 2, dot_sz, dot_sz, dot_sz / 2, colon_color);
-            cur_x += colon_w;
-            if i + 1 < bytes.len() {
-                cur_x += gap;
-            }
-            continue;
-        }
-
-        let r_seg = (thick / 2).max(2);
-        if b == b'1' {
-            // Balanced numeral '1' with crisp angled flag & firm weighted vertical stem
-            let w1 = (dw * 3) / 4;
-            let stem_x = cur_x + w1.saturating_sub(thick) / 2 + 2;
-            fill_rounded_rect(surf, stem_x, y, thick, dh, r_seg, fg);
-            fill_rounded_rect(surf, cur_x + w1 / 6, y, (w1 / 2).max(thick), thick, r_seg, fg);
-            cur_x += w1;
-            if i + 1 < bytes.len() {
-                cur_x += gap;
-            }
-            continue;
-        }
-
-        // Seamless overlapping 7-segment architectural grotesque (`a=top, b=tr, c=br, d=bot, e=bl, f=tl, g=mid`)
-        let mask: u8 = match b {
-            b'0' => 0b0111_111,
-            b'2' => 0b1011_011,
-            b'3' => 0b1001_111,
-            b'4' => 0b1100_110,
-            b'5' => 0b1101_101,
-            b'6' => 0b1111_101,
-            b'7' => 0b0000_111,
-            b'8' => 0b1111_111,
-            b'9' => 0b1101_111,
-            b'-' => 0b1000_000,
-            _ => 0,
-        };
-        let mid_y = y + (dh.saturating_sub(thick)) / 2;
-        let top_seg_h = (mid_y + thick).saturating_sub(y);
-        let bot_seg_h = (y + dh).saturating_sub(mid_y);
-        let rx = cur_x;
-
-        if (mask & 0b0000_001) != 0 {
-            fill_rounded_rect(surf, rx, y, dw, thick, r_seg, fg); // top
-        }
-        if (mask & 0b0000_010) != 0 {
-            fill_rounded_rect(surf, rx + dw - thick, y, thick, top_seg_h, r_seg, fg); // top-right
-        }
-        if (mask & 0b0000_100) != 0 {
-            fill_rounded_rect(surf, rx + dw - thick, mid_y, thick, bot_seg_h, r_seg, fg); // bot-right
-        }
-        if (mask & 0b0001_000) != 0 {
-            fill_rounded_rect(surf, rx, y + dh - thick, dw, thick, r_seg, fg); // bottom
-        }
-        if (mask & 0b0010_000) != 0 {
-            fill_rounded_rect(surf, rx, mid_y, thick, bot_seg_h, r_seg, fg); // bot-left
-        }
-        if (mask & 0b0100_000) != 0 {
-            fill_rounded_rect(surf, rx, y, thick, top_seg_h, r_seg, fg); // top-left
-        }
-        if (mask & 0b1000_000) != 0 {
-            fill_rounded_rect(surf, rx, mid_y, dw, thick, r_seg, fg); // middle
-        }
-        cur_x += dw;
-        if i + 1 < bytes.len() {
-            cur_x += gap;
-        }
-    }
-    cur_x.saturating_sub(x)
+    draw_hero_digits_aa(surf, x, y, dh, dw, thick, gap, digits_text, fg, colon_color, None)
 }
 
-/// Renders crisp large centered geometric numerals (`MM:SS` or `HH:MM`) without bitmap staircasing.
+/// Renders crisp centered large circular geometric clock numerals (`MM:SS` or `HH:MM:SS`) with AA blending.
 pub fn draw_hero_clock<S: PixelSurface + ?Sized>(
     surf: &mut S,
     cx: usize,
@@ -820,14 +1014,26 @@ pub fn draw_hero_clock<S: PixelSurface + ?Sized>(
     fg: u32,
     colon_color: u32,
 ) {
-    let dw = 72usize;
     let dh = 132usize;
-    let thick = 18usize;
-    let gap = 20usize;
-    let colon_w = 26usize;
-    let total_w = measure_hero_digits_px(digits_text, dw, gap, colon_w);
+    let total_w = measure_hero_digits_with_h(digits_text, dh);
     let start_x = cx.saturating_sub(total_w / 2);
-    let _ = draw_hero_digits(surf, start_x, y, dh, dw, thick, gap, digits_text, fg, colon_color);
+    let _ = draw_hero_digits(surf, start_x, y, dh, 72, 18, 20, digits_text, fg, colon_color);
+}
+
+/// Renders crisp centered large circular geometric clock numerals blended cleanly onto `bg`.
+pub fn draw_hero_clock_aa<S: PixelSurface + ?Sized>(
+    surf: &mut S,
+    cx: usize,
+    y: usize,
+    digits_text: &str,
+    fg: u32,
+    colon_color: u32,
+    bg: u32,
+) {
+    let dh = 132usize;
+    let total_w = measure_hero_digits_with_h(digits_text, dh);
+    let start_x = cx.saturating_sub(total_w / 2);
+    let _ = draw_hero_digits_aa(surf, start_x, y, dh, 72, 18, 20, digits_text, fg, colon_color, Some(bg));
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -851,7 +1057,7 @@ pub enum AppIconKind {
     ThemeSwatch,
 }
 
-/// Renders unified Ind OS rounded-squircle App Icons with coordinated inner geometric glyphs.
+/// Renders unified Ind OS rounded-squircle App Icons harmonized to the active `ThemePalette`.
 pub fn draw_app_icon<S: PixelSurface + ?Sized>(
     surf: &mut S,
     x: usize,
@@ -861,34 +1067,35 @@ pub fn draw_app_icon<S: PixelSurface + ?Sized>(
     pal: &ThemePalette,
 ) {
     let rad = ((size * 28) / 100).max(16);
+    let is_light = ((pal.base0 >> 8) & 0xFF) > 0xA0;
+    let tint_blue = mix_rgb(pal.accent, pal.surface_alt, if is_light { 36 } else { 44 });
+    let tint_cyan = mix_rgb(pal.cyan, pal.surface_alt, if is_light { 34 } else { 42 });
+    let tint_ok = mix_rgb(pal.ok, pal.surface_alt, if is_light { 32 } else { 40 });
+    let tint_gold = mix_rgb(pal.gold, pal.surface_alt, if is_light { 32 } else { 38 });
     let (bg, fg, hi) = match kind {
-        AppIconKind::AllApps => (pal.accent, pal.on_accent, pal.saffron),
-        AppIconKind::Clock => (0xFF1E_2C56, 0xFFFF_FFFF, pal.saffron),
-        AppIconKind::Calendar => (0xFFFB_F9F4, 0xFF22_2634, 0xFFC4_4F3B),
-        AppIconKind::Calculator => (0xFF1A_5952, 0xFFFF_FFFF, 0xFFD2_EEEA),
-        AppIconKind::Notes => (0xFFC8_8526, 0xFFFC_F9F0, 0xFF6B_4310),
-        AppIconKind::Contacts => (0xFF2A_4D8F, 0xFFFF_FFFF, pal.saffron),
-        AppIconKind::Settings => (0xFF3E_4558, 0xFFFF_FFFF, pal.accent_soft),
-        AppIconKind::QuickSettings => (pal.accent, 0xFFFF_FFFF, 0xFFB8_D0FF),
-        AppIconKind::Notifications => (0xFF47_45A8, 0xFFFF_FFFF, pal.saffron),
-        AppIconKind::WhyExplorer => (0xFF21_6496, 0xFFFF_FFFF, 0xFFAD_E6FF),
-        AppIconKind::Recents => (0xFF39_54B5, 0xFFFF_FFFF, 0xFFC9_D9FF),
-        AppIconKind::AboutIndOs => (0xFF23_3378, 0xFFFF_FFFF, pal.saffron),
-        AppIconKind::Home => (pal.accent_soft, pal.accent, pal.saffron),
-        AppIconKind::ThemeSwatch => (pal.surface_alt, pal.accent, pal.saffron),
-        // Calm slate-graphite tone clearly distinguishing device utilities from consumer apps
-        AppIconKind::TouchLab => (0xFF4A_5262, 0xFFE8_ECF2, 0xFF9E_C2FF),
-        AppIconKind::DisplayLab => (0xFF4A_5262, 0xFFE8_ECF2, pal.saffron_soft),
-        AppIconKind::Diagnostics => (0xFF40_4756, 0xFFCB_D5F6, 0xFF7B_E0B4),
+        AppIconKind::AllApps => (pal.accent_soft, pal.text0, pal.saffron),
+        AppIconKind::Clock => (pal.saffron_soft, pal.text0, pal.saffron),
+        AppIconKind::Calendar => (tint_blue, pal.text0, pal.accent),
+        AppIconKind::Calculator => (tint_ok, pal.text0, pal.ok),
+        AppIconKind::Notes => (tint_cyan, pal.text0, pal.cyan),
+        AppIconKind::Contacts => (tint_blue, if is_light { pal.accent } else { pal.cyan }, pal.accent),
+        AppIconKind::Settings => (pal.surface_alt, pal.text0, pal.cyan),
+        AppIconKind::QuickSettings => (pal.accent_soft, pal.text0, pal.cyan),
+        AppIconKind::Notifications => (tint_gold, pal.text0, pal.gold),
+        AppIconKind::WhyExplorer => (tint_ok, pal.ok, pal.cyan),
+        AppIconKind::Recents => (tint_blue, pal.text0, pal.cyan),
+        AppIconKind::AboutIndOs => (if is_light { pal.base1 } else { pal.base0 }, pal.text0, pal.cyan),
+        AppIconKind::Home => (pal.accent_soft, pal.text0, pal.cyan),
+        AppIconKind::ThemeSwatch => (pal.surface_alt, pal.text0, pal.gold),
+        AppIconKind::TouchLab => (pal.surface_alt, pal.text1, pal.cyan),
+        AppIconKind::DisplayLab => (pal.surface_alt, pal.text1, pal.gold),
+        AppIconKind::Diagnostics => (pal.surface_alt, pal.text1, pal.ok),
     };
 
-    // Subtle specular top lip inside exact icon frame (`no OOB beyond (x, y, size, size)`)
     fill_rounded_rect(surf, x, y, size, size, rad, bg);
-    let edge_hi = mix_rgb(0xFFFF_FFFF, bg, 40);
-    if size >= 48 {
-        let rim = (size / 28).max(2);
-        let pad = rad / 2;
-        fill_rounded_rect(surf, x + pad, y + 2, size.saturating_sub(pad * 2), rim, rim / 2, edge_hi);
+    if size >= 40 {
+        let ring_col = if is_light { pal.border_subtle } else { mix_rgb(pal.border_focus, bg, 56) };
+        draw_rounded_ring(surf, x, y, size, size, rad, 2, ring_col);
     }
 
     let p = (size * 22) / 100;
@@ -901,18 +1108,18 @@ pub fn draw_app_icon<S: PixelSurface + ?Sized>(
             let g = (inner / 6).max(6);
             let dot = (inner.saturating_sub(g)) / 2;
             let r = (dot / 3).max(4);
-            fill_rounded_rect(surf, ix, iy, dot, dot, r, fg);
-            fill_rounded_rect(surf, ix + dot + g, iy, dot, dot, r, hi);
+            fill_rounded_rect(surf, ix, iy, dot, dot, r, pal.cyan);
+            fill_rounded_rect(surf, ix + dot + g, iy, dot, dot, r, fg);
             fill_rounded_rect(surf, ix, iy + dot + g, dot, dot, r, fg);
-            fill_rounded_rect(surf, ix + dot + g, iy + dot + g, dot, dot, r, fg);
+            fill_rounded_rect(surf, ix + dot + g, iy + dot + g, dot, dot, r, hi);
         }
         AppIconKind::QuickSettings => {
             let track_h = (inner / 5).max(8);
             let knob = track_h + 6;
             fill_rounded_rect(surf, ix, iy + inner / 4, inner, track_h, track_h / 2, hi);
             fill_rounded_rect(surf, ix + inner.saturating_sub(knob), iy + inner / 4 - 3, knob, knob, knob / 2, fg);
-            fill_rounded_rect(surf, ix, iy + (inner * 3) / 4 - track_h, inner, track_h, track_h / 2, fg);
-            fill_rounded_rect(surf, ix + 2, iy + (inner * 3) / 4 - track_h - 3, knob, knob, knob / 2, hi);
+            fill_rounded_rect(surf, ix, iy + (inner * 3) / 4 - track_h, inner, track_h, track_h / 2, pal.accent);
+            fill_rounded_rect(surf, ix + 2, iy + (inner * 3) / 4 - track_h - 3, knob, knob, knob / 2, fg);
         }
         AppIconKind::Settings => {
             let ring_w = (inner / 5).max(8);
@@ -935,10 +1142,11 @@ pub fn draw_app_icon<S: PixelSurface + ?Sized>(
             fill_rounded_rect(surf, cx - hub / 2, cy - hub / 2, hub, hub, hub / 2, hi);
         }
         AppIconKind::AboutIndOs => {
-            let cx = x + size / 2;
-            let st = (inner / 4).max(10);
-            fill_rounded_rect(surf, cx - st / 2, iy + 2, st, st, st / 2, hi);
-            fill_rounded_rect(surf, cx - st / 2, iy + st + (inner / 8).max(4), st, (inner * 5) / 8, st / 2, fg);
+            let logo_w = ((size * 72) / 100).max(24);
+            let logo_h = ((logo_w * crate::ui::logo_data::LOGO_HEIGHT) / crate::ui::logo_data::LOGO_WIDTH).max(19);
+            let lx = x + (size.saturating_sub(logo_w)) / 2;
+            let ly = y + (size.saturating_sub(logo_h)) / 2;
+            crate::ui::logo::draw_indos_logo_scaled(surf, lx, ly, logo_w, logo_h, bg, None);
         }
         AppIconKind::TouchLab => {
             fill_rounded_rect(surf, ix + 2, iy + 2, inner - 4, inner - 4, (inner - 4) / 2, hi);
@@ -951,9 +1159,9 @@ pub fn draw_app_icon<S: PixelSurface + ?Sized>(
             let gap = 5;
             let bw = (inner.saturating_sub(gap * 2)) / 3;
             let r = (bw / 3).max(4);
-            fill_rounded_rect(surf, ix, iy + inner / 3, bw, (inner * 2) / 3, r, hi);
-            fill_rounded_rect(surf, ix + bw + gap, iy + inner / 6, bw, (inner * 5) / 6, r, fg);
-            fill_rounded_rect(surf, ix + (bw + gap) * 2, iy, bw, inner, r, pal.accent_soft);
+            fill_rounded_rect(surf, ix, iy + inner / 3, bw, (inner * 2) / 3, r, pal.cyan);
+            fill_rounded_rect(surf, ix + bw + gap, iy + inner / 6, bw, (inner * 5) / 6, r, pal.accent);
+            fill_rounded_rect(surf, ix + (bw + gap) * 2, iy, bw, inner, r, hi);
         }
         AppIconKind::Diagnostics => {
             let st = (inner / 7).max(5);
@@ -981,19 +1189,17 @@ pub fn draw_app_icon<S: PixelSurface + ?Sized>(
             fill_rounded_rect(surf, x + (size - dot) / 2, iy + dh + (inner / 8).max(4), dot, dot, dot / 2, hi);
         }
         AppIconKind::Notes => {
-            // Crisp warm cream notepad sheet with rich espresso binder strip & clean ruled lines
             let top_h = (inner / 4).max(7);
-            fill_rounded_rect(surf, ix + 2, iy, inner - 4, inner, 10, fg);
-            fill_rounded_rect(surf, ix + 2, iy, inner - 4, top_h, 6, 0xFF7A_4C14);
+            fill_rounded_rect(surf, ix + 2, iy, inner - 4, inner, 10, if is_light { pal.base1 } else { fg });
+            fill_rounded_rect(surf, ix + 2, iy, inner - 4, top_h, 6, hi);
             let lh = (inner / 9).max(3);
             let lp = ix + (inner / 5).max(6);
             let lw = inner.saturating_sub((inner / 5).max(6) * 2);
-            fill_rounded_rect(surf, lp, iy + (inner * 44) / 100, lw, lh, lh / 2, hi);
-            fill_rounded_rect(surf, lp, iy + (inner * 62) / 100, (lw * 4) / 5, lh, lh / 2, hi);
-            fill_rounded_rect(surf, lp, iy + (inner * 80) / 100, (lw * 3) / 5, lh, lh / 2, pal.accent);
+            fill_rounded_rect(surf, lp, iy + (inner * 44) / 100, lw, lh, lh / 2, pal.accent);
+            fill_rounded_rect(surf, lp, iy + (inner * 62) / 100, (lw * 4) / 5, lh, lh / 2, pal.text1);
+            fill_rounded_rect(surf, lp, iy + (inner * 80) / 100, (lw * 3) / 5, lh, lh / 2, pal.saffron);
         }
         AppIconKind::WhyExplorer => {
-            // Clean causal vertical branch nodes
             let node = (inner / 4).max(12);
             let st = (node / 2).max(5);
             let cx = ix + node;
@@ -1001,7 +1207,7 @@ pub fn draw_app_icon<S: PixelSurface + ?Sized>(
             draw_line_segment(surf, cx, y + size / 2, ix + inner - node / 2, y + size / 2, st, hi);
             fill_rounded_rect(surf, cx - node / 2, iy + 2, node, node, node / 2, fg);
             fill_rounded_rect(surf, ix + inner - node, y + size / 2 - node / 2, node, node, node / 2, hi);
-            fill_rounded_rect(surf, cx - node / 2, iy + inner - node - 2, node, node, node / 2, fg);
+            fill_rounded_rect(surf, cx - node / 2, iy + inner - node - 2, node, node, node / 2, pal.saffron);
         }
         AppIconKind::Recents => {
             let cw = (inner * 7) / 10;
@@ -1024,7 +1230,7 @@ pub fn draw_app_icon<S: PixelSurface + ?Sized>(
             let cx = x + size / 2;
             let cy = y + size / 2;
             let ht = (inner / 11).max(5);
-            draw_line_segment(surf, cx, cy, cx - inner / 5, cy - inner / 5, ht, fg);
+            draw_line_segment(surf, cx, cy, cx - inner / 5, cy - inner / 5, ht, pal.cyan);
             draw_line_segment(surf, cx, cy, cx + inner / 4, cy - inner / 8, ht, fg);
             let hub = ht + 4;
             fill_rounded_rect(surf, cx - hub / 2, cy - hub / 2, hub, hub, hub / 2, hi);
@@ -1039,11 +1245,10 @@ pub fn draw_app_icon<S: PixelSurface + ?Sized>(
             let kh = (avail_h.saturating_sub(gap) / 2).max(10);
             fill_rounded_rect(surf, ix + 2, k_y0, kw - 2, kh, 6, fg);
             fill_rounded_rect(surf, ix + kw + gap, k_y0, kw - 2, kh, 6, fg);
-            fill_rounded_rect(surf, ix + 2, k_y0 + kh + gap, kw - 2, kh, 6, fg);
+            fill_rounded_rect(surf, ix + 2, k_y0 + kh + gap, kw - 2, kh, 6, pal.cyan);
             fill_rounded_rect(surf, ix + kw + gap, k_y0 + kh + gap, kw - 2, kh, 6, pal.saffron);
         }
         AppIconKind::Calendar => {
-            // Top coral-terracotta calendar header + clean ruled cream card & cobalt today square
             let top_h = (inner * 30) / 100;
             fill_rounded_rect(surf, ix, iy + 2, inner, top_h, 8, hi);
             let body_y = iy + top_h - 4;
@@ -1051,11 +1256,11 @@ pub fn draw_app_icon<S: PixelSurface + ?Sized>(
             let gap = (inner / 11).max(4);
             let kw = (inner.saturating_sub(gap + 8) / 2).max(8);
             let kh = (body_h.saturating_sub(gap + 10) / 2).max(8);
-            let c_muted = mix_rgb(fg, bg, 48);
+            let c_muted = mix_rgb(fg, bg, 110);
             fill_rounded_rect(surf, ix + 4, body_y + 6, kw, kh, 4, c_muted);
             fill_rounded_rect(surf, ix + 4 + kw + gap, body_y + 6, kw, kh, 4, c_muted);
-            fill_rounded_rect(surf, ix + 4, body_y + 6 + kh + gap, kw, kh, 4, pal.accent);
-            fill_rounded_rect(surf, ix + 4 + kw + gap, body_y + 6 + kh + gap, kw, kh, 4, c_muted);
+            fill_rounded_rect(surf, ix + 4, body_y + 6 + kh + gap, kw, kh, 4, pal.cyan);
+            fill_rounded_rect(surf, ix + 4 + kw + gap, body_y + 6 + kh + gap, kw, kh, 4, pal.gold);
         }
         AppIconKind::Contacts => {
             let cx = x + size / 2;
@@ -1075,9 +1280,9 @@ pub fn draw_app_icon<S: PixelSurface + ?Sized>(
         }
         AppIconKind::ThemeSwatch => {
             let dot = (inner / 2).max(14);
-            fill_rounded_rect(surf, ix + 2, iy + (inner - dot) / 2, dot, dot, dot / 2, pal.accent);
-            fill_rounded_rect(surf, ix + inner / 2 - dot / 2, iy + 2, dot, dot, dot / 2, pal.saffron);
-            fill_rounded_rect(surf, ix + inner - dot - 2, iy + (inner - dot) / 2, dot, dot, dot / 2, pal.base1);
+            fill_rounded_rect(surf, ix + 2, iy + (inner - dot) / 2, dot, dot, dot / 2, pal.cyan);
+            fill_rounded_rect(surf, ix + inner / 2 - dot / 2, iy + 2, dot, dot, dot / 2, pal.accent);
+            fill_rounded_rect(surf, ix + inner - dot - 2, iy + (inner - dot) / 2, dot, dot, dot / 2, pal.saffron);
         }
     }
 }
@@ -1104,6 +1309,8 @@ pub enum IconKind {
     Bluetooth,
     BrightnessSun,
     VolumeSound,
+    Lock,
+    Power,
 }
 
 /// Renders crisp geometric system icons aligned cleanly inside `(x, y, size, size)`.
@@ -1163,13 +1370,13 @@ pub fn draw_icon<S: PixelSurface + ?Sized>(
         }
         IconKind::SettingsGear => {
             let r = s / 3;
-            draw_border(surf, cx - r, cy - r, r * 2, r * 2, u, color);
+            draw_rounded_ring(surf, cx - r, cy - r, r * 2, r * 2, r, u.max(3), color);
             fill_rounded_rect(surf, cx - r / 3, cy - r / 3, (r * 2) / 3, (r * 2) / 3, r / 3, color);
         }
         IconKind::CpuChip => {
             let bw = (s * 3) / 5;
-            draw_border(surf, cx - bw / 2, cy - bw / 2, bw, bw, 3, color);
-            surf.fill_rect(cx - bw / 4, cy - bw / 4, bw / 2, bw / 2, color);
+            draw_rounded_ring(surf, cx - bw / 2, cy - bw / 2, bw, bw, 6, 3, color);
+            fill_rounded_rect(surf, cx - bw / 4, cy - bw / 4, bw / 2, bw / 2, 4, color);
         }
         IconKind::DisplayBars => {
             let bw = (s / 5).max(5);
@@ -1181,14 +1388,14 @@ pub fn draw_icon<S: PixelSurface + ?Sized>(
         }
         IconKind::TouchPath => {
             let r = (s / 3).max(8);
-            draw_border(surf, cx - r, cy - r, r * 2, r * 2, 3, color);
+            draw_rounded_ring(surf, cx - r, cy - r, r * 2, r * 2, r, 3, color);
             fill_rounded_rect(surf, cx - 5, cy - 5, 10, 10, 5, color);
         }
         IconKind::InfoBadge => {
             let r = s / 3;
-            draw_border(surf, cx - r, cy - r, r * 2, r * 2, 3, color);
-            surf.fill_rect(cx - 2, cy - r / 2, 4, 4, color);
-            surf.fill_rect(cx - 2, cy - 1, 4, r / 2 + 2, color);
+            draw_rounded_ring(surf, cx - r, cy - r, r * 2, r * 2, r, 3, color);
+            fill_rounded_rect(surf, cx - 2, cy - r / 2, 4, 4, 2, color);
+            fill_rounded_rect(surf, cx - 2, cy - 1, 4, r / 2 + 2, 2, color);
         }
         IconKind::ThemeSunMoon => {
             let r = s / 4;
@@ -1207,8 +1414,8 @@ pub fn draw_icon<S: PixelSurface + ?Sized>(
         IconKind::Shield => {
             let sw = (s * 2) / 3;
             let sh = (s * 2) / 3;
-            draw_border(surf, cx - sw / 2, y + s / 6, sw, sh, u, color);
-            fill_rounded_rect(surf, cx - sw / 4, cy - sh / 6, sw / 2, sh / 2, sw / 6, color);
+            draw_rounded_ring(surf, cx - sw / 2, y + s / 6, sw, sh, sw / 3, u.max(3), color);
+            fill_rounded_rect(surf, cx - sw / 4, cy - sh / 6, sw / 2, sh / 2, sw / 5, color);
         }
         IconKind::Search => {
             let rad = (s * 30) / 100;
@@ -1286,6 +1493,36 @@ pub fn draw_icon<S: PixelSurface + ?Sized>(
             // Wave arcs
             draw_line_segment(surf, cx + s / 4, cy.saturating_sub(s / 5), cx + s / 4, cy + s / 5, lt, color);
             draw_line_segment(surf, x + s - s / 6, cy.saturating_sub(s / 3), x + s - s / 6, cy + s / 3, lt, color);
+        }
+        IconKind::Lock => {
+            let bw = ((s * 3) / 5).max(12);
+            let bh = ((s * 2) / 5).max(10);
+            let sw = (bw * 2) / 3;
+            let sh = (s / 3).max(8);
+            draw_rounded_ring(
+                surf,
+                cx.saturating_sub(sw / 2),
+                y + (s / 8).max(2),
+                sw,
+                sh,
+                sw / 2,
+                u.max(3),
+                color,
+            );
+            fill_rounded_rect(
+                surf,
+                cx.saturating_sub(bw / 2),
+                y + s - bh - (s / 10),
+                bw,
+                bh,
+                (bw / 5).max(4),
+                color,
+            );
+        }
+        IconKind::Power => {
+            let r = (s / 3).max(8);
+            draw_rounded_ring(surf, cx - r, cy - r, r * 2, r * 2, r, u.max(3), color);
+            draw_line_segment(surf, cx, y + s / 6, cx, cy, u.max(3), color);
         }
     }
 }
@@ -1374,7 +1611,7 @@ mod tests {
             assert!(canvas.min_x >= 30 && canvas.max_x <= 98 && canvas.min_y >= 30 && canvas.max_y <= 98);
         }
 
-        let pal = crate::ui::ThemeId::LightCrisp.palette();
+        let pal = crate::ui::ThemeId::MidnightZero.palette();
         let app_icons = [
             AppIconKind::QuickSettings,
             AppIconKind::Settings,

@@ -6,8 +6,9 @@
 //! - Keeps hardware IRQs masked (`DAIF.I = 1`).
 //! - Host-testable decoding helpers for MPIDR/GICR_TYPER affinity & GICD_TYPER fields.
 
+use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 #[cfg(not(test))]
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64};
 #[cfg(not(test))]
 use crate::mm::dtb::{DtbGicInfo, MAX_GICR_REGIONS};
 #[cfg(not(test))]
@@ -99,11 +100,17 @@ const GICD_IIDR_OFFSET: usize = 0x0008;
 #[cfg(not(test))]
 const GICD_IGROUPR_OFFSET: usize = 0x0080;
 #[cfg(not(test))]
+const GICD_ISENABLER_OFFSET: usize = 0x0100;
+#[cfg(not(test))]
 const GICD_ICENABLER_OFFSET: usize = 0x0180;
 #[cfg(not(test))]
 const GICD_ICPENDR_OFFSET: usize = 0x0280;
 #[cfg(not(test))]
 const GICD_IPRIORITYR_OFFSET: usize = 0x0400;
+#[cfg(not(test))]
+const GICD_ICFGR_OFFSET: usize = 0x0C00;
+#[cfg(not(test))]
+const GICD_IROUTER_OFFSET: usize = 0x6000;
 #[cfg(not(test))]
 const GICD_PIDR2_OFFSET: usize = 0xFFE8;
 
@@ -787,6 +794,163 @@ pub fn disable_irq_lockfree(intid: u32) {
     let _ = intid;
 }
 
+pub const MAX_SPI_HANDLERS: usize = 32;
+const SPI_SLOT_CLAIMING: u32 = u32::MAX;
+
+static SPI_HANDLER_IRQ: [AtomicU32; MAX_SPI_HANDLERS] = [const { AtomicU32::new(0) }; MAX_SPI_HANDLERS];
+static SPI_HANDLER_FN: [AtomicUsize; MAX_SPI_HANDLERS] = [const { AtomicUsize::new(0) }; MAX_SPI_HANDLERS];
+
+/// Convert a DTB GIC SPI index (`<0x0 spi flags>`) into its architectural GIC INTID (`32 + spi`).
+#[inline]
+pub const fn spi_to_intid(spi: u32) -> u32 {
+    32 + spi
+}
+
+/// Encode `MPIDR_EL1` affinity bits `[Aff3:0]` into a GICv3 `GICD_IROUTER` value (`IRM = 0`).
+#[inline]
+pub const fn mpidr_to_irouter(mpidr_el1: u64) -> u64 {
+    let aff0_2 = mpidr_el1 & 0x00FF_FFFF;
+    let aff3 = (mpidr_el1 >> 32) & 0xFF;
+    aff0_2 | (aff3 << 32)
+}
+
+#[cfg(all(not(test), target_arch = "aarch64"))]
+#[inline(always)]
+unsafe fn write_mmio_u64(phys: usize, val: u64) {
+    let ptr = crate::mm::page_table::phys_to_kernel_ptr::<u64>(phys);
+    core::ptr::write_volatile(ptr, val);
+}
+
+/// Register a lock-free handler for a GICv3 SPI (`intid >= 32`) and route/enable it in GICD.
+pub fn register_spi_handler(
+    intid: u32,
+    level_triggered: bool,
+    handler: fn(u32),
+) -> Result<(), &'static str> {
+    if intid < 32 || intid >= 1020 {
+        return Err("INVALID_SPI_INTID");
+    }
+
+    #[cfg(all(not(test), target_arch = "aarch64"))]
+    {
+        let gicd = ACTIVE_GICD_BASE.load(Ordering::Acquire);
+        let max_i = ACTIVE_GICD_MAX_INTIDS.load(Ordering::Acquire);
+        if gicd == 0 {
+            return Err("GICV3_NOT_ACTIVE");
+        }
+        if intid >= max_i {
+            return Err("SPI_EXCEEDS_GICD_ITLINES");
+        }
+    }
+
+    // Update existing slot or acquire a free slot via lock-free CAS using `SPI_SLOT_CLAIMING`.
+    let mut chosen_slot: Option<usize> = None;
+    for (idx, irq_slot) in SPI_HANDLER_IRQ.iter().enumerate() {
+        if irq_slot.load(Ordering::Acquire) == intid
+            && irq_slot
+                .compare_exchange(intid, SPI_SLOT_CLAIMING, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+        {
+            chosen_slot = Some(idx);
+            break;
+        }
+    }
+    if chosen_slot.is_none() {
+        for (idx, irq_slot) in SPI_HANDLER_IRQ.iter().enumerate() {
+            if irq_slot
+                .compare_exchange(0, SPI_SLOT_CLAIMING, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                chosen_slot = Some(idx);
+                break;
+            }
+        }
+    }
+    let slot = chosen_slot.ok_or("SPI_HANDLER_TABLE_FULL")?;
+
+    SPI_HANDLER_FN[slot].store(handler as usize, Ordering::Release);
+    SPI_HANDLER_IRQ[slot].store(intid, Ordering::Release);
+
+    #[cfg(all(not(test), target_arch = "aarch64"))]
+    unsafe {
+        let gicd = ACTIVE_GICD_BASE.load(Ordering::Acquire);
+        let reg_word = (intid as usize / 32) * 4;
+        let bit = 1u32 << (intid % 32);
+
+        // 1. Mask during reconfiguration
+        write_mmio_u32(gicd + GICD_ICENABLER_OFFSET + reg_word, bit);
+        let _ = wait_gicd_rwp(gicd);
+
+        // 2. Assign NS Group 1
+        let grp = read_ro_u32(gicd + GICD_IGROUPR_OFFSET + reg_word);
+        write_mmio_u32(gicd + GICD_IGROUPR_OFFSET + reg_word, grp | bit);
+
+        // 3. Edge (`0b10`) vs level (`0b00`) in GICD_ICFGR
+        let cfg_off = GICD_ICFGR_OFFSET + ((intid as usize / 16) * 4);
+        let cfg_shift = (intid % 16) * 2;
+        let mut icfgr = read_ro_u32(gicd + cfg_off);
+        icfgr &= !(0b11 << cfg_shift);
+        if !level_triggered {
+            icfgr |= 0b10 << cfg_shift;
+        }
+        write_mmio_u32(gicd + cfg_off, icfgr);
+
+        // 4. Priority 0xA0 + Route to boot CPU affinity via GICD_IROUTER(intid)
+        set_priority_byte_aligned32(gicd + GICD_IPRIORITYR_OFFSET, intid as usize, 0xA0);
+        let mpidr: u64;
+        core::arch::asm!("mrs {}, mpidr_el1", out(reg) mpidr, options(nomem, nostack));
+        write_mmio_u64(gicd + GICD_IROUTER_OFFSET + (intid as usize) * 8, mpidr_to_irouter(mpidr));
+
+        // 5. Clear stale pending and unmask SPI
+        write_mmio_u32(gicd + GICD_ICPENDR_OFFSET + reg_word, bit);
+        write_mmio_u32(gicd + GICD_ISENABLER_OFFSET + reg_word, bit);
+        let _ = wait_gicd_rwp(gicd);
+        core::arch::asm!("dsb sy", "isb", options(nostack));
+    }
+
+    let _ = level_triggered;
+    Ok(())
+}
+
+/// Mask `intid` in GICv3 and clear its registered dispatch entry.
+pub fn unregister_spi_handler(intid: u32) {
+    if intid < 32 {
+        return;
+    }
+    #[cfg(not(test))]
+    disable_irq_lockfree(intid);
+    for (idx, irq_slot) in SPI_HANDLER_IRQ.iter().enumerate() {
+        if irq_slot.load(Ordering::Acquire) == intid
+            && irq_slot
+                .compare_exchange(intid, SPI_SLOT_CLAIMING, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+        {
+            SPI_HANDLER_FN[idx].store(0, Ordering::Release);
+            irq_slot.store(0, Ordering::Release);
+        }
+    }
+}
+
+/// Lock-free IRQ-context dispatcher for registered GICv3 SPI handlers.
+#[inline]
+pub fn dispatch_registered_spi(intid: u32) -> bool {
+    if intid < 32 || intid >= 1020 {
+        return false;
+    }
+    for (idx, irq_slot) in SPI_HANDLER_IRQ.iter().enumerate() {
+        if irq_slot.load(Ordering::Acquire) == intid {
+            let fn_addr = SPI_HANDLER_FN[idx].load(Ordering::Acquire);
+            if fn_addr != 0 && irq_slot.load(Ordering::Acquire) == intid {
+                // SAFETY: `register_spi_handler` only writes valid `fn(u32)` pointers before publishing `intid`.
+                let handler: fn(u32) = unsafe { core::mem::transmute(fn_addr) };
+                handler(intid);
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// SP-71C: Activate Non-secure Group 1 GICv3 Distributor, CPU0 Redistributor (`GICR_WAKER`),
 /// and CPU Interface (`ICC_PMR_EL1`, `ICC_BPR1_EL1`, `ICC_CTLR_EL1`, `ICC_IGRPEN1_EL1`)
 /// while `DAIF.I` remains masked (`1`) and all PPI/SPI sources stay disabled.
@@ -1269,5 +1433,27 @@ mod tests {
     #[cfg(test)]
     fn test_region(base: u64, size: u64) -> test_stubs::DtbGicRegion {
         test_stubs::DtbGicRegion { base, size }
+    }
+
+    static TEST_SPI_DISPATCHED: AtomicU32 = AtomicU32::new(0);
+
+    fn dummy_spi_handler(irq: u32) {
+        TEST_SPI_DISPATCHED.store(irq, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn spi_registry_routes_and_unregisters_lockfree() {
+        assert_eq!(mpidr_to_irouter(0x0000_0001_8002_0401), 0x0000_0001_0002_0401);
+        assert_eq!(spi_to_intid(133), 165);
+        assert_eq!(register_spi_handler(18, true, dummy_spi_handler), Err("INVALID_SPI_INTID"));
+
+        TEST_SPI_DISPATCHED.store(0, Ordering::SeqCst);
+        register_spi_handler(165, true, dummy_spi_handler).expect("register usb dwc3 spi");
+        assert!(dispatch_registered_spi(165));
+        assert_eq!(TEST_SPI_DISPATCHED.load(Ordering::SeqCst), 165);
+        assert!(!dispatch_registered_spi(166));
+
+        unregister_spi_handler(165);
+        assert!(!dispatch_registered_spi(165));
     }
 }

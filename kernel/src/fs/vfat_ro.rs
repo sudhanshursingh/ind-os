@@ -188,7 +188,12 @@ impl Elf32ProgramHeader {
 }
 
 pub fn parse_elf32_mbn_summary(hdr: &[u8]) -> Option<Elf32MbnSummary> {
-    if hdr.len() < 52 || hdr[0..4] != [0x7F, b'E', b'L', b'F'] || hdr[4] != 1 {
+    if hdr.len() < 52
+        || hdr[0..4] != [0x7F, b'E', b'L', b'F']
+        || hdr[4] != 1   // ELFCLASS32
+        || hdr[5] != 1   // ELFDATA2LSB (little-endian)
+        || hdr[6] != 1   // EV_CURRENT
+    {
         return None;
     }
     Some(Elf32MbnSummary {
@@ -210,7 +215,11 @@ pub fn parse_elf32_program_headers(
     if ehdr.e_phentsize < 32 || ehdr.e_phnum == 0 {
         return Err(VfatRoError::InvalidBootSector);
     }
-    let count = (ehdr.e_phnum as usize).min(out.len());
+    // Reject silently truncated header tables — caller must supply a large enough slice
+    if ehdr.e_phnum as usize > out.len() {
+        return Err(VfatRoError::BufferTooSmall);
+    }
+    let count = ehdr.e_phnum as usize;
     let phoff = ehdr.e_phoff as usize;
     let entsz = ehdr.e_phentsize as usize;
     let mut parsed = 0usize;
@@ -489,11 +498,17 @@ fn find_in_directory<R: RoBlockReader, F: FnMut(&FatDirEntry) -> bool>(
     }
 
     let mut cur = dir_cluster;
-    for _ in 0..1024 {
-        if cur < 2 {
+    for _ in 0..8192 {
+        if cur < 2 || cur > vol.total_clusters.saturating_add(2) {
             break;
         }
-        let first_sec = vol.data_start_sector + (cur - 2) * (vol.sectors_per_cluster as u32);
+        let Some(first_sec) = cur
+            .checked_sub(2)
+            .and_then(|d| d.checked_mul(vol.sectors_per_cluster as u32))
+            .and_then(|o| vol.data_start_sector.checked_add(o))
+        else {
+            return Err(VfatRoError::CorruptClusterChain);
+        };
         for s in 0..vol.sectors_per_cluster as u32 {
             read_logical_sector(reader, vol, first_sec + s, &mut sec_buf[..bps])?;
             let stop = scan_dir_sector_entries(&sec_buf[..bps], &mut lfn_buf, &mut lfn_len, |de| {
@@ -516,37 +531,70 @@ fn find_in_directory<R: RoBlockReader, F: FnMut(&FatDirEntry) -> bool>(
     Ok(found)
 }
 
-/// Streams a `FatDirEntry` in logical-sector chunks cleanly without intermediate allocation.
-pub fn stream_file_chunks<R: RoBlockReader, F: FnMut(usize, &[u8]) -> Result<(), VfatRoError>>(
+/// Streams a `[start_off, start_off + max_bytes)` byte window of a `FatDirEntry`
+/// in logical-sector chunks, skipping clusters and data sectors outside the range.
+pub fn stream_file_chunks_range<R: RoBlockReader, F: FnMut(usize, &[u8]) -> Result<(), VfatRoError>>(
     reader: &mut R,
     vol: &FatVolumeInfo,
     entry: &FatDirEntry,
+    start_off: usize,
+    max_bytes: usize,
     mut on_chunk: F,
 ) -> Result<usize, VfatRoError> {
-    let target_len = entry.file_size as usize;
-    if target_len == 0 {
+    let end_target = (entry.file_size as usize).min(start_off.saturating_add(max_bytes));
+    if start_off >= end_target || max_bytes == 0 {
         return Ok(0);
     }
     let bps = vol.bytes_per_sector as usize;
+    let spc = vol.sectors_per_cluster as usize;
+    let cluster_bytes = spc.saturating_mul(bps);
     let mut sec_buf = [0u8; BLOCK_SIZE];
-    let mut copied = 0usize;
+    let mut pos = 0usize;
+    let mut emitted = 0usize;
     let mut cur = entry.first_cluster;
+    let max_clus = (vol.total_clusters as usize).saturating_add(2).clamp(32768, 1_048_576);
 
-    for _ in 0..32768 {
-        if cur < 2 || copied >= target_len {
+    for _ in 0..max_clus {
+        if cur < 2 || cur > vol.total_clusters.saturating_add(2) || pos >= end_target {
             break;
         }
-        let first_sec = vol.data_start_sector + (cur - 2) * (vol.sectors_per_cluster as u32);
-        for s in 0..vol.sectors_per_cluster as u32 {
-            if copied >= target_len {
+        if cluster_bytes > 0 && pos.saturating_add(cluster_bytes) <= start_off {
+            pos = pos.saturating_add(cluster_bytes);
+            if pos >= end_target {
                 break;
             }
-            read_logical_sector(reader, vol, first_sec + s, &mut sec_buf[..bps])?;
-            let rem = (target_len - copied).min(bps);
-            on_chunk(copied, &sec_buf[..rem])?;
-            copied += rem;
+            match next_cluster(reader, vol, cur)? {
+                Some(nxt) => cur = nxt,
+                None => break,
+            }
+            continue;
         }
-        if copied >= target_len {
+        let Some(first_sec) = cur
+            .checked_sub(2)
+            .and_then(|d| d.checked_mul(vol.sectors_per_cluster as u32))
+            .and_then(|o| vol.data_start_sector.checked_add(o))
+        else {
+            return Err(VfatRoError::CorruptClusterChain);
+        };
+        for s in 0..vol.sectors_per_cluster as u32 {
+            if pos >= end_target {
+                break;
+            }
+            let sec_end = pos.saturating_add(bps).min(end_target);
+            if sec_end <= start_off {
+                pos = sec_end;
+                continue;
+            }
+            read_logical_sector(reader, vol, first_sec + s, &mut sec_buf[..bps])?;
+            let lo = start_off.saturating_sub(pos);
+            let hi = sec_end - pos;
+            if hi > lo {
+                on_chunk(pos + lo, &sec_buf[lo..hi])?;
+                emitted += hi - lo;
+            }
+            pos = sec_end;
+        }
+        if pos >= end_target {
             break;
         }
         match next_cluster(reader, vol, cur)? {
@@ -554,10 +602,20 @@ pub fn stream_file_chunks<R: RoBlockReader, F: FnMut(usize, &[u8]) -> Result<(),
             None => break,
         }
     }
-    if copied < target_len {
+    if pos < end_target {
         return Err(VfatRoError::CorruptClusterChain);
     }
-    Ok(copied)
+    Ok(emitted)
+}
+
+/// Streams a `FatDirEntry` in logical-sector chunks cleanly without intermediate allocation.
+pub fn stream_file_chunks<R: RoBlockReader, F: FnMut(usize, &[u8]) -> Result<(), VfatRoError>>(
+    reader: &mut R,
+    vol: &FatVolumeInfo,
+    entry: &FatDirEntry,
+    on_chunk: F,
+) -> Result<usize, VfatRoError> {
+    stream_file_chunks_range(reader, vol, entry, 0, usize::MAX, on_chunk)
 }
 
 pub fn open_image_directory<R: RoBlockReader>(reader: &mut R) -> Result<(FatVolumeInfo, u32), VfatRoError> {
@@ -573,6 +631,202 @@ pub fn open_image_directory<R: RoBlockReader>(reader: &mut R) -> Result<(FatVolu
     Ok((vol, dir_clus))
 }
 
+#[derive(Clone, Copy)]
+struct CacheSlot {
+    valid: bool,
+    block_idx: u64,
+    last_use: u64,
+    data: [u8; BLOCK_SIZE],
+}
+
+impl CacheSlot {
+    const fn empty() -> Self {
+        Self {
+            valid: false,
+            block_idx: 0,
+            last_use: 0,
+            data: [0u8; BLOCK_SIZE],
+        }
+    }
+}
+
+/// 2-slot 4 KiB LRU block cache eliminating 8x redundant 512B-per-block UFS reads
+/// while keeping one FAT cluster-table block and one data block hot simultaneously.
+struct CachedRoReader<'a, R: RoBlockReader> {
+    inner: &'a mut R,
+    slots: [CacheSlot; 2],
+    tick: u64,
+}
+
+impl<'a, R: RoBlockReader> CachedRoReader<'a, R> {
+    fn new(inner: &'a mut R) -> Self {
+        Self {
+            inner,
+            slots: [CacheSlot::empty(); 2],
+            tick: 0,
+        }
+    }
+}
+
+impl<'a, R: RoBlockReader> RoBlockReader for CachedRoReader<'a, R> {
+    fn total_blocks_4k(&self) -> u64 {
+        self.inner.total_blocks_4k()
+    }
+
+    fn read_block_4k(&mut self, block_idx: u64, out: &mut [u8; BLOCK_SIZE]) -> Result<(), &'static str> {
+        self.tick = self.tick.wrapping_add(1);
+        for s in self.slots.iter_mut() {
+            if s.valid && s.block_idx == block_idx {
+                s.last_use = self.tick;
+                out.copy_from_slice(&s.data);
+                return Ok(());
+            }
+        }
+        let victim = if !self.slots[0].valid {
+            0
+        } else if !self.slots[1].valid || self.slots[1].last_use < self.slots[0].last_use {
+            1
+        } else {
+            0
+        };
+        self.inner.read_block_4k(block_idx, &mut self.slots[victim].data)?;
+        self.slots[victim].valid = true;
+        self.slots[victim].block_idx = block_idx;
+        self.slots[victim].last_use = self.tick;
+        out.copy_from_slice(&self.slots[victim].data);
+        Ok(())
+    }
+}
+
+/// Stateful sequential FAT16/FAT32 file cursor that reads incremental slices in O(1) per chunk
+/// without re-opening directories or re-walking prior clusters from offset 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FatFileCursor {
+    pub entry: FatDirEntry,
+    pub cur_cluster: u32,
+    pub cur_off: usize,
+    pub chain_steps: usize,
+    pub max_clus: usize,
+    pub done: bool,
+}
+
+impl FatFileCursor {
+    pub fn new(vol: &FatVolumeInfo, entry: FatDirEntry) -> Self {
+        let max_clus = (vol.total_clusters as usize).saturating_add(2).clamp(32768, 1_048_576);
+        let done = entry.file_size == 0 || entry.first_cluster < 2;
+        Self {
+            entry,
+            cur_cluster: entry.first_cluster,
+            cur_off: 0,
+            chain_steps: 0,
+            max_clus,
+            done,
+        }
+    }
+
+    /// Reads up to `max_bytes` starting at `self.cur_off` and advances the cluster cursor cleanly.
+    pub fn read_next_chunk<R: RoBlockReader, F: FnMut(usize, &[u8]) -> Result<(), VfatRoError>>(
+        &mut self,
+        reader: &mut R,
+        vol: &FatVolumeInfo,
+        max_bytes: usize,
+        mut on_chunk: F,
+    ) -> Result<usize, VfatRoError> {
+        let total_size = self.entry.file_size as usize;
+        if self.done || self.cur_off >= total_size || max_bytes == 0 {
+            self.done = true;
+            return Ok(0);
+        }
+        let bps = vol.bytes_per_sector as usize;
+        let spc = vol.sectors_per_cluster as usize;
+        let cluster_bytes = spc.saturating_mul(bps);
+        if bps == 0 || spc == 0 || cluster_bytes == 0 {
+            return Err(VfatRoError::InvalidBootSector);
+        }
+        let end_target = total_size.min(self.cur_off.saturating_add(max_bytes));
+        let mut cached = CachedRoReader::new(reader);
+        let mut sec_buf = [0u8; BLOCK_SIZE];
+        let mut emitted = 0usize;
+
+        while self.cur_off < end_target && self.chain_steps < self.max_clus {
+            if self.cur_cluster < 2 || self.cur_cluster > vol.total_clusters.saturating_add(2) {
+                return Err(VfatRoError::CorruptClusterChain);
+            }
+            let Some(first_sec) = self
+                .cur_cluster
+                .checked_sub(2)
+                .and_then(|d| d.checked_mul(vol.sectors_per_cluster as u32))
+                .and_then(|o| vol.data_start_sector.checked_add(o))
+            else {
+                return Err(VfatRoError::CorruptClusterChain);
+            };
+
+            let off_in_clus = self.cur_off % cluster_bytes;
+            let start_sec = (off_in_clus / bps) as u32;
+            let mut clus_base = self.cur_off - off_in_clus;
+
+            for s in start_sec..(vol.sectors_per_cluster as u32) {
+                if self.cur_off >= end_target {
+                    break;
+                }
+                let sec_start = clus_base + (s as usize) * bps;
+                let sec_end = sec_start.saturating_add(bps).min(end_target);
+                if sec_end <= self.cur_off {
+                    continue;
+                }
+                read_logical_sector(&mut cached, vol, first_sec + s, &mut sec_buf[..bps])?;
+                let lo = self.cur_off - sec_start;
+                let hi = sec_end - sec_start;
+                if hi > lo {
+                    on_chunk(self.cur_off, &sec_buf[lo..hi])?;
+                    emitted += hi - lo;
+                    self.cur_off += hi - lo;
+                }
+            }
+
+            let consumed_full_cluster = (self.cur_off % cluster_bytes) == 0;
+            clus_base = self.cur_off;
+            let _ = clus_base;
+            if self.cur_off >= total_size {
+                self.done = true;
+                break;
+            }
+            if consumed_full_cluster {
+                self.chain_steps += 1;
+                match next_cluster(&mut cached, vol, self.cur_cluster)? {
+                    Some(nxt) => self.cur_cluster = nxt,
+                    None => {
+                        if self.cur_off < total_size {
+                            return Err(VfatRoError::CorruptClusterChain);
+                        }
+                        self.done = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if self.cur_off < end_target {
+            return Err(VfatRoError::CorruptClusterChain);
+        }
+        if self.cur_off >= total_size {
+            self.done = true;
+        }
+        Ok(emitted)
+    }
+}
+
+pub fn open_file_cursor_in_dir<R: RoBlockReader>(
+    reader: &mut R,
+    vol: &FatVolumeInfo,
+    dir_clus: u32,
+    filename: &str,
+) -> Result<FatFileCursor, VfatRoError> {
+    let mut cached = CachedRoReader::new(reader);
+    let entry = find_in_directory(&mut cached, vol, dir_clus, |de| !de.is_dir && de.name_matches_ci(filename))?
+        .ok_or(VfatRoError::FileNotFound)?;
+    Ok(FatFileCursor::new(vol, entry))
+}
+
 pub fn read_named_file_in_dir<R: RoBlockReader>(
     reader: &mut R,
     vol: &FatVolumeInfo,
@@ -580,9 +834,40 @@ pub fn read_named_file_in_dir<R: RoBlockReader>(
     filename: &str,
     out: &mut [u8],
 ) -> Result<usize, VfatRoError> {
-    let entry = find_in_directory(reader, vol, dir_clus, |de| !de.is_dir && de.name_matches_ci(filename))?
+    let mut cached = CachedRoReader::new(reader);
+    let entry = find_in_directory(&mut cached, vol, dir_clus, |de| !de.is_dir && de.name_matches_ci(filename))?
         .ok_or(VfatRoError::FileNotFound)?;
-    read_file_bytes(reader, vol, &entry, out)
+    read_file_bytes_uncached(&mut cached, vol, &entry, out)
+}
+
+pub fn read_prefixed_file_in_dir<R: RoBlockReader>(
+    reader: &mut R,
+    vol: &FatVolumeInfo,
+    dir_clus: u32,
+    prefix: &str,
+    out: &mut [u8],
+) -> Result<usize, VfatRoError> {
+    let mut cached = CachedRoReader::new(reader);
+    let entry = find_in_directory(&mut cached, vol, dir_clus, |de| {
+        entry_name_matches_prefix_suffix(de, prefix.as_bytes(), b"")
+    })?
+    .ok_or(VfatRoError::FileNotFound)?;
+    read_file_bytes_uncached(&mut cached, vol, &entry, out)
+}
+
+pub fn stream_named_file_range_in_dir<R: RoBlockReader, F: FnMut(usize, &[u8]) -> Result<(), VfatRoError>>(
+    reader: &mut R,
+    vol: &FatVolumeInfo,
+    dir_clus: u32,
+    filename: &str,
+    start_off: usize,
+    max_bytes: usize,
+    on_chunk: F,
+) -> Result<usize, VfatRoError> {
+    let mut cached = CachedRoReader::new(reader);
+    let entry = find_in_directory(&mut cached, vol, dir_clus, |de| !de.is_dir && de.name_matches_ci(filename))?
+        .ok_or(VfatRoError::FileNotFound)?;
+    stream_file_chunks_range(&mut cached, vol, &entry, start_off, max_bytes, on_chunk)
 }
 
 pub fn stream_named_file_in_dir<R: RoBlockReader, F: FnMut(usize, &[u8]) -> Result<(), VfatRoError>>(
@@ -592,13 +877,10 @@ pub fn stream_named_file_in_dir<R: RoBlockReader, F: FnMut(usize, &[u8]) -> Resu
     filename: &str,
     on_chunk: F,
 ) -> Result<usize, VfatRoError> {
-    let entry = find_in_directory(reader, vol, dir_clus, |de| !de.is_dir && de.name_matches_ci(filename))?
-        .ok_or(VfatRoError::FileNotFound)?;
-    stream_file_chunks(reader, vol, &entry, on_chunk)
+    stream_named_file_range_in_dir(reader, vol, dir_clus, filename, 0, usize::MAX, on_chunk)
 }
 
-/// Reads up to `out.len()` bytes of an opened `FatDirEntry` file into `out`.
-pub fn read_file_bytes<R: RoBlockReader>(
+fn read_file_bytes_uncached<R: RoBlockReader>(
     reader: &mut R,
     vol: &FatVolumeInfo,
     entry: &FatDirEntry,
@@ -611,6 +893,17 @@ pub fn read_file_bytes<R: RoBlockReader>(
         out[off..off + chunk.len()].copy_from_slice(chunk);
         Ok(())
     })
+}
+
+/// Reads up to `out.len()` bytes of an opened `FatDirEntry` file into `out`.
+pub fn read_file_bytes<R: RoBlockReader>(
+    reader: &mut R,
+    vol: &FatVolumeInfo,
+    entry: &FatDirEntry,
+    out: &mut [u8],
+) -> Result<usize, VfatRoError> {
+    let mut cached = CachedRoReader::new(reader);
+    read_file_bytes_uncached(&mut cached, vol, entry, out)
 }
 
 fn entry_name_matches_prefix_suffix(de: &FatDirEntry, prefix: &[u8], suffix: &[u8]) -> bool {
@@ -648,12 +941,35 @@ fn copy_entry_name(de: &FatDirEntry, dst: &mut [u8; 32]) -> u8 {
     n as u8
 }
 
-/// Scans `bt_firmware` FAT16/FAT32 partition for QTI Cherokee `image/crbtfw*.tlv` and `image/crnv*.bin`
-/// and optionally loads them into caller buffers cleanly.
-pub fn scan_and_load_bt_firmware<R: RoBlockReader>(
+#[inline]
+const fn hex_nib_lower(v: u8) -> u8 {
+    let n = v & 0x0F;
+    if n < 10 { b'0' + n } else { b'a' + (n - 10) }
+}
+
+pub fn format_bt_fw_filename(rom_tag: u8, out: &mut [u8; 12]) -> &str {
+    out[..6].copy_from_slice(b"crbtfw");
+    out[6] = hex_nib_lower(rom_tag >> 4);
+    out[7] = hex_nib_lower(rom_tag);
+    out[8..12].copy_from_slice(b".tlv");
+    core::str::from_utf8(out).unwrap_or("crbtfw21.tlv")
+}
+
+pub fn format_bt_nvm_filename(rom_tag: u8, out: &mut [u8; 10]) -> &str {
+    out[..4].copy_from_slice(b"crnv");
+    out[4] = hex_nib_lower(rom_tag >> 4);
+    out[5] = hex_nib_lower(rom_tag);
+    out[6..10].copy_from_slice(b".bin");
+    core::str::from_utf8(out).unwrap_or("crnv21.bin")
+}
+
+/// Scans `bt_firmware` FAT16/FAT32 partition for QTI Cherokee `image/crbtfw*.tlv` and `image/crnv*.bin`,
+/// preferring the exact `rom_tag` filename (e.g. `crbtfw21.tlv`/`crnv21.bin` for `0x21`) when known.
+pub fn scan_and_load_bt_firmware_for_rom<R: RoBlockReader>(
     reader: &mut R,
     fw_buf_opt: Option<&mut [u8]>,
     nvm_buf_opt: Option<&mut [u8]>,
+    rom_tag: Option<u8>,
 ) -> Result<BtFirmwareCatalog, VfatRoError> {
     let mut b0 = [0u8; BLOCK_SIZE];
     reader.read_block_4k(0, &mut b0).map_err(VfatRoError::Io)?;
@@ -669,9 +985,20 @@ pub fn scan_and_load_bt_firmware<R: RoBlockReader>(
         None => vol.root_cluster,
     };
 
-    let fw_ent = find_in_directory(reader, &vol, dir_clus, |de| {
-        entry_name_matches_prefix_suffix(de, b"crbtfw", b".tlv")
-    })?;
+    let fw_ent = if let Some(tag) = rom_tag {
+        let mut nb = [0u8; 12];
+        let exact = format_bt_fw_filename(tag, &mut nb);
+        match find_in_directory(reader, &vol, dir_clus, |de| !de.is_dir && de.name_matches_ci(exact))? {
+            Some(e) => Some(e),
+            None => find_in_directory(reader, &vol, dir_clus, |de| {
+                entry_name_matches_prefix_suffix(de, b"crbtfw", b".tlv")
+            })?,
+        }
+    } else {
+        find_in_directory(reader, &vol, dir_clus, |de| {
+            entry_name_matches_prefix_suffix(de, b"crbtfw", b".tlv")
+        })?
+    };
     if let Some(fe) = fw_ent {
         cat.fw_file_found = true;
         cat.fw_size = fe.file_size;
@@ -681,9 +1008,20 @@ pub fn scan_and_load_bt_firmware<R: RoBlockReader>(
         }
     }
 
-    let nvm_ent = find_in_directory(reader, &vol, dir_clus, |de| {
-        entry_name_matches_prefix_suffix(de, b"crnv", b".bin")
-    })?;
+    let nvm_ent = if let Some(tag) = rom_tag {
+        let mut nb = [0u8; 10];
+        let exact = format_bt_nvm_filename(tag, &mut nb);
+        match find_in_directory(reader, &vol, dir_clus, |de| !de.is_dir && de.name_matches_ci(exact))? {
+            Some(e) => Some(e),
+            None => find_in_directory(reader, &vol, dir_clus, |de| {
+                entry_name_matches_prefix_suffix(de, b"crnv", b".bin")
+            })?,
+        }
+    } else {
+        find_in_directory(reader, &vol, dir_clus, |de| {
+            entry_name_matches_prefix_suffix(de, b"crnv", b".bin")
+        })?
+    };
     if let Some(ne) = nvm_ent {
         cat.nvm_file_found = true;
         cat.nvm_size = ne.file_size;
@@ -694,6 +1032,16 @@ pub fn scan_and_load_bt_firmware<R: RoBlockReader>(
     }
 
     Ok(cat)
+}
+
+/// Scans `bt_firmware` FAT16/FAT32 partition for QTI Cherokee `image/crbtfw*.tlv` and `image/crnv*.bin`
+/// and optionally loads them into caller buffers cleanly.
+pub fn scan_and_load_bt_firmware<R: RoBlockReader>(
+    reader: &mut R,
+    fw_buf_opt: Option<&mut [u8]>,
+    nvm_buf_opt: Option<&mut [u8]>,
+) -> Result<BtFirmwareCatalog, VfatRoError> {
+    scan_and_load_bt_firmware_for_rom(reader, fw_buf_opt, nvm_buf_opt, None)
 }
 
 /// Checks `modem` (`firmware_mnt`) FAT partition for `image/modem.mdt`, `image/wlanmdsp.mbn`, `image/bdwlan*`.
@@ -805,7 +1153,9 @@ mod tests {
         disk.blks[4][..16].copy_from_slice(b"QCA_TLV_FW_TEST!");
         disk.blks[5][..8].copy_from_slice(b"NVMCFG32");
         disk.blks[6][0..4].copy_from_slice(&[0x7F, b'E', b'L', b'F']);
-        disk.blks[6][4] = 1; // ELF32
+        disk.blks[6][4] = 1; // ELFCLASS32
+        disk.blks[6][5] = 1; // ELFDATA2LSB
+        disk.blks[6][6] = 1; // EV_CURRENT
         disk.blks[6][16..20].copy_from_slice(&[2, 0, 0xA4, 0]); // ET_EXEC, QDSP6(0xA4)
 
         let mut fw_out = [0u8; 64];
@@ -827,6 +1177,8 @@ mod tests {
         let mut ph_mdt = [0u8; 128];
         ph_mdt[0..4].copy_from_slice(&[0x7F, b'E', b'L', b'F']);
         ph_mdt[4] = 1;
+        ph_mdt[5] = 1;
+        ph_mdt[6] = 1;
         ph_mdt[16..18].copy_from_slice(&2u16.to_le_bytes());
         ph_mdt[18..20].copy_from_slice(&164u16.to_le_bytes());
         ph_mdt[28..32].copy_from_slice(&52u32.to_le_bytes());
@@ -851,5 +1203,32 @@ mod tests {
         assert!(!phs[0].is_qcom_pil_loadable());
         assert!(phs[1].is_qcom_pil_loadable());
         assert_eq!(phs[1].p_paddr, 0x8B00_1000);
+
+        // Truncated PHDR slice must return BufferTooSmall instead of silent truncation
+        let mut tiny_phs = [Elf32ProgramHeader::empty(); 1];
+        assert_eq!(
+            parse_elf32_program_headers(&ph_mdt, &mut tiny_phs),
+            Err(VfatRoError::BufferTooSmall)
+        );
+        // Big-endian ELF32 rejected
+        ph_mdt[5] = 2;
+        assert_eq!(parse_elf32_mbn_summary(&ph_mdt), None);
+
+        // Stateful sequential FatFileCursor across multi-chunk reads
+        let (vol, dir_clus) = open_image_directory(&mut disk).unwrap();
+        let mut cur = open_file_cursor_in_dir(&mut disk, &vol, dir_clus, "crbtfw32.tlv").unwrap();
+        let mut streamed = [0u8; 16];
+        let mut pos = 0usize;
+        while !cur.done {
+            let n = cur
+                .read_next_chunk(&mut disk, &vol, 6, |off, ch| {
+                    streamed[off..off + ch.len()].copy_from_slice(ch);
+                    Ok(())
+                })
+                .unwrap();
+            pos += n;
+        }
+        assert_eq!(pos, 16);
+        assert_eq!(&streamed, b"QCA_TLV_FW_TEST!");
     }
 }

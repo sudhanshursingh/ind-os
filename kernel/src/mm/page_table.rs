@@ -737,19 +737,29 @@ impl PageTableManager16K {
         };
         let s64 = phys_base as u64;
         let e64 = phys_end as u64;
-        let mut covered_by_nomap = false;
-        let mut idx = 0usize;
-        while idx < plan.no_map_count {
-            let r = plan.no_map_ranges[idx];
-            if r.no_map {
-                if let Some(r_end) = r.end() {
-                    if s64 >= r.base && e64 <= r_end {
-                        covered_by_nomap = true;
-                        break;
+        let mut covered_by_nomap = true;
+        let mut check_pa = s64;
+        while check_pa < e64 {
+            let page_end = check_pa + (PAGE_SIZE_16K as u64);
+            let mut page_ok = false;
+            let mut idx = 0usize;
+            while idx < plan.no_map_count {
+                let r = plan.no_map_ranges[idx];
+                if r.no_map {
+                    if let Some(r_end) = r.end() {
+                        if check_pa >= r.base && page_end <= r_end {
+                            page_ok = true;
+                            break;
+                        }
                     }
                 }
+                idx += 1;
             }
-            idx += 1;
+            if !page_ok {
+                covered_by_nomap = false;
+                break;
+            }
+            check_pa = page_end;
         }
         let overlaps_kernel = plan.kernel_end > plan.kernel_start
             && s64 < plan.kernel_end as u64

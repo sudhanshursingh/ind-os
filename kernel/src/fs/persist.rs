@@ -209,6 +209,10 @@ pub fn boot_init_and_load_on<D: BlockDevice + ?Sized>(
         report.formatted_fresh = true;
         Box::new(IndFs::format(dev)?)
     };
+    #[cfg(not(test))]
+    if uses_hanoip_ufs_persist() {
+        crate::hal::platform::hanoip_display::boot_trace_step(10, "10: INDFS FSCK+MOUNT OK", 140);
+    }
 
     let mut blk = Box::new([0u8; BLOCK_SIZE]);
     let mut meta = if read_named_block(&indfs, dev, FILE_BOOTMETA, &mut blk)? {
@@ -412,6 +416,7 @@ pub fn mount_and_restore(
                 ui.persisted_boot_count = 0;
                 return PersistentBootReport::unavailable();
             }
+            crate::hal::platform::hanoip_display::boot_trace_step(9, "09: INDFS -> LOAD BLOBS", 140);
             boot_init_and_load_on(&mut *ufs_dev, ui, now_utc_sec, now_mono_ms)
         }
         #[cfg(test)]
@@ -430,6 +435,10 @@ pub fn mount_and_restore(
 
     match res {
         Ok((indfs, meta, rep)) => {
+            #[cfg(not(test))]
+            if uses_hanoip_ufs_persist() {
+                crate::hal::platform::hanoip_display::boot_trace_step(11, "11: INDFS -> SYNC CONSENT", 140);
+            }
             *PERSIST_MOUNT.lock() = Some(PersistMountState {
                 indfs,
                 meta,
@@ -445,22 +454,27 @@ pub fn mount_and_restore(
                     ui.notifications.ais_mode,
                     ui.clock_sec,
                 );
+                let mut all_synced = !baseline.broker_active || baseline.applied;
                 for scope in ConsentScope::ALL {
                     let granted = ui.settings.is_consent_granted(scope);
-                    baseline = (ui.security_hooks.sync_consent)(
+                    let step = (ui.security_hooks.sync_consent)(
                         scope,
                         granted,
                         ui.notifications.ais_mode,
                         ui.clock_sec,
                     );
+                    if step.broker_active && !step.applied {
+                        all_synced = false;
+                    }
+                    baseline = step;
                 }
-                if baseline.broker_active && baseline.applied {
+                if all_synced && baseline.broker_active && baseline.applied {
                     ui.notifications.ais_mode = baseline.effective_ais_mode;
                     if let Some(seq) = baseline.audit_seq {
                         ui.last_audit_seq = Some(seq);
                     }
                 }
-                ui.security_baseline_synced = true;
+                ui.security_baseline_synced = all_synced;
             } else {
                 ui.sync_security_baseline();
             }
