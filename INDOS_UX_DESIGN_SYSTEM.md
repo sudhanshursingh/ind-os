@@ -129,15 +129,38 @@ Because kernel binaries contain zero external assets (`Rule N-01`), UI icons are
   - **Left Screen Edge Swipe-Right (`x_start < 56`, `dx > 90 px`):** Triggers `NavBack` (`AppBackStack` pop) with immediate status indicator!
 - **Up inside captured target:** Executes target action and renders concise transition pulse / visual tick (`220 ms` / brief status banner update).
 
-### 7.2 Motion Budget (`220 ms`, CPU SW-Feasible)
-Per Bible Appendix A.5 (`TOK-MOTION-DURATION-MS = 220`, `cubic-bezier(0.16, 1, 0.3, 1)` ease-out-expo):
-- Avoid per-frame full-screen bitmap slides that exceed `8.33 ms` over uncached DRAM. Instead use **lightweight compositor transition steps** (`4–6` discrete header/accent sweep & dirty-rect border/card highlight ticks over `<= 220 ms`, toggleable off under **Reduced Motion** accessibility mode).
+### 7.2 Fixed-Timestep Spring Motion Engine (`kernel/src/ui/motion.rs`)
+Living Interface 2026 replaces discrete snap cuts with a **zero-heap, fixed-timestep Q8 fixed-point spring solver** (`MotionState` in [motion.rs](file:///Users/dhan/IndOS/kernel/src/ui/motion.rs)):
+- **32 static spring slots (`Q8` fixed point):** Screen enter/exit translation & scale (`screen_x`, `screen_y`, `screen_scale`, `screen_fade`), scrim/backdrop dim, Quick Panel drag offset, toggle thumb progress, slider track progress, staggered card entrance, active-touch press scale (`0.96x` via `apply_press_scale`), and Camera viewfinder optical focus reticle (`reticle_pos_px`).
+- **Velocity Continuity:** Active pointer drags (`input.rs`, `state.rs`) feed release velocity into the spring solver on finger up; interrupting an ongoing animation retargets in-flight without snapping back.
+- **Reduce Motion Parity:** When Accessibility -> Reduce Motion is enabled, spatial translations/scales swap cleanly to a deterministic `120 ms` cross-fade.
 
 ---
 
 ## 8. Accessibility & Safety Standards
 
 - **Minimum Touch Target Size:** Every interactive element MUST be at least `64 × 64 px` (Status Bar tap zone) and primary buttons/tiles `>= 88 px` high × `>= 180 px` wide (`>= 12 mm × 24 mm` physically on 6.8" panel) with `>= 12 px` non-overlapping gutters.
-- **Contrast Minimums:** Primary text `text0` on `base0`/`base1` exceeds `10:1`; secondary text `text1` exceeds `4.5:1` in every built-in theme (`IndigoDark`, `LightCrisp`, `OledBlack`, `AmberNight`).
+- **Contrast Minimums:** Integer WCAG 2.1 contrast calculation (`contrast_ratio_x100` in [surfaces.rs](file:///Users/dhan/IndOS/kernel/src/ui/surfaces.rs)): primary text `text0` on `base0`/`base1` exceeds `10:1` (`21.00:1` white-on-black); secondary text `text1` exceeds `4.5:1` across built-in themes.
 - **Switch / Hardware Key Parity:** Preserves `K58` short-press focus stepping (`FocusRing` rendered clearly around focused `UiTarget` index) and `K58` long-press activation.
 - **Safety:** Zero ambient overlays may obscure Consent/Security actions (`INV-COMP-003`). Hardware-critical diagnostics and touch test remain 1-tap accessible from Home and App Launcher.
+
+---
+
+## 9. Living Interface 2026 Architecture (ILE-01 / Phases A–D)
+
+### 9.1 Liquid Glass Surfaces (`kernel/src/ui/surfaces.rs`)
+- **Static Quarter-Resolution Backdrop (`BACKDROP_SLAB`):** Zero-heap quarter-res backdrop buffer (`WIDTH/4 × HEIGHT/4`) captured and box-blurred behind translucent chrome, using `4 px` horizontal block sampling in interior card fills for predictable CPU SW frame times. Skipped cleanly when `surf.is_clipped()` is active so partial dirty-region redraws remain pixel-identical to full frames.
+- **Materials (`GlassMaterial`):** `bar` (frosted status & nav bars), `card` (app tiles, Glance, Settings groups), `sheet` (edge-back pills & motion overlays), and `overlay` (Quick Panel & modal scrims), each rendered with `1 px` top specular hairline and optional drag refraction shift.
+- **Edge-to-Edge Under-Chrome Scrolling:** Settings scrolls vertically (`-ui.settings_scroll_y`) across `y = 2..HANOIP_HEIGHT` underneath translucent Status and Nav bars using `TransitionSurface` clipping and `layout_targets_unscrolled` separation, preventing scrolled content from double-shifting.
+
+### 9.2 Home Declutter & Search-First Launcher
+- **Home Canvas (`kernel/src/ui/shell/layout_core.rs`, `render_home_living.rs`):** Strictly **6 interactive targets** in Zone 2 — 1 adaptive **Live Glance** card (priority: Now Playing → Today Schedule → Notifications → Upcoming Alarm → Companion), a **2×2 Quick Action** grid (`Phone`, `Messages`, `Camera`, `Settings`), and 1 bottom **Search & App Library** capsule — anchored around the Hero clock/day-part animated sky gradient and the unaltered canonical Ind OS infinity emblem (`logo.rs`).
+- **Search-First Launcher:** Navigating to `ShellScreen::AppLauncher` opens with `launcher_search_open = true`, immediate search focus, category chips (`All`, `Everyday`, `System`, `Utilities`), 19 crisp app tiles, and non-overlapping docked keyboard tray.
+
+### 9.3 Screen-by-Screen Living Contracts & Hardware Honesty
+- **Rule:** Static "Standby / Unavailable" text dumps are forbidden as terminal UI. Missing sensors or unprobed radios render purposeful visual geometry plus an explicit single-tap probe/recovery control, without misreporting offline hardware as live:
+  - **Music (`render_apps_media.rs`):** Spinning orbital vinyl ring + real mixed-PCM stereo spectrum bars (`draw_waveform_bars`) + `draw_liquid_slider` scrub bar.
+  - **Camera (`render_apps_media.rs`):** Touch-following optical focus reticle (`reticle_pos_px`), shutter pulse ring, and gentle optical scan beam paired with honest `"Optical Pipeline Ready"` / `"Sensor Hardware Not Connected"` copy + `Refresh` probe.
+  - **Phone & Messages:** Signal strength indicator, active-call waveform (`in_call`), press-scaled keypad (`0.96×`), and clean offline dialer/draft messaging.
+  - **Ind Store:** Procedural package artwork (`draw_store_package_artwork`), loading skeleton shimmer, and install progress arc tied to `pending_store_install`.
+  - **Lock Screen & Companion (`render_system.rs`, `render_companion.rs`):** Drag-linked lock clock parallax, unaltered canonical brand logo, rule-based intent execution pill + response typing indicator, and explicit opt-in privacy/AIS kill-switch controls.

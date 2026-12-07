@@ -9,7 +9,7 @@
 //! - `REQ-APP-COMMON-006`: Isolated single-app fault containment + recovery notice.
 //! - `REQ-AI-104`: Why Explorer unified causal explanation timeline & CRC32C Notes app.
 
-pub const MAX_APPS: usize = 12;
+pub const MAX_APPS: usize = 17;
 pub const MAX_WHY_EVENTS: usize = 24;
 pub const NOTES_DOC_COUNT: usize = 3;
 pub const NOTES_BUF_CAP: usize = 128;
@@ -42,6 +42,11 @@ pub enum AppSlot {
     Calculator = 9,
     Calendar = 10,
     Contacts = 11,
+    Music = 12,
+    Phone = 13,
+    Messages = 14,
+    IndStore = 15,
+    Camera = 16,
 }
 
 impl AppSlot {
@@ -58,6 +63,11 @@ impl AppSlot {
         AppSlot::Calculator,
         AppSlot::Calendar,
         AppSlot::Contacts,
+        AppSlot::Music,
+        AppSlot::Phone,
+        AppSlot::Messages,
+        AppSlot::IndStore,
+        AppSlot::Camera,
     ];
 }
 
@@ -522,6 +532,11 @@ impl AppRuntimeEngine {
                 Self::mk_app(AppSlot::Calculator, "ind.app.calc", "Calculator", AppClass::BuiltinApp, CAP_APP_LAUNCH, 56),
                 Self::mk_app(AppSlot::Calendar, "ind.app.cal", "Calendar", AppClass::BuiltinApp, CAP_APP_LAUNCH, 60),
                 Self::mk_app(AppSlot::Contacts, "ind.app.contacts", "Contacts", AppClass::BuiltinApp, CAP_APP_LAUNCH, 64),
+                Self::mk_app(AppSlot::Music, "ind.app.music", "Music", AppClass::BuiltinApp, CAP_APP_LAUNCH, 72),
+                Self::mk_app(AppSlot::Phone, "ind.app.phone", "Phone", AppClass::BuiltinApp, CAP_APP_LAUNCH, 64),
+                Self::mk_app(AppSlot::Messages, "ind.app.messages", "Messages", AppClass::BuiltinApp, CAP_APP_LAUNCH, 68),
+                Self::mk_app(AppSlot::IndStore, "ind.app.store", "Ind Store", AppClass::BuiltinApp, CAP_APP_LAUNCH, 80),
+                Self::mk_app(AppSlot::Camera, "ind.app.camera", "Camera", AppClass::BuiltinApp, CAP_APP_LAUNCH, 76),
             ],
             active_fg: None,
             why_events: [WhyEvent::empty(); MAX_WHY_EVENTS],

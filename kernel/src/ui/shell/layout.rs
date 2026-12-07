@@ -2,17 +2,13 @@
 
 use super::state::IndosShellState;
 use super::types::*;
-use super::widgets::{
-    push_brightness_slider_targets, push_notif_list_targets, push_qwerty_char_rows,
-    push_receipt_list_targets, push_text_keyboard_targets, KBD_ROW4_H, KBD_ROW4_Y,
-};
+use super::widgets::{push_brightness_slider_targets, push_text_keyboard_targets};
 use crate::ui::app_runtime::{AppSlot, MAX_APPS};
 use crate::ui::calculator::{CalcKey, CalcTab};
 use crate::ui::calendar::{month_grid_info, CalEditorField, CalView, CivilDate, MAX_CAL_EVENTS};
 use crate::ui::clock::ClockTab;
 use crate::ui::contacts::{ContactField, ContactGroup, ContactsView, MAX_CONTACTS};
 use crate::ui::connectivity::{WifiEditorField, WifiView};
-use crate::ui::notifications::ShadeViewTab;
 use crate::ui::settings_store::{
     AudioOutputRoute, AudioStreamKind, ConsentScope, SettingsCategory, SoundMode,
 };
@@ -22,6 +18,15 @@ use crate::ui::tokens::{
 
 /// Authoritative single-source interactive layout table shared by rendering & touch routing.
 pub fn layout_targets(ui: &IndosShellState) -> TargetList {
+    layout_targets_internal(ui, true)
+}
+
+/// Unscrolled logical-canvas layout targets for renderers whose `TransitionSurface` applies scroll offset.
+pub fn layout_targets_unscrolled(ui: &IndosShellState) -> TargetList {
+    layout_targets_internal(ui, false)
+}
+
+fn layout_targets_internal(ui: &IndosShellState, apply_scroll: bool) -> TargetList {
     let mut t = TargetList::new();
     let mut next_id = 0u8;
 
@@ -81,6 +86,49 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
 
     // Isolated Lock Screen exposes no unlocked navigation chrome
     if ui.screen == ShellScreen::LockScreen {
+        if ui.music.is_playing || ui.music.is_paused {
+            for &(tx, tw, lbl, role, act) in &[
+                (mx + 24, 280u32, "Prev", UiRole::ActionBtn, UiAction::MusicPrev),
+                (mx + 324, 360, if ui.music.is_playing { "Pause" } else { "Play" }, UiRole::PrimaryCard, UiAction::MusicPlayPause),
+                (mx + 704, 280, "Next", UiRole::ActionBtn, UiAction::MusicNext),
+            ] {
+                t.push(UiTarget {
+                    id: next_id,
+                    x: tx,
+                    y: 1320,
+                    w: tw,
+                    h: 68,
+                    label: lbl,
+                    role,
+                    action: act,
+                });
+                next_id += 1;
+            }
+        }
+        if ui.alarms.active_ringing().is_some() {
+            t.push(UiTarget {
+                id: next_id,
+                x: mx,
+                y: 1580,
+                w: col_w,
+                h: 108,
+                label: "Snooze Alarm",
+                role: UiRole::ActionBtn,
+                action: UiAction::AlarmSnoozeRinging,
+            });
+            next_id += 1;
+            t.push(UiTarget {
+                id: next_id,
+                x: col2_x,
+                y: 1580,
+                w: col_w,
+                h: 108,
+                label: "Dismiss Alarm",
+                role: UiRole::PrimaryCard,
+                action: UiAction::AlarmDismissRinging,
+            });
+            next_id += 1;
+        }
         t.push(UiTarget {
             id: next_id,
             x: mx,
@@ -165,650 +213,16 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
 
     match ui.screen {
         ShellScreen::Home => {
-            // Band 1: Architectural Hero Clock (`x = 36..720`) + Today Calendar Plaque (`x = 740..1044`)
-            t.push(UiTarget {
-                id: next_id,
-                x: mx,
-                y: 96,
-                w: 684,
-                h: 256,
-                label: "Open Clock",
-                role: UiRole::PrimaryCard,
-                action: UiAction::OpenApp(AppSlot::Clock),
-            });
-            next_id += 1;
-            t.push(UiTarget {
-                id: next_id,
-                x: 740,
-                y: 96,
-                w: 304,
-                h: 256,
-                label: "Open Calendar Today",
-                role: UiRole::PrimaryCard,
-                action: UiAction::OpenApp(AppSlot::Calendar),
-            });
-            next_id += 1;
-
-            // Band 2: Today's Schedule / Up Next Card (`y = 384..632`)
-            t.push(UiTarget {
-                id: next_id,
-                x: mx,
-                y: 384,
-                w: cw,
-                h: 248,
-                label: "Today's Schedule",
-                role: UiRole::SecondaryCard,
-                action: UiAction::OpenApp(AppSlot::Calendar),
-            });
-            next_id += 1;
-
-            // Band 3: Bento Dual Glance — Quick Note + Quick Controls (`y = 660..856`)
-            t.push(UiTarget {
-                id: next_id,
-                x: mx,
-                y: 660,
-                w: col_w,
-                h: 196,
-                label: "Quick Note",
-                role: UiRole::SecondaryCard,
-                action: UiAction::OpenApp(AppSlot::Notes),
-            });
-            next_id += 1;
-            t.push(UiTarget {
-                id: next_id,
-                x: col2_x,
-                y: 660,
-                w: col_w,
-                h: 196,
-                label: "Quick Controls",
-                role: UiRole::SecondaryCard,
-                action: UiAction::OpenScreen(ShellScreen::QuickSettings),
-            });
-            next_id += 1;
-
-            // Band 4: Search Capsule (`y = 888..992`) -> Opens Launcher Search immediately
-            t.push(UiTarget {
-                id: next_id,
-                x: mx,
-                y: 888,
-                w: cw,
-                h: 104,
-                label: "Search Apps & Tools",
-                role: UiRole::ActionBtn,
-                action: UiAction::LauncherOpenSearch,
-            });
-            next_id += 1;
-
-            // Band 5: Pinned Everyday Essentials Row (`y = 1100..1336`, 4 clean squircles)
-            let row_xs = [36u32, 294, 552, 810];
-            let row_apps = [
-                ("Notes", UiAction::OpenApp(AppSlot::Notes)),
-                ("Notifications", UiAction::OpenScreen(ShellScreen::Notifications)),
-                ("Contacts", UiAction::OpenApp(AppSlot::Contacts)),
-                ("Settings", UiAction::OpenScreen(ShellScreen::Settings)),
-            ];
-            for (i, &(lbl, act)) in row_apps.iter().enumerate() {
-                t.push(UiTarget {
-                    id: next_id,
-                    x: row_xs[i],
-                    y: 1100,
-                    w: 234,
-                    h: 236,
-                    label: lbl,
-                    role: UiRole::ActionBtn,
-                    action: act,
-                });
-                next_id += 1;
-            }
-
-            // Band 6: Appearance Theme Swatch + Recent Apps Switcher (`y = 1384..1572`)
-            t.push(UiTarget {
-                id: next_id,
-                x: mx,
-                y: 1384,
-                w: col_w,
-                h: 188,
-                label: "Appearance",
-                role: UiRole::SecondaryCard,
-                action: UiAction::CycleTheme,
-            });
-            next_id += 1;
-            t.push(UiTarget {
-                id: next_id,
-                x: col2_x,
-                y: 1384,
-                w: col_w,
-                h: 188,
-                label: "Recent Apps",
-                role: UiRole::SecondaryCard,
-                action: UiAction::OpenScreen(ShellScreen::Recents),
-            });
-            next_id += 1;
-
-            // Band 7: Quiet Privacy & System Overview Strip (`y = 1612..1764`)
-            t.push(UiTarget {
-                id: next_id,
-                x: mx,
-                y: 1612,
-                w: cw,
-                h: 152,
-                label: "Privacy & System",
-                role: UiRole::SecondaryCard,
-                action: UiAction::OpenScreen(ShellScreen::Settings),
-            });
-            next_id += 1;
-
-            // Band 8: Floating Consumer Dock Capsule (`y = 1968..2212`, 4 core daily apps — zero dev tools)
-            let dock_xs = [56u32, 300, 544, 788];
-            let dock_apps = [
-                ("Calendar", UiAction::OpenApp(AppSlot::Calendar)),
-                ("Clock", UiAction::OpenApp(AppSlot::Clock)),
-                ("Calculator", UiAction::OpenApp(AppSlot::Calculator)),
-                ("All Apps", UiAction::OpenScreen(ShellScreen::AppLauncher)),
-            ];
-            for (i, &(lbl, act)) in dock_apps.iter().enumerate() {
-                t.push(UiTarget {
-                    id: next_id,
-                    x: dock_xs[i],
-                    y: 1982,
-                    w: 236,
-                    h: 216,
-                    label: lbl,
-                    role: UiRole::PrimaryCard,
-                    action: act,
-                });
-                next_id += 1;
-            }
-            let _ = next_id;
+            super::layout_core::push_home_targets(&mut t, &mut next_id, ui);
         }
         ShellScreen::AppLauncher => {
-            // Top-right Recents shortcut chip (`y = 108, h = 76`)
-            t.push(UiTarget {
-                id: next_id,
-                x: 760,
-                y: 108,
-                w: 284,
-                h: 76,
-                label: "Recent Apps",
-                role: UiRole::ActionBtn,
-                action: UiAction::OpenScreen(ShellScreen::Recents),
-            });
-            next_id += 1;
-
-            // Interactive Search Bar (`y = 228, h = 96`, clean 16px breathing below subtitle)
-            let has_q = ui.launcher_query_len > 0;
-            t.push(UiTarget {
-                id: next_id,
-                x: mx,
-                y: 228,
-                w: if has_q { 820 } else { cw },
-                h: 96,
-                label: "Search Apps",
-                role: UiRole::SecondaryCard,
-                action: UiAction::LauncherToggleSearch,
-            });
-            next_id += 1;
-            if has_q {
-                t.push(UiTarget {
-                    id: next_id,
-                    x: mx + 836,
-                    y: 228,
-                    w: 172,
-                    h: 96,
-                    label: "Clear Search",
-                    role: UiRole::ActionBtn,
-                    action: UiAction::LauncherSearchClear,
-                });
-                next_id += 1;
-            }
-
-            // 4 Category filter pills (`y = 344, h = 72`, `w = 240`, gap `16`)
-            for (i, &cat) in LauncherCategory::ALL.iter().enumerate() {
-                t.push(UiTarget {
-                    id: next_id,
-                    x: mx + (i as u32) * 256,
-                    y: 344,
-                    w: 240,
-                    h: 72,
-                    label: cat.label(),
-                    role: UiRole::ActionBtn,
-                    action: UiAction::LauncherSetCategory(cat),
-                });
-                next_id += 1;
-            }
-
-            let mut matched = [0usize; LAUNCHER_CATALOG_LEN];
-            let m_cnt = filter_launcher_catalog(
-                ui.launcher_category,
-                ui.launcher_query_str(),
-                &mut matched,
-            );
-            let default_sectioned = ui.launcher_category == LauncherCategory::All
-                && ui.launcher_query_len == 0
-                && !ui.launcher_search_open;
-
-            if default_sectioned {
-                // Section 1: Everyday (5 columns cleanly across `y = 508`, w=190, gap=14)
-                let row5_xs = [36u32, 240, 444, 648, 852];
-                for i in 0..5 {
-                    let e = LAUNCHER_CATALOG[i];
-                    t.push(UiTarget {
-                        id: next_id,
-                        x: row5_xs[i],
-                        y: 508,
-                        w: 190,
-                        h: 232,
-                        label: e.short_label,
-                        role: UiRole::PrimaryCard,
-                        action: e.action,
-                    });
-                    next_id += 1;
-                }
-                // Section 2: System & Intelligence (3 columns x 2 rows, `y = 836` and `y = 1074`)
-                let row3_xs = [36u32, 380, 724];
-                for slot in 0..6 {
-                    let e = LAUNCHER_CATALOG[5 + slot];
-                    let r = slot / 3;
-                    let c = slot % 3;
-                    t.push(UiTarget {
-                        id: next_id,
-                        x: row3_xs[c],
-                        y: 836 + (r as u32) * 238,
-                        w: 320,
-                        h: 220,
-                        label: e.short_label,
-                        role: UiRole::SecondaryCard,
-                        action: e.action,
-                    });
-                    next_id += 1;
-                }
-                // Section 3: Device Utilities (3 columns inside muted utilities band, `y = 1424 < 1700`)
-                for slot in 0..3 {
-                    let e = LAUNCHER_CATALOG[11 + slot];
-                    t.push(UiTarget {
-                        id: next_id,
-                        x: row3_xs[slot],
-                        y: 1424,
-                        w: 320,
-                        h: 216,
-                        label: e.short_label,
-                        role: UiRole::SecondaryCard,
-                        action: e.action,
-                    });
-                    next_id += 1;
-                }
-                // Lower Quick Switch & Control Center Jump Cards (`y = 1768 >= 1700`)
-                t.push(UiTarget {
-                    id: next_id,
-                    x: mx,
-                    y: 1768,
-                    w: col_w,
-                    h: 156,
-                    label: "Switch Apps",
-                    role: UiRole::SecondaryCard,
-                    action: UiAction::OpenScreen(ShellScreen::Recents),
-                });
-                next_id += 1;
-                t.push(UiTarget {
-                    id: next_id,
-                    x: col2_x,
-                    y: 1768,
-                    w: col_w,
-                    h: 156,
-                    label: "Control Center",
-                    role: UiRole::SecondaryCard,
-                    action: UiAction::OpenScreen(ShellScreen::QuickSettings),
-                });
-                next_id += 1;
-            } else if m_cnt == 0 {
-                // Empty search state clear filter CTA
-                t.push(UiTarget {
-                    id: next_id,
-                    x: 280,
-                    y: 668,
-                    w: 520,
-                    h: 88,
-                    label: "Show All Apps",
-                    role: UiRole::ActionBtn,
-                    action: UiAction::LauncherSearchClear,
-                });
-                next_id += 1;
-            } else {
-                let max_vis = if ui.launcher_search_open { 6 } else { 11 };
-                let show = m_cnt.min(max_vis);
-                for i in 0..show {
-                    let e = LAUNCHER_CATALOG[matched[i]];
-                    let ry = 442 + (i as u32) * 132;
-                    t.push(UiTarget {
-                        id: next_id,
-                        x: mx,
-                        y: ry,
-                        w: cw,
-                        h: 116,
-                        label: e.title,
-                        role: UiRole::PrimaryCard,
-                        action: e.action,
-                    });
-                    next_id += 1;
-                }
-            }
-
-            if ui.launcher_search_open {
-                push_qwerty_char_rows(
-                    &mut t,
-                    &mut next_id,
-                    false,
-                    UiAction::LauncherSearchChar,
-                    UiAction::LauncherSearchBackspace,
-                );
-
-                // Row 4: Clear | Space | Done (`y = KBD_ROW4_Y`)
-                t.push(UiTarget {
-                    id: next_id,
-                    x: 36,
-                    y: KBD_ROW4_Y,
-                    w: 224,
-                    h: KBD_ROW4_H,
-                    label: "Clear",
-                    role: UiRole::SecondaryCard,
-                    action: UiAction::LauncherSearchClear,
-                });
-                next_id += 1;
-                t.push(UiTarget {
-                    id: next_id,
-                    x: 276,
-                    y: KBD_ROW4_Y,
-                    w: 528,
-                    h: KBD_ROW4_H,
-                    label: "Space",
-                    role: UiRole::ActionBtn,
-                    action: UiAction::LauncherSearchChar(b' '),
-                });
-                next_id += 1;
-                t.push(UiTarget {
-                    id: next_id,
-                    x: 820,
-                    y: KBD_ROW4_Y,
-                    w: 224,
-                    h: KBD_ROW4_H,
-                    label: "Done",
-                    role: UiRole::PrimaryCard,
-                    action: UiAction::LauncherToggleSearch,
-                });
-            }
-            let _ = next_id;
+            super::layout_core::push_launcher_targets(&mut t, &mut next_id, ui);
         }
         ShellScreen::QuickSettings => {
-            // Segmented Shade Bar (`targets[4..=6]`, `y = 232, h = 68`)
-            let tab_w = 328u32;
-            let tabs = [
-                (mx, "Controls", ShadeViewTab::QuickControls),
-                (mx + tab_w + 12, "Notifications", ShadeViewTab::Notifications),
-                (mx + (tab_w + 12) * 2, "Receipts", ShadeViewTab::ConsentReceipts),
-            ];
-            for &(tx, lbl, tab) in tabs.iter() {
-                t.push(UiTarget {
-                    id: next_id,
-                    x: tx,
-                    y: 232,
-                    w: tab_w,
-                    h: 68,
-                    label: lbl,
-                    role: UiRole::ActionBtn,
-                    action: UiAction::SetShadeTab(tab),
-                });
-                next_id += 1;
-            }
-
-            // Header Lock, Power & Expand / Collapse pills (`y = 114, h = 68`)
-            t.push(UiTarget {
-                id: next_id,
-                x: 500,
-                y: 114,
-                w: 160,
-                h: 68,
-                label: "Lock",
-                role: UiRole::SecondaryCard,
-                action: UiAction::LockDevice,
-            });
-            next_id += 1;
-            t.push(UiTarget {
-                id: next_id,
-                x: 672,
-                y: 114,
-                w: 184,
-                h: 68,
-                label: "Power",
-                role: UiRole::SecondaryCard,
-                action: UiAction::OpenScreen(ShellScreen::PowerOptions),
-            });
-            next_id += 1;
-            t.push(UiTarget {
-                id: next_id,
-                x: 868,
-                y: 114,
-                w: 176,
-                h: 68,
-                label: if ui.shade_expanded { "Collapse" } else { "Expand" },
-                role: UiRole::ActionBtn,
-                action: UiAction::SetShadeExpanded(!ui.shade_expanded),
-            });
-            next_id += 1;
-
-            match ui.notifications.active_tab {
-                ShadeViewTab::QuickControls => {
-                    let tiles = [
-                        (
-                            "Wi-Fi",
-                            UiRole::SecondaryCard,
-                            UiAction::OpenSettingsCategory(SettingsCategory::Network),
-                        ),
-                        (
-                            "Bluetooth",
-                            UiRole::SecondaryCard,
-                            UiAction::OpenSettingsCategory(SettingsCategory::Bluetooth),
-                        ),
-                        ("Silent Mode", UiRole::ActionBtn, UiAction::ToggleSilentMode),
-                        ("Do Not Disturb", UiRole::ActionBtn, UiAction::ToggleDnd),
-                        ("Theme", UiRole::ActionBtn, UiAction::CycleTheme),
-                        ("Text Size", UiRole::ActionBtn, UiAction::CycleTextScale),
-                    ];
-                    for (idx, &(lbl, role, act)) in tiles.iter().enumerate() {
-                        let row = idx / 2;
-                        let col = idx % 2;
-                        t.push(UiTarget {
-                            id: next_id,
-                            x: if col == 0 { mx } else { col2_x },
-                            y: 324 + (row as u32) * 154,
-                            w: col_w,
-                            h: 136,
-                            label: lbl,
-                            role,
-                            action: act,
-                        });
-                        next_id += 1;
-                    }
-                    // Synchronized AIS Policy + 1-Tap Kill Switch Banner (`y = 786, h = 152`)
-                    t.push(UiTarget {
-                        id: next_id,
-                        x: mx,
-                        y: 786,
-                        w: 668,
-                        h: 152,
-                        label: "AIS Policy",
-                        role: UiRole::SecondaryCard,
-                        action: UiAction::CycleAisMode,
-                    });
-                    next_id += 1;
-                    t.push(UiTarget {
-                        id: next_id,
-                        x: mx + 684,
-                        y: 786,
-                        w: 324,
-                        h: 152,
-                        label: "AIS Kill Switch",
-                        role: UiRole::ActionBtn,
-                        action: UiAction::ToggleAisKillSwitch,
-                    });
-                    next_id += 1;
-
-                    if ui.shade_expanded {
-                        // Expanded Control Center: Brightness Slider + Volume Stepper + Honest Vibrate + Footer
-                        push_brightness_slider_targets(&mut t, &mut next_id, mx, 1020, 68);
-                        t.push(UiTarget {
-                            id: next_id,
-                            x: mx,
-                            y: 1152,
-                            w: 132,
-                            h: 156,
-                            label: "Vol -",
-                            role: UiRole::ActionBtn,
-                            action: UiAction::StepVolume(-10),
-                        });
-                        next_id += 1;
-                        t.push(UiTarget {
-                            id: next_id,
-                            x: mx + 536,
-                            y: 1152,
-                            w: 132,
-                            h: 156,
-                            label: "Vol +",
-                            role: UiRole::ActionBtn,
-                            action: UiAction::StepVolume(10),
-                        });
-                        next_id += 1;
-                        t.push(UiTarget {
-                            id: next_id,
-                            x: mx + 684,
-                            y: 1152,
-                            w: 324,
-                            h: 156,
-                            label: "Vibrate",
-                            role: if ui.haptics_hw_ready {
-                                UiRole::ActionBtn
-                            } else {
-                                UiRole::UnavailableBtn
-                            },
-                            action: if ui.haptics_hw_ready {
-                                UiAction::SetSoundMode(
-                                    if ui.settings.sound_mode()
-                                        == crate::ui::settings_store::SoundMode::VibrateOnly
-                                    {
-                                        crate::ui::settings_store::SoundMode::Sound
-                                    } else {
-                                        crate::ui::settings_store::SoundMode::VibrateOnly
-                                    },
-                                )
-                            } else {
-                                UiAction::ShowUnavailable(
-                                    "Vibrate unavailable: QTI Haptics driver pending (SP-95)",
-                                )
-                            },
-                        });
-                        next_id += 1;
-                        t.push(UiTarget {
-                            id: next_id,
-                            x: mx,
-                            y: 1328,
-                            w: col_w,
-                            h: 104,
-                            label: "Notifications",
-                            role: UiRole::SecondaryCard,
-                            action: UiAction::SetShadeTab(ShadeViewTab::Notifications),
-                        });
-                        next_id += 1;
-                        t.push(UiTarget {
-                            id: next_id,
-                            x: col2_x,
-                            y: 1328,
-                            w: col_w,
-                            h: 104,
-                            label: "All Settings",
-                            role: UiRole::PrimaryCard,
-                            action: UiAction::OpenScreen(ShellScreen::Settings),
-                        });
-                        next_id += 1;
-                        t.push(UiTarget {
-                            id: next_id,
-                            x: mx,
-                            y: 1448,
-                            w: col_w,
-                            h: 104,
-                            label: "Restart",
-                            role: UiRole::SecondaryCard,
-                            action: UiAction::RestartDevice,
-                        });
-                        next_id += 1;
-                        t.push(UiTarget {
-                            id: next_id,
-                            x: col2_x,
-                            y: 1448,
-                            w: col_w,
-                            h: 104,
-                            label: "Power Off",
-                            role: UiRole::ActionBtn,
-                            action: UiAction::ShutdownDevice,
-                        });
-                        let _ = next_id;
-                    } else {
-                        // Compact shade: Interactive Brightness Slider + Full Controls + All Settings
-                        push_brightness_slider_targets(&mut t, &mut next_id, mx, 1004, 64);
-                        t.push(UiTarget {
-                            id: next_id,
-                            x: mx,
-                            y: 1088,
-                            w: col_w,
-                            h: 104,
-                            label: "Full Controls",
-                            role: UiRole::SecondaryCard,
-                            action: UiAction::SetShadeExpanded(true),
-                        });
-                        next_id += 1;
-                        t.push(UiTarget {
-                            id: next_id,
-                            x: col2_x,
-                            y: 1088,
-                            w: col_w,
-                            h: 104,
-                            label: "All Settings",
-                            role: UiRole::PrimaryCard,
-                            action: UiAction::OpenScreen(ShellScreen::Settings),
-                        });
-                        let _ = next_id;
-                    }
-                }
-                ShadeViewTab::Notifications => {
-                    push_notif_list_targets(ui, &mut t, &mut next_id, 324);
-                }
-                ShadeViewTab::ConsentReceipts => {
-                    push_receipt_list_targets(ui, &mut t, &mut next_id, 324);
-                }
-            }
+            super::layout_core::push_quick_settings_targets(&mut t, &mut next_id, ui);
         }
         ShellScreen::Notifications => {
-            t.push(UiTarget {
-                id: next_id,
-                x: mx,
-                y: 212,
-                w: col_w,
-                h: 72,
-                label: "Do Not Disturb",
-                role: UiRole::ActionBtn,
-                action: UiAction::ToggleDnd,
-            });
-            next_id += 1;
-            t.push(UiTarget {
-                id: next_id,
-                x: col2_x,
-                y: 212,
-                w: col_w,
-                h: 72,
-                label: "Consent Receipts",
-                role: UiRole::SecondaryCard,
-                action: UiAction::SetShadeTab(ShadeViewTab::ConsentReceipts),
-            });
-            next_id += 1;
-            push_notif_list_targets(ui, &mut t, &mut next_id, 304);
+            super::layout_core::push_notifications_targets(&mut t, &mut next_id, ui);
         }
         ShellScreen::Settings => {
             if ui.settings_category != SettingsCategory::Root {
@@ -827,16 +241,19 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
             match ui.settings_category {
                 SettingsCategory::Root => {
                     let root_rows = [
-                        (256u32, 84u32, "Wi-Fi & Network", UiAction::SetSettingsCategory(SettingsCategory::Network)),
-                        (340u32, 84u32, "Bluetooth", UiAction::SetSettingsCategory(SettingsCategory::Bluetooth)),
-                        (424u32, 84u32, "Sound & Audio", UiAction::SetSettingsCategory(SettingsCategory::Audio)),
-                        (508u32, 84u32, "Appearance & Display", UiAction::SetSettingsCategory(SettingsCategory::Appearance)),
-                        (592u32, 84u32, "Navigation & Touch", UiAction::SetSettingsCategory(SettingsCategory::Navigation)),
-                        (676u32, 84u32, "Privacy & Consents", UiAction::SetSettingsCategory(SettingsCategory::Privacy)),
-                        (760u32, 84u32, "Accessibility", UiAction::SetSettingsCategory(SettingsCategory::Accessibility)),
-                        (844u32, 84u32, "System & Storage", UiAction::SetSettingsCategory(SettingsCategory::System)),
-                        (992u32, 112u32, "About Ind OS", UiAction::OpenScreen(ShellScreen::AboutDevice)),
-                        (1104u32, 112u32, "Developer Details & Diagnostics", UiAction::OpenScreen(ShellScreen::HardwareDiagnostics)),
+                        (256u32, 104u32, "Wi-Fi & Network", UiAction::SetSettingsCategory(SettingsCategory::Network)),
+                        (360u32, 104u32, "Bluetooth", UiAction::SetSettingsCategory(SettingsCategory::Bluetooth)),
+                        (464u32, 104u32, "Sound & Audio", UiAction::SetSettingsCategory(SettingsCategory::Audio)),
+                        (568u32, 104u32, "Battery & Power", UiAction::SetSettingsCategory(SettingsCategory::Battery)),
+                        (672u32, 104u32, "Screenshots & Capture", UiAction::SetSettingsCategory(SettingsCategory::Screenshots)),
+                        (776u32, 104u32, "Location & GNSS", UiAction::SetSettingsCategory(SettingsCategory::Location)),
+                        (880u32, 104u32, "Appearance & Display", UiAction::SetSettingsCategory(SettingsCategory::Appearance)),
+                        (984u32, 104u32, "Navigation & Touch", UiAction::SetSettingsCategory(SettingsCategory::Navigation)),
+                        (1088u32, 104u32, "Privacy & Consents", UiAction::SetSettingsCategory(SettingsCategory::Privacy)),
+                        (1192u32, 104u32, "Accessibility", UiAction::SetSettingsCategory(SettingsCategory::Accessibility)),
+                        (1296u32, 104u32, "System & Storage", UiAction::SetSettingsCategory(SettingsCategory::System)),
+                        (1468u32, 120u32, "About Ind OS", UiAction::OpenScreen(ShellScreen::AboutDevice)),
+                        (1588u32, 120u32, "Developer Details & Diagnostics", UiAction::OpenScreen(ShellScreen::HardwareDiagnostics)),
                     ];
                     for &(ry, rh, lbl, act) in root_rows.iter() {
                         t.push(UiTarget {
@@ -851,6 +268,139 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                         });
                         next_id += 1;
                     }
+                }
+                SettingsCategory::Battery => {
+                    t.push(UiTarget {
+                        id: next_id,
+                        x: mx,
+                        y: 1120,
+                        w: CONTENT_W as u32,
+                        h: 108,
+                        label: "Refresh Battery Status",
+                        role: UiRole::PrimaryCard,
+                        action: UiAction::RefreshBatteryStatus,
+                    });
+                    next_id += 1;
+                    t.push(UiTarget {
+                        id: next_id,
+                        x: mx,
+                        y: 1248,
+                        w: col_w,
+                        h: 108,
+                        label: "Power Options",
+                        role: UiRole::SecondaryCard,
+                        action: UiAction::OpenScreen(ShellScreen::PowerOptions),
+                    });
+                    next_id += 1;
+                    t.push(UiTarget {
+                        id: next_id,
+                        x: col2_x,
+                        y: 1248,
+                        w: col_w,
+                        h: 108,
+                        label: "Hardware Diagnostics",
+                        role: UiRole::SecondaryCard,
+                        action: UiAction::OpenScreen(ShellScreen::HardwareDiagnostics),
+                    });
+                    next_id += 1;
+                }
+                SettingsCategory::Screenshots => {
+                    let s_rows = [
+                        (560u32, "Image Format", UiAction::ScreenshotCycleFormat),
+                        (668u32, "Save Location", UiAction::ScreenshotCycleLocation),
+                        (776u32, "Capture Notification", UiAction::ScreenshotToggleNotify),
+                        (884u32, "Auto Preview", UiAction::ScreenshotTogglePreview),
+                        (992u32, "Button Shortcut", UiAction::ScreenshotCycleShortcut),
+                    ];
+                    for &(ry, lbl, act) in s_rows.iter() {
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: mx,
+                            y: ry,
+                            w: cw,
+                            h: 108,
+                            label: lbl,
+                            role: UiRole::SecondaryCard,
+                            action: act,
+                        });
+                        next_id += 1;
+                    }
+                    t.push(UiTarget {
+                        id: next_id,
+                        x: mx,
+                        y: 1132,
+                        w: col_w,
+                        h: 112,
+                        label: "Capture Screen",
+                        role: UiRole::PrimaryCard,
+                        action: UiAction::CaptureScreenshotNow,
+                    });
+                    next_id += 1;
+                    t.push(UiTarget {
+                        id: next_id,
+                        x: col2_x,
+                        y: 1132,
+                        w: col_w,
+                        h: 112,
+                        label: "Open Gallery",
+                        role: UiRole::SecondaryCard,
+                        action: UiAction::ScreenshotOpenGallery,
+                    });
+                    next_id += 1;
+                }
+                SettingsCategory::Location => {
+                    t.push(UiTarget {
+                        id: next_id,
+                        x: mx,
+                        y: 596,
+                        w: col_w,
+                        h: 104,
+                        label: "Location Switch",
+                        role: UiRole::ActionBtn,
+                        action: UiAction::LocationToggleMaster,
+                    });
+                    next_id += 1;
+                    t.push(UiTarget {
+                        id: next_id,
+                        x: col2_x,
+                        y: 596,
+                        w: col_w,
+                        h: 104,
+                        label: "Provider Mode",
+                        role: UiRole::SecondaryCard,
+                        action: UiAction::LocationCycleMode,
+                    });
+                    next_id += 1;
+                    let apps = [
+                        crate::ui::location::LocationAppId::Camera,
+                        crate::ui::location::LocationAppId::Clock,
+                        crate::ui::location::LocationAppId::Messages,
+                        crate::ui::location::LocationAppId::IndStore,
+                    ];
+                    for (i, &app) in apps.iter().enumerate() {
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: mx,
+                            y: 780 + (i as u32) * 108,
+                            w: cw,
+                            h: 108,
+                            label: app.label(),
+                            role: UiRole::SecondaryCard,
+                            action: UiAction::LocationToggleAppPerm(app),
+                        });
+                        next_id += 1;
+                    }
+                    t.push(UiTarget {
+                        id: next_id,
+                        x: mx,
+                        y: 1244,
+                        w: cw,
+                        h: 112,
+                        label: "Update Location Fix",
+                        role: UiRole::PrimaryCard,
+                        action: UiAction::LocationRequestProbeFix,
+                    });
+                    next_id += 1;
                 }
                 SettingsCategory::Audio => {
                     for (i, &mode) in SoundMode::ALL.iter().enumerate() {
@@ -906,6 +456,17 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                         });
                         next_id += 1;
                     }
+                    t.push(UiTarget {
+                        id: next_id,
+                        x: mx,
+                        y: 1388,
+                        w: CONTENT_W as u32,
+                        h: 84,
+                        label: "Test Audio Chime",
+                        role: UiRole::PrimaryCard,
+                        action: UiAction::TestAudioChime,
+                    });
+                    next_id += 1;
                 }
                 SettingsCategory::Bluetooth => {
                     t.push(UiTarget {
@@ -1192,9 +753,9 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                         t.push(UiTarget {
                             id: next_id,
                             x: if idx % 2 == 0 { mx } else { col2_x },
-                            y: 316 + ((idx / 2) as u32) * 116,
+                            y: 316 + ((idx / 2) as u32) * 124,
                             w: col_w,
-                            h: 100,
+                            h: 108,
                             label: th.label(),
                             role: UiRole::ActionBtn,
                             action: UiAction::SelectTheme(th),
@@ -1202,9 +763,9 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                         next_id += 1;
                     }
                     let app_rows = [
-                        (576u32, "Text Size", UiAction::CycleTextScale),
-                        (688u32, "High Contrast Mode", UiAction::ToggleHighContrast),
-                        (800u32, "Display Calibration", UiAction::OpenScreen(ShellScreen::DisplayTest)),
+                        (592u32, "Text Size", UiAction::CycleTextScale),
+                        (708u32, "High Contrast Mode", UiAction::ToggleHighContrast),
+                        (824u32, "Display Calibration", UiAction::OpenScreen(ShellScreen::DisplayTest)),
                     ];
                     for &(ry, lbl, act) in app_rows.iter() {
                         t.push(UiTarget {
@@ -1212,20 +773,20 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                             x: mx,
                             y: ry,
                             w: cw,
-                            h: 112,
+                            h: 116,
                             label: lbl,
                             role: UiRole::SecondaryCard,
                             action: act,
                         });
                         next_id += 1;
                     }
-                    push_brightness_slider_targets(&mut t, &mut next_id, mx, 1000, 68);
+                    push_brightness_slider_targets(&mut t, &mut next_id, mx, 1028, 68);
                 }
                 SettingsCategory::Navigation => {
                     let nav_rows = [
                         (316u32, "Motion & Transitions", UiAction::ToggleReducedMotion),
-                        (428u32, "Touch Indicator", UiAction::ToggleReticle),
-                        (540u32, "Touch Studio Canvas", UiAction::OpenScreen(ShellScreen::TouchTest)),
+                        (432u32, "Touch Indicator", UiAction::ToggleReticle),
+                        (548u32, "Touch Studio Canvas", UiAction::OpenScreen(ShellScreen::TouchTest)),
                     ];
                     for &(ry, lbl, act) in nav_rows.iter() {
                         t.push(UiTarget {
@@ -1233,7 +794,7 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                             x: mx,
                             y: ry,
                             w: cw,
-                            h: 112,
+                            h: 116,
                             label: lbl,
                             role: UiRole::SecondaryCard,
                             action: act,
@@ -1246,24 +807,68 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                         t.push(UiTarget {
                             id: next_id,
                             x: mx,
-                            y: 428 + (idx as u32) * 116,
+                            y: 432 + (idx as u32) * 144,
                             w: cw,
-                            h: 108,
+                            h: 128,
                             label: scope.label(),
                             role: UiRole::ActionBtn,
                             action: UiAction::ToggleConsent(scope),
                         });
                         next_id += 1;
                     }
+                    t.push(UiTarget {
+                        id: next_id,
+                        x: mx + cw - 320,
+                        y: 1052,
+                        w: 296,
+                        h: 72,
+                        label: "Personal Learning",
+                        role: UiRole::ActionBtn,
+                        action: UiAction::LearnerToggleEnable,
+                    });
+                    next_id += 1;
+                    t.push(UiTarget {
+                        id: next_id,
+                        x: mx + 24,
+                        y: 1236,
+                        w: 468,
+                        h: 80,
+                        label: "Pause Learning",
+                        role: UiRole::SecondaryCard,
+                        action: UiAction::LearnerTogglePause,
+                    });
+                    next_id += 1;
+                    t.push(UiTarget {
+                        id: next_id,
+                        x: mx + 516,
+                        y: 1236,
+                        w: 468,
+                        h: 80,
+                        label: "Clear Learned Data",
+                        role: UiRole::SecondaryCard,
+                        action: UiAction::LearnerClearAll,
+                    });
+                    next_id += 1;
+                    t.push(UiTarget {
+                        id: next_id,
+                        x: mx + 24,
+                        y: 1344,
+                        w: cw - 48,
+                        h: 80,
+                        label: "Open Companion Intelligence",
+                        role: UiRole::PrimaryCard,
+                        action: UiAction::OpenCompanion,
+                    });
+                    next_id += 1;
                 }
                 SettingsCategory::Accessibility => {
                     let a11y_rows = [
                         (316u32, "High Contrast Mode", UiAction::ToggleHighContrast),
-                        (428u32, "Text Size", UiAction::CycleTextScale),
-                        (540u32, "Screen Magnifier", UiAction::CycleMagnifier),
-                        (652u32, "Switch Access Scan", UiAction::ToggleSwitchAccess),
-                        (764u32, "Reduce Motion", UiAction::ToggleReducedMotion),
-                        (876u32, "Touch Indicator", UiAction::ToggleReticle),
+                        (432u32, "Text Size", UiAction::CycleTextScale),
+                        (548u32, "Screen Magnifier", UiAction::CycleMagnifier),
+                        (664u32, "Switch Access Scan", UiAction::ToggleSwitchAccess),
+                        (780u32, "Reduce Motion", UiAction::ToggleReducedMotion),
+                        (896u32, "Touch Indicator", UiAction::ToggleReticle),
                     ];
                     for &(ry, lbl, act) in a11y_rows.iter() {
                         t.push(UiTarget {
@@ -1271,7 +876,7 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                             x: mx,
                             y: ry,
                             w: cw,
-                            h: 112,
+                            h: 116,
                             label: lbl,
                             role: UiRole::SecondaryCard,
                             action: act,
@@ -1282,12 +887,12 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                 SettingsCategory::System => {
                     let sys_rows = [
                         (316u32, "Time Zone", UiAction::CycleTimezone),
-                        (412u32, "24-Hour Clock", UiAction::ToggleClock24h),
-                        (508u32, "Language / Locale", UiAction::CycleLocale),
-                        (604u32, "Verify Integrity Checksum", UiAction::VerifySettingsIntegrity),
-                        (700u32, "Restore Factory Defaults", UiAction::ResetSettingsDefaults),
-                        (796u32, "System Information", UiAction::OpenScreen(ShellScreen::AboutDevice)),
-                        (892u32, "Developer Diagnostics", UiAction::OpenScreen(ShellScreen::HardwareDiagnostics)),
+                        (424u32, "24-Hour Clock", UiAction::ToggleClock24h),
+                        (532u32, "Language / Locale", UiAction::CycleLocale),
+                        (640u32, "Verify Integrity Checksum", UiAction::VerifySettingsIntegrity),
+                        (748u32, "Restore Factory Defaults", UiAction::ResetSettingsDefaults),
+                        (856u32, "System Information", UiAction::OpenScreen(ShellScreen::AboutDevice)),
+                        (964u32, "Developer Diagnostics", UiAction::OpenScreen(ShellScreen::HardwareDiagnostics)),
                     ];
                     for &(ry, lbl, act) in sys_rows.iter() {
                         t.push(UiTarget {
@@ -1295,7 +900,7 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                             x: mx,
                             y: ry,
                             w: cw,
-                            h: 96,
+                            h: 108,
                             label: lbl,
                             role: UiRole::SecondaryCard,
                             action: act,
@@ -1306,9 +911,9 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                     t.push(UiTarget {
                         id: next_id,
                         x: mx,
-                        y: 1236,
+                        y: 1352,
                         w: bw,
-                        h: 88,
+                        h: 112,
                         label: "Restart Device",
                         role: UiRole::ActionBtn,
                         action: UiAction::RestartDevice,
@@ -1317,14 +922,34 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                     t.push(UiTarget {
                         id: next_id,
                         x: mx + bw + 20,
-                        y: 1236,
+                        y: 1352,
                         w: bw,
-                        h: 88,
+                        h: 112,
                         label: "Power Off",
                         role: UiRole::SecondaryCard,
                         action: UiAction::ShutdownDevice,
                     });
                     next_id += 1;
+                }
+            }
+            if apply_scroll && ui.settings_scroll_y != 0 {
+                let scroll_y = ui.settings_scroll_y;
+                let top_y = crate::ui::tokens::MAIN_CANVAS_Y as i32;
+                let bot_y = NAV_BAR_Y as i32;
+                let mut i = 4usize; // Preserve Zone 1 Status Bar (0) + Zone 3 Nav Bar (1..=3)
+                while i < t.count {
+                    let ny0 = t.items[i].y as i32 - scroll_y;
+                    let ny1 = ny0 + t.items[i].h as i32;
+                    let cy0 = ny0.max(top_y);
+                    let cy1 = ny1.min(bot_y);
+                    if cy0 >= cy1 {
+                        t.items[i].w = 0;
+                        t.items[i].h = 0;
+                    } else {
+                        t.items[i].y = cy0 as u32;
+                        t.items[i].h = (cy1 - cy0) as u32;
+                    }
+                    i += 1;
                 }
             }
             let _ = next_id;
@@ -1355,60 +980,84 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
 
             let mut slots = [AppSlot::Notes; MAX_APPS];
             let cnt = ui.runtime.collect_recents(&mut slots).min(4);
-            for i in 0..cnt {
-                let slot = slots[i];
-                let ry = 324 + (i as u32) * 244;
-                t.push(UiTarget {
-                    id: next_id,
-                    x: mx,
-                    y: ry,
-                    w: 640,
-                    h: 224,
-                    label: ui.runtime.instance(slot).manifest.title,
-                    role: UiRole::PrimaryCard,
-                    action: UiAction::OpenApp(slot),
-                });
-                next_id += 1;
-                t.push(UiTarget {
-                    id: next_id,
-                    x: mx + 656,
-                    y: ry,
-                    w: 168,
-                    h: 104,
-                    label: "Pin",
-                    role: UiRole::ActionBtn,
-                    action: UiAction::ToggleAppPin(slot),
-                });
-                next_id += 1;
-                t.push(UiTarget {
-                    id: next_id,
-                    x: mx + 840,
-                    y: ry,
-                    w: 168,
-                    h: 104,
-                    label: "Close",
-                    role: UiRole::ActionBtn,
-                    action: UiAction::CloseRecentsTask(slot),
-                });
-                next_id += 1;
-                t.push(UiTarget {
-                    id: next_id,
-                    x: mx + 656,
-                    y: ry + 120,
-                    w: 352,
-                    h: 104,
-                    label: "Suspend",
-                    role: UiRole::SecondaryCard,
-                    action: UiAction::SuspendApp(slot),
-                });
-                next_id += 1;
+            if cnt == 0 {
+                let quick_slots = [
+                    (AppSlot::Clock, "Clock"),
+                    (AppSlot::Messages, "Messages"),
+                    (AppSlot::Music, "Music"),
+                    (AppSlot::Camera, "Camera"),
+                ];
+                for (i, &(slot, lbl)) in quick_slots.iter().enumerate() {
+                    let row = (i / 2) as u32;
+                    let col = (i % 2) as u32;
+                    t.push(UiTarget {
+                        id: next_id,
+                        x: if col == 0 { mx } else { col2_x },
+                        y: 1520 + row * 196,
+                        w: col_w,
+                        h: 172,
+                        label: lbl,
+                        role: UiRole::SecondaryCard,
+                        action: UiAction::OpenApp(slot),
+                    });
+                    next_id += 1;
+                }
+            } else {
+                for i in 0..cnt {
+                    let slot = slots[i];
+                    let ry = 324 + (i as u32) * 392;
+                    t.push(UiTarget {
+                        id: next_id,
+                        x: mx,
+                        y: ry,
+                        w: 640,
+                        h: 356,
+                        label: ui.runtime.instance(slot).manifest.title,
+                        role: UiRole::PrimaryCard,
+                        action: UiAction::OpenApp(slot),
+                    });
+                    next_id += 1;
+                    t.push(UiTarget {
+                        id: next_id,
+                        x: mx + 656,
+                        y: ry,
+                        w: 168,
+                        h: 168,
+                        label: "Pin",
+                        role: UiRole::ActionBtn,
+                        action: UiAction::ToggleAppPin(slot),
+                    });
+                    next_id += 1;
+                    t.push(UiTarget {
+                        id: next_id,
+                        x: mx + 840,
+                        y: ry,
+                        w: 168,
+                        h: 168,
+                        label: "Close",
+                        role: UiRole::ActionBtn,
+                        action: UiAction::CloseRecentsTask(slot),
+                    });
+                    next_id += 1;
+                    t.push(UiTarget {
+                        id: next_id,
+                        x: mx + 656,
+                        y: ry + 188,
+                        w: 352,
+                        h: 168,
+                        label: "Suspend",
+                        role: UiRole::SecondaryCard,
+                        action: UiAction::SuspendApp(slot),
+                    });
+                    next_id += 1;
+                }
             }
             let _ = next_id;
         }
         ShellScreen::NotesApp => {
             let hdr = [
                 (mx, 320u32, "Next Note", UiAction::NoteNextDoc),
-                (mx + 340, 320, "Save CRC32C", UiAction::NoteSave),
+                (mx + 340, 320, "Save Note", UiAction::NoteSave),
                 (mx + 680, 328, "Clear Note", UiAction::NoteClear),
             ];
             for &(hx, hw, lbl, act) in hdr.iter() {
@@ -1425,12 +1074,12 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                 next_id += 1;
             }
             let chips = [
-                (mx, 708u32, "OK", UiAction::NoteInsert(" OK")),
-                (mx + 343, 708, "Touch", UiAction::NoteInsert(" Touch")),
-                (mx + 686, 708, "Build", UiAction::NoteInsert(" Build")),
-                (mx, 828, "Verify", UiAction::NoteInsert(" Verify")),
-                (mx + 343, 828, "Sep -", UiAction::NoteInsert(" -")),
-                (mx + 686, 828, "Backspace", UiAction::NoteBackspace),
+                (mx, 1408u32, "Touch", UiAction::NoteInsert(" Touch")),
+                (mx + 343, 1408, "Note", UiAction::NoteInsert(" Note")),
+                (mx + 686, 1408, "Done", UiAction::NoteInsert(" Done")),
+                (mx, 1564, "Check", UiAction::NoteInsert(" Check")),
+                (mx + 343, 1564, "Dash -", UiAction::NoteInsert(" -")),
+                (mx + 686, 1564, "Backspace", UiAction::NoteBackspace),
             ];
             for &(cx, cy, lbl, act) in chips.iter() {
                 t.push(UiTarget {
@@ -1438,7 +1087,7 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                     x: cx,
                     y: cy,
                     w: 322,
-                    h: 96,
+                    h: 128,
                     label: lbl,
                     role: UiRole::SecondaryCard,
                     action: act,
@@ -1448,9 +1097,9 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
             t.push(UiTarget {
                 id: next_id,
                 x: mx,
-                y: 956,
+                y: 1732,
                 w: col_w,
-                h: 96,
+                h: 112,
                 label: "Recent Apps",
                 role: UiRole::SecondaryCard,
                 action: UiAction::OpenScreen(ShellScreen::Recents),
@@ -1459,12 +1108,12 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
             t.push(UiTarget {
                 id: next_id,
                 x: col2_x,
-                y: 956,
+                y: 1732,
                 w: col_w,
-                h: 96,
-                label: "Fault Isolate Test",
-                role: UiRole::ActionBtn,
-                action: UiAction::SimulateAppFault(AppSlot::Notes),
+                h: 112,
+                label: "Save Copy",
+                role: UiRole::PrimaryCard,
+                action: UiAction::NoteSave,
             });
             let _ = next_id;
         }
@@ -1496,7 +1145,7 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
             t.push(UiTarget {
                 id: next_id,
                 x: mx,
-                y: 2168,
+                y: 2088,
                 w: col_w,
                 h: 104,
                 label: "Developer Diagnostics",
@@ -1507,7 +1156,7 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
             t.push(UiTarget {
                 id: next_id,
                 x: col2_x,
-                y: 2168,
+                y: 2088,
                 w: col_w,
                 h: 104,
                 label: "Power & Lock",
@@ -1520,9 +1169,9 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
             t.push(UiTarget {
                 id: next_id,
                 x: mx,
-                y: 664,
+                y: 956,
                 w: col_w,
-                h: 112,
+                h: 168,
                 label: "Restart Device",
                 role: UiRole::ActionBtn,
                 action: UiAction::RestartDevice,
@@ -1531,9 +1180,9 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
             t.push(UiTarget {
                 id: next_id,
                 x: col2_x,
-                y: 664,
+                y: 956,
                 w: col_w,
-                h: 112,
+                h: 168,
                 label: "Power Off Device",
                 role: UiRole::PrimaryCard,
                 action: UiAction::ShutdownDevice,
@@ -1542,9 +1191,9 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
             t.push(UiTarget {
                 id: next_id,
                 x: mx,
-                y: 796,
+                y: 1148,
                 w: col_w,
-                h: 104,
+                h: 148,
                 label: if ui.locked { "Already Locked" } else { "Lock Screen" },
                 role: UiRole::SecondaryCard,
                 action: UiAction::LockDevice,
@@ -1553,9 +1202,9 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
             t.push(UiTarget {
                 id: next_id,
                 x: col2_x,
-                y: 796,
+                y: 1148,
                 w: col_w,
-                h: 104,
+                h: 148,
                 label: "Cancel & Return",
                 role: UiRole::SecondaryCard,
                 action: UiAction::NavBack,
@@ -1563,6 +1212,9 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
             let _ = next_id;
         }
         ShellScreen::LockScreen => {}
+        ShellScreen::Companion => {
+            super::layout_core::push_companion_targets(&mut t, &mut next_id, ui);
+        }
         ShellScreen::HardwareDiagnostics => {
             let btn3_w = (cw - 32) / 3;
             t.push(UiTarget {
@@ -1602,10 +1254,10 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
         ShellScreen::DisplayTest => {
             t.push(UiTarget {
                 id: next_id,
-                x: mx,
-                y: 248,
-                w: cw,
-                h: 1620,
+                x: 0,
+                y: crate::ui::tokens::MAIN_CANVAS_Y as u32,
+                w: HANOIP_WIDTH as u32,
+                h: 1996,
                 label: "Pattern Viewport",
                 role: UiRole::CanvasSurface,
                 action: UiAction::NextDisplayPattern,
@@ -1614,10 +1266,10 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
             t.push(UiTarget {
                 id: next_id,
                 x: mx,
-                y: 1924,
+                y: 2124,
                 w: col_w,
-                h: 104,
-                label: "Previous",
+                h: 120,
+                label: "Prev Pattern",
                 role: UiRole::SecondaryCard,
                 action: UiAction::PrevDisplayPattern,
             });
@@ -1625,9 +1277,9 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
             t.push(UiTarget {
                 id: next_id,
                 x: col2_x,
-                y: 1924,
+                y: 2124,
                 w: col_w,
-                h: 104,
+                h: 120,
                 label: "Next Pattern",
                 role: UiRole::PrimaryCard,
                 action: UiAction::NextDisplayPattern,
@@ -1638,9 +1290,9 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
             t.push(UiTarget {
                 id: next_id,
                 x: mx,
-                y: 352,
+                y: 344,
                 w: cw,
-                h: 1540,
+                h: 1716,
                 label: "Touch Studio Canvas",
                 role: UiRole::CanvasSurface,
                 action: UiAction::TouchCanvasSample,
@@ -1648,10 +1300,10 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
             next_id += 1;
             t.push(UiTarget {
                 id: next_id,
-                x: 330,
-                y: 1940,
-                w: 420,
-                h: 104,
+                x: mx + 220,
+                y: 2092,
+                w: 568,
+                h: 120,
                 label: "Clear Canvas",
                 role: UiRole::ActionBtn,
                 action: UiAction::ClearTouchPad,
@@ -1659,18 +1311,19 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
             let _ = next_id;
         }
         ShellScreen::ClockApp => {
-            // Mode Tabs (`targets[4..=6]`, `y = 228, h = 76`, `SCREEN_MARGIN_X = 36` grid)
+            // Mode Tabs (`y = 228, h = 76`, `SCREEN_MARGIN_X = 36` grid, 4 tabs * 240 + 16 gap)
             let tabs = [
                 (mx, "Clock", ClockTab::Clock),
-                (mx + 342, "Stopwatch", ClockTab::Stopwatch),
-                (mx + 684, "Timer", ClockTab::Timer),
+                (mx + 256, "Alarm", ClockTab::Alarm),
+                (mx + 512, "Stopwatch", ClockTab::Stopwatch),
+                (mx + 768, "Timer", ClockTab::Timer),
             ];
             for &(tx, lbl, tab) in tabs.iter() {
                 t.push(UiTarget {
                     id: next_id,
                     x: tx,
                     y: 228,
-                    w: 324,
+                    w: 240,
                     h: 76,
                     label: lbl,
                     role: UiRole::PrimaryCard,
@@ -1679,6 +1332,229 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                 next_id += 1;
             }
             match ui.clock_app.tab {
+                ClockTab::Alarm => match ui.alarms.view {
+                    crate::ui::alarm::AlarmView::List => {
+                        if ui.alarms.active_ringing().is_some() {
+                            t.push(UiTarget {
+                                id: next_id,
+                                x: mx,
+                                y: 332,
+                                w: col_w,
+                                h: 88,
+                                label: "Snooze",
+                                role: UiRole::ActionBtn,
+                                action: UiAction::AlarmSnoozeRinging,
+                            });
+                            next_id += 1;
+                            t.push(UiTarget {
+                                id: next_id,
+                                x: col2_x,
+                                y: 332,
+                                w: col_w,
+                                h: 88,
+                                label: "Dismiss",
+                                role: UiRole::PrimaryCard,
+                                action: UiAction::AlarmDismissRinging,
+                            });
+                            next_id += 1;
+                        }
+                        let ctrl_y = if ui.alarms.active_ringing().is_some() { 440 } else { 332 };
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: mx,
+                            y: ctrl_y,
+                            w: 500,
+                            h: 88,
+                            label: "+ New Alarm",
+                            role: UiRole::PrimaryCard,
+                            action: UiAction::AlarmOpenNew,
+                        });
+                        next_id += 1;
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: mx + 520,
+                            y: ctrl_y,
+                            w: 232,
+                            h: 88,
+                            label: "< Prev",
+                            role: UiRole::SecondaryCard,
+                            action: UiAction::AlarmStepPage(-1),
+                        });
+                        next_id += 1;
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: mx + 776,
+                            y: ctrl_y,
+                            w: 232,
+                            h: 88,
+                            label: "Next >",
+                            role: UiRole::SecondaryCard,
+                            action: UiAction::AlarmStepPage(1),
+                        });
+                        next_id += 1;
+
+                        let list_y = ctrl_y + 112;
+                        let skip = ui.alarms.page * 3;
+                        let mut active_idx = 0usize;
+                        let mut shown = 0usize;
+                        for a in ui.alarms.alarms.iter() {
+                            if !a.active {
+                                continue;
+                            }
+                            if active_idx >= skip && shown < 3 {
+                                let row_y = list_y + (shown as u32) * 240;
+                                t.push(UiTarget {
+                                    id: next_id,
+                                    x: mx + 520,
+                                    y: row_y + 112,
+                                    w: 152,
+                                    h: 84,
+                                    label: if a.enabled { "On" } else { "Off" },
+                                    role: if a.enabled { UiRole::PrimaryCard } else { UiRole::SecondaryCard },
+                                    action: UiAction::AlarmToggleEnabled(a.id),
+                                });
+                                next_id += 1;
+                                t.push(UiTarget {
+                                    id: next_id,
+                                    x: mx + 684,
+                                    y: row_y + 112,
+                                    w: 152,
+                                    h: 84,
+                                    label: "Edit",
+                                    role: UiRole::SecondaryCard,
+                                    action: UiAction::AlarmOpenEdit(a.id),
+                                });
+                                next_id += 1;
+                                t.push(UiTarget {
+                                    id: next_id,
+                                    x: mx + 848,
+                                    y: row_y + 112,
+                                    w: 140,
+                                    h: 84,
+                                    label: "Del",
+                                    role: UiRole::ActionBtn,
+                                    action: UiAction::AlarmDelete(a.id),
+                                });
+                                next_id += 1;
+                                shown += 1;
+                            }
+                            active_idx += 1;
+                        }
+                    }
+                    crate::ui::alarm::AlarmView::Editor => {
+                        for &(tx, w, lbl, act) in [
+                            (mx, 232u32, "Hr -", UiAction::AlarmAdjustHour(-1)),
+                            (mx + 252, 232, "Hr +", UiAction::AlarmAdjustHour(1)),
+                            (mx + 524, 232, "Min -", UiAction::AlarmAdjustMin(-5)),
+                            (mx + 776, 232, "Min +", UiAction::AlarmAdjustMin(5)),
+                        ]
+                        .iter()
+                        {
+                            t.push(UiTarget {
+                                id: next_id,
+                                x: tx,
+                                y: 444,
+                                w,
+                                h: 84,
+                                label: lbl,
+                                role: UiRole::ActionBtn,
+                                action: act,
+                            });
+                            next_id += 1;
+                        }
+                        const DAY_BTNS: [(u8, &str); 7] = [
+                            (crate::ui::alarm::DAY_SUN, "Su"),
+                            (crate::ui::alarm::DAY_MON, "Mo"),
+                            (crate::ui::alarm::DAY_TUE, "Tu"),
+                            (crate::ui::alarm::DAY_WED, "We"),
+                            (crate::ui::alarm::DAY_THU, "Th"),
+                            (crate::ui::alarm::DAY_FRI, "Fr"),
+                            (crate::ui::alarm::DAY_SAT, "Sa"),
+                        ];
+                        for (di, &(bit, lbl)) in DAY_BTNS.iter().enumerate() {
+                            t.push(UiTarget {
+                                id: next_id,
+                                x: mx + (di as u32) * 146,
+                                y: 552,
+                                w: 130,
+                                h: 80,
+                                label: lbl,
+                                role: UiRole::ActionBtn,
+                                action: UiAction::AlarmToggleDay(bit),
+                            });
+                            next_id += 1;
+                        }
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: mx,
+                            y: 656,
+                            w: col_w,
+                            h: 84,
+                            label: "Cycle Label",
+                            role: UiRole::SecondaryCard,
+                            action: UiAction::AlarmCycleLabel,
+                        });
+                        next_id += 1;
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: col2_x,
+                            y: 656,
+                            w: col_w,
+                            h: 84,
+                            label: if ui.alarms.draft_editing_label { "Hide Keys" } else { "Type Label" },
+                            role: UiRole::SecondaryCard,
+                            action: UiAction::AlarmToggleLabelKeyboard,
+                        });
+                        next_id += 1;
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: mx,
+                            y: 760,
+                            w: col_w,
+                            h: 84,
+                            label: "Ringtone",
+                            role: UiRole::SecondaryCard,
+                            action: UiAction::AlarmCycleRingtone,
+                        });
+                        next_id += 1;
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: col2_x,
+                            y: 760,
+                            w: col_w,
+                            h: 84,
+                            label: "Snooze",
+                            role: UiRole::SecondaryCard,
+                            action: UiAction::AlarmCycleSnooze,
+                        });
+                        next_id += 1;
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: mx,
+                            y: 868,
+                            w: col_w,
+                            h: 92,
+                            label: "Save Alarm",
+                            role: UiRole::PrimaryCard,
+                            action: UiAction::AlarmSaveDraft,
+                        });
+                        next_id += 1;
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: col2_x,
+                            y: 868,
+                            w: col_w,
+                            h: 92,
+                            label: "Cancel",
+                            role: UiRole::SecondaryCard,
+                            action: UiAction::AlarmCancelEdit,
+                        });
+                        next_id += 1;
+                        if ui.alarms.draft_editing_label {
+                            push_text_keyboard_targets(&mut t, &mut next_id, ui.kbd_symbols);
+                        }
+                    }
+                },
                 ClockTab::Clock => {
                     t.push(UiTarget {
                         id: next_id,
@@ -1803,7 +1679,7 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
             let _ = next_id;
         }
         ShellScreen::CalculatorApp => {
-            // Mode Tabs (`targets[4..=6]`, `y = 228, h = 76`, `SCREEN_MARGIN_X = 36` grid)
+            // Mode Tabs (`targets[4..=6]`, `y = 200, h = 72`, `SCREEN_MARGIN_X = 36` grid)
             let tabs = [
                 (mx, "Standard", CalcTab::Standard),
                 (mx + 342, "Scientific", CalcTab::Scientific),
@@ -1813,9 +1689,9 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                 t.push(UiTarget {
                     id: next_id,
                     x: tx,
-                    y: 228,
+                    y: 200,
                     w: 324,
-                    h: 76,
+                    h: 72,
                     label: lbl,
                     role: UiRole::PrimaryCard,
                     action: UiAction::SetCalcTab(tab),
@@ -1824,8 +1700,43 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
             }
             match ui.calculator.tab {
                 CalcTab::Standard => {
+                    t.push(UiTarget {
+                        id: next_id,
+                        x: mx + 24,
+                        y: 304,
+                        w: 164,
+                        h: 64,
+                        label: if ui.calculator.deg_mode { "DEG" } else { "RAD" },
+                        role: UiRole::ActionBtn,
+                        action: UiAction::CalcPress(CalcKey::ToggleAngleMode),
+                    });
+                    next_id += 1;
+                    t.push(UiTarget {
+                        id: next_id,
+                        x: mx + cw - 196,
+                        y: 304,
+                        w: 172,
+                        h: 64,
+                        label: "Copy",
+                        role: UiRole::ActionBtn,
+                        action: UiAction::CalcMemoryOp(4),
+                    });
+                    next_id += 1;
+                    for (mi, &(op, lbl)) in [(0u8, "MC"), (1, "MR"), (2, "M+"), (3, "M-")].iter().enumerate() {
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: mx + (mi as u32) * 256,
+                            y: 656,
+                            w: 240,
+                            h: 68,
+                            label: lbl,
+                            role: UiRole::SecondaryCard,
+                            action: UiAction::CalcMemoryOp(op),
+                        });
+                        next_id += 1;
+                    }
                     let cols = [mx, mx + 256, mx + 512, mx + 768];
-                    let rows = [628u32, 798, 968, 1138, 1308];
+                    let rows = [752u32, 1020, 1288, 1556, 1824];
                     let keys: [[(&'static str, CalcKey); 4]; 5] = [
                         [("AC", CalcKey::ClearAll), ("( )", CalcKey::SmartParen), ("%", CalcKey::Percent), ("/", CalcKey::Div)],
                         [("7", CalcKey::Digit(7)), ("8", CalcKey::Digit(8)), ("9", CalcKey::Digit(9)), ("*", CalcKey::Mul)],
@@ -1841,7 +1752,7 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                                 x: rx,
                                 y: ry,
                                 w: 240,
-                                h: 150,
+                                h: 244,
                                 label: lbl,
                                 role: UiRole::ActionBtn,
                                 action: UiAction::CalcPress(key),
@@ -1851,20 +1762,43 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                     }
                 }
                 CalcTab::Scientific => {
-                    // Angle Mode toggle (`targets[7]`, sits in top-right of readout header `y=344`)
                     t.push(UiTarget {
                         id: next_id,
-                        x: mx + cw - 236,
-                        y: 344,
-                        w: 216,
-                        h: 72,
+                        x: mx + 24,
+                        y: 304,
+                        w: 164,
+                        h: 64,
                         label: if ui.calculator.deg_mode { "DEG" } else { "RAD" },
                         role: UiRole::ActionBtn,
                         action: UiAction::CalcPress(CalcKey::ToggleAngleMode),
                     });
                     next_id += 1;
+                    t.push(UiTarget {
+                        id: next_id,
+                        x: mx + cw - 196,
+                        y: 304,
+                        w: 172,
+                        h: 64,
+                        label: "Copy",
+                        role: UiRole::ActionBtn,
+                        action: UiAction::CalcMemoryOp(4),
+                    });
+                    next_id += 1;
+                    for (mi, &(op, lbl)) in [(0u8, "MC"), (1, "MR"), (2, "M+"), (3, "M-")].iter().enumerate() {
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: mx + (mi as u32) * 256,
+                            y: 656,
+                            w: 240,
+                            h: 68,
+                            label: lbl,
+                            role: UiRole::SecondaryCard,
+                            action: UiAction::CalcMemoryOp(op),
+                        });
+                        next_id += 1;
+                    }
                     let cols = [mx, mx + 205, mx + 410, mx + 615, mx + 820];
-                    let rows = [598u32, 738, 878, 1018, 1158, 1298];
+                    let rows = [748u32, 980, 1212, 1444, 1676, 1908];
                     let keys: [[(&'static str, CalcKey); 5]; 6] = [
                         [("sin", CalcKey::Sin), ("cos", CalcKey::Cos), ("tan", CalcKey::Tan), ("ln", CalcKey::Ln), ("log", CalcKey::Log10)],
                         [("AC", CalcKey::ClearAll), ("(", CalcKey::LeftParen), (")", CalcKey::RightParen), ("<-", CalcKey::Backspace), ("/", CalcKey::Div)],
@@ -1881,7 +1815,7 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                                 x: rx,
                                 y: ry,
                                 w: 188,
-                                h: 122,
+                                h: 210,
                                 label: lbl,
                                 role: UiRole::ActionBtn,
                                 action: UiAction::CalcPress(key),
@@ -1894,7 +1828,7 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                     t.push(UiTarget {
                         id: next_id,
                         x: mx + cw - 320,
-                        y: 328,
+                        y: 304,
                         w: 320,
                         h: 84,
                         label: "Clear History",
@@ -1902,14 +1836,14 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                         action: UiAction::CalcClearHistory,
                     });
                     next_id += 1;
-                    let show = (ui.calculator.history_count as usize).min(8);
+                    let show = (ui.calculator.history_count as usize).min(12);
                     for i in 0..show {
                         t.push(UiTarget {
                             id: next_id,
                             x: mx,
-                            y: 436 + (i as u32) * 124,
+                            y: 416 + (i as u32) * 144,
                             w: cw,
-                            h: 104,
+                            h: 124,
                             label: "Recall Calculation",
                             role: UiRole::SecondaryCard,
                             action: UiAction::CalcPress(CalcKey::RecallHistory(i)),
@@ -2025,15 +1959,15 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                                 });
                                 next_id += 1;
                             }
-                            let cnt = ui.calendar.events_for_date(sel, tz_off, &mut idxs).min(3);
+                            let cnt = ui.calendar.events_for_date(sel, tz_off, &mut idxs).min(5);
                             for i in 0..cnt {
                                 let ev = ui.calendar.events[idxs[i]];
                                 t.push(UiTarget {
                                     id: next_id,
                                     x: mx,
-                                    y: 1136 + (i as u32) * 136,
+                                    y: 1136 + (i as u32) * 144,
                                     w: cw,
-                                    h: 116,
+                                    h: 124,
                                     label: "Open Event",
                                     role: UiRole::SecondaryCard,
                                     action: UiAction::CalOpenDetail(ev.id),
@@ -2057,15 +1991,15 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                                 });
                                 next_id += 1;
                             }
-                            let cnt = ui.calendar.events_in_range(wk_start, 7, tz_off, &mut idxs).min(6);
+                            let cnt = ui.calendar.events_in_range(wk_start, 7, tz_off, &mut idxs).min(8);
                             for i in 0..cnt {
                                 let ev = ui.calendar.events[idxs[i]];
                                 t.push(UiTarget {
                                     id: next_id,
                                     x: mx,
-                                    y: 604 + (i as u32) * 136,
+                                    y: 604 + (i as u32) * 152,
                                     w: cw,
-                                    h: 118,
+                                    h: 132,
                                     label: "Open Event",
                                     role: UiRole::SecondaryCard,
                                     action: UiAction::CalOpenDetail(ev.id),
@@ -2074,15 +2008,15 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                             }
                         }
                         CalView::Day => {
-                            let cnt = ui.calendar.events_for_date(ui.calendar.selected_date, tz_off, &mut idxs).min(7);
+                            let cnt = ui.calendar.events_for_date(ui.calendar.selected_date, tz_off, &mut idxs).min(8);
                             for i in 0..cnt {
                                 let ev = ui.calendar.events[idxs[i]];
                                 t.push(UiTarget {
                                     id: next_id,
                                     x: mx,
-                                    y: 524 + (i as u32) * 136,
+                                    y: 524 + (i as u32) * 156,
                                     w: cw,
-                                    h: 120,
+                                    h: 136,
                                     label: "Open Event",
                                     role: UiRole::SecondaryCard,
                                     action: UiAction::CalOpenDetail(ev.id),
@@ -2092,15 +2026,15 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                         }
                         CalView::Agenda => {
                             let anchor = ui.calendar.selected_date.at_local_hm_to_utc(0, 0, tz_off);
-                            let cnt = ui.calendar.upcoming_events(anchor, &mut idxs).min(8);
+                            let cnt = ui.calendar.upcoming_events(anchor, &mut idxs).min(9);
                             for i in 0..cnt {
                                 let ev = ui.calendar.events[idxs[i]];
                                 t.push(UiTarget {
                                     id: next_id,
                                     x: mx,
-                                    y: 416 + (i as u32) * 136,
+                                    y: 416 + (i as u32) * 152,
                                     w: cw,
-                                    h: 120,
+                                    h: 132,
                                     label: "Open Event",
                                     role: UiRole::SecondaryCard,
                                     action: UiAction::CalOpenDetail(ev.id),
@@ -2585,6 +2519,165 @@ pub fn layout_targets(ui: &IndosShellState) -> TargetList {
                 }
             }
             let _ = next_id;
+        }
+        ShellScreen::Screenshots => {
+            t.push(UiTarget {
+                id: next_id,
+                x: mx,
+                y: 208,
+                w: col_w,
+                h: 72,
+                label: "< Settings",
+                role: UiRole::SecondaryCard,
+                action: UiAction::OpenSettingsCategory(SettingsCategory::Screenshots),
+            });
+            next_id += 1;
+            t.push(UiTarget {
+                id: next_id,
+                x: col2_x,
+                y: 208,
+                w: col_w,
+                h: 72,
+                label: "Capture New",
+                role: UiRole::PrimaryCard,
+                action: UiAction::CaptureScreenshotNow,
+            });
+            next_id += 1;
+            if let Some(sel) = ui
+                .screenshots
+                .selected_id
+                .and_then(|id| ui.screenshots.find(id))
+                .or_else(|| ui.screenshots.entries.iter().rev().find(|e| e.active))
+            {
+                t.push(UiTarget {
+                    id: next_id,
+                    x: mx + 360,
+                    y: 904,
+                    w: 320,
+                    h: 88,
+                    label: "Delete Shot",
+                    role: UiRole::ActionBtn,
+                    action: UiAction::ScreenshotDeleteEntry(sel.id),
+                });
+                next_id += 1;
+            }
+            let mut row = 0u32;
+            for e in ui.screenshots.entries.iter().rev() {
+                if !e.active || row >= 4 {
+                    continue;
+                }
+                let ry = 1068 + row * 176;
+                t.push(UiTarget {
+                    id: next_id,
+                    x: mx,
+                    y: ry,
+                    w: 804,
+                    h: 152,
+                    label: "Select Shot",
+                    role: UiRole::SecondaryCard,
+                    action: UiAction::ScreenshotSelectEntry(e.id),
+                });
+                next_id += 1;
+                t.push(UiTarget {
+                    id: next_id,
+                    x: mx + 820,
+                    y: ry + 24,
+                    w: 188,
+                    h: 104,
+                    label: "Delete",
+                    role: UiRole::ActionBtn,
+                    action: UiAction::ScreenshotDeleteEntry(e.id),
+                });
+                next_id += 1;
+                row += 1;
+            }
+            let _ = next_id;
+        }
+        ShellScreen::MusicApp => {
+            super::layout_apps_media::push_music_targets(&mut t, &mut next_id, ui);
+        }
+        ShellScreen::PhoneApp => {
+            super::layout_apps_media::push_phone_targets(&mut t, &mut next_id, ui);
+        }
+        ShellScreen::MessagesApp => {
+            use crate::ui::messages::{MessagesView, MsgField, MAX_MESSAGES};
+            match ui.messages.view {
+                MessagesView::Threads => {
+                    t.push(UiTarget {
+                        id: next_id, x: mx, y: 208, w: 636, h: 84,
+                        label: "New Message", role: UiRole::PrimaryCard, action: UiAction::MsgOpenCompose,
+                    });
+                    next_id += 1;
+                    t.push(UiTarget {
+                        id: next_id, x: mx + 656, y: 208, w: 352, h: 84,
+                        label: "Contacts", role: UiRole::SecondaryCard, action: UiAction::OpenApp(AppSlot::Contacts),
+                    });
+                    next_id += 1;
+                    let mut threads = [0usize; MAX_MESSAGES];
+                    let cnt = ui.messages.collect_unique_threads(&mut threads).min(9);
+                    for i in 0..cnt {
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: mx,
+                            y: 320 + (i as u32) * 192,
+                            w: cw,
+                            h: 172,
+                            label: "Open SMS Thread",
+                            role: UiRole::SecondaryCard,
+                            action: UiAction::MsgOpenThread(threads[i]),
+                        });
+                        next_id += 1;
+                    }
+                }
+                MessagesView::ThreadDetail => {
+                    t.push(UiTarget {
+                        id: next_id, x: mx, y: 208, w: 320, h: 76,
+                        label: "Threads", role: UiRole::SecondaryCard, action: UiAction::MsgBackToThreads,
+                    });
+                    next_id += 1;
+                    t.push(UiTarget {
+                        id: next_id, x: mx + 688, y: 208, w: 320, h: 76,
+                        label: "Delete Thread", role: UiRole::ActionBtn, action: UiAction::MsgDeleteThread,
+                    });
+                    next_id += 1;
+                    t.push(UiTarget {
+                        id: next_id, x: mx + 736, y: 1548, w: 272, h: 140,
+                        label: "Send", role: UiRole::PrimaryCard, action: UiAction::MsgSendDraft,
+                    });
+                    next_id += 1;
+                    push_text_keyboard_targets(&mut t, &mut next_id, ui.kbd_symbols);
+                }
+                MessagesView::Compose => {
+                    t.push(UiTarget {
+                        id: next_id, x: mx, y: 208, w: 320, h: 76,
+                        label: "Cancel", role: UiRole::SecondaryCard, action: UiAction::MsgBackToThreads,
+                    });
+                    next_id += 1;
+                    t.push(UiTarget {
+                        id: next_id, x: mx + 688, y: 208, w: 320, h: 76,
+                        label: "Send SMS", role: UiRole::PrimaryCard, action: UiAction::MsgSendDraft,
+                    });
+                    next_id += 1;
+                    t.push(UiTarget {
+                        id: next_id, x: mx, y: 312, w: cw, h: 180,
+                        label: "Recipient", role: UiRole::SecondaryCard, action: UiAction::MsgSetField(MsgField::Recipient),
+                    });
+                    next_id += 1;
+                    t.push(UiTarget {
+                        id: next_id, x: mx, y: 516, w: cw, h: 460,
+                        label: "SMS Body", role: UiRole::SecondaryCard, action: UiAction::MsgSetField(MsgField::Body),
+                    });
+                    next_id += 1;
+                    push_text_keyboard_targets(&mut t, &mut next_id, ui.kbd_symbols);
+                }
+            }
+            let _ = next_id;
+        }
+        ShellScreen::StoreApp => {
+            super::layout_apps_media::push_store_targets(&mut t, &mut next_id, ui);
+        }
+        ShellScreen::CameraApp => {
+            super::layout_apps_media::push_camera_targets(&mut t, &mut next_id, ui);
         }
     }
     debug_assert!(!t.has_overflow(), "UiTarget capacity MAX_UI_TARGETS exceeded");

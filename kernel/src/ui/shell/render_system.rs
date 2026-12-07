@@ -4,6 +4,7 @@ use super::state::IndosShellState;
 use super::types::*;
 use super::widgets::{
     draw_about_kv_row, find_target_by_action, format_count_label, render_screen_title,
+    render_viewport_footer,
 };
 use crate::ui::clock::{format_date_and_tz, format_time_hhmm, DateTime};
 use crate::ui::components::{
@@ -16,7 +17,10 @@ use crate::ui::components::{
 use crate::ui::font::{draw_app_icon, draw_hero_digits_aa, draw_icon, measure_str_px, AppIconKind, IconKind};
 use crate::ui::notifications::AisSafetyMode;
 use crate::ui::settings_store::{ConsentScope, PersistencePosture};
-use crate::ui::tokens::{ThemePalette, CONTENT_W, HANOIP_WIDTH, RADIUS_L, RADIUS_M, RADIUS_XL, SCREEN_MARGIN_X};
+use crate::ui::tokens::{
+    ThemePalette, CONTENT_W, HANOIP_WIDTH, RADIUS_L, RADIUS_M, RADIUS_XL, SCREEN_MARGIN_X,
+    viewport_span_h,
+};
 
 pub(super) fn render_about<S: PixelSurface + ?Sized>(
     surf: &mut S,
@@ -66,11 +70,46 @@ pub(super) fn render_about<S: PixelSurface + ?Sized>(
 
     let bl_col = if snap.display_verified { pal.text0 } else { pal.text1 };
     draw_about_kv_row(surf, 726, "Display / Backlight", snap.backlight_hw_label, bl_col, pal.base1, true, pal);
-    draw_about_kv_row(surf, 800, "Battery Fuel Gauge", "Unavailable (PM6150 gauge pending)", pal.warn, pal.base1, true, pal);
+    let mut bbuf = [0u8; 40];
+    let (bat_lbl, bat_col) = if snap.battery.telemetry_valid {
+        let mut pct_b = [0u8; 12];
+        let p = crate::ui::battery::format_battery_badge(&snap.battery, &mut pct_b);
+        let pos = {
+            let mut n = 0usize;
+            for &b in p.as_bytes() {
+                if n < bbuf.len() {
+                    bbuf[n] = b;
+                    n += 1;
+                }
+            }
+            for &b in b" - ".iter() {
+                if n < bbuf.len() {
+                    bbuf[n] = b;
+                    n += 1;
+                }
+            }
+            for &b in snap.battery.charging_state.label().as_bytes() {
+                if n < bbuf.len() {
+                    bbuf[n] = b;
+                    n += 1;
+                }
+            }
+            n
+        };
+        let col = if snap.battery.alert_level == crate::ui::battery::BatteryAlertLevel::Normal {
+            pal.ok
+        } else {
+            pal.warn
+        };
+        (core::str::from_utf8(&bbuf[..pos]).unwrap_or("--%"), col)
+    } else {
+        ("Unavailable", pal.warn)
+    };
+    draw_about_kv_row(surf, 800, "Battery", bat_lbl, bat_col, pal.base1, true, pal);
     draw_about_kv_row(
         surf,
         874,
-        "Audio (WCD937x)",
+        "Audio",
         snap.audio_status_label,
         if snap.audio_driver_ready { pal.ok } else { pal.warn },
         pal.base1,
@@ -80,7 +119,7 @@ pub(super) fn render_about<S: PixelSurface + ?Sized>(
     draw_about_kv_row(
         surf,
         948,
-        "Haptics (PM6150L)",
+        "Haptics",
         snap.haptics_status_label,
         if snap.haptics_driver_ready { pal.ok } else { pal.warn },
         pal.base1,
@@ -116,7 +155,7 @@ pub(super) fn render_about<S: PixelSurface + ?Sized>(
     draw_about_kv_row(
         surf,
         1434,
-        "Wi-Fi (WCN3990)",
+        "Wi-Fi",
         snap.wifi_status_label,
         if snap.wifi_driver_ready { pal.ok } else { pal.text1 },
         pal.base1,
@@ -126,7 +165,7 @@ pub(super) fn render_about<S: PixelSurface + ?Sized>(
     draw_about_kv_row(
         surf,
         1508,
-        "Bluetooth (HSUART)",
+        "Bluetooth",
         snap.bt_status_label,
         if snap.bt_driver_ready { pal.ok } else { pal.text1 },
         pal.base1,
@@ -134,18 +173,18 @@ pub(super) fn render_about<S: PixelSurface + ?Sized>(
         pal,
     );
 
-    // 4. Shared Condition Card (`y = 1624..1820`)
+    // 4. Shared Condition Card (`y = 1624..2044`)
     if snap.wifi_hw_initializing || snap.bt_hw_initializing {
         draw_status_state_card(
             surf,
             SCREEN_MARGIN_X,
             1624,
             CONTENT_W,
-            196,
+            420,
             UiConditionKind::Loading,
-            "Wireless Radio Bring-Up Active",
-            "WCN3990 power-on and firmware initialization running",
-            None,
+            "Wireless Radios Starting",
+            "Wi-Fi and Bluetooth radios are initializing",
+            Some("Check Developer Diagnostics for radio telemetry"),
             sc,
             pal,
         );
@@ -155,11 +194,11 @@ pub(super) fn render_about<S: PixelSurface + ?Sized>(
             SCREEN_MARGIN_X,
             1624,
             CONTENT_W,
-            196,
+            420,
             UiConditionKind::Unavailable,
             "Partial Hardware Telemetry",
-            "PM6150 fuel gauge pending; unprobed SoC buses shown honestly",
-            Some("Use Developer Diagnostics below for raw register inspection"),
+            "Battery fuel gauge pending; probed subsystems shown accurately",
+            Some("Use Developer Diagnostics below for low-level bus dumps"),
             sc,
             pal,
         );
@@ -169,19 +208,17 @@ pub(super) fn render_about<S: PixelSurface + ?Sized>(
             SCREEN_MARGIN_X,
             1624,
             CONTENT_W,
-            196,
+            420,
             UiConditionKind::Empty,
             "No Active System Faults",
-            "Fuel gauge unavailable; probed thermal, touch & display nominal",
+            "Probed display, touch, thermal & storage subsystems are nominal",
             Some("Tap Developer Diagnostics below for low-level bus dumps"),
             sc,
             pal,
         );
     }
 
-    draw_string_centered_aa(surf, 80, 2092, 920, 44, ui.status_banner, pal.text1, pal.base0, 2);
-
-    // 5. Footer Navigation (`y = 2168`)
+    // 5. Bottom Action Row (`y = 2088..2192`) + Unified Footer (`VIEWPORT_FOOTER_Y`)
     if let Some((idx, diag_btn)) = find_target_by_action(targets, UiAction::OpenScreen(ShellScreen::HardwareDiagnostics)) {
         draw_pill_button(
             surf,
@@ -214,6 +251,7 @@ pub(super) fn render_about<S: PixelSurface + ?Sized>(
             pal,
         );
     }
+    render_viewport_footer(surf, ui.status_banner, pal);
 }
 
 pub(super) fn render_lock_screen<S: PixelSurface + ?Sized>(
@@ -267,21 +305,39 @@ pub(super) fn render_lock_screen<S: PixelSurface + ?Sized>(
         2,
     );
 
-    // Calm Hero Lock Clock Card (`y = 280..580`)
-    draw_elevated_card(
+    // Parallax Hero Lock Clock Card (`y = 280..580`) with Liquid Glass depth & smooth ambient orb
+    let parallax_y = if ui.active_gesture == ActiveGestureKind::BottomNav {
+        (-(ui.motion.container_transform().2.abs() / 4)).max(-36)
+    } else {
+        0
+    };
+    let card_y = (280i32 + parallax_y).max(120) as usize;
+    let lock_glass = crate::ui::surfaces::GlassMaterial::card(pal, 1);
+    let card_bg = crate::ui::components::mix_rgb(lock_glass.base_tint, pal.base0, lock_glass.tint_alpha as u32);
+    crate::ui::surfaces::draw_liquid_glass_rect(
         surf,
         SCREEN_MARGIN_X,
-        280,
+        card_y,
         CONTENT_W,
         300,
         RADIUS_XL,
-        pal.wallpaper_arc,
-        false,
-        false,
-        pal,
+        &lock_glass,
+        0,
+        parallax_y,
+        if ui.active_gesture == ActiveGestureKind::BottomNav { 900 } else { 0 },
+        pal.base0,
     );
-    draw_brand_spectrum_bar(surf, SCREEN_MARGIN_X + 24, 316, 8, 228);
-    draw_string_aa(surf, SCREEN_MARGIN_X + 54, 312, tz.label(), pal.cyan, pal.wallpaper_arc, 2);
+    crate::ui::surfaces::draw_ambient_orb(
+        surf,
+        860,
+        card_y + 128,
+        116,
+        crate::ui::surfaces::lerp_color(card_bg, pal.cyan, 380),
+        card_bg,
+        14,
+    );
+    draw_brand_spectrum_bar(surf, SCREEN_MARGIN_X + 24, card_y + 36, 8, 228);
+    draw_string_aa(surf, SCREEN_MARGIN_X + 54, card_y + 32, tz.label(), pal.cyan, card_bg, 2);
     if wall_src.is_valid_wall_clock() {
         let dt = DateTime::from_unix_sec(wall_epoch, tz.offset_sec());
         let mut clk_buf = [0u8; 12];
@@ -289,7 +345,7 @@ pub(super) fn render_lock_screen<S: PixelSurface + ?Sized>(
         let digits_w = draw_hero_digits_aa(
             surf,
             SCREEN_MARGIN_X + 54,
-            364,
+            card_y + 84,
             114,
             64,
             16,
@@ -297,14 +353,14 @@ pub(super) fn render_lock_screen<S: PixelSurface + ?Sized>(
             clk,
             pal.text0,
             pal.cyan,
-            Some(pal.wallpaper_arc),
+            Some(card_bg),
         );
         if !is_24h {
             let ampm = if dt.hour < 12 { "AM" } else { "PM" };
             draw_pill_badge(
                 surf,
                 (SCREEN_MARGIN_X + 68 + digits_w).min(SCREEN_MARGIN_X + CONTENT_W - 96),
-                380,
+                card_y + 100,
                 42,
                 ampm,
                 pal.accent_soft,
@@ -314,12 +370,12 @@ pub(super) fn render_lock_screen<S: PixelSurface + ?Sized>(
         }
         let mut date_buf = [0u8; 48];
         let date_str = format_date_and_tz(dt, tz, &mut date_buf);
-        draw_string_aa(surf, SCREEN_MARGIN_X + 54, 502, date_str, pal.text1, pal.wallpaper_arc, 2);
+        draw_string_aa(surf, SCREEN_MARGIN_X + 54, card_y + 222, date_str, pal.text1, card_bg, 2);
     } else {
         let _ = draw_hero_digits_aa(
             surf,
             SCREEN_MARGIN_X + 54,
-            364,
+            card_y + 84,
             114,
             64,
             16,
@@ -327,35 +383,66 @@ pub(super) fn render_lock_screen<S: PixelSurface + ?Sized>(
             "--:--",
             pal.text0,
             pal.cyan,
-            Some(pal.wallpaper_arc),
+            Some(card_bg),
         );
         let mut ubuf = [0u8; 8];
-        draw_string_aa(surf, SCREEN_MARGIN_X + 54, 502, format_mmss(snap.uptime_sec, &mut ubuf), pal.text1, pal.wallpaper_arc, 2);
+        draw_string_aa(surf, SCREEN_MARGIN_X + 54, card_y + 222, format_mmss(snap.uptime_sec, &mut ubuf), pal.text1, card_bg, 2);
     }
 
-    // Isolated Lock Posture Summary Card (`y = 616..956`)
-    draw_elevated_card(surf, SCREEN_MARGIN_X, 616, CONTENT_W, 340, RADIUS_L, pal.base1, false, false, pal);
-    draw_icon(surf, SCREEN_MARGIN_X + 30, 646, 34, IconKind::Lock, pal.accent);
-    draw_string_aa(surf, SCREEN_MARGIN_X + 80, 648, "Lock Posture Protected", pal.text0, pal.base1, sc);
+    // Staggered Isolated Lock Posture Summary Card (`y = 616..976`)
+    let (lock_sy, _) = ui.motion.stagger_child(1);
+    let post_y = (616usize).saturating_add(lock_sy.max(0) as usize);
+    let post_glass = crate::ui::surfaces::GlassMaterial::card(pal, 0);
+    let post_bg = crate::ui::components::mix_rgb(post_glass.base_tint, pal.base0, post_glass.tint_alpha as u32);
+    crate::ui::surfaces::draw_liquid_glass_rect(surf, SCREEN_MARGIN_X, post_y, CONTENT_W, 360, RADIUS_L, &post_glass, 0, 0, 0, pal.base0);
+    draw_icon(surf, SCREEN_MARGIN_X + 30, post_y + 30, 34, IconKind::Lock, pal.accent);
+    draw_string_aa(surf, SCREEN_MARGIN_X + 80, post_y + 32, "Lock Posture Protected", pal.text0, post_bg, sc);
     draw_string_aa(
         surf,
         SCREEN_MARGIN_X + 30,
-        712,
+        post_y + 96,
         "Notifications, Quick Settings, and app launcher stay isolated while locked.",
         pal.text1,
-        pal.base1,
+        post_bg,
         2,
     );
-    surf.fill_rect(SCREEN_MARGIN_X + 30, 772, CONTENT_W - 60, 1, pal.border_subtle);
+    surf.fill_rect(SCREEN_MARGIN_X + 30, post_y + 156, CONTENT_W - 60, 1, pal.border_subtle);
     let notif_priv = if ui.notifications.unread_visible_count() > 0 {
         "Notification previews hidden until unlock"
     } else {
         "No unread alerts queued"
     };
-    draw_about_kv_row(surf, 788, "Notification Privacy", notif_priv, pal.text0, pal.base1, true, pal);
-    draw_about_kv_row(surf, 862, "Touch Input", snap.touch_stage, if snap.touch_ap_ready { pal.ok } else { pal.saffron }, pal.base1, false, pal);
+    draw_about_kv_row(surf, post_y + 172, "Notification Privacy", notif_priv, pal.text0, post_bg, true, pal);
+    let touch_priv = if snap.touch_ap_ready { "Active & ready" } else { "Initializing touch" };
+    draw_about_kv_row(surf, post_y + 238, "Touch Input", touch_priv, if snap.touch_ap_ready { pal.ok } else { pal.saffron }, post_bg, true, pal);
+    let next_alarm_lock = if let Some(ra) = ui.alarms.active_ringing() {
+        ra.label_str()
+    } else if let Some((_, _, nh, nm)) = ui.alarms.next_alarm(
+        wall_epoch,
+        wall_src.is_valid_wall_clock(),
+        tz.offset_sec(),
+    ) {
+        let mut e = crate::ui::alarm::AlarmEntry::empty();
+        e.hour = nh;
+        e.minute = nm;
+        let mut tb = [0u8; 10];
+        let _ = e.format_time(is_24h, &mut tb);
+        "Scheduled (Active OS)"
+    } else {
+        "No alarm scheduled"
+    };
+    draw_about_kv_row(
+        surf,
+        post_y + 300,
+        "Clock Alarms",
+        next_alarm_lock,
+        if ui.alarms.active_ringing().is_some() { pal.alert } else { pal.text0 },
+        post_bg,
+        false,
+        pal,
+    );
 
-    // Optional honest notice card if Emergency Info or other unavailability triggered (`y = 996`)
+    // Optional clear notice card when Emergency Info triggered (`y = 996`)
     if ui.status_banner.contains("unavailable") || ui.status_banner.contains("Unavailable") {
         draw_status_state_card(
             surf,
@@ -364,9 +451,9 @@ pub(super) fn render_lock_screen<S: PixelSurface + ?Sized>(
             CONTENT_W,
             192,
             UiConditionKind::Unavailable,
-            "Emergency Cellular Dialer Unavailable",
+            "Emergency Cellular Dialer Pending",
             ui.status_banner,
-            Some("Hardware modem & RIL calling stack pending"),
+            Some("Modem calling radio not yet active"),
             sc,
             pal,
         );
@@ -374,7 +461,64 @@ pub(super) fn render_lock_screen<S: PixelSurface + ?Sized>(
         draw_string_centered_aa(surf, 80, 1648, 920, 44, ui.status_banner, pal.text1, pal.base0, 2);
     }
 
-    // Interactive Lock Screen Controls (`y = 1720..2080`)
+    if ui.music.is_playing || ui.music.is_paused {
+        draw_elevated_card(surf, SCREEN_MARGIN_X, 1220, CONTENT_W, 184, RADIUS_L, pal.base1, false, false, pal);
+        let m_title = ui.music.current_track().map(|t| t.title_str()).unwrap_or("Music Player");
+        let m_sub = if ui.music.is_playing { "Playing audio" } else { "Paused" };
+        draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1244, m_title, pal.text0, pal.base1, sc);
+        draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1298, m_sub, pal.cyan, pal.base1, 2);
+        crate::ui::surfaces::draw_waveform_bars(
+            surf,
+            668,
+            1244,
+            340,
+            48,
+            &snap.audio_spectrum_bands,
+            pal.cyan,
+            pal.saffron,
+            ui.music.is_playing,
+            pal,
+        );
+        for &(act, role) in &[
+            (UiAction::MusicPrev, ButtonRole::Secondary),
+            (UiAction::MusicPlayPause, ButtonRole::Primary),
+            (UiAction::MusicNext, ButtonRole::Secondary),
+        ] {
+            if let Some((idx, t)) = find_target_by_action(targets, act) {
+                let lbl = if act == UiAction::MusicPlayPause {
+                    if ui.music.is_playing { "Pause" } else { "Play" }
+                } else {
+                    t.label
+                };
+                draw_pill_button(
+                    surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_M,
+                    lbl, role, cap == Some(idx), k_focus == Some(idx), 2, pal,
+                );
+            }
+        }
+    }
+
+    // Interactive Lock Screen Controls (`y = 1440..2080`)
+    if let Some(ra) = ui.alarms.active_ringing() {
+        draw_elevated_card(surf, SCREEN_MARGIN_X, 1444, CONTENT_W, 116, RADIUS_L, pal.alert, false, false, pal);
+        let mut ab = [0u8; 10];
+        draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1468, "ALARM RINGING", pal.on_accent, pal.alert, sc);
+        draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1514, ra.label_str(), pal.on_accent, pal.alert, 2);
+        let hm_s = ra.format_time(is_24h, &mut ab);
+        let hm_w = measure_str_px(hm_s, sc);
+        draw_string_aa(surf, (SCREEN_MARGIN_X + CONTENT_W - 28).saturating_sub(hm_w), 1472, hm_s, pal.on_accent, pal.alert, sc);
+        for &(act, role) in &[
+            (UiAction::AlarmSnoozeRinging, ButtonRole::Secondary),
+            (UiAction::AlarmDismissRinging, ButtonRole::Primary),
+        ] {
+            if let Some((idx, t)) = find_target_by_action(targets, act) {
+                draw_pill_button(
+                    surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_M,
+                    t.label, role, cap == Some(idx), k_focus == Some(idx), 2, pal,
+                );
+            }
+        }
+    }
     if let Some((idx, t)) = find_target_by_action(targets, UiAction::UnlockDevice) {
         draw_pill_button(
             surf,
@@ -423,7 +567,7 @@ pub(super) fn render_lock_screen<S: PixelSurface + ?Sized>(
             t.w as usize,
             t.h as usize,
             RADIUS_M,
-            "Emergency Info (Unavail)",
+            t.label,
             ButtonRole::Secondary,
             cap == Some(idx),
             k_focus == Some(idx),
@@ -494,13 +638,13 @@ pub(super) fn render_power_options<S: PixelSurface + ?Sized>(
             pal,
         );
     } else {
-        draw_elevated_card(surf, SCREEN_MARGIN_X, 204, CONTENT_W, 412, RADIUS_XL, pal.base1, false, false, pal);
+        draw_elevated_card(surf, SCREEN_MARGIN_X, 204, CONTENT_W, 434, RADIUS_XL, pal.base1, false, false, pal);
         draw_icon(surf, SCREEN_MARGIN_X + 28, 232, 42, IconKind::Power, pal.accent);
         draw_string_aa(surf, SCREEN_MARGIN_X + 86, 238, "Safe Power Management", pal.text0, pal.base1, sc);
         draw_string_aa(
             surf,
             SCREEN_MARGIN_X + 28,
-            306,
+            302,
             "Opening this menu does not restart or power off your device.",
             pal.text1,
             pal.base1,
@@ -509,16 +653,38 @@ pub(super) fn render_power_options<S: PixelSurface + ?Sized>(
         draw_string_aa(
             surf,
             SCREEN_MARGIN_X + 28,
-            352,
+            346,
             "Every destructive action opens a dismissible confirmation dialog.",
             pal.text1,
             pal.base1,
             2,
         );
-        surf.fill_rect(SCREEN_MARGIN_X + 28, 414, CONTENT_W - 56, 1, pal.border_subtle);
+        surf.fill_rect(SCREEN_MARGIN_X + 28, 404, CONTENT_W - 56, 1, pal.border_subtle);
+        let mut pbat_buf = [0u8; 40];
+        let pbat_lbl = if ui.battery.telemetry_valid {
+            let mut pb = [0u8; 12];
+            let pct_s = crate::ui::battery::format_battery_badge(&ui.battery, &mut pb);
+            let mut f = FixedDiagBuf::new(&mut pbat_buf);
+            f.push_str(pct_s);
+            f.push_str(" | ");
+            f.push_str(ui.battery.charging_state.label());
+            f.finish()
+        } else {
+            ui.battery.status_summary
+        };
         draw_about_kv_row(
             surf,
-            430,
+            420,
+            "Battery Status",
+            pbat_lbl,
+            if ui.battery.telemetry_valid { pal.text0 } else { pal.warn },
+            pal.base1,
+            true,
+            pal,
+        );
+        draw_about_kv_row(
+            surf,
+            486,
             "Storage Posture",
             ui.settings.persistence_posture().detail_label(),
             pal.text0,
@@ -528,7 +694,7 @@ pub(super) fn render_power_options<S: PixelSurface + ?Sized>(
         );
         draw_about_kv_row(
             surf,
-            504,
+            552,
             "Session Lock State",
             if ui.locked { "Locked" } else { "Unlocked" },
             if ui.locked { pal.saffron } else { pal.ok },
@@ -603,18 +769,32 @@ pub(super) fn render_power_options<S: PixelSurface + ?Sized>(
         );
     }
 
-    draw_elevated_card(surf, SCREEN_MARGIN_X, 944, CONTENT_W, 176, RADIUS_L, pal.surface_alt, false, false, pal);
-    draw_string_aa(surf, SCREEN_MARGIN_X + 28, 972, "PSCI Firmware Handoff Note", pal.text0, pal.surface_alt, sc);
+    draw_elevated_card(surf, SCREEN_MARGIN_X, 684, CONTENT_W, 240, RADIUS_L, pal.base1, false, false, pal);
+    draw_string_aa(surf, SCREEN_MARGIN_X + 28, 720, "Storage Flush & Boot Recovery Assurance", pal.text0, pal.base1, sc);
+    draw_string_aa(surf, SCREEN_MARGIN_X + 28, 782, "All settings, messages, alarms & notes sync cleanly before PSCI handoff.", pal.text1, pal.base1, 2);
+    draw_string_aa(surf, SCREEN_MARGIN_X + 28, 840, "Recovery partitions remain protected and untouched on restart.", pal.cyan, pal.base1, 2);
+
+    draw_elevated_card(surf, SCREEN_MARGIN_X, 1328, CONTENT_W, viewport_span_h(1328), RADIUS_L, pal.surface_alt, false, false, pal);
+    draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1372, "PSCI Firmware Handoff Policy", pal.text0, pal.surface_alt, sc);
     draw_string_aa(
         surf,
         SCREEN_MARGIN_X + 28,
-        1030,
+        1436,
         "Confirming Restart or Power Off flushes IndFS WAL before firmware PSCI call.",
         pal.text1,
         pal.surface_alt,
         2,
     );
-    draw_string_centered_aa(surf, 80, 1152, 920, 44, ui.status_banner, pal.text1, pal.base0, 2);
+    draw_string_aa(
+        surf,
+        SCREEN_MARGIN_X + 28,
+        1504,
+        "Hardware reset & power-down require explicit confirmation in the popup dialog.",
+        pal.cyan,
+        pal.surface_alt,
+        2,
+    );
+    render_viewport_footer(surf, ui.status_banner, pal);
 }
 
 pub(super) fn render_diagnostics<S: PixelSurface + ?Sized>(
@@ -996,6 +1176,34 @@ pub(super) fn render_diagnostics<S: PixelSurface + ?Sized>(
         draw_mono_string(surf, 696, 1684, format_u64_buf(snap.usb_evt_irq_cnts.0 as u64, &mut b_usb_ev), pal.text0, 2);
         draw_mono_string(surf, 764, 1684, "H:", pal.text1, 2);
         draw_mono_string(surf, 800, 1684, format_hex32_buf(snap.usb_diag_tuple.3 as u64, &mut b_usb_hs), pal.text0, 2);
+    }
+    draw_mono_string(surf, 60, 1716, "BATT  :", pal.text1, 2);
+    {
+        let mut bb_raw = [0u8; 64];
+        let mut fb = FixedDiagBuf::new(&mut bb_raw);
+        if snap.battery.pmic_probed {
+            let mut pb = [0u8; 12];
+            fb.push_str(crate::ui::battery::format_battery_badge(&snap.battery, &mut pb));
+            if let Some(mv) = snap.battery.vbat_mv {
+                fb.push_str(" V=");
+                fb.push_u64(mv as u64);
+                fb.push_str("mV");
+            }
+            fb.push_str(" ");
+            fb.push_str(snap.battery.charging_source.short_label());
+            fb.push_str(" QG:");
+            fb.push_hex_byte(snap.battery.qg_status1);
+        } else {
+            fb.push_str("UNPROBED (HOST/SPMI)");
+        }
+        draw_mono_string(
+            surf,
+            190,
+            1716,
+            fb.finish(),
+            if snap.battery.telemetry_valid { pal.ok } else { pal.warn },
+            2,
+        );
     }
 
     // Panel 4 (`y = 1760..2266`, h=506): UFS Register Snapshot & Wireless Radio Probes
@@ -1694,76 +1902,155 @@ fn render_diagnostics_ufs_u0b<S: PixelSurface + ?Sized>(
 pub(super) fn render_display_test<S: PixelSurface + ?Sized>(
     surf: &mut S,
     ui: &IndosShellState,
+    snap: &SystemSnapshot,
     targets: &[UiTarget],
     pal: &ThemePalette,
 ) {
-    render_screen_title(surf, ui.screen.title(ui.locale()), Some("Tap pattern or use buttons below"), ui, pal);
+    let sw = surf.width();
+    let _sh = surf.height();
+    let pat = ui.display_pattern % 4;
 
-    let Some(t_vp) = targets
-        .iter()
-        .find(|t| t.role == UiRole::CanvasSurface && t.action == UiAction::NextDisplayPattern)
-        .copied()
-    else {
-        return;
-    };
-    let cx = t_vp.x as usize;
-    let cy = t_vp.y as usize;
-    let cw = t_vp.w as usize;
-    let ch = t_vp.h as usize;
+    // Paint true edge-to-edge test surface (`0..sw, MAIN_CANVAS_Y..NAV_BAR_Y`) before overlay chrome.
+    let top_y = crate::ui::tokens::MAIN_CANVAS_Y;
+    let bot_y = crate::ui::tokens::NAV_BAR_Y;
+    let canvas_h = bot_y.saturating_sub(top_y);
 
-    draw_elevated_card(surf, cx, cy, cw, ch, RADIUS_L, pal.base1, false, false, pal);
-    let ix = cx + 16;
-    let iy = cy + 16;
-    let iw = cw - 32;
-    let ih = ch - 32;
-
-    match ui.display_pattern % 4 {
+    match pat {
         0 => {
-            let spec_h = 28usize;
-            draw_brand_spectrum_bar(surf, ix, iy, iw, spec_h);
-            let bars = [
-                0xFFF4_3F5E, 0xFFF9_7316, 0xFFFB_BF24, 0xFF10_B981,
-                0xFF22_D3EE, 0xFF25_63EB, 0xFF08_0D1A, 0xFFFF_FFFF,
-            ];
-            let bw = iw / bars.len();
-            for (i, &c) in bars.iter().enumerate() {
-                surf.fill_rect(ix + i * bw, iy + spec_h, bw, ih.saturating_sub(spec_h), c);
+            surf.fill_rect(0, top_y, sw, canvas_h, 0xFF06_0911);
+            // Major & minor calibration grid (`x = 0..1080`, `y = 104..2332`)
+            for gx in (90..sw).step_by(90) {
+                surf.fill_rect(gx, top_y, 1, canvas_h, 0xFF1A_263E);
+            }
+            for gy in (top_y..bot_y).step_by(120) {
+                surf.fill_rect(0, gy, sw, 1, 0xFF1A_263E);
             }
         }
         1 => {
-            let bands = 16usize;
-            let bh = ih / bands;
-            for b in 0..bands {
-                let v = ((b * 255) / (bands - 1)) as u32;
-                surf.fill_rect(ix, iy + b * bh, iw, bh, 0xFF00_0000 | (v << 16) | (v << 8) | v);
+            draw_brand_spectrum_bar(surf, 0, top_y, sw, 36);
+            let bars = [
+                0xFFFF_FFFF, 0xFFFB_BF24, 0xFF22_D3EE, 0xFF10_B981,
+                0xFFD9_46EF, 0xFFF4_3F5E, 0xFF25_63EB, 0xFF00_0000,
+            ];
+            let bw = sw / bars.len();
+            for (i, &c) in bars.iter().enumerate() {
+                let x = i * bw;
+                let w = if i + 1 == bars.len() { sw - x } else { bw };
+                surf.fill_rect(x, top_y + 36, w, canvas_h.saturating_sub(36), c);
             }
         }
         2 => {
-            let cell = 84usize;
-            for row in 0..(ih / cell) {
-                for col in 0..(iw / cell) {
-                    let c = if (row + col) % 2 == 0 { pal.text0 } else { pal.base0 };
-                    surf.fill_rect(ix + col * cell, iy + row * cell, cell, cell, c);
-                }
+            let bands = 16usize;
+            let bh = canvas_h / bands;
+            for b in 0..bands {
+                let v = ((b * 255) / (bands - 1)) as u32;
+                let y = top_y + b * bh;
+                let h = if b + 1 == bands { bot_y - y } else { bh };
+                surf.fill_rect(0, y, sw, h, 0xFF00_0000 | (v << 16) | (v << 8) | v);
             }
         }
         _ => {
-            surf.fill_rect(ix, iy, iw, ih, pal.surface_alt);
-            surf.fill_rect(ix + iw / 2 - 2, iy, 4, ih, pal.accent);
-            surf.fill_rect(ix, iy + ih / 2 - 2, iw, 4, pal.saffron);
-            draw_rounded_ring(surf, ix + 60, iy + 60, iw - 120, ih - 120, 32, 4, pal.ok);
+            let cell = 60usize;
+            for y in (top_y..bot_y).step_by(cell) {
+                let row = (y - top_y) / cell;
+                let h = cell.min(bot_y - y);
+                for x in (0..sw).step_by(cell) {
+                    let col = x / cell;
+                    let w = cell.min(sw - x);
+                    let c = if (row + col) % 2 == 0 { 0xFF10_1829 } else { 0xFFD9_E2F2 };
+                    surf.fill_rect(x, y, w, h, c);
+                }
+            }
         }
     }
 
-    let pat_lbl = match ui.display_pattern % 4 {
-        0 => "Color Bars",
-        1 => "Grayscale Ramp",
-        2 => "Contrast Checkerboard",
-        _ => "Alignment Grid",
-    };
-    draw_pill_badge(surf, ix + 24, iy + 24, 52, pat_lbl, pal.base1, pal.text0, 2);
+    // Readability telemetry panel centered clear of grid crosshairs (`y = 320..1080`)
+    let box_x = SCREEN_MARGIN_X + 20;
+    let box_w = CONTENT_W - 40;
+    let box_y = 260usize;
+    let box_h = 692usize;
+    draw_elevated_card(surf, box_x, box_y, box_w, box_h, RADIUS_L, pal.base1, false, false, pal);
 
-    let sc = ui.text_scale().body_scale();
+    let pat_lbl = match pat {
+        0 => "Mode 1/4: 1080x2460 Edge Calibration",
+        1 => "Mode 2/4: Full-Width Color Bars",
+        2 => "Mode 3/4: 16-Step Luminance Ramp",
+        _ => "Mode 4/4: Touch & Checkerboard Grid",
+    };
+    draw_string_aa(surf, box_x + 28, box_y + 24, pat_lbl, pal.text0, pal.base1, 3);
+    draw_string_aa(
+        surf,
+        box_x + 28,
+        box_y + 78,
+        "Verify 4 corner markers, crosshair & edges fill panel cleanly",
+        pal.cyan,
+        pal.base1,
+        2,
+    );
+
+    let mut row_y = box_y + 132;
+    let mut fmt_line = |lbl: &str, val_str: &str, vcol: u32| {
+        draw_mono_string(surf, box_x + 28, row_y, lbl, pal.text1, 2);
+        draw_mono_string(surf, box_x + 312, row_y, val_str, vcol, 2);
+        row_y += 50;
+    };
+
+    fmt_line("PANEL / DSI :", snap.dsi_mode, if snap.display_verified { pal.ok } else { pal.warn });
+
+    let mut fb_b = [0u8; 10];
+    let fb_s = format_hex32_buf(snap.disp_active_fb as u64, &mut fb_b);
+    let mode_tag = if snap.disp_shadow_active { "SHADOW FB OK" } else { "DIRECT VRAM" };
+    fmt_line("SCANOUT FB  :", fb_s, pal.cyan);
+    fmt_line("COMPOSITOR  :", mode_tag, if snap.disp_shadow_active { pal.ok } else { pal.warn });
+
+    let mut vb = [0u8; 40];
+    let v_w = snap.disp_vig0_out & 0xFFFF;
+    let v_h = snap.disp_vig0_out >> 16;
+    let vig_str = if snap.disp_vig0_out != 0 {
+        format_hw_res_pair(v_w, v_h, &mut vb)
+    } else {
+        "INACTIVE (0x0)"
+    };
+    fmt_line("VIG0 OUT    :", vig_str, pal.text0);
+
+    let mut db = [0u8; 40];
+    let d_w = snap.disp_dma0_out & 0xFFFF;
+    let d_h = snap.disp_dma0_out >> 16;
+    let dma_str = if snap.disp_dma0_out != 0 {
+        format_hw_res_pair(d_w, d_h, &mut db)
+    } else {
+        "INACTIVE (0x0)"
+    };
+    fmt_line("DMA0 OUT    :", dma_str, pal.text0);
+
+    let mut lb = [0u8; 40];
+    let l_w = snap.disp_lm0_out & 0xFFFF;
+    let l_h = snap.disp_lm0_out >> 16;
+    let lm_str = if snap.disp_lm0_out != 0 {
+        format_hw_res_pair(l_w, l_h, &mut lb)
+    } else {
+        "UNPROBED"
+    };
+    fmt_line("LM0 MIXER   :", lm_str, pal.text0);
+
+    let mut sb = [0u8; 40];
+    let st_s = format_count_label("", snap.disp_stride_bytes as usize, " B/row (RGBX8888)", &mut sb);
+    fmt_line("ROW STRIDE  :", st_s, pal.cyan);
+
+    let mut tb = [0u8; 40];
+    let t_s = format_hw_res_pair(ui.pointer_x, ui.pointer_y, &mut tb);
+    fmt_line("TOUCH (X,Y) :", t_s, if ui.pointer_down { pal.ok } else { pal.saffron });
+
+    let mut mb = [0u8; 40];
+    let ram_s = format_count_label("", (snap.free_ram_kib / 1024) as usize, " MiB free DMA", &mut mb);
+    fmt_line("FREE RAM    :", ram_s, pal.text1);
+
+    // Subtle badge hints at the 4 corners (`inset past R=103 bezel`)
+    draw_pill_badge(surf, 68, top_y + 16, 42, "TL (0,0)", pal.base1, pal.cyan, 2);
+    draw_pill_badge(surf, sw - 260, top_y + 16, 42, "TR (1079,0)", pal.base1, pal.cyan, 2);
+    draw_pill_badge(surf, 68, 2046, 42, "BL (0,2459)", pal.base1, pal.cyan, 2);
+    draw_pill_badge(surf, sw - 284, 2046, 42, "BR (1079,2459)", pal.base1, pal.cyan, 2);
+
     let cap = ui.captured_target_idx;
     let k_focus = if ui.pointer_k58 { Some(ui.focus_idx) } else { None };
     for (idx, &t) in targets.iter().enumerate() {
@@ -1779,9 +2066,110 @@ pub(super) fn render_display_test<S: PixelSurface + ?Sized>(
             } else {
                 ButtonRole::Secondary
             },
-            cap == Some(idx), k_focus == Some(idx), sc, pal,
+            cap == Some(idx), k_focus == Some(idx), 3, pal,
         );
     }
+}
+
+/// Edge-to-edge (`0..1080 x 0..2460`) overlay for Display Calibration drawn ABOVE chrome.
+/// Preserves the top cutout test box (`x=460..620, y=12..52`) while lighting all 4 edges & corners.
+pub(super) fn render_display_calibration_overlay<S: PixelSurface + ?Sized>(
+    surf: &mut S,
+    ui: &IndosShellState,
+    _snap: &SystemSnapshot,
+    pal: &ThemePalette,
+) {
+    let sw = surf.width();
+    let sh = surf.height();
+    let edge_c = pal.cyan;
+    let corner_c = pal.saffron;
+    let mid_c = 0xFFFF_FFFF;
+
+    // 1. Active boundary lines at the literal outermost physical pixel rows & columns
+    surf.fill_rect(0, 0, sw, 4, edge_c);
+    surf.fill_rect(0, sh - 4, sw, 4, edge_c);
+    surf.fill_rect(0, 0, 4, sh, edge_c);
+    surf.fill_rect(sw - 4, 0, 4, sh, edge_c);
+
+    // Chrome boundary markers (`y=104`, `y=2332`)
+    surf.fill_rect(0, crate::ui::tokens::MAIN_CANVAS_Y, sw, 2, pal.ok);
+    surf.fill_rect(0, crate::ui::tokens::NAV_BAR_Y, sw, 2, pal.ok);
+
+    // 2. Full-width horizontal lines & full-height vertical lines
+    for &hy in &[615usize, 1230, 1845] {
+        let th = if hy == 1230 { 4 } else { 2 };
+        let col = if hy == 1230 { corner_c } else { 0xFF38_BDF8 };
+        surf.fill_rect(0, hy.saturating_sub(th / 2), sw, th, col);
+    }
+    // Left/right quarter verticals run full `0..2460`; center line runs below top cutout zone (`>=53`)
+    surf.fill_rect(270, 0, 2, sh, 0xFF38_BDF8);
+    surf.fill_rect(810, 0, 2, sh, 0xFF38_BDF8);
+    surf.fill_rect(538, 0, 4, 10, corner_c);
+    surf.fill_rect(538, 54, 4, sh - 54, corner_c);
+
+    // Camera cutout alignment ticks (`x=505..575, y=103` physical bezel check, below y=52 invariant)
+    surf.fill_rect(505, 101, 70, 3, pal.alert);
+
+    // 3. Center Crosshair (`540, 1230`)
+    let cx = sw / 2;
+    let cy = sh / 2;
+    surf.fill_rect(cx.saturating_sub(96), cy.saturating_sub(3), 192, 6, mid_c);
+    surf.fill_rect(cx.saturating_sub(3), cy.saturating_sub(96), 6, 192, mid_c);
+    draw_rounded_ring(surf, cx.saturating_sub(64), cy.saturating_sub(64), 128, 128, 64, 4, pal.cyan);
+    draw_rounded_ring(surf, cx.saturating_sub(18), cy.saturating_sub(18), 36, 36, 18, 3, corner_c);
+
+    // 4. Four corner L-markers (`72x72`, thickness `8px` at `(0,0)`, `(sw-1,0)`, `(0,sh-1)`, `(sw-1,sh-1)`)
+    let len = 76usize;
+    let tk = 8usize;
+    // Top-Left
+    surf.fill_rect(0, 0, len, tk, corner_c);
+    surf.fill_rect(0, 0, tk, len, corner_c);
+    // Top-Right
+    surf.fill_rect(sw - len, 0, len, tk, corner_c);
+    surf.fill_rect(sw - tk, 0, tk, len, corner_c);
+    // Bottom-Left
+    surf.fill_rect(0, sh - tk, len, tk, corner_c);
+    surf.fill_rect(0, sh - len, tk, len, corner_c);
+    // Bottom-Right
+    surf.fill_rect(sw - len, sh - tk, len, tk, corner_c);
+    surf.fill_rect(sw - tk, sh - len, tk, len, corner_c);
+
+    // Live Touch Target Crosshair inside Display Calibration
+    if ui.pointer_x > 0 || ui.pointer_y > 0 {
+        let tx = (ui.pointer_x as usize).min(sw.saturating_sub(1));
+        let ty = (ui.pointer_y as usize).min(sh.saturating_sub(1));
+        if ty >= 56 {
+            surf.fill_rect(tx.saturating_sub(28), ty.saturating_sub(2), 56, 4, pal.ok);
+            surf.fill_rect(tx.saturating_sub(2), ty.saturating_sub(28), 4, 56, pal.ok);
+        }
+    }
+}
+
+fn format_hw_res_pair<'a>(w: u32, h: u32, buf: &'a mut [u8; 40]) -> &'a str {
+    let mut b1 = [0u8; 20];
+    let mut b2 = [0u8; 20];
+    let s1 = format_u64_buf(w as u64, &mut b1);
+    let s2 = format_u64_buf(h as u64, &mut b2);
+    let mut pos = 0usize;
+    for &b in s1.as_bytes() {
+        if pos < buf.len() {
+            buf[pos] = b;
+            pos += 1;
+        }
+    }
+    for &b in b" x " {
+        if pos < buf.len() {
+            buf[pos] = b;
+            pos += 1;
+        }
+    }
+    for &b in s2.as_bytes() {
+        if pos < buf.len() {
+            buf[pos] = b;
+            pos += 1;
+        }
+    }
+    core::str::from_utf8(&buf[..pos]).unwrap_or("0 x 0")
 }
 
 pub(super) fn render_touch_test<S: PixelSurface + ?Sized>(
@@ -1854,5 +2242,6 @@ pub(super) fn render_touch_test<S: PixelSurface + ?Sized>(
             ButtonRole::Secondary, cap == Some(c_idx), k_focus == Some(c_idx), ui.text_scale().body_scale(), pal,
         );
     }
+    render_viewport_footer(surf, ui.status_banner, pal);
 }
 

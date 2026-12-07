@@ -10,12 +10,25 @@
 pub const HANOIP_WIDTH: usize = 1080;
 pub const HANOIP_HEIGHT: usize = 2460;
 
-// Three-zone hardware layout (`1080x2460`)
-pub const STATUS_BAR_H: usize = 64;
+// Three-zone hardware layout (`1080x2460`, matches physical 103px punch-hole/corner decor)
+pub const STATUS_BAR_H: usize = 104;
 pub const NAV_BAR_H: usize = 128;
 pub const MAIN_CANVAS_Y: usize = STATUS_BAR_H;
 pub const MAIN_CANVAS_H: usize = HANOIP_HEIGHT - STATUS_BAR_H - NAV_BAR_H;
 pub const NAV_BAR_Y: usize = HANOIP_HEIGHT - NAV_BAR_H; // 2332 px
+
+// Shared Fullscreen Viewport Geometry Contract (imported by all shell/app renderers)
+pub const VIEWPORT_TOP_Y: usize = MAIN_CANVAS_Y; // 104 px
+pub const VIEWPORT_BOTTOM_Y: usize = NAV_BAR_Y; // 2332 px
+pub const VIEWPORT_SAFE_BOTTOM_Y: usize = NAV_BAR_Y - 16; // 2316 px
+pub const VIEWPORT_FOOTER_H: usize = 56;
+pub const VIEWPORT_FOOTER_Y: usize = VIEWPORT_SAFE_BOTTOM_Y - VIEWPORT_FOOTER_H; // 2260 px
+pub const VIEWPORT_BODY_BOTTOM_Y: usize = VIEWPORT_FOOTER_Y - 16; // 2244 px
+
+#[inline]
+pub const fn viewport_span_h(top_y: usize) -> usize {
+    VIEWPORT_BODY_BOTTOM_Y.saturating_sub(top_y)
+}
 
 // Center front-camera punch-hole zone on Moto G60 (`hanoip`)
 pub const PUNCH_HOLE_X0: usize = 460;
@@ -237,6 +250,252 @@ pub struct ThemePalette {
     pub status_bar_bg: u32,
     pub nav_bar_bg: u32,
     pub wallpaper_arc: u32,
+}
+
+#[inline]
+const fn lerp_rgb_const(a: u32, b: u32, t_pct: u32) -> u32 {
+    let t = if t_pct > 100 { 100 } else { t_pct };
+    let inv = 100 - t;
+    let ar = (a >> 16) & 0xFF;
+    let ag = (a >> 8) & 0xFF;
+    let ab = a & 0xFF;
+    let br = (b >> 16) & 0xFF;
+    let bg = (b >> 8) & 0xFF;
+    let bb = b & 0xFF;
+    let r = (ar * inv + br * t) / 100;
+    let g = (ag * inv + bg * t) / 100;
+    let bl = (ab * inv + bb * t) / 100;
+    0xFF00_0000 | (r << 16) | (g << 8) | bl
+}
+
+impl ThemePalette {
+    /// Returns true for light-surface themes (`DaylightCrisp`).
+    #[inline]
+    pub const fn is_light(&self) -> bool {
+        ((self.base0 >> 8) & 0xFF) > 0xA0
+    }
+
+    /// Secondary elevated surface layer subtly lifted above `base1`.
+    #[inline]
+    pub const fn surface_elevated(&self) -> u32 {
+        if self.is_light() {
+            lerp_rgb_const(self.base1, self.base0, 35)
+        } else {
+            lerp_rgb_const(self.base1, self.surface_alt, 55)
+        }
+    }
+
+    /// Translucent-feel glass overlay surface tint.
+    #[inline]
+    pub const fn surface_glass(&self) -> u32 {
+        if self.is_light() {
+            lerp_rgb_const(self.base1, self.accent_soft, 32)
+        } else {
+            lerp_rgb_const(self.surface_alt, self.accent_soft, 28)
+        }
+    }
+
+    /// Fine 1px structural divider color for cards, lists, and sections.
+    #[inline]
+    pub const fn hairline(&self) -> u32 {
+        lerp_rgb_const(self.border_subtle, self.base1, 45)
+    }
+
+    /// Rich indigo/electric bloom accent used sparingly for hero lighting.
+    #[inline]
+    pub const fn accent_glow(&self) -> u32 {
+        lerp_rgb_const(self.accent, self.cyan, 28)
+    }
+
+    /// Soft cyan surface tint without becoming a harsh neon box.
+    #[inline]
+    pub const fn cyan_soft(&self) -> u32 {
+        if self.is_light() {
+            lerp_rgb_const(self.base1, self.cyan, 14)
+        } else {
+            lerp_rgb_const(self.base1, self.cyan, 18)
+        }
+    }
+
+    /// Deep atmospheric base for dynamic media & player cards.
+    #[inline]
+    pub const fn media_surface(&self) -> u32 {
+        if self.is_light() {
+            lerp_rgb_const(self.accent_soft, self.base1, 40)
+        } else {
+            lerp_rgb_const(self.base1, self.accent_soft, 48)
+        }
+    }
+
+    /// Highlight stop for dynamic media artwork & visualizer peaks.
+    #[inline]
+    pub const fn media_highlight(&self) -> u32 {
+        lerp_rgb_const(self.accent, self.saffron, 24)
+    }
+
+    /// Subtle tertiary metadata/timestamp text keeping accessible readability.
+    #[inline]
+    pub const fn text_tertiary(&self) -> u32 {
+        lerp_rgb_const(self.text1, self.base0, if self.is_light() { 18 } else { 24 })
+    }
+
+    /// Semantic soft surfaces for Success, Warning, and Error states.
+    #[inline]
+    pub const fn success_soft(&self) -> u32 {
+        lerp_rgb_const(self.base1, self.ok, if self.is_light() { 14 } else { 18 })
+    }
+
+    #[inline]
+    pub const fn warn_soft(&self) -> u32 {
+        lerp_rgb_const(self.base1, self.warn, if self.is_light() { 16 } else { 20 })
+    }
+
+    #[inline]
+    pub const fn alert_soft(&self) -> u32 {
+        lerp_rgb_const(self.base1, self.alert, if self.is_light() { 14 } else { 20 })
+    }
+
+    /// Dim scrim backdrop for bottom sheets, modals, and camera overlays.
+    #[inline]
+    pub const fn scrim_heavy(&self) -> u32 {
+        if self.is_light() {
+            0xFF0E_1729
+        } else {
+            0xFF03_060E
+        }
+    }
+
+    /// Time-of-day ambient gradient stops `(top_bg, mid_glow, orb_accent)` for Home & Lock Screen.
+    /// Keeps MidnightZero deep midnight-indigo, AmberNight warm, DaylightCrisp bright, and OLED true-black safe.
+    #[inline]
+    pub const fn ambient_header_stops(&self, hour: u8) -> (u32, u32, u32) {
+        if self.is_light() {
+            let glow = match hour {
+                5..=9 => lerp_rgb_const(self.base0, self.saffron, 14),
+                10..=16 => lerp_rgb_const(self.base0, self.cyan, 12),
+                17..=20 => lerp_rgb_const(self.base0, self.accent, 14),
+                _ => lerp_rgb_const(self.base0, self.accent_soft, 28),
+            };
+            let orb = match hour {
+                5..=9 => lerp_rgb_const(self.saffron_soft, self.gold, 28),
+                10..=16 => lerp_rgb_const(self.accent_soft, self.cyan, 22),
+                17..=20 => lerp_rgb_const(self.accent_soft, self.saffron, 24),
+                _ => self.accent_soft,
+            };
+            return (glow, self.base0, orb);
+        }
+        // Dark / OLED / Amber palettes: rich indigo-electric sky by time of day
+        let is_oled = self.base0 == 0xFF00_0000;
+        let strength = if is_oled { 22 } else { 36 };
+        let (phase_tint, orb_tint) = match hour {
+            5..=9 => (
+                lerp_rgb_const(self.accent_soft, self.saffron, 34),
+                lerp_rgb_const(self.saffron, self.gold, 30),
+            ),
+            10..=16 => (
+                lerp_rgb_const(self.accent_soft, self.cyan, 24),
+                lerp_rgb_const(self.accent, self.cyan, 42),
+            ),
+            17..=20 => (
+                lerp_rgb_const(self.accent_soft, self.saffron, 26),
+                lerp_rgb_const(self.accent, self.saffron, 32),
+            ),
+            _ => (
+                self.accent_soft,
+                lerp_rgb_const(self.accent, self.cyan, 25),
+            ),
+        };
+        let top = lerp_rgb_const(self.base0, phase_tint, strength);
+        let orb = lerp_rgb_const(self.base0, orb_tint, if is_oled { 28 } else { 42 });
+        (top, self.base0, orb)
+    }
+
+    /// Subtle animated ~20 s ambient sky response driven by `phase_permille` (`0..=1000`).
+    #[inline]
+    pub const fn ambient_header_stops_animated(&self, hour: u8, phase_permille: u32) -> (u32, u32, u32) {
+        let (base_top, base_bot, base_orb) = self.ambient_header_stops(hour);
+        let p = if phase_permille > 1000 { 1000 } else { phase_permille };
+        // Triangle wave 0..=100..=0 (`t_pct` 0..=24%)
+        let tri = if p <= 500 { (p * 24) / 500 } else { ((1000 - p) * 24) / 500 };
+        let top = lerp_rgb_const(base_top, base_orb, tri);
+        let orb = lerp_rgb_const(base_orb, self.cyan, tri / 2);
+        (top, base_bot, orb)
+    }
+}
+
+/// Editorial spacing & radius design tokens for consistent visual rhythm.
+pub const SPACE_XS: usize = 8;
+pub const SPACE_S: usize = 14;
+pub const SPACE_M: usize = 20;
+pub const SPACE_L: usize = 28;
+pub const SPACE_XL: usize = 36;
+
+pub const RADIUS_XS: usize = 10;
+
+/// Standard interactive motion timing targets (ms).
+pub const MOTION_BUTTON_MS: u64 = 130;
+pub const MOTION_TAB_MS: u64 = 190;
+pub const MOTION_SCREEN_MS: u64 = 220;
+pub const MOTION_SHEET_MS: u64 = 260;
+pub const MOTION_HUD_HOLD_MS: u64 = 1600;
+pub const MOTION_TOAST_MS: u64 = 240;
+
+/// Semantic typography scale built atop Ind OS built-in AA proportional + hero digit fonts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TypographyRole {
+    HeroClock,
+    CalcResult,
+    ScreenHeading,
+    SectionHeading,
+    Body,
+    Secondary,
+    Label,
+    Numeric,
+    MusicMeta,
+    StatusIndicator,
+}
+
+impl TypographyRole {
+    /// Returns the proportional AA scale factor (`draw_string_aa`), scaled for `TextScale`.
+    #[inline]
+    pub const fn text_scale_factor(self, ts: TextScale) -> usize {
+        match self {
+            Self::HeroClock => 6,
+            Self::CalcResult => 5,
+            Self::ScreenHeading => match ts {
+                TextScale::Standard => 4,
+                TextScale::Large | TextScale::ExtraLarge => 4,
+            },
+            Self::SectionHeading => ts.heading_scale(),
+            Self::Body => ts.body_scale(),
+            Self::Secondary => ts.caption_scale(),
+            Self::Label | Self::MusicMeta => ts.caption_scale(),
+            Self::Numeric => ts.heading_scale(),
+            Self::StatusIndicator => 2,
+        }
+    }
+
+    /// Suggested vertical rhythm step (px) below a line of this role.
+    #[inline]
+    pub const fn line_step_px(self, ts: TextScale) -> usize {
+        match self {
+            Self::HeroClock => 140,
+            Self::CalcResult => 104,
+            Self::ScreenHeading => 56,
+            Self::SectionHeading => 42,
+            Self::Body => match ts {
+                TextScale::Standard => 32,
+                TextScale::Large => 40,
+                TextScale::ExtraLarge => 48,
+            },
+            Self::Secondary | Self::Label | Self::MusicMeta => match ts {
+                TextScale::ExtraLarge => 38,
+                _ => 30,
+            },
+            Self::Numeric => 42,
+            Self::StatusIndicator => 28,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

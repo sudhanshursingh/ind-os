@@ -110,14 +110,14 @@ impl WifiRadioPhase {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Disabled => "Off",
-            Self::HardwareUnavailable => "Not started",
+            Self::HardwareUnavailable => "Disconnected",
             Self::Enabling => "Starting",
             Self::Ready => "Ready",
             Self::Scanning => "Scanning",
-            Self::Authenticating => "Connecting...",
-            Self::DhcpWait => "DHCP Wait...",
+            Self::Authenticating => "Connecting",
+            Self::DhcpWait => "Connecting",
             Self::Connected => "Connected",
-            Self::ErrorTimeout => "Failed",
+            Self::ErrorTimeout => "Connection failed",
         }
     }
 }
@@ -161,7 +161,7 @@ impl WifiError {
             Self::WeakPsk => "WPA2/WPA3 passphrase needs >= 8 chars",
             Self::StoreFull => "Saved networks full (max 8)",
             Self::NotFound => "Saved network not found",
-            Self::HardwareDriverPending => "WCN3990 / ICNSS driver pending",
+            Self::HardwareDriverPending => "Wi-Fi driver unavailable",
             Self::ScanTimeout => "Wi-Fi operation timed out",
             Self::CorruptData => "Corrupt netcfg CRC32C",
         }
@@ -492,11 +492,11 @@ impl WifiConfigState {
             self.phase = WifiRadioPhase::HardwareUnavailable;
             self.last_scan_ap_count = 0;
             self.last_error = Some(WifiError::HardwareDriverPending.label());
-            self.last_notice = Some("Wi-Fi enabled pref saved (WCN3990 FW pending)");
+            self.last_notice = Some("Wi-Fi saved; waiting for radio");
         } else {
             self.phase = WifiRadioPhase::Enabling;
             self.last_error = None;
-            self.last_notice = Some("Initializing WCN3990 radio");
+            self.last_notice = Some("Starting Wi-Fi");
         }
         self.phase
     }
@@ -508,14 +508,14 @@ impl WifiConfigState {
         self.clear_scan_results();
         if !hw_driver_ready {
             self.phase = WifiRadioPhase::HardwareUnavailable;
-            self.last_error = Some("Scan failed: WCN3990 QMI/MSA PD offline");
+            self.last_error = Some("Unable to scan Wi-Fi right now");
             self.last_notice = None;
             return Err(WifiError::HardwareDriverPending);
         }
         self.desired_enabled = true;
         self.phase = WifiRadioPhase::Scanning;
         self.last_error = None;
-        self.last_notice = Some("Scanning 2.4/5 GHz channels...");
+        self.last_notice = Some("Scanning for Wi-Fi networks...");
         Ok(())
     }
 
@@ -538,9 +538,9 @@ impl WifiConfigState {
         self.phase = WifiRadioPhase::Ready;
         self.last_error = None;
         self.last_notice = Some(if count > 0 {
-            "Hardware 802.11 scan complete"
+            "Wi-Fi scan complete"
         } else {
-            "Scan complete: 0 beacons observed"
+            "No Wi-Fi networks found"
         });
     }
 
@@ -561,13 +561,13 @@ impl WifiConfigState {
         self.phase_since_ms = now_ms;
         if !hw_driver_ready {
             self.phase = WifiRadioPhase::HardwareUnavailable;
-            self.last_error = Some("Connect failed: WCN3990 QMI/CE driver pending");
+            self.last_error = Some("Unable to connect right now");
             self.last_notice = None;
             return Err(WifiError::HardwareDriverPending);
         }
         self.phase = WifiRadioPhase::Authenticating;
         self.last_error = None;
-        self.last_notice = Some("Authenticating with AP...");
+        self.last_notice = Some("Connecting to Wi-Fi...");
         Ok(())
     }
 
@@ -796,13 +796,13 @@ impl BtRadioPhase {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Disabled => "Off",
-            Self::HardwareUnavailable => "Not started",
-            Self::HciResetting => "Initializing controller",
+            Self::HardwareUnavailable => "Disconnected",
+            Self::HciResetting => "Starting",
             Self::Ready => "Ready",
-            Self::Scanning => "Scanning",
-            Self::Pairing => "Pairing...",
+            Self::Scanning => "Discovering",
+            Self::Pairing => "Pairing",
             Self::Connected => "Connected",
-            Self::ErrorTimeout => "Failed",
+            Self::ErrorTimeout => "Connection failed",
         }
     }
 }
@@ -824,7 +824,7 @@ impl BtError {
             Self::EmptyName => "Device name required",
             Self::StoreFull => "Paired devices full (max 8)",
             Self::NotFound => "Paired device not found",
-            Self::HardwareDriverPending => "WCN3990 HSUART/HCI driver pending",
+            Self::HardwareDriverPending => "Bluetooth driver unavailable",
             Self::InvalidHciFrame => "Invalid H4/HCI packet",
             Self::HciTimeout => "HCI command timed out",
             Self::CorruptData => "Corrupt netcfg CRC32C",
@@ -1030,11 +1030,11 @@ impl BtConfigState {
             self.phase = BtRadioPhase::HardwareUnavailable;
             self.last_scan_count = 0;
             self.last_error = Some(BtError::HardwareDriverPending.label());
-            self.last_notice = Some("BT pref saved (WCN3990 HSUART/NVM pending)");
+            self.last_notice = Some("Bluetooth saved; waiting for radio");
         } else {
             self.phase = BtRadioPhase::HciResetting;
             self.last_error = None;
-            self.last_notice = Some("Sending HCI_Reset 0x0C03...");
+            self.last_notice = Some("Starting Bluetooth");
         }
         self.phase
     }
@@ -1045,14 +1045,14 @@ impl BtConfigState {
         self.clear_scan_results();
         if !hw_driver_ready {
             self.phase = BtRadioPhase::HardwareUnavailable;
-            self.last_error = Some("LE scan failed: WCN3990 silent / no NVM patch");
+            self.last_error = Some("Unable to scan for Bluetooth devices");
             self.last_notice = None;
             return Err(BtError::HardwareDriverPending);
         }
         self.desired_enabled = true;
         self.phase = BtRadioPhase::Scanning;
         self.last_error = None;
-        self.last_notice = Some("LE Active Scan enabled (0x200C)...");
+        self.last_notice = Some("Scanning for nearby devices...");
         Ok(())
     }
 
@@ -1075,9 +1075,9 @@ impl BtConfigState {
         self.phase = BtRadioPhase::Ready;
         self.last_error = None;
         self.last_notice = Some(if count > 0 {
-            "Hardware LE/Inquiry scan complete"
+            "Bluetooth scan complete"
         } else {
-            "BT scan complete: 0 devices nearby"
+            "No Bluetooth devices found"
         });
     }
 
@@ -1098,13 +1098,13 @@ impl BtConfigState {
         self.phase_since_ms = now_ms;
         if !hw_driver_ready {
             self.phase = BtRadioPhase::HardwareUnavailable;
-            self.last_error = Some("Connect failed: WCN3990 H4/HCI driver pending");
+            self.last_error = Some("Unable to connect right now");
             self.last_notice = None;
             return Err(BtError::HardwareDriverPending);
         }
         self.phase = BtRadioPhase::Pairing;
         self.last_error = None;
-        self.last_notice = Some("Opening L2CAP link...");
+        self.last_notice = Some("Connecting to device...");
         Ok(())
     }
 

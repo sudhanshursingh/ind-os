@@ -5,8 +5,9 @@ use super::types::*;
 use super::widgets::{
     draw_right_aligned_str, find_target_by_action, format_count_label, format_text_with_cursor,
     push_ascii_slice, render_grouped_row, render_screen_title, render_text_keyboard,
-    truncate_ascii_preview,
+    render_viewport_footer, truncate_ascii_preview,
 };
+use crate::ui::alarm::{AlarmEntry, AlarmView};
 use crate::ui::calculator::{CalcKey, CalcTab};
 use crate::ui::calendar::{
     format_civil_date, format_local_hm, CalEditorField, CalView, CalendarEvent, CivilDate,
@@ -22,8 +23,14 @@ use crate::ui::components::{
 };
 use crate::ui::contacts::{ContactField, ContactGroup, ContactsView, MAX_CONTACTS};
 use crate::ui::font::{draw_hero_clock_aa, draw_icon, IconKind};
-use crate::ui::settings_store::PersistencePosture;
-use crate::ui::tokens::{ThemePalette, CONTENT_W, HANOIP_WIDTH, RADIUS_L, RADIUS_M, SCREEN_MARGIN_X};
+use crate::ui::settings_store::{PersistencePosture, SettingsCategory};
+use crate::ui::surfaces::{
+    draw_editorial_empty_state, fill_rounded_gradient_v, EmptyEmblemKind,
+};
+use crate::ui::tokens::{
+    ThemePalette, CONTENT_W, HANOIP_WIDTH, RADIUS_L, RADIUS_M, SCREEN_MARGIN_X,
+    VIEWPORT_BODY_BOTTOM_Y, viewport_span_h,
+};
 
 fn format_hms_u32(total_sec: u32, buf: &mut [u8; 10]) -> &str {
     let h = total_sec / 3600;
@@ -66,7 +73,12 @@ pub(super) fn render_clock_app<S: PixelSurface + ?Sized>(
     let k_focus = if ui.pointer_k58 { Some(ui.focus_idx) } else { None };
 
     // Top mode tabs
-    for &tab in &[ClockTab::Clock, ClockTab::Stopwatch, ClockTab::Timer] {
+    for &tab in &[
+        ClockTab::Clock,
+        ClockTab::Alarm,
+        ClockTab::Stopwatch,
+        ClockTab::Timer,
+    ] {
         if let Some((idx, t)) = find_target_by_action(targets, UiAction::SetClockTab(tab)) {
             let active = ui.clock_app.tab == tab;
             draw_pill_button(
@@ -178,6 +190,40 @@ pub(super) fn render_clock_app<S: PixelSurface + ?Sized>(
                 pal.surface_alt,
                 2,
             );
+            let next_a = ui.alarms.next_alarm(
+                wall_epoch,
+                wall_src.is_valid_wall_clock(),
+                tz.offset_sec(),
+            );
+            let mut nabuf = [0u8; 32];
+            let next_str = if let Some((_, _, nh, nm)) = next_a {
+                let mut f = [0u8; 10];
+                let mut e = AlarmEntry::empty();
+                e.hour = nh;
+                e.minute = nm;
+                let hm = e.format_time(is_24h, &mut f);
+                let mut pos = 0usize;
+                for &b in b"Next Alarm: ".iter().chain(hm.as_bytes().iter()) {
+                    if pos < nabuf.len() {
+                        nabuf[pos] = b;
+                        pos += 1;
+                    }
+                }
+                core::str::from_utf8(&nabuf[..pos]).unwrap_or("Next Alarm")
+            } else {
+                "Next Alarm: None scheduled"
+            };
+            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1592, next_str, pal.accent, pal.base0, 2);
+
+            draw_elevated_card(
+                surf, SCREEN_MARGIN_X, 1652, CONTENT_W, viewport_span_h(1652), RADIUS_L, pal.base1, false, false, pal,
+            );
+            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1692, "World Time & Schedule Readiness", pal.text0, pal.base1, sc);
+            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1756, tz.region(), pal.cyan, pal.base1, 2);
+            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1816, "Calendar reminders & scheduled alarms follow your active time zone automatically.", pal.text1, pal.base1, 2);
+        }
+        ClockTab::Alarm => {
+            render_clock_alarms(surf, ui, snap, targets, sc, pal);
         }
         ClockTab::Stopwatch => {
             draw_elevated_card(surf, SCREEN_MARGIN_X, 332, CONTENT_W, 448, RADIUS_L, pal.base1, false, false, pal);
@@ -219,15 +265,20 @@ pub(super) fn render_clock_app<S: PixelSurface + ?Sized>(
                 }
             }
 
-            draw_elevated_card(surf, SCREEN_MARGIN_X, 972, CONTENT_W, 420, RADIUS_L, pal.surface_alt, false, false, pal);
+            draw_elevated_card(surf, SCREEN_MARGIN_X, 972, CONTENT_W, viewport_span_h(972), RADIUS_L, pal.surface_alt, false, false, pal);
             draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1004, "Recorded Laps (Most Recent First)", pal.text0, pal.surface_alt, sc);
             if ui.clock_app.stopwatch.lap_count == 0 {
-                draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1076, "No laps recorded yet - tap Lap while running", pal.text1, pal.surface_alt, 2);
+                draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1084, "No laps recorded yet - tap Lap while running", pal.text1, pal.surface_alt, 2);
             } else {
-                for li in 0..(ui.clock_app.stopwatch.lap_count as usize).min(4) {
-                    let ly = 1072 + li * 72;
+                for li in 0..(ui.clock_app.stopwatch.lap_count as usize).min(12) {
+                    let ly = 1072 + li * 88;
                     let mut lb = [b'L', b'a', b'p', b' ', b'1', b':'];
-                    lb[4] = b'1' + (li as u8);
+                    if li < 9 {
+                        lb[4] = b'1' + (li as u8);
+                    } else {
+                        lb[3] = b'1';
+                        lb[4] = b'0' + ((li + 1 - 10) as u8);
+                    }
                     let lap_lbl = core::str::from_utf8(&lb).unwrap_or("Lap:");
                     let mut lms_b = [0u8; 16];
                     let lms_s = format_stopwatch_ms(ui.clock_app.stopwatch.laps_ms[li], &mut lms_b);
@@ -291,16 +342,23 @@ pub(super) fn render_clock_app<S: PixelSurface + ?Sized>(
                 );
             }
 
-            draw_elevated_card(surf, SCREEN_MARGIN_X, 1068, CONTENT_W, 200, RADIUS_L, pal.surface_alt, false, false, pal);
-            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1104, "Countdown Engine", pal.text0, pal.surface_alt, sc);
+            draw_elevated_card(surf, SCREEN_MARGIN_X, 1068, CONTENT_W, viewport_span_h(1068), RADIUS_L, pal.surface_alt, false, false, pal);
+            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1108, "Countdown Progress & Status", pal.text0, pal.surface_alt, sc);
+            let conf_ms = (ui.clock_app.timer.configured_sec as u64).max(1) * 1000;
+            let bar_w = CONTENT_W - 56;
+            fill_rounded_rect(surf, SCREEN_MARGIN_X + 28, 1184, bar_w, 28, 14, pal.base1);
+            let fill_w = ((bar_w as u64 * rem_ms.min(conf_ms)) / conf_ms) as usize;
+            if fill_w > 0 {
+                fill_rounded_rect(surf, SCREEN_MARGIN_X + 28, 1184, fill_w.max(24), 28, 14, if ui.clock_app.timer.expired { pal.alert } else { pal.accent });
+            }
             draw_string_aa(
                 surf,
                 SCREEN_MARGIN_X + 28,
-                1162,
+                1252,
                 if ui.clock_app.timer.expired {
                     "Notification posted to system shade - tap Dismiss or Reset"
                 } else {
-                    "Driven by ARM64 CNTPCT_EL0 monotonic counter (sleep-free)"
+                    "Countdown remains accurate continuously using system monotonic clock"
                 },
                 if ui.clock_app.timer.expired { pal.alert } else { pal.text1 },
                 pal.surface_alt,
@@ -309,7 +367,213 @@ pub(super) fn render_clock_app<S: PixelSurface + ?Sized>(
         }
     }
 
-    draw_string_centered_aa(surf, 100, 1620, 880, 44, ui.status_banner, pal.text1, pal.base0, 2);
+    render_viewport_footer(surf, ui.status_banner, pal);
+}
+
+fn render_clock_alarms<S: PixelSurface + ?Sized>(
+    surf: &mut S,
+    ui: &IndosShellState,
+    snap: &SystemSnapshot,
+    targets: &[UiTarget],
+    sc: usize,
+    pal: &ThemePalette,
+) {
+    let cap = ui.captured_target_idx;
+    let k_focus = if ui.pointer_k58 { Some(ui.focus_idx) } else { None };
+    let is_24h = ui.settings.clock_24h();
+
+    match ui.alarms.view {
+        AlarmView::List => {
+            let ringing = ui.alarms.active_ringing();
+            if let Some(ra) = ringing {
+                draw_elevated_card(surf, SCREEN_MARGIN_X, 324, CONTENT_W, 108, RADIUS_L, pal.alert, false, false, pal);
+                let mut tb = [0u8; 10];
+                draw_string_aa(surf, SCREEN_MARGIN_X + 28, 344, ra.format_time(is_24h, &mut tb), pal.on_accent, pal.alert, sc);
+                draw_string_aa(surf, SCREEN_MARGIN_X + 240, 348, ra.label_str(), pal.on_accent, pal.alert, 2);
+                for &(act, role) in &[
+                    (UiAction::AlarmSnoozeRinging, ButtonRole::Secondary),
+                    (UiAction::AlarmDismissRinging, ButtonRole::Primary),
+                ] {
+                    if let Some((idx, t)) = find_target_by_action(targets, act) {
+                        draw_pill_button(
+                            surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_M,
+                            t.label, role, cap == Some(idx), k_focus == Some(idx), 2, pal,
+                        );
+                    }
+                }
+            }
+
+            for &(act, role) in &[
+                (UiAction::AlarmOpenNew, ButtonRole::Primary),
+                (UiAction::AlarmStepPage(-1), ButtonRole::Secondary),
+                (UiAction::AlarmStepPage(1), ButtonRole::Secondary),
+            ] {
+                if let Some((idx, t)) = find_target_by_action(targets, act) {
+                    draw_pill_button(
+                        surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_M,
+                        t.label, role, cap == Some(idx), k_focus == Some(idx), 2, pal,
+                    );
+                }
+            }
+
+            let ctrl_y = if ringing.is_some() { 440usize } else { 332usize };
+            let list_y = ctrl_y + 112;
+            let skip = ui.alarms.page * 3;
+            let mut active_idx = 0usize;
+            let mut shown = 0usize;
+            for a in ui.alarms.alarms.iter() {
+                if !a.active {
+                    continue;
+                }
+                if active_idx >= skip && shown < 3 {
+                    let ry = list_y + shown * 240;
+                    draw_elevated_card(surf, SCREEN_MARGIN_X, ry, CONTENT_W, 216, RADIUS_L, pal.base1, false, false, pal);
+                    let mut tbuf = [0u8; 10];
+                    draw_string_aa(surf, SCREEN_MARGIN_X + 28, ry + 26, a.format_time(is_24h, &mut tbuf), pal.text0, pal.base1, sc.max(3));
+                    let mut dbuf = [0u8; 28];
+                    draw_string_aa(surf, SCREEN_MARGIN_X + 28, ry + 104, a.format_days(&mut dbuf), pal.accent, pal.base1, 2);
+                    draw_string_aa(surf, SCREEN_MARGIN_X + 28, ry + 156, a.label_str(), pal.text1, pal.base1, 2);
+                    draw_pill_badge(surf, SCREEN_MARGIN_X + 340, ry + 28, 38, a.ringtone.label(), pal.surface_alt, pal.text1, 2);
+
+                    for &(act, role) in &[
+                        (UiAction::AlarmToggleEnabled(a.id), if a.enabled { ButtonRole::Primary } else { ButtonRole::Secondary }),
+                        (UiAction::AlarmOpenEdit(a.id), ButtonRole::Secondary),
+                        (UiAction::AlarmDelete(a.id), ButtonRole::Destructive),
+                    ] {
+                        if let Some((idx, t)) = find_target_by_action(targets, act) {
+                            draw_pill_button(
+                                surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_M,
+                                t.label, role, cap == Some(idx), k_focus == Some(idx), 2, pal,
+                            );
+                        }
+                    }
+                    shown += 1;
+                }
+                active_idx += 1;
+            }
+
+            if ui.alarms.active_count() == 0 {
+                draw_elevated_card(surf, SCREEN_MARGIN_X, list_y, CONTENT_W, 360, RADIUS_L, pal.base1, false, false, pal);
+                draw_string_aa(surf, SCREEN_MARGIN_X + 28, list_y + 44, "No Alarms Configured", pal.text0, pal.base1, sc);
+                draw_string_aa(surf, SCREEN_MARGIN_X + 28, list_y + 108, "Tap + New Alarm to schedule one-shot or weekly alarms", pal.text1, pal.base1, 2);
+            }
+
+            draw_elevated_card(surf, SCREEN_MARGIN_X, 1296, CONTENT_W, viewport_span_h(1296), RADIUS_L, pal.surface_alt, false, false, pal);
+            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1336, "Alarm Schedule & Wakeup Scope", pal.text0, pal.surface_alt, sc);
+            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1404, ui.alarms.wake_cap.summary_label(), pal.warn, pal.surface_alt, 2);
+            let (wall_epoch, _, wall_src) = ui.resolve_wall_time(snap);
+            let next_a = ui.alarms.next_alarm(
+                wall_epoch,
+                wall_src.is_valid_wall_clock(),
+                ui.settings.timezone().offset_sec(),
+            );
+            let mut nb = [0u8; 32];
+            let next_lbl = if let Some((_, _, nh, nm)) = next_a {
+                let mut e = AlarmEntry::empty();
+                e.hour = nh;
+                e.minute = nm;
+                let mut tb = [0u8; 10];
+                let hm = e.format_time(is_24h, &mut tb);
+                let mut pos = 0usize;
+                for &b in b"Next fire: ".iter().chain(hm.as_bytes().iter()) {
+                    if pos < nb.len() {
+                        nb[pos] = b;
+                        pos += 1;
+                    }
+                }
+                core::str::from_utf8(&nb[..pos]).unwrap_or("Next fire")
+            } else if wall_src.is_valid_wall_clock() {
+                "Next fire: none enabled"
+            } else {
+                "Wall clock unset (sync RTC or adjust time in Clock tab)"
+            };
+            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1468, next_lbl, pal.accent, pal.surface_alt, 2);
+            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1536, "Active alarms persist across restarts and sound through Speaker when triggered.", pal.text1, pal.surface_alt, 2);
+        }
+        AlarmView::Editor => {
+            draw_elevated_card(surf, SCREEN_MARGIN_X, 324, CONTENT_W, 108, RADIUS_L, pal.base1, false, false, pal);
+            let mut e_tmp = AlarmEntry::empty();
+            e_tmp.hour = ui.alarms.draft_hour;
+            e_tmp.minute = ui.alarms.draft_minute;
+            e_tmp.days_mask = ui.alarms.draft_days_mask;
+            let mut tb = [0u8; 10];
+            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 344, e_tmp.format_time(is_24h, &mut tb), pal.text0, pal.base1, sc.min(3));
+            let mut db = [0u8; 28];
+            draw_string_aa(surf, SCREEN_MARGIN_X + 320, 356, e_tmp.format_days(&mut db), pal.accent, pal.base1, 2);
+
+            for act in [
+                UiAction::AlarmAdjustHour(-1),
+                UiAction::AlarmAdjustHour(1),
+                UiAction::AlarmAdjustMin(-5),
+                UiAction::AlarmAdjustMin(5),
+            ] {
+                if let Some((idx, t)) = find_target_by_action(targets, act) {
+                    draw_pill_button(
+                        surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_M,
+                        t.label, ButtonRole::Secondary, cap == Some(idx), k_focus == Some(idx), 2, pal,
+                    );
+                }
+            }
+
+            const DAY_BITS: [u8; 7] = [
+                crate::ui::alarm::DAY_SUN,
+                crate::ui::alarm::DAY_MON,
+                crate::ui::alarm::DAY_TUE,
+                crate::ui::alarm::DAY_WED,
+                crate::ui::alarm::DAY_THU,
+                crate::ui::alarm::DAY_FRI,
+                crate::ui::alarm::DAY_SAT,
+            ];
+            for &bit in DAY_BITS.iter() {
+                if let Some((idx, t)) = find_target_by_action(targets, UiAction::AlarmToggleDay(bit)) {
+                    let active = (ui.alarms.draft_days_mask & bit) != 0;
+                    draw_pill_button(
+                        surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_M,
+                        t.label, if active { ButtonRole::Primary } else { ButtonRole::Secondary },
+                        cap == Some(idx), k_focus == Some(idx), 2, pal,
+                    );
+                }
+            }
+
+            let lbl_s = core::str::from_utf8(
+                &ui.alarms.draft_label[..ui.alarms.draft_label_len as usize],
+            )
+            .unwrap_or("Alarm");
+            let ring_lbl = ui.alarms.draft_ringtone.label();
+            let snz_lbl = match ui.alarms.draft_snooze_min {
+                5 => "Snooze: 5m",
+                15 => "Snooze: 15m",
+                _ => "Snooze: 10m",
+            };
+            let btn_labels: [(UiAction, &str, ButtonRole); 6] = [
+                (UiAction::AlarmCycleLabel, if lbl_s.is_empty() { "Label: (None)" } else { lbl_s }, ButtonRole::Secondary),
+                (UiAction::AlarmToggleLabelKeyboard, if ui.alarms.draft_editing_label { "Hide Keys" } else { "Type Label" }, ButtonRole::Secondary),
+                (UiAction::AlarmCycleRingtone, ring_lbl, ButtonRole::Secondary),
+                (UiAction::AlarmCycleSnooze, snz_lbl, ButtonRole::Secondary),
+                (UiAction::AlarmSaveDraft, "Save Alarm", ButtonRole::Primary),
+                (UiAction::AlarmCancelEdit, "Cancel", ButtonRole::Secondary),
+            ];
+            for (act, lbl, role) in btn_labels {
+                if let Some((idx, t)) = find_target_by_action(targets, act) {
+                    draw_pill_button(
+                        surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_M,
+                        lbl, role, cap == Some(idx), k_focus == Some(idx), 2, pal,
+                    );
+                }
+            }
+            if ui.alarms.draft_editing_label {
+                let mut fbuf = [0u8; 44];
+                let shown_txt = format_text_with_cursor(lbl_s, true, 24, &mut fbuf);
+                draw_elevated_card(surf, SCREEN_MARGIN_X, 984, CONTENT_W, 92, RADIUS_L, pal.surface_alt, false, false, pal);
+                draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1012, shown_txt, pal.text0, pal.surface_alt, 2);
+                render_text_keyboard(surf, ui, targets, pal);
+            } else {
+                draw_elevated_card(surf, SCREEN_MARGIN_X, 996, CONTENT_W, viewport_span_h(996), RADIUS_L, pal.surface_alt, false, false, pal);
+                draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1036, "Alarm Summary", pal.text0, pal.surface_alt, sc);
+                draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1100, "Select days, choose ringtone and snooze duration, then tap Save Alarm.", pal.text1, pal.surface_alt, 2);
+            }
+        }
+    }
 }
 
 fn calc_key_role(key: CalcKey) -> ButtonRole {
@@ -330,16 +594,16 @@ pub(super) fn render_calculator_app<S: PixelSurface + ?Sized>(
     render_screen_title(
         surf,
         ui.screen.title(ui.locale()),
-        Some("Arithmetic, scientific & rolling history"),
+        Some("Standard, scientific & session history"),
         ui,
         pal,
     );
 
-    let sc = ui.text_scale().body_scale();
+    let sc = ui.text_scale().body_scale().min(3);
     let cap = ui.captured_target_idx;
     let k_focus = if ui.pointer_k58 { Some(ui.focus_idx) } else { None };
 
-    // Top mode tabs
+    // Top Mode Tabs (`y = 200, h = 72`)
     for &tab in &[CalcTab::Standard, CalcTab::Scientific, CalcTab::History] {
         if let Some((idx, t)) = find_target_by_action(targets, UiAction::SetCalcTab(tab)) {
             let active = ui.calculator.tab == tab;
@@ -349,64 +613,117 @@ pub(super) fn render_calculator_app<S: PixelSurface + ?Sized>(
                 t.y as usize,
                 t.w as usize,
                 t.h as usize,
-                38,
+                34,
                 t.label,
                 if active { ButtonRole::Primary } else { ButtonRole::Secondary },
                 cap == Some(idx),
                 k_focus == Some(idx),
-                sc,
+                2,
                 pal,
             );
         }
     }
 
     match ui.calculator.tab {
-        CalcTab::Standard => {
-            draw_elevated_card(surf, SCREEN_MARGIN_X, 328, CONTENT_W, 268, RADIUS_L, pal.base1, false, false, pal);
-            draw_pill_badge(
-                surf,
-                SCREEN_MARGIN_X + 28,
-                348,
-                40,
-                if ui.calculator.deg_mode { "Standard - DEG" } else { "Standard - RAD" },
-                pal.saffron_soft,
-                pal.saffron,
-                2,
-            );
-            let mut hb = [0u8; 40];
-            let h_lbl = format_count_label("History: ", ui.calculator.history_count as usize, "/20", &mut hb);
-            draw_pill_badge(surf, 772, 348, 40, h_lbl, pal.surface_alt, pal.text1, 2);
+        CalcTab::Standard | CalcTab::Scientific => {
+            let disp_top = pal.surface_elevated();
+            fill_rounded_gradient_v(surf, SCREEN_MARGIN_X, 288, CONTENT_W, 348, RADIUS_L, disp_top, pal.base1);
+            draw_rounded_ring(surf, SCREEN_MARGIN_X, 288, CONTENT_W, 348, RADIUS_L, 1, pal.hairline());
 
+            if let Some((idx, deg_btn)) = find_target_by_action(targets, UiAction::CalcPress(CalcKey::ToggleAngleMode)) {
+                draw_pill_button(
+                    surf,
+                    deg_btn.x as usize,
+                    deg_btn.y as usize,
+                    deg_btn.w as usize,
+                    deg_btn.h as usize,
+                    32,
+                    deg_btn.label,
+                    ButtonRole::Chip,
+                    cap == Some(idx),
+                    k_focus == Some(idx),
+                    2,
+                    pal,
+                );
+            }
+            if ui.calc_has_mem {
+                draw_pill_badge(surf, 240, 316, 40, "M Stored", pal.saffron_soft, pal.saffron, 2);
+            }
+            if let Some((idx, cp_btn)) = find_target_by_action(targets, UiAction::CalcMemoryOp(4)) {
+                let cp_lbl = if ui.last_mono_ms < ui.calc_copied_until_ms { "Copied" } else { "Copy" };
+                draw_pill_button(
+                    surf,
+                    cp_btn.x as usize,
+                    cp_btn.y as usize,
+                    cp_btn.w as usize,
+                    cp_btn.h as usize,
+                    32,
+                    cp_lbl,
+                    ButtonRole::Secondary,
+                    cap == Some(idx),
+                    k_focus == Some(idx),
+                    2,
+                    pal,
+                );
+            }
+
+            let expr = ui.calculator.expr_str();
             draw_right_aligned_str(
                 surf,
                 SCREEN_MARGIN_X + CONTENT_W - 28,
-                412,
+                404,
                 936,
-                ui.calculator.expr_str(),
+                if expr.is_empty() { "0" } else { expr },
                 if ui.calculator.just_evaluated { pal.text1 } else { pal.text0 },
-                pal.base1,
-                4,
+                disp_top,
+                if ui.calculator.tab == CalcTab::Standard { 4 } else { 3 },
             );
             if let Some(err) = ui.calculator.error {
-                draw_right_aligned_str(surf, SCREEN_MARGIN_X + CONTENT_W - 28, 502, 936, err.label(), pal.alert, pal.base1, 3);
+                draw_right_aligned_str(surf, SCREEN_MARGIN_X + CONTENT_W - 28, 514, 936, err.label(), pal.alert, pal.base1, 3);
             } else {
+                let res = ui.calculator.preview_str();
                 draw_right_aligned_str(
                     surf,
                     SCREEN_MARGIN_X + CONTENT_W - 28,
-                    496,
+                    502,
                     936,
-                    ui.calculator.preview_str(),
-                    if ui.calculator.just_evaluated { pal.cyan } else { pal.text1 },
+                    if res.is_empty() { "0" } else { res },
+                    if ui.calculator.just_evaluated { pal.cyan } else { pal.text0 },
                     pal.base1,
-                    5,
+                    6,
                 );
+            }
+
+            // Memory Bar (`MC`, `MR`, `M+`, `M-`)
+            for &(op, lbl) in &[(0u8, "MC"), (1, "MR"), (2, "M+"), (3, "M-")] {
+                if let Some((idx, mt)) = find_target_by_action(targets, UiAction::CalcMemoryOp(op)) {
+                    let active_mr = op == 1 && ui.calc_has_mem;
+                    draw_pill_button(
+                        surf,
+                        mt.x as usize,
+                        mt.y as usize,
+                        mt.w as usize,
+                        mt.h as usize,
+                        28,
+                        lbl,
+                        if active_mr { ButtonRole::Chip } else { ButtonRole::Secondary },
+                        cap == Some(idx),
+                        k_focus == Some(idx),
+                        2,
+                        pal,
+                    );
+                }
             }
 
             for (idx, &t) in targets.iter().enumerate() {
                 let UiAction::CalcPress(k) = t.action else {
                     continue;
                 };
+                if k == CalcKey::ToggleAngleMode {
+                    continue;
+                }
                 let role = calc_key_role(k);
+                let label_sc = if t.label.len() >= 3 { 2 } else { 4 };
                 draw_pill_button(
                     surf,
                     t.x as usize,
@@ -418,128 +735,13 @@ pub(super) fn render_calculator_app<S: PixelSurface + ?Sized>(
                     role,
                     cap == Some(idx),
                     k_focus == Some(idx),
-                    4,
-                    pal,
-                );
-            }
-
-            draw_elevated_card(surf, SCREEN_MARGIN_X, 1488, CONTENT_W, 112, RADIUS_L, pal.surface_alt, false, false, pal);
-            draw_string_aa(
-                surf,
-                SCREEN_MARGIN_X + 28,
-                1514,
-                "Precedence: ^ > * / > + - | Implicit mul supported e.g. 2(3+4)",
-                pal.text1,
-                pal.surface_alt,
-                2,
-            );
-            draw_string_aa(
-                surf,
-                SCREEN_MARGIN_X + 28,
-                1552,
-                "Switch to Scientific for trig, logs, roots & constants",
-                pal.accent,
-                pal.surface_alt,
-                2,
-            );
-        }
-        CalcTab::Scientific => {
-            draw_elevated_card(surf, SCREEN_MARGIN_X, 328, CONTENT_W, 244, RADIUS_L, pal.base1, false, false, pal);
-            draw_pill_badge(surf, SCREEN_MARGIN_X + 28, 356, 40, "Scientific Mode", pal.saffron_soft, pal.saffron, 2);
-
-            if let Some((idx, deg_btn)) = find_target_by_action(targets, UiAction::CalcPress(CalcKey::ToggleAngleMode)) {
-                draw_pill_button(
-                    surf,
-                    deg_btn.x as usize,
-                    deg_btn.y as usize,
-                    deg_btn.w as usize,
-                    deg_btn.h as usize,
-                    36,
-                    deg_btn.label,
-                    ButtonRole::Chip,
-                    cap == Some(idx),
-                    k_focus == Some(idx),
-                    sc,
-                    pal,
-                );
-            }
-
-            draw_right_aligned_str(
-                surf,
-                996,
-                428,
-                910,
-                ui.calculator.expr_str(),
-                if ui.calculator.just_evaluated { pal.text1 } else { pal.text0 },
-                pal.base1,
-                3,
-            );
-            if let Some(err) = ui.calculator.error {
-                draw_right_aligned_str(surf, 996, 496, 910, err.label(), pal.alert, pal.base1, 3);
-            } else {
-                draw_right_aligned_str(
-                    surf,
-                    996,
-                    492,
-                    910,
-                    ui.calculator.preview_str(),
-                    if ui.calculator.just_evaluated { pal.accent } else { pal.text1 },
-                    pal.base1,
-                    4,
-                );
-            }
-
-            for (idx, &t) in targets.iter().enumerate() {
-                let UiAction::CalcPress(k) = t.action else {
-                    continue;
-                };
-                if k == CalcKey::ToggleAngleMode {
-                    continue;
-                }
-                let role = calc_key_role(k);
-                let label_sc = if t.label.len() >= 3 { 2 } else { 3 };
-                draw_pill_button(
-                    surf,
-                    t.x as usize,
-                    t.y as usize,
-                    t.w as usize,
-                    t.h as usize,
-                    28,
-                    t.label,
-                    role,
-                    cap == Some(idx),
-                    k_focus == Some(idx),
                     label_sc,
                     pal,
                 );
             }
-
-            draw_elevated_card(surf, SCREEN_MARGIN_X, 1446, CONTENT_W, 128, RADIUS_L, pal.surface_alt, false, false, pal);
-            draw_string_aa(
-                surf,
-                SCREEN_MARGIN_X + 28,
-                1474,
-                if ui.calculator.deg_mode {
-                    "Angle unit: Degrees (sin(30) = 0.5, tan(45) = 1)"
-                } else {
-                    "Angle unit: Radians (sin(pi/2) = 1)"
-                },
-                pal.text0,
-                pal.surface_alt,
-                2,
-            );
-            draw_string_aa(
-                surf,
-                SCREEN_MARGIN_X + 28,
-                1520,
-                "All calculations run locally with IEEE-754 f64 (0 heap)",
-                pal.text1,
-                pal.surface_alt,
-                2,
-            );
         }
         CalcTab::History => {
-            draw_string_aa(surf, SCREEN_MARGIN_X, 350, "Rolling Session History (tap to recall)", pal.text0, pal.base0, sc);
+            draw_string_aa(surf, SCREEN_MARGIN_X, 324, "Calculation History (tap to recall)", pal.text0, pal.base0, sc);
             if let Some((idx, clr)) = find_target_by_action(targets, UiAction::CalcClearHistory) {
                 draw_pill_button(
                     surf,
@@ -547,7 +749,7 @@ pub(super) fn render_calculator_app<S: PixelSurface + ?Sized>(
                     clr.y as usize,
                     clr.w as usize,
                     clr.h as usize,
-                    36,
+                    34,
                     clr.label,
                     ButtonRole::Destructive,
                     cap == Some(idx),
@@ -557,23 +759,24 @@ pub(super) fn render_calculator_app<S: PixelSurface + ?Sized>(
                 );
             }
             if ui.calculator.history_count == 0 {
-                draw_elevated_card(surf, SCREEN_MARGIN_X, 444, CONTENT_W, 200, RADIUS_L, pal.base1, false, false, pal);
-                draw_string_aa(surf, SCREEN_MARGIN_X + 28, 486, "No saved calculations yet", pal.text0, pal.base1, sc);
-                draw_string_aa(
+                draw_editorial_empty_state(
                     surf,
-                    SCREEN_MARGIN_X + 28,
-                    544,
-                    "Evaluate any expression with = to save up to 20 items",
-                    pal.text1,
-                    pal.base1,
-                    2,
+                    SCREEN_MARGIN_X,
+                    420,
+                    CONTENT_W,
+                    540,
+                    EmptyEmblemKind::Bookmarks,
+                    "No saved calculations yet",
+                    "Results appear cleanly here when you evaluate with =",
+                    pal,
                 );
             } else {
+                let shown = (ui.calculator.history_count as usize).min(12);
                 for (idx, &t) in targets.iter().enumerate() {
                     let UiAction::CalcPress(CalcKey::RecallHistory(entry_idx)) = t.action else {
                         continue;
                     };
-                    if entry_idx >= ui.calculator.history_count as usize {
+                    if entry_idx >= shown {
                         break;
                     }
                     let item = ui.calculator.history[entry_idx];
@@ -592,14 +795,14 @@ pub(super) fn render_calculator_app<S: PixelSurface + ?Sized>(
                         pal,
                     );
                     let bg = if pressed { pal.accent_soft } else { pal.base1 };
-                    draw_string_aa(surf, t.x as usize + 28, t.y as usize + 32, item.expr_str(), pal.text0, bg, 3);
+                    draw_string_aa(surf, t.x as usize + 28, t.y as usize + 40, item.expr_str(), pal.text0, bg, 3);
                     draw_right_aligned_str(
                         surf,
                         t.x as usize + t.w as usize - 28,
-                        t.y as usize + 30,
+                        t.y as usize + 38,
                         420,
                         item.result_str(),
-                        pal.accent,
+                        pal.cyan,
                         bg,
                         3,
                     );
@@ -608,7 +811,7 @@ pub(super) fn render_calculator_app<S: PixelSurface + ?Sized>(
         }
     }
 
-    draw_string_centered_aa(surf, 100, 1624, 880, 44, ui.status_banner, pal.text1, pal.base0, 2);
+    render_viewport_footer(surf, ui.status_banner, pal);
 }
 
 fn format_day_num<'a>(d: u8, buf: &'a mut [u8; 4]) -> &'a str {
@@ -827,9 +1030,9 @@ pub(super) fn render_calendar_app<S: PixelSurface + ?Sized>(
                     let mut idxs = [0usize; MAX_CAL_EVENTS];
                     let cnt = ui.calendar.events_for_date(sel, tz_off, &mut idxs);
                     if cnt == 0 {
-                        draw_elevated_card(surf, SCREEN_MARGIN_X, 1136, CONTENT_W, 180, RADIUS_L, pal.surface_alt, false, false, pal);
-                        draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1172, "No events on selected date", pal.text0, pal.surface_alt, sc);
-                        draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1232, "Tap + New above to add an event with reminder", pal.text1, pal.surface_alt, 2);
+                        draw_elevated_card(surf, SCREEN_MARGIN_X, 1136, CONTENT_W, 712, RADIUS_L, pal.surface_alt, false, false, pal);
+                        draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1212, "No events on selected date", pal.text0, pal.surface_alt, sc);
+                        draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1272, "Tap + New above to add an event with reminder", pal.text1, pal.surface_alt, 2);
                     } else {
                         for (idx, &t) in targets.iter().enumerate() {
                             if let UiAction::CalOpenDetail(eid) = t.action {
@@ -875,9 +1078,9 @@ pub(super) fn render_calendar_app<S: PixelSurface + ?Sized>(
                     let mut idxs = [0usize; MAX_CAL_EVENTS];
                     let cnt = ui.calendar.events_in_range(wk_start, 7, tz_off, &mut idxs);
                     if cnt == 0 {
-                        draw_elevated_card(surf, SCREEN_MARGIN_X, 604, CONTENT_W, 180, RADIUS_L, pal.surface_alt, false, false, pal);
-                        draw_string_aa(surf, SCREEN_MARGIN_X + 28, 642, "No events scheduled this week", pal.text0, pal.surface_alt, sc);
-                        draw_string_aa(surf, SCREEN_MARGIN_X + 28, 700, "Select any day above or tap + New", pal.text1, pal.surface_alt, 2);
+                        draw_elevated_card(surf, SCREEN_MARGIN_X, 604, CONTENT_W, 1244, RADIUS_L, pal.surface_alt, false, false, pal);
+                        draw_string_aa(surf, SCREEN_MARGIN_X + 28, 668, "No events scheduled this week", pal.text0, pal.surface_alt, sc);
+                        draw_string_aa(surf, SCREEN_MARGIN_X + 28, 728, "Select any day above or tap + New", pal.text1, pal.surface_alt, 2);
                     } else {
                         for (idx, &t) in targets.iter().enumerate() {
                             if let UiAction::CalOpenDetail(eid) = t.action {
@@ -901,9 +1104,9 @@ pub(super) fn render_calendar_app<S: PixelSurface + ?Sized>(
                     draw_pill_badge(surf, 780, 438, 40, cnt_s, pal.accent_soft, pal.accent, 2);
 
                     if cnt == 0 {
-                        draw_elevated_card(surf, SCREEN_MARGIN_X, 528, CONTENT_W, 196, RADIUS_L, pal.base1, false, false, pal);
-                        draw_string_aa(surf, SCREEN_MARGIN_X + 28, 568, "No events on this day", pal.text0, pal.base1, sc);
-                        draw_string_aa(surf, SCREEN_MARGIN_X + 28, 628, "Tap + New to create a timed or midnight-crossing event", pal.text1, pal.base1, 2);
+                        draw_elevated_card(surf, SCREEN_MARGIN_X, 528, CONTENT_W, 1320, RADIUS_L, pal.base1, false, false, pal);
+                        draw_string_aa(surf, SCREEN_MARGIN_X + 28, 592, "No events on this day", pal.text0, pal.base1, sc);
+                        draw_string_aa(surf, SCREEN_MARGIN_X + 28, 652, "Tap + New to create a timed or midnight-crossing event", pal.text1, pal.base1, 2);
                     } else {
                         for (idx, &t) in targets.iter().enumerate() {
                             if let UiAction::CalOpenDetail(eid) = t.action {
@@ -920,9 +1123,9 @@ pub(super) fn render_calendar_app<S: PixelSurface + ?Sized>(
                     let mut idxs = [0usize; MAX_CAL_EVENTS];
                     let cnt = ui.calendar.upcoming_events(anchor, &mut idxs);
                     if cnt == 0 {
-                        draw_elevated_card(surf, SCREEN_MARGIN_X, 416, CONTENT_W, 196, RADIUS_L, pal.base1, false, false, pal);
-                        draw_string_aa(surf, SCREEN_MARGIN_X + 28, 456, "Agenda is clear", pal.text0, pal.base1, sc);
-                        draw_string_aa(surf, SCREEN_MARGIN_X + 28, 514, "No events from selected date onward - tap + New", pal.text1, pal.base1, 2);
+                        draw_elevated_card(surf, SCREEN_MARGIN_X, 416, CONTENT_W, 1432, RADIUS_L, pal.base1, false, false, pal);
+                        draw_string_aa(surf, SCREEN_MARGIN_X + 28, 484, "Agenda is clear", pal.text0, pal.base1, sc);
+                        draw_string_aa(surf, SCREEN_MARGIN_X + 28, 544, "No events from selected date onward - tap + New", pal.text1, pal.base1, 2);
                     } else {
                         for (idx, &t) in targets.iter().enumerate() {
                             if let UiAction::CalOpenDetail(eid) = t.action {
@@ -932,31 +1135,32 @@ pub(super) fn render_calendar_app<S: PixelSurface + ?Sized>(
                             }
                         }
                     }
-
-                    // Honest Persistence & Reminder Boundary Card (`y = 1512..1644`)
-                    draw_elevated_card(surf, SCREEN_MARGIN_X, 1512, CONTENT_W, 132, RADIUS_L, pal.surface_alt, false, false, pal);
-                    let mut cb = [0u8; 10];
-                    let c_hex = format_hex32_buf(ui.calendar.saved_crc32c as u64, &mut cb);
-                    let cal_store_lbl = if ui.settings.persistence_posture() == PersistencePosture::IndFsPersistent {
-                        "Storage: IndFS WAL + VirtIO-BLK (Persistent)"
-                    } else {
-                        "Storage: RAM Session + CRC32C (UFS Write-Locked)"
-                    };
-                    draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1536, cal_store_lbl, pal.text0, pal.surface_alt, 2);
-                    draw_mono_string(surf, SCREEN_MARGIN_X + 28, 1584, "CRC32C:", pal.text1, 2);
-                    draw_mono_string(surf, 200, 1584, c_hex, pal.accent, 2);
-                    draw_string_aa(
-                        surf,
-                        440,
-                        1584,
-                        if ui.today_valid { "Reminders: Live while active" } else { "Reminders: Wall clock unset" },
-                        if ui.today_valid { pal.ok } else { pal.warn },
-                        pal.surface_alt,
-                        2,
-                    );
                 }
                 _ => {}
             }
+
+            // Expanded Persistence & Reminder Card filling cleanly down to `VIEWPORT_BODY_BOTTOM_Y` (`1880..2244`)
+            draw_elevated_card(surf, SCREEN_MARGIN_X, 1880, CONTENT_W, viewport_span_h(1880), RADIUS_L, pal.surface_alt, false, false, pal);
+            let mut cb = [0u8; 10];
+            let c_hex = format_hex32_buf(ui.calendar.saved_crc32c as u64, &mut cb);
+            let cal_store_lbl = if ui.settings.persistence_posture() == PersistencePosture::IndFsPersistent {
+                "Storage: IndFS WAL (Persistent)"
+            } else {
+                "Storage: Session Cache + Checksum"
+            };
+            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1924, cal_store_lbl, pal.text0, pal.surface_alt, sc);
+            draw_mono_string(surf, SCREEN_MARGIN_X + 28, 1996, "CRC32C:", pal.text1, 2);
+            draw_mono_string(surf, 200, 1996, c_hex, pal.accent, 2);
+            draw_string_aa(
+                surf,
+                440,
+                1996,
+                if ui.today_valid { "Reminders: Live while active" } else { "Reminders: Wall clock unset" },
+                if ui.today_valid { pal.ok } else { pal.warn },
+                pal.surface_alt,
+                2,
+            );
+            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 2068, "Tap any date cell to inspect or tap + New above to add a timed reminder.", pal.text1, pal.surface_alt, 2);
         }
         CalView::Detail(eid) => {
             draw_elevated_card(surf, SCREEN_MARGIN_X, 228, CONTENT_W, 552, RADIUS_L, pal.base1, false, false, pal);
@@ -1105,10 +1309,13 @@ pub(super) fn render_calendar_app<S: PixelSurface + ?Sized>(
             if let Some(err) = ui.calendar.draft.error {
                 draw_string_centered_aa(surf, 64, 1142, 952, 40, err.label(), pal.alert, pal.base0, 2);
             }
+            draw_elevated_card(surf, SCREEN_MARGIN_X, 1344, CONTENT_W, viewport_span_h(1344), RADIUS_L, pal.surface_alt, false, false, pal);
+            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1388, "Event & Midnight Scheduling", pal.text0, pal.surface_alt, sc);
+            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1456, "Multi-day and past-midnight spans are validated automatically against local time zone.", pal.text1, pal.surface_alt, 2);
         }
     }
 
-    draw_string_centered_aa(surf, 100, 1666, 880, 44, ui.status_banner, pal.text1, pal.base0, 2);
+    render_viewport_footer(surf, ui.status_banner, pal);
 }
 
 pub(super) fn render_contacts_app<S: PixelSurface + ?Sized>(
@@ -1265,14 +1472,14 @@ pub(super) fn render_contacts_app<S: PixelSurface + ?Sized>(
                 draw_elevated_card(surf, SCREEN_MARGIN_X, 524, CONTENT_W, 240, RADIUS_L, pal.base1, false, false, pal);
                 draw_string_centered_aa(surf, 60, 596, 960, 44, "Loading contacts from IndFS...", pal.text0, pal.base1, sc);
             } else if cnt == 0 {
-                draw_elevated_card(surf, SCREEN_MARGIN_X, 524, CONTENT_W, 396, RADIUS_L, pal.base1, false, false, pal);
+                draw_elevated_card(surf, SCREEN_MARGIN_X, 524, CONTENT_W, 920, RADIUS_L, pal.base1, false, false, pal);
                 let (head, desc) = if ui.contacts.active_count() == 0 {
                     ("No contacts yet", "Create a contact or import a .vcf vCard 3.0 file")
                 } else {
                     ("No matching contacts", "Try clearing your search text or group filter")
                 };
-                draw_string_centered_aa(surf, 60, 582, 960, 48, head, pal.text0, pal.base1, sc);
-                draw_string_centered_aa(surf, 60, 650, 960, 40, desc, pal.text1, pal.base1, 2);
+                draw_string_centered_aa(surf, 60, 610, 960, 48, head, pal.text0, pal.base1, sc);
+                draw_string_centered_aa(surf, 60, 680, 960, 40, desc, pal.text1, pal.base1, 2);
                 for (idx, &t) in targets.iter().enumerate() {
                     if t.y >= 700 && matches!(t.action, UiAction::ContactsNew | UiAction::ContactsOpenVcf) {
                         let role = if matches!(t.action, UiAction::ContactsNew) {
@@ -1295,6 +1502,11 @@ pub(super) fn render_contacts_app<S: PixelSurface + ?Sized>(
                             pal,
                         );
                     }
+                }
+                if !ui.contacts.search_active {
+                    draw_elevated_card(surf, SCREEN_MARGIN_X, 1472, CONTENT_W, viewport_span_h(1472), RADIUS_L, pal.surface_alt, false, false, pal);
+                    draw_string_aa(surf, SCREEN_MARGIN_X + 32, 1516, "Local Encrypted Address Book", pal.text0, pal.surface_alt, sc);
+                    draw_string_aa(surf, SCREEN_MARGIN_X + 32, 1584, "Contacts store offline in IndFS and work seamlessly across Phone and Messages.", pal.text1, pal.surface_alt, 2);
                 }
             } else {
                 for (idx, &t) in targets.iter().enumerate() {
@@ -1337,7 +1549,13 @@ pub(super) fn render_contacts_app<S: PixelSurface + ?Sized>(
             if ui.contacts.search_active {
                 render_text_keyboard(surf, ui, targets, pal);
             } else {
-                draw_string_centered_aa(surf, 80, 1996, 920, 44, ui.status_banner, pal.text1, pal.base0, 2);
+                let tail_y = if cnt == 0 { 1472 } else { (524 + cnt.min(9) * 164).min(VIEWPORT_BODY_BOTTOM_Y.saturating_sub(180)) };
+                if tail_y + 120 <= VIEWPORT_BODY_BOTTOM_Y {
+                    draw_elevated_card(surf, SCREEN_MARGIN_X, tail_y, CONTENT_W, viewport_span_h(tail_y), RADIUS_L, pal.surface_alt, false, false, pal);
+                    draw_string_aa(surf, SCREEN_MARGIN_X + 32, tail_y + 32, "Contacts & Quick Calling", pal.text0, pal.surface_alt, sc);
+                    draw_string_aa(surf, SCREEN_MARGIN_X + 32, tail_y + 90, "Tap any contact card to edit details, mark favorite, or export vCard.", pal.text1, pal.surface_alt, 2);
+                }
+                render_viewport_footer(surf, ui.status_banner, pal);
             }
         }
         ContactsView::Detail(cid) => {
@@ -1388,10 +1606,11 @@ pub(super) fn render_contacts_app<S: PixelSurface + ?Sized>(
                 draw_pill_button(surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_M, t.label, role, cap == Some(idx), k_focus == Some(idx), 2, pal);
             }
 
-            draw_elevated_card(surf, SCREEN_MARGIN_X, 1184, CONTENT_W, 180, RADIUS_L, pal.surface_alt, false, false, pal);
-            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1218, "Cryptographic Delete & Privacy", pal.text0, pal.surface_alt, 2);
-            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1268, "Delete zeroes all field bytes before freeing slot in IndFS.", pal.text1, pal.surface_alt, 2);
-            draw_string_centered_aa(surf, 80, 1412, 920, 44, ui.status_banner, pal.text1, pal.base0, 2);
+            draw_elevated_card(surf, SCREEN_MARGIN_X, 1184, CONTENT_W, viewport_span_h(1184), RADIUS_L, pal.surface_alt, false, false, pal);
+            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1228, "Cryptographic Delete & Privacy", pal.text0, pal.surface_alt, sc);
+            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1296, "Delete zeroes all field bytes before freeing slot in IndFS.", pal.text1, pal.surface_alt, 2);
+            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1360, "Shared caller identification reads locally with zero network lookups.", pal.cyan, pal.surface_alt, 2);
+            render_viewport_footer(surf, ui.status_banner, pal);
         }
         ContactsView::Editor => {
             let heading = if ui.contacts.editing_id.is_some() {
@@ -1480,7 +1699,7 @@ pub(super) fn render_contacts_app<S: PixelSurface + ?Sized>(
             let vcf_txt = ui.contacts.vcf_preview_str();
             if vcf_txt.is_empty() {
                 draw_string_centered_aa(surf, 64, 520, 952, 44, "No vCard exported yet", pal.text1, pal.base1, sc);
-                draw_string_centered_aa(surf, 64, 584, 952, 40, "Use Export All or Import Sample below", pal.text1, pal.base1, 2);
+                draw_string_centered_aa(surf, 64, 584, 952, 40, "Export contacts or import a local .vcf file below", pal.text1, pal.base1, 2);
             } else {
                 for (row, line) in vcf_txt.lines().take(12).enumerate() {
                     let trimmed = if line.len() > 46 { &line[..46] } else { line };
@@ -1498,8 +1717,195 @@ pub(super) fn render_contacts_app<S: PixelSurface + ?Sized>(
                 };
                 draw_pill_button(surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_M, t.label, role, cap == Some(idx), k_focus == Some(idx), 2, pal);
             }
-            draw_string_centered_aa(surf, 80, 1510, 920, 44, ui.status_banner, pal.text1, pal.base0, 2);
+            draw_elevated_card(surf, SCREEN_MARGIN_X, 1500, CONTENT_W, viewport_span_h(1500), RADIUS_L, pal.surface_alt, false, false, pal);
+            draw_string_aa(surf, SCREEN_MARGIN_X + 32, 1544, "vCard 3.0 Offline Portability", pal.text0, pal.surface_alt, sc);
+            draw_string_aa(surf, SCREEN_MARGIN_X + 32, 1612, "Standards-compliant vCard encoding keeps full name, phone, email and notes offline.", pal.text1, pal.surface_alt, 2);
+            render_viewport_footer(surf, ui.status_banner, pal);
         }
     }
+}
+
+#[inline]
+fn rgb565_to_rgb888(px: u16) -> u32 {
+    let r5 = ((px >> 11) & 0x1F) as u32;
+    let g6 = ((px >> 5) & 0x3F) as u32;
+    let b5 = (px & 0x1F) as u32;
+    let r = (r5 << 3) | (r5 >> 2);
+    let g = (g6 << 2) | (g6 >> 4);
+    let b = (b5 << 3) | (b5 >> 2);
+    (r << 16) | (g << 8) | b
+}
+
+pub(super) fn render_screenshots<S: PixelSurface + ?Sized>(
+    surf: &mut S,
+    ui: &IndosShellState,
+    targets: &[UiTarget],
+    pal: &ThemePalette,
+) {
+    render_screen_title(
+        surf,
+        ui.screen.title(ui.locale()),
+        Some("Captured QOI & BMP24 frames stored via IndFS"),
+        ui,
+        pal,
+    );
+
+    let sc = ui.text_scale().body_scale();
+    let cap = ui.captured_target_idx;
+    let k_focus = if ui.pointer_k58 { Some(ui.focus_idx) } else { None };
+
+    for &(act, role) in &[
+        (UiAction::OpenSettingsCategory(SettingsCategory::Screenshots), ButtonRole::Secondary),
+        (UiAction::CaptureScreenshotNow, ButtonRole::Primary),
+    ] {
+        if let Some((idx, t)) = find_target_by_action(targets, act) {
+            draw_pill_button(
+                surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_M,
+                t.label, role, cap == Some(idx), k_focus == Some(idx), 2, pal,
+            );
+        }
+    }
+
+    // Expanded Preview Card (`y = 304..1036`, `732 px` tall)
+    draw_elevated_card(surf, SCREEN_MARGIN_X, 304, CONTENT_W, 732, RADIUS_L, pal.base1, false, false, pal);
+    let sel_opt = ui
+        .screenshots
+        .selected_id
+        .and_then(|id| ui.screenshots.find(id))
+        .or_else(|| ui.screenshots.entries.iter().rev().find(|e| e.active));
+    if let Some(sel) = sel_opt {
+        let tx = SCREEN_MARGIN_X + 28;
+        let ty: usize = 336;
+        let scale = 12usize;
+        surf.fill_rect(
+            tx.saturating_sub(2),
+            ty.saturating_sub(2),
+            crate::ui::screenshot::THUMB_W * scale + 4,
+            crate::ui::screenshot::THUMB_H * scale + 4,
+            pal.border_subtle,
+        );
+        if sel.thumb_rgb565.iter().any(|&px| px != 0) {
+            for py in 0..crate::ui::screenshot::THUMB_H {
+                for px in 0..crate::ui::screenshot::THUMB_W {
+                    let rgb = rgb565_to_rgb888(sel.thumb_rgb565[py * crate::ui::screenshot::THUMB_W + px]);
+                    surf.fill_rect(tx + px * scale, ty + py * scale, scale, scale, rgb);
+                }
+            }
+        } else {
+            surf.fill_rect(tx, ty, crate::ui::screenshot::THUMB_W * scale, crate::ui::screenshot::THUMB_H * scale, pal.surface_alt);
+            draw_string_centered_aa(surf, tx + 8, ty + 288, crate::ui::screenshot::THUMB_W * scale - 16, 40, "IndFS", pal.cyan, pal.surface_alt, 2);
+        }
+
+        let rx = SCREEN_MARGIN_X + 360;
+        draw_string_aa(surf, rx, 344, sel.filename_str(), pal.text0, pal.base1, sc.min(3));
+        draw_pill_badge(
+            surf,
+            rx,
+            406,
+            40,
+            sel.format.label(),
+            pal.accent_soft,
+            pal.accent,
+            2,
+        );
+
+        let mut dbuf = [0u8; 40];
+        let mut wbuf = [0u8; 40];
+        let mut hbuf = [0u8; 40];
+        let ws = format_count_label("", sel.width as usize, "x", &mut wbuf);
+        let hs = format_count_label("", sel.height as usize, " px", &mut hbuf);
+        let mut dpos = 0usize;
+        push_ascii_slice(&mut dbuf, &mut dpos, ws);
+        push_ascii_slice(&mut dbuf, &mut dpos, hs);
+        let dim_str = core::str::from_utf8(&dbuf[..dpos]).unwrap_or("");
+        draw_string_aa(surf, rx, 480, "Resolution:", pal.text1, pal.base1, 2);
+        draw_mono_string(surf, rx + 210, 480, dim_str, pal.text0, 2);
+
+        let mut bbuf = [0u8; 40];
+        let sz_str = format_count_label("", sel.byte_len as usize, " B", &mut bbuf);
+        draw_string_aa(surf, rx, 540, "Encoded Size:", pal.text1, pal.base1, 2);
+        draw_mono_string(surf, rx + 210, 540, sz_str, pal.text0, 2);
+
+        let mut cbuf = [0u8; 10];
+        let crc_s = format_hex32_buf(sel.crc32c as u64, &mut cbuf);
+        draw_string_aa(surf, rx, 600, "CRC32C:", pal.text1, pal.base1, 2);
+        draw_mono_string(surf, rx + 210, 600, crc_s, pal.cyan, 2);
+
+        draw_string_aa(
+            surf,
+            rx,
+            668,
+            if sel.persisted {
+                "Persisted in IndFS across reboot"
+            } else {
+                "Volatile RAM session preview"
+            },
+            if sel.persisted { pal.ok } else { pal.warn },
+            pal.base1,
+            2,
+        );
+
+        if let Some((idx, db)) = find_target_by_action(targets, UiAction::ScreenshotDeleteEntry(sel.id)) {
+            draw_pill_button(
+                surf, db.x as usize, db.y as usize, db.w as usize, db.h as usize, RADIUS_M,
+                db.label, ButtonRole::Destructive, cap == Some(idx), k_focus == Some(idx), 2, pal,
+            );
+        }
+    } else {
+        draw_string_centered_aa(surf, 80, 600, 920, 48, "No screenshots captured yet", pal.text0, pal.base1, sc.min(3));
+        draw_string_centered_aa(surf, 80, 668, 920, 40, "Tap Capture New, Quick Panel -> Screenshot, or press shortcut", pal.text1, pal.base1, 2);
+    }
+
+    let mut row = 0usize;
+    for e in ui.screenshots.entries.iter().rev() {
+        if !e.active || row >= 4 {
+            continue;
+        }
+        let selected = ui.screenshots.selected_id == Some(e.id);
+        if let Some((idx, t)) = find_target_by_action(targets, UiAction::ScreenshotSelectEntry(e.id)) {
+            let pressed = cap == Some(idx);
+            let focused = k_focus == Some(idx);
+            let bg = if pressed {
+                pal.accent_soft
+            } else if selected {
+                pal.surface_alt
+            } else {
+                pal.base1
+            };
+            draw_elevated_card(
+                surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_L,
+                bg, pressed, focused || selected, pal,
+            );
+            draw_string_aa(surf, t.x as usize + 28, t.y as usize + 28, e.filename_str(), pal.text0, bg, 2);
+            let mut sbuf = [0u8; 40];
+            let sz_lbl = format_count_label("", e.byte_len as usize, " B", &mut sbuf);
+            draw_string_aa(surf, t.x as usize + 28, t.y as usize + 82, sz_lbl, pal.text1, bg, 2);
+            draw_pill_badge(
+                surf,
+                t.x as usize + 340,
+                t.y as usize + 74,
+                38,
+                if e.persisted { "IndFS" } else { "RAM" },
+                pal.accent_soft,
+                if e.persisted { pal.ok } else { pal.warn },
+                2,
+            );
+        }
+        if let Some((idx, db)) = targets.iter().enumerate().find(|(_, t)| t.action == UiAction::ScreenshotDeleteEntry(e.id) && t.y >= 1060) {
+            draw_pill_button(
+                surf, db.x as usize, db.y as usize, db.w as usize, db.h as usize, RADIUS_M,
+                db.label, ButtonRole::Destructive, cap == Some(idx), k_focus == Some(idx), 2, pal,
+            );
+        }
+        row += 1;
+    }
+
+    let list_end_y = 1068 + row * 176;
+    if list_end_y + 120 <= VIEWPORT_BODY_BOTTOM_Y {
+        draw_elevated_card(surf, SCREEN_MARGIN_X, list_end_y, CONTENT_W, viewport_span_h(list_end_y), RADIUS_L, pal.surface_alt, false, false, pal);
+        draw_string_aa(surf, SCREEN_MARGIN_X + 32, list_end_y + 36, "Framebuffer Gallery Storage", pal.text0, pal.surface_alt, sc);
+        draw_string_aa(surf, SCREEN_MARGIN_X + 32, list_end_y + 96, "Captures encode the full 1080 x 2460 screen in QOI or BMP24.", pal.text1, pal.surface_alt, 2);
+    }
+    render_viewport_footer(surf, ui.status_banner, pal);
 }
 

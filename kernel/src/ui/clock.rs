@@ -415,6 +415,7 @@ pub fn format_stopwatch_ms<'a>(ms: u64, buf: &'a mut [u8; 16]) -> &'a str {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClockTab {
     Clock,
+    Alarm,
     Stopwatch,
     Timer,
 }

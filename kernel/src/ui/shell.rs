@@ -7,8 +7,8 @@
 use crate::ui::a11y::{build_semantic_tree, SemanticTree};
 use crate::ui::components::{
     draw_confirm_modal, draw_navigation_bar, draw_pill_badge, draw_pointer_reticle,
-    draw_rounded_ring, draw_status_bar, draw_string_centered_aa, fill_rounded_rect, ButtonRole,
-    PixelSurface,
+    draw_rounded_ring, draw_status_bar, draw_string_aa, draw_string_centered_aa,
+    fill_rounded_rect, mix_rgb, ButtonRole, PixelSurface,
 };
 use crate::ui::font::{draw_icon, IconKind};
 use crate::ui::settings_store::ConsentScope;
@@ -22,6 +22,7 @@ mod actions;
 mod input;
 mod layout;
 mod render_apps;
+mod render_apps_media;
 mod render_home;
 mod render_settings;
 mod render_system;
@@ -41,10 +42,19 @@ pub use types::*;
 use input::gesture_feedback_visible;
 use render_apps::{
     render_calculator_app, render_calendar_app, render_clock_app, render_contacts_app,
+    render_screenshots,
 };
-use render_home::{
-    render_app_launcher, render_home_screen, render_notes_app, render_notifications_screen,
-    render_quick_settings, render_recents, render_why_explorer,
+use render_apps_media::{
+    render_camera_app, render_messages_app, render_music_app, render_phone_app, render_store_app,
+};
+use render_home::{render_notes_app, render_recents, render_why_explorer};
+mod layout_apps_media;
+mod layout_core;
+mod render_companion;
+mod render_home_living;
+use render_companion::render_companion_screen;
+use render_home_living::{
+    render_app_launcher, render_home_screen, render_notifications_screen, render_quick_settings,
 };
 use render_settings::render_settings;
 use render_system::{
@@ -124,6 +134,130 @@ fn render_gesture_feedback<S: PixelSurface + ?Sized>(
     }
 }
 
+struct TransitionSurface<'a, S: PixelSurface + ?Sized> {
+    inner: &'a mut S,
+    scale_permille: u32,
+    off_x: i32,
+    off_y: i32,
+    alpha_permille: u32,
+    bg: u32,
+    is_identity: bool,
+}
+
+impl<'a, S: PixelSurface + ?Sized> TransitionSurface<'a, S> {
+    fn new(inner: &'a mut S, ui: &IndosShellState, bg: u32) -> Self {
+        let (mut scale_permille, mut off_x, mut off_y, alpha_permille) = ui.motion.container_transform();
+        if ui.screen == ShellScreen::TouchTest {
+            scale_permille = 1000;
+            off_x = 0;
+            off_y = 0;
+        }
+        let is_identity =
+            scale_permille == 1000 && off_x == 0 && off_y == 0 && alpha_permille >= 995;
+        Self {
+            inner,
+            scale_permille,
+            off_x,
+            off_y,
+            alpha_permille,
+            bg,
+            is_identity,
+        }
+    }
+
+    #[inline]
+    fn map_rect(&self, x: usize, y: usize, w: usize, h: usize) -> Option<(usize, usize, usize, usize)> {
+        let sc = self.scale_permille as i32;
+        let x0 = 540 + (((x as i32 - 540) * sc) / 1000) + self.off_x;
+        let y0 = 148 + (((y as i32 - 148) * sc) / 1000) + self.off_y;
+        let mw = (((w as i32) * sc) / 1000).max(if w > 0 { 1 } else { 0 });
+        let mh = (((h as i32) * sc) / 1000).max(if h > 0 { 1 } else { 0 });
+        let cx0 = x0.clamp(0, HANOIP_WIDTH as i32);
+        let cy0 = y0.clamp(MAIN_CANVAS_Y as i32, NAV_BAR_Y as i32);
+        let cx1 = (x0 + mw).clamp(0, HANOIP_WIDTH as i32);
+        let cy1 = (y0 + mh).clamp(MAIN_CANVAS_Y as i32, NAV_BAR_Y as i32);
+        if cx0 >= cx1 || cy0 >= cy1 {
+            None
+        } else {
+            Some((cx0 as usize, cy0 as usize, (cx1 - cx0) as usize, (cy1 - cy0) as usize))
+        }
+    }
+
+    #[inline]
+    fn blend(&self, c: u32) -> u32 {
+        if self.alpha_permille >= 995 {
+            c
+        } else {
+            mix_rgb(c, self.bg, (self.alpha_permille * 255) / 1000)
+        }
+    }
+}
+
+impl<'a, S: PixelSurface + ?Sized> PixelSurface for TransitionSurface<'a, S> {
+    fn width(&self) -> usize {
+        self.inner.width()
+    }
+
+    fn height(&self) -> usize {
+        self.inner.height()
+    }
+
+    fn fill_rect(&mut self, x: usize, y: usize, w: usize, h: usize, color: u32) {
+        if self.is_identity {
+            self.inner.fill_rect(x, y, w, h, color);
+            return;
+        }
+        if let Some((mx, my, mw, mh)) = self.map_rect(x, y, w, h) {
+            self.inner.fill_rect(mx, my, mw, mh, self.blend(color));
+        }
+    }
+
+    fn draw_char(&mut self, x: usize, y: usize, c: u8, color: u32, scale: usize) {
+        if self.is_identity {
+            self.inner.draw_char(x, y, c, color, scale);
+            return;
+        }
+        let sc = self.scale_permille as i32;
+        let mx = 540 + (((x as i32 - 540) * sc) / 1000) + self.off_x;
+        let my = 148 + (((y as i32 - 148) * sc) / 1000) + self.off_y;
+        if mx >= 0 && my >= MAIN_CANVAS_Y as i32 && (my as usize) + 16 * scale <= NAV_BAR_Y {
+            self.inner.draw_char(mx as usize, my as usize, c, self.blend(color), scale);
+        }
+    }
+
+    fn blit_row(&mut self, x: usize, y: usize, row: &[u32]) {
+        if self.is_identity {
+            self.inner.blit_row(x, y, row);
+            return;
+        }
+        if row.is_empty() {
+            return;
+        }
+        let sc = self.scale_permille as i32;
+        let mx = 540 + (((x as i32 - 540) * sc) / 1000) + self.off_x;
+        let my = 148 + (((y as i32 - 148) * sc) / 1000) + self.off_y;
+        if my < MAIN_CANVAS_Y as i32 || my >= NAV_BAR_Y as i32 || mx >= HANOIP_WIDTH as i32 {
+            return;
+        }
+        let mut i = 0usize;
+        while i < row.len() {
+            let col = row[i];
+            let st = i;
+            i += 1;
+            while i < row.len() && row[i] == col {
+                i += 1;
+            }
+            let rx = mx + ((st as i32 * sc) / 1000);
+            let rw = (((i - st) as i32 * sc) / 1000).max(1);
+            let cx0 = rx.clamp(0, HANOIP_WIDTH as i32);
+            let cx1 = (rx + rw).clamp(0, HANOIP_WIDTH as i32);
+            if cx0 < cx1 {
+                self.inner.fill_rect(cx0 as usize, my as usize, (cx1 - cx0) as usize, 1, self.blend(col));
+            }
+        }
+    }
+}
+
 /// Renders active Ind OS Shell screen via pure `PixelSurface` (`zero unsafe`).
 pub fn render_shell_frame<S: PixelSurface + ?Sized>(
     surf: &mut S,
@@ -137,25 +271,35 @@ pub fn render_shell_frame<S: PixelSurface + ?Sized>(
     let targets = layout_targets(ui);
     let t_slice = targets.slice();
 
-    match ui.screen {
-        ShellScreen::Home => render_home_screen(surf, ui, snap, t_slice, &pal),
-        ShellScreen::AppLauncher => render_app_launcher(surf, ui, t_slice, &pal),
-        ShellScreen::QuickSettings => render_quick_settings(surf, ui, snap, t_slice, &pal),
-        ShellScreen::Notifications => render_notifications_screen(surf, ui, t_slice, &pal),
-        ShellScreen::Settings => render_settings(surf, ui, snap, t_slice, &pal),
-        ShellScreen::Recents => render_recents(surf, ui, t_slice, &pal),
-        ShellScreen::NotesApp => render_notes_app(surf, ui, t_slice, &pal),
-        ShellScreen::WhyExplorer => render_why_explorer(surf, ui, t_slice, &pal),
-        ShellScreen::AboutDevice => render_about(surf, ui, snap, t_slice, &pal),
-        ShellScreen::HardwareDiagnostics => render_diagnostics(surf, ui, snap, t_slice, &pal),
-        ShellScreen::DisplayTest => render_display_test(surf, ui, t_slice, &pal),
-        ShellScreen::TouchTest => render_touch_test(surf, ui, t_slice, &pal),
-        ShellScreen::ClockApp => render_clock_app(surf, ui, snap, t_slice, &pal),
-        ShellScreen::CalculatorApp => render_calculator_app(surf, ui, t_slice, &pal),
-        ShellScreen::CalendarApp => render_calendar_app(surf, ui, t_slice, &pal),
-        ShellScreen::ContactsApp => render_contacts_app(surf, ui, t_slice, &pal),
-        ShellScreen::LockScreen => render_lock_screen(surf, ui, snap, t_slice, &pal),
-        ShellScreen::PowerOptions => render_power_options(surf, ui, t_slice, &pal),
+    {
+        let mut csurf = TransitionSurface::new(surf, ui, pal.base0);
+        match ui.screen {
+            ShellScreen::Home => render_home_screen(&mut csurf, ui, snap, t_slice, &pal),
+            ShellScreen::AppLauncher => render_app_launcher(&mut csurf, ui, t_slice, &pal),
+            ShellScreen::QuickSettings => render_quick_settings(&mut csurf, ui, snap, t_slice, &pal),
+            ShellScreen::Notifications => render_notifications_screen(&mut csurf, ui, t_slice, &pal),
+            ShellScreen::Settings => render_settings(&mut csurf, ui, snap, t_slice, &pal),
+            ShellScreen::Recents => render_recents(&mut csurf, ui, t_slice, &pal),
+            ShellScreen::NotesApp => render_notes_app(&mut csurf, ui, t_slice, &pal),
+            ShellScreen::WhyExplorer => render_why_explorer(&mut csurf, ui, t_slice, &pal),
+            ShellScreen::AboutDevice => render_about(&mut csurf, ui, snap, t_slice, &pal),
+            ShellScreen::HardwareDiagnostics => render_diagnostics(&mut csurf, ui, snap, t_slice, &pal),
+            ShellScreen::DisplayTest => render_display_test(&mut csurf, ui, snap, t_slice, &pal),
+            ShellScreen::TouchTest => render_touch_test(&mut csurf, ui, t_slice, &pal),
+            ShellScreen::ClockApp => render_clock_app(&mut csurf, ui, snap, t_slice, &pal),
+            ShellScreen::CalculatorApp => render_calculator_app(&mut csurf, ui, t_slice, &pal),
+            ShellScreen::CalendarApp => render_calendar_app(&mut csurf, ui, t_slice, &pal),
+            ShellScreen::ContactsApp => render_contacts_app(&mut csurf, ui, t_slice, &pal),
+            ShellScreen::Screenshots => render_screenshots(&mut csurf, ui, t_slice, &pal),
+            ShellScreen::MusicApp => render_music_app(&mut csurf, ui, snap, t_slice, &pal),
+            ShellScreen::PhoneApp => render_phone_app(&mut csurf, ui, snap, t_slice, &pal),
+            ShellScreen::MessagesApp => render_messages_app(&mut csurf, ui, snap, t_slice, &pal),
+            ShellScreen::StoreApp => render_store_app(&mut csurf, ui, snap, t_slice, &pal),
+            ShellScreen::CameraApp => render_camera_app(&mut csurf, ui, snap, t_slice, &pal),
+            ShellScreen::LockScreen => render_lock_screen(&mut csurf, ui, snap, t_slice, &pal),
+            ShellScreen::PowerOptions => render_power_options(&mut csurf, ui, t_slice, &pal),
+            ShellScreen::Companion => render_companion_screen(&mut csurf, ui, snap, t_slice, &pal),
+        }
     }
 
     if ui.screen == ShellScreen::LockScreen {
@@ -188,6 +332,10 @@ pub fn render_shell_frame<S: PixelSurface + ?Sized>(
             captured_nav,
             &pal,
         );
+    }
+
+    if ui.screen == ShellScreen::DisplayTest {
+        render_system::render_display_calibration_overlay(surf, ui, snap, &pal);
     }
 
     render_gesture_feedback(surf, ui, &pal);
@@ -244,6 +392,8 @@ pub fn render_shell_frame<S: PixelSurface + ?Sized>(
         draw_rounded_ring(surf, f.x as usize, f.y as usize, f.w as usize, f.h as usize, RADIUS_M, 3, pal.border_focus);
     }
 
+    render_motion_hud_overlay(surf, ui, &pal);
+
     if ui.is_scope_enforced(ConsentScope::DisplayOverlay)
         && (ui.reticle_mode() == ShellReticleMode::Always || ui.pointer_down || ui.pointer_k58)
     {
@@ -277,6 +427,84 @@ pub fn render_status_only<S: PixelSurface + ?Sized>(
         ui.notifications.unread_visible_count(),
         ui.notifications.dnd_enabled,
         ui.notifications.ais_mode,
+        &snap.battery,
+        ui.location.enabled,
         &pal,
     );
+}
+
+/// Renders active non-blocking Brightness / Volume / Silent floating pill HUD & tactile press highlight.
+fn render_motion_hud_overlay<S: PixelSurface + ?Sized>(
+    surf: &mut S,
+    ui: &IndosShellState,
+    pal: &ThemePalette,
+) {
+    if ui.motion.press.active && !ui.settings.reduced_motion() {
+        let (rx, ry, rw, rh) = ui.motion.press_rect;
+        if rw >= 24 && rh >= 24 && ui.motion.press.progress_permille < 920 {
+            let glow = crate::ui::surfaces::lerp_color(
+                pal.cyan,
+                pal.border_focus,
+                ui.motion.press.progress_permille,
+            );
+            draw_rounded_ring(surf, rx, ry, rw, rh, 22, 2, glow);
+        }
+    }
+
+    let hud = ui.motion.hud_kind;
+    if hud != crate::ui::motion::HudKind::None
+        && ui.last_mono_ms <= ui.motion.hud_until_ms
+        && !ui.locked
+    {
+        let slide = if ui.motion.hud_fade.active && !ui.settings.reduced_motion() {
+            crate::ui::motion::lerp_usize(20, 0, ui.motion.hud_fade.progress_permille)
+        } else {
+            0
+        };
+        let pill_w = 520usize;
+        let pill_h = 72usize;
+        let pill_x = (HANOIP_WIDTH - pill_w) / 2;
+        let pill_y = 116usize + slide;
+        let bg = pal.surface_glass();
+        fill_rounded_rect(surf, pill_x, pill_y, pill_w, pill_h, 36, bg);
+        draw_rounded_ring(surf, pill_x, pill_y, pill_w, pill_h, 36, 1, pal.border_focus);
+        let (title, fill_col) = match hud {
+            crate::ui::motion::HudKind::Brightness => ("Brightness", pal.gold),
+            crate::ui::motion::HudKind::Volume => ("Volume", pal.cyan),
+            crate::ui::motion::HudKind::SilentMode => ("Sound", pal.saffron),
+            crate::ui::motion::HudKind::None => ("", pal.accent),
+        };
+        draw_string_aa(surf, pill_x + 28, pill_y + 22, title, pal.text0, bg, 2);
+        let pct_p = (ui.motion.hud_value_pct as u32) * 10;
+        crate::ui::surfaces::draw_progress_bar(
+            surf,
+            pill_x + 178,
+            pill_y + 28,
+            228,
+            16,
+            pct_p,
+            fill_col,
+            pal.base1,
+        );
+        let mut pb = [0u8; 8];
+        let v = ui.motion.hud_value_pct;
+        let mut p = 0usize;
+        if v >= 100 {
+            pb[p] = b'1';
+            pb[p + 1] = b'0';
+            pb[p + 2] = b'0';
+            p = 3;
+        } else {
+            if v >= 10 {
+                pb[p] = b'0' + (v / 10);
+                p += 1;
+            }
+            pb[p] = b'0' + (v % 10);
+            p += 1;
+        }
+        pb[p] = b'%';
+        p += 1;
+        let pct_s = core::str::from_utf8(&pb[..p]).unwrap_or("");
+        draw_string_aa(surf, pill_x + 424, pill_y + 22, pct_s, fill_col, bg, 2);
+    }
 }

@@ -268,6 +268,12 @@ pub fn handle_pointer_input(
             ui.pointer_down = true;
             ui.down_start_x = px;
             ui.down_start_y = py;
+            ui.drag_prev_x = px;
+            ui.drag_prev_y = py;
+            ui.drag_prev_ms = ui.last_mono_ms;
+            ui.drag_vel_x = 0;
+            ui.drag_vel_y = 0;
+            ui.drag_scroll_start_y = ui.settings_scroll_y;
             ui.gesture_down_ms = ui.last_mono_ms;
             ui.gesture_hold_start_ms = None;
             ui.gesture_hold_anchor_x = px;
@@ -281,6 +287,11 @@ pub fn handle_pointer_input(
             if let Some(idx) = ui.captured_target_idx {
                 if let Some(tgt) = t_slice.get(idx).copied() {
                     ui.focus_idx = idx;
+                    ui.motion.on_press(
+                        (tgt.x as usize, tgt.y as usize, tgt.w as usize, tgt.h as usize),
+                        ui.last_mono_ms,
+                        ui.settings.reduced_motion(),
+                    );
                     ui.mark_region_dirty(target_dirty_rect(tgt));
                     if tgt.action == UiAction::ApplyBrightnessBar {
                         ui.active_stroke_open = false;
@@ -298,6 +309,19 @@ pub fn handle_pointer_input(
                 }
             } else {
                 ui.active_stroke_open = false;
+                if ui.screen == ShellScreen::CameraApp && px >= 16 && px <= 1064 && py >= 192 && py <= 1720 {
+                    let (cx, cy) = ui.motion.reticle_pos_px(540, 860);
+                    ui.motion.on_reticle_touch(
+                        px as i32,
+                        py as i32,
+                        cx,
+                        cy,
+                        ui.last_mono_ms,
+                        (16, 192, 1048, 1532),
+                        ui.settings.reduced_motion(),
+                    );
+                    ui.mark_region_dirty(DirtyRect { x: 16, y: 192, w: 1048, h: 1532 });
+                }
             }
             if ui.reticle_mode() == ShellReticleMode::PressOrKey {
                 ui.mark_region_dirty(reticle_dirty_rect(px, py));
@@ -345,6 +369,60 @@ pub fn handle_pointer_input(
             }
 
             let now_ms = ui.last_mono_ms;
+            let dt_ms = now_ms.saturating_sub(ui.drag_prev_ms).max(1) as i64;
+            let inst_vx = (((px as i64 - ui.drag_prev_x as i64) * 1000) / dt_ms).clamp(-4000, 4000) as i32;
+            let inst_vy = (((py as i64 - ui.drag_prev_y as i64) * 1000) / dt_ms).clamp(-4000, 4000) as i32;
+            ui.drag_vel_x = (ui.drag_vel_x * 2 + inst_vx * 3) / 5;
+            ui.drag_vel_y = (ui.drag_vel_y * 2 + inst_vy * 3) / 5;
+            ui.drag_prev_x = px;
+            ui.drag_prev_y = py;
+            ui.drag_prev_ms = now_ms;
+
+            if matches!(
+                ui.active_gesture,
+                ActiveGestureKind::TopShade
+                    | ActiveGestureKind::PanelDismiss
+                    | ActiveGestureKind::EdgeBackLeft
+                    | ActiveGestureKind::EdgeBackRight
+                    | ActiveGestureKind::BottomNav
+            ) && moved_far
+            {
+                let off_x = match ui.active_gesture {
+                    ActiveGestureKind::EdgeBackLeft => ((px as i32) - (ui.down_start_x as i32)).clamp(0, 260),
+                    ActiveGestureKind::EdgeBackRight => ((px as i32) - (ui.down_start_x as i32)).clamp(-260, 0),
+                    _ => 0,
+                };
+                let off_y = match ui.active_gesture {
+                    ActiveGestureKind::TopShade => ((py as i32) - (ui.down_start_y as i32)).clamp(0, 280),
+                    ActiveGestureKind::PanelDismiss | ActiveGestureKind::BottomNav => {
+                        ((py as i32) - (ui.down_start_y as i32)).clamp(-280, 120)
+                    }
+                    _ => 0,
+                };
+                ui.motion
+                    .set_drag_follow(off_x, off_y, ui.drag_vel_x, ui.drag_vel_y, now_ms);
+            } else if ui.screen == ShellScreen::Settings
+                && ui.active_gesture == ActiveGestureKind::None
+                && moved_far
+                && py.abs_diff(ui.down_start_y) >= px.abs_diff(ui.down_start_x)
+            {
+                let dy = ui.down_start_y as i32 - py as i32;
+                let next_scroll = (ui.drag_scroll_start_y + dy).clamp(0, 680);
+                ui.captured_target_idx = None;
+                ui.motion.on_press_release(now_ms, ui.settings.reduced_motion());
+                if next_scroll != ui.settings_scroll_y {
+                    ui.settings_scroll_y = next_scroll;
+                    ui.full_dirty = true;
+                } else {
+                    ui.mark_region_dirty(DirtyRect {
+                        x: crate::ui::tokens::SCREEN_MARGIN_X,
+                        y: crate::ui::tokens::MAIN_CANVAS_Y,
+                        w: crate::ui::tokens::CONTENT_W,
+                        h: crate::ui::tokens::NAV_BAR_Y - crate::ui::tokens::MAIN_CANVAS_Y,
+                    });
+                }
+            }
+
             update_bottom_hold_state(ui, now_ms, on_reprobe_touch);
 
             let now_feedback_visible = gesture_feedback_visible(ui);
@@ -364,6 +442,8 @@ pub fn handle_pointer_input(
             ui.pointer_down = false;
             ui.captured_target_idx = None;
             ui.active_stroke_open = false;
+            ui.motion.on_press_release(ui.last_mono_ms, ui.settings.reduced_motion());
+            ui.motion.release_drag_follow(ui.last_mono_ms, ui.settings.reduced_motion());
             ui.reset_active_gesture();
             ui.status_banner = "Touch cancelled";
             ui.mark_region_dirty(reticle_dirty_rect(px, py));
@@ -379,6 +459,8 @@ pub fn handle_pointer_input(
             }
             ui.pointer_down = false;
             ui.captured_target_idx = None;
+            ui.motion.on_press_release(ui.last_mono_ms, ui.settings.reduced_motion());
+            ui.motion.release_drag_follow(ui.last_mono_ms, ui.settings.reduced_motion());
             ui.reset_active_gesture();
 
             if let Some(cap_tgt) = cap_opt.and_then(|i| t_slice.get(i).copied()) {
@@ -565,6 +647,17 @@ pub fn evaluate_shell_refresh(
     second_changed: bool,
     diag_changed: bool,
 ) -> ShellRefreshKind {
+    let active_music_viz = ui.music.is_playing
+        && matches!(ui.screen, ShellScreen::MusicApp | ShellScreen::Home | ShellScreen::LockScreen);
+    let (motion_any, motion_full, motion_dirty) =
+        ui.motion.step_with_dirty(ui.last_mono_ms, ui.settings.reduced_motion(), active_music_viz);
+    if motion_full {
+        ui.full_dirty = true;
+    } else if motion_any {
+        if let Some((mx, my, mw, mh)) = motion_dirty {
+            ui.mark_region_dirty(DirtyRect { x: mx, y: my, w: mw, h: mh });
+        }
+    }
     let diag_live = ui.screen == ShellScreen::HardwareDiagnostics && second_changed && diag_changed;
     let clock_live = ui.screen == ShellScreen::ClockApp
         && (second_changed || ui.clock_app.stopwatch.running || ui.clock_app.timer.running);
@@ -583,6 +676,7 @@ pub fn evaluate_shell_refresh(
         || (ui.settings.magnifier_percent() > 100 && ui.dirty_rect.is_some())
     {
         ui.full_dirty = false;
+        ui.transition_frames = 0;
         ui.dirty_rect = None;
         return ShellRefreshKind::FullFrame;
     }

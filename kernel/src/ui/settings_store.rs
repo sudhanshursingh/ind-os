@@ -53,6 +53,9 @@ pub enum SettingsCategory {
     Network,
     Bluetooth,
     Audio,
+    Battery,
+    Screenshots,
+    Location,
     Appearance,
     Navigation,
     Privacy,
@@ -67,6 +70,9 @@ impl SettingsCategory {
             Self::Network => "Wi-Fi & Network",
             Self::Bluetooth => "Bluetooth",
             Self::Audio => "Sound & Audio",
+            Self::Battery => "Battery & Power",
+            Self::Screenshots => "Screenshots & Capture",
+            Self::Location => "Location",
             Self::Appearance => "Appearance & Display",
             Self::Navigation => "Navigation & Touch",
             Self::Privacy => "Privacy & Consents",
@@ -78,9 +84,12 @@ impl SettingsCategory {
     pub const fn subtitle(self) -> &'static str {
         match self {
             Self::Root => "Preferences, connectivity, audio & device",
-            Self::Network => "Saved profiles & WCN3990 ICNSS status",
-            Self::Bluetooth => "Paired devices & WCN3990 H4/HCI status",
-            Self::Audio => "Stream volumes, sound policy & LPASS/WCD codec",
+            Self::Network => "Manage Wi-Fi networks & preferences",
+            Self::Bluetooth => "Manage paired Bluetooth devices",
+            Self::Audio => "Volume, sound mode & audio output",
+            Self::Battery => "Battery level, charging & power status",
+            Self::Screenshots => "Format, save path & screenshot gallery",
+            Self::Location => "Location services & app access",
             Self::Appearance => "Theme, typography size & display contrast",
             Self::Navigation => "Motion timing, touch ring & studio canvas",
             Self::Privacy => "Instant capability consent control (RAM session)",
@@ -223,8 +232,8 @@ impl PersistencePosture {
 
     pub const fn detail_label(self) -> &'static str {
         match self {
-            Self::RamOnlyGuarded => "RAM Session (UFS Write-Locked: INV-UFS-JRN-003)",
-            Self::IndFsPersistent => "IndFS WAL + VirtIO-BLK (Persistent)",
+            Self::RamOnlyGuarded => "Session Only (Read-Only Storage)",
+            Self::IndFsPersistent => "Persistent IndFS Storage",
         }
     }
 }

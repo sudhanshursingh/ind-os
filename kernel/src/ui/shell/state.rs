@@ -3,6 +3,8 @@
 use super::types::*;
 use crate::ui::a11y::{MagnifierViewport, SwitchScannerState};
 use crate::ui::app_runtime::{AppRuntimeEngine, APP_ALL_CAPS};
+use crate::ui::audio_service::{AudioClientKind, AudioServiceState, RingtoneId};
+use crate::ui::battery::{BatteryAlertLevel, BatteryStatusSnapshot};
 use crate::ui::calculator::CalculatorState;
 use crate::ui::calendar::{CalView, CalendarState, MAX_CAL_EVENTS};
 use crate::ui::clock::{ClockAppState, WallClockSource};
@@ -13,7 +15,7 @@ use crate::ui::notifications::{
 };
 use crate::ui::security::UiSecurityHooks;
 use crate::ui::settings_store::{
-    ConsentScope, SettingsCategory, ShellReticleMode, SystemSettingsStore,
+    AudioStreamKind, ConsentScope, SettingsCategory, ShellReticleMode, SystemSettingsStore,
     STORE_ALL_CAPS,
 };
 use crate::ui::tokens::{LocaleId, TextScale, ThemeId, HANOIP_HEIGHT, HANOIP_WIDTH};
@@ -72,7 +74,7 @@ pub struct IndosShellState {
     pub today_utc_sec: i64,
     pub today_valid: bool,
     pub persisted_boot_count: u64,
-    pub persist_dirty_flags: u8,
+    pub persist_dirty_flags: u16,
     pub persist_save_seq: u32,
     pub launcher_category: LauncherCategory,
     pub launcher_search_open: bool,
@@ -104,6 +106,53 @@ pub struct IndosShellState {
     pub pending_wifi_hw_disconnect: bool,
     pub pending_bt_hw_disconnect: bool,
     pub pending_haptic_pulse: bool,
+    pub audio_svc: AudioServiceState,
+    pub pending_audio_policy_sync: bool,
+    pub pending_audio_test_chime: bool,
+    pub battery: BatteryStatusSnapshot,
+    pub alarms: crate::ui::alarm::AlarmSchedulerState,
+    pub screenshots: crate::ui::screenshot::ScreenshotState,
+    pub location: crate::ui::location::LocationState,
+    pub music: crate::ui::music::MusicPlayerState,
+    pub phone: crate::ui::phone::PhoneAppState,
+    pub messages: crate::ui::messages::MessagesAppState,
+    pub store: crate::ui::store::IndStoreState,
+    pub camera: crate::ui::camera::CameraState,
+    pub pending_battery_refresh: bool,
+    pub pending_location_probe: bool,
+    pub pending_music_scan: bool,
+    pub pending_phone_dial: bool,
+    pub pending_phone_end: bool,
+    pub pending_msg_send: bool,
+    pub pending_store_install: Option<(usize, u16)>,
+    pub pending_store_uninstall: Option<usize>,
+    pub pending_store_tamper_test: bool,
+    pub pending_camera_probe: bool,
+    pub pending_camera_capture: bool,
+    pub pending_camera_diag_capture: bool,
+    pub pending_camera_delete_name: Option<([u8; 24], u8)>,
+    pub last_batt_alert_notified: BatteryAlertLevel,
+    pub pending_alarm_ring: Option<(u32, RingtoneId)>,
+    pub pending_alarm_stop: bool,
+    pub pending_screenshot_capture: bool,
+    pub pending_screenshot_delete_name: Option<([u8; 24], u8)>,
+    pub motion: crate::ui::motion::MotionState,
+    pub learner: crate::ui::companion::BehaviorLearnerState,
+    pub companion: crate::ui::companion::CompanionState,
+    pub calc_mem_val: f64,
+    pub calc_has_mem: bool,
+    pub calc_copied_until_ms: u64,
+    pub store_category: crate::ui::store::StoreCategory,
+    pub store_search_query: [u8; 24],
+    pub store_search_len: usize,
+    pub store_search_open: bool,
+    pub store_security_expanded: bool,
+    pub store_detail_return_tab: crate::ui::store::StoreTab,
+    pub drag_prev_x: u32,
+    pub drag_prev_y: u32,
+    pub drag_prev_ms: u64,
+    pub drag_vel_x: i32,
+    pub drag_vel_y: i32,
 }
 
 impl IndosShellState {
@@ -213,6 +262,53 @@ impl IndosShellState {
             pending_wifi_hw_disconnect: false,
             pending_bt_hw_disconnect: false,
             pending_haptic_pulse: false,
+            audio_svc: AudioServiceState::new(),
+            pending_audio_policy_sync: false,
+            pending_audio_test_chime: false,
+            battery: BatteryStatusSnapshot::unavailable(),
+            alarms: crate::ui::alarm::AlarmSchedulerState::new(),
+            screenshots: crate::ui::screenshot::ScreenshotState::new(),
+            location: crate::ui::location::LocationState::new(),
+            music: crate::ui::music::MusicPlayerState::new(),
+            phone: crate::ui::phone::PhoneAppState::new(),
+            messages: crate::ui::messages::MessagesAppState::new(),
+            store: crate::ui::store::IndStoreState::new(),
+            camera: crate::ui::camera::CameraState::new(),
+            pending_battery_refresh: false,
+            pending_location_probe: false,
+            pending_music_scan: false,
+            pending_phone_dial: false,
+            pending_phone_end: false,
+            pending_msg_send: false,
+            pending_store_install: None,
+            pending_store_uninstall: None,
+            pending_store_tamper_test: false,
+            pending_camera_probe: false,
+            pending_camera_capture: false,
+            pending_camera_diag_capture: false,
+            pending_camera_delete_name: None,
+            last_batt_alert_notified: BatteryAlertLevel::Normal,
+            pending_alarm_ring: None,
+            pending_alarm_stop: false,
+            pending_screenshot_capture: false,
+            pending_screenshot_delete_name: None,
+            motion: crate::ui::motion::MotionState::new(),
+            learner: crate::ui::companion::BehaviorLearnerState::new(),
+            companion: crate::ui::companion::CompanionState::new(),
+            calc_mem_val: 0.0,
+            calc_has_mem: false,
+            calc_copied_until_ms: 0,
+            store_category: crate::ui::store::StoreCategory::All,
+            store_search_query: [0u8; 24],
+            store_search_len: 0,
+            store_search_open: false,
+            store_security_expanded: false,
+            store_detail_return_tab: crate::ui::store::StoreTab::Catalog,
+            drag_prev_x: 0,
+            drag_prev_y: 0,
+            drag_prev_ms: 0,
+            drag_vel_x: 0,
+            drag_vel_y: 0,
         }
     }
 
@@ -242,6 +338,7 @@ impl IndosShellState {
         self.locked = true;
         self.prev_screen = self.screen;
         self.screen = ShellScreen::LockScreen;
+        self.motion.on_lock_transition(self.last_mono_ms, self.settings.reduced_motion());
         self.runtime.move_foreground_to_background();
         self.focus_idx = 0;
         self.captured_target_idx = None;
@@ -262,6 +359,7 @@ impl IndosShellState {
         self.focus_idx = 0;
         self.captured_target_idx = None;
         self.transition_frames = if self.settings.reduced_motion() { 0 } else { 1 };
+        self.motion.on_lock_transition(self.last_mono_ms, self.settings.reduced_motion());
         self.status_banner = "Unlocked";
         self.full_dirty = true;
     }
@@ -318,8 +416,23 @@ impl IndosShellState {
     }
 
     pub fn sync_time_tick(&mut self, snap: &SystemSnapshot) {
+        let sec_changed = snap.uptime_sec != self.clock_sec;
         self.clock_sec = snap.uptime_sec;
         self.last_mono_ms = snap.monotonic_ms;
+        if sec_changed {
+            if self.music.is_playing {
+                self.music.tick_1s();
+                self.full_dirty = true;
+            }
+            if self.phone.in_call {
+                self.phone.call_elapsed_sec = self.phone.call_elapsed_sec.saturating_add(1);
+                self.full_dirty = true;
+            }
+            if self.camera.is_recording {
+                self.camera.tick_1s();
+                self.full_dirty = true;
+            }
+        }
         self.last_hw_epoch_sec = snap.wall_epoch_sec;
         self.last_hw_valid = snap.wall_source.is_valid_wall_clock();
         self.wifi_hw_ready = snap.wifi_driver_ready;
@@ -336,6 +449,22 @@ impl IndosShellState {
         );
         self.audio_hw_ready = snap.audio_driver_ready;
         self.haptics_hw_ready = snap.haptics_driver_ready;
+        self.audio_svc.update_hardware_probe(
+            snap.aw882xx_chip_id,
+            None,
+            snap.wired_headset_present,
+            self.bluetooth.phase == crate::ui::connectivity::BtRadioPhase::Connected,
+            snap.audio_dtb_present,
+            snap.audio_driver_ready,
+        );
+        self.audio_svc.sync_policy(
+            self.settings.sound_mode(),
+            self.settings.stream_volume(AudioStreamKind::Media),
+            self.settings.stream_volume(AudioStreamKind::Ring),
+            self.settings.stream_volume(AudioStreamKind::Alarm),
+            self.settings.audio_route(),
+        );
+        let _ = self.audio_svc.tick(snap.monotonic_ms);
         let (wall_epoch, _, wall_src) = self.resolve_wall_time(snap);
         let wall_valid = wall_src.is_valid_wall_clock();
         self.today_utc_sec = wall_epoch;
@@ -387,6 +516,92 @@ impl IndosShellState {
                 None,
             );
             self.status_banner = "Timer expired";
+            self.full_dirty = true;
+        }
+        self.battery = snap.battery;
+        if snap.battery.telemetry_valid {
+            match snap.battery.alert_level {
+                BatteryAlertLevel::Critical
+                    if self.last_batt_alert_notified != BatteryAlertLevel::Critical =>
+                {
+                    self.last_batt_alert_notified = BatteryAlertLevel::Critical;
+                    let _ = self.notifications.post(
+                        CAP_NOTIFY_POST,
+                        "indos.battery",
+                        "Battery",
+                        NotifPriority::Critical,
+                        snap.uptime_sec,
+                        "Critical Battery (<=5%)",
+                        "Connect charger immediately",
+                        None,
+                    );
+                    self.full_dirty = true;
+                }
+                BatteryAlertLevel::Low
+                    if self.last_batt_alert_notified == BatteryAlertLevel::Normal =>
+                {
+                    self.last_batt_alert_notified = BatteryAlertLevel::Low;
+                    let _ = self.notifications.post(
+                        CAP_NOTIFY_POST,
+                        "indos.battery",
+                        "Battery",
+                        NotifPriority::High,
+                        snap.uptime_sec,
+                        "Low Battery (<=15%)",
+                        "Connect USB/AC charger soon",
+                        None,
+                    );
+                    self.full_dirty = true;
+                }
+                BatteryAlertLevel::Normal => {
+                    if snap.battery.charging_state.is_charging()
+                        || snap.battery.soc_pct.is_some_and(|p| p >= 20)
+                    {
+                        self.last_batt_alert_notified = BatteryAlertLevel::Normal;
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.alarms.wake_cap = snap.alarm_wake_cap;
+        self.alarms.pm6150_alarm_ctl_raw = snap.pm6150_alarm_ctl_raw;
+        if let Some(ev) = self.alarms.tick(
+            wall_epoch,
+            wall_valid,
+            self.settings.timezone().offset_sec(),
+        ) {
+            let _ = self.audio_svc.request_playback(
+                AudioClientKind::ClockAlarm,
+                AudioStreamKind::Alarm,
+                Some(ev.ringtone),
+                snap.monotonic_ms,
+                30_000,
+            );
+            self.pending_alarm_ring = Some((ev.id, ev.ringtone));
+            if self.haptics_hw_ready {
+                self.pending_haptic_pulse = true;
+            }
+            let mut abuf = [0u8; 32];
+            let mut n = 0usize;
+            for &b in ev.label_str().as_bytes() {
+                if n < abuf.len() {
+                    abuf[n] = b;
+                    n += 1;
+                }
+            }
+            let title = if ev.is_snooze { "Snoozed Alarm" } else { "Alarm Ringing" };
+            let body = core::str::from_utf8(&abuf[..n]).unwrap_or("Scheduled Alarm");
+            let _ = self.notifications.post(
+                CAP_NOTIFY_POST,
+                "indos.clock",
+                "Clock Alarm",
+                NotifPriority::Critical,
+                snap.uptime_sec,
+                title,
+                body,
+                None,
+            );
+            self.status_banner = "ALARM RINGING - Snooze or Dismiss";
             self.full_dirty = true;
         }
     }
@@ -599,11 +814,62 @@ impl IndosShellState {
         }
         self.prev_screen = self.screen;
         self.screen = next;
+        let hour = self.current_local_hour();
+        if let Some(learn_idx) = Self::screen_to_learn_idx(next) {
+            self.learner.record_app_open(learn_idx, hour);
+        }
+        self.motion.on_screen_push(self.last_mono_ms, self.settings.reduced_motion());
         self.sync_runtime_screen();
         self.focus_idx = 0;
         self.captured_target_idx = None;
         self.transition_frames = if self.settings.reduced_motion() { 0 } else { 1 };
         self.full_dirty = true;
+    }
+
+    pub fn current_local_hour(&self) -> u8 {
+        let local_sec = self.today_utc_sec.saturating_add(self.settings.timezone().offset_sec() as i64);
+        let day_sec = local_sec.rem_euclid(86_400);
+        (day_sec / 3_600) as u8
+    }
+
+    pub const fn screen_to_learn_idx(scr: ShellScreen) -> Option<usize> {
+        match scr {
+            ShellScreen::PhoneApp => Some(0),
+            ShellScreen::MessagesApp => Some(1),
+            ShellScreen::CameraApp => Some(2),
+            ShellScreen::MusicApp => Some(3),
+            ShellScreen::StoreApp => Some(4),
+            ShellScreen::CalculatorApp => Some(5),
+            ShellScreen::ClockApp => Some(6),
+            ShellScreen::CalendarApp => Some(7),
+            ShellScreen::ContactsApp => Some(8),
+            ShellScreen::NotesApp => Some(9),
+            ShellScreen::Settings => Some(10),
+            ShellScreen::WhyExplorer => Some(11),
+            _ => None,
+        }
+    }
+
+    pub const fn learn_idx_to_screen(idx: usize) -> ShellScreen {
+        match idx {
+            0 => ShellScreen::PhoneApp,
+            1 => ShellScreen::MessagesApp,
+            2 => ShellScreen::CameraApp,
+            3 => ShellScreen::MusicApp,
+            4 => ShellScreen::StoreApp,
+            5 => ShellScreen::CalculatorApp,
+            6 => ShellScreen::ClockApp,
+            7 => ShellScreen::CalendarApp,
+            8 => ShellScreen::ContactsApp,
+            9 => ShellScreen::NotesApp,
+            10 => ShellScreen::Settings,
+            11 => ShellScreen::WhyExplorer,
+            _ => ShellScreen::Home,
+        }
+    }
+
+    pub fn store_search_str(&self) -> &str {
+        core::str::from_utf8(&self.store_search_query[..self.store_search_len]).unwrap_or("")
     }
 
     pub fn navigate_back(&mut self) {
@@ -718,6 +984,7 @@ impl IndosShellState {
         self.focus_idx = 0;
         self.captured_target_idx = None;
         self.transition_frames = if self.settings.reduced_motion() { 0 } else { 1 };
+        self.motion.on_screen_pop(self.last_mono_ms, self.settings.reduced_motion());
         self.full_dirty = true;
     }
 
@@ -743,6 +1010,7 @@ impl IndosShellState {
         self.captured_target_idx = None;
         if self.prev_screen != ShellScreen::Home {
             self.transition_frames = if self.settings.reduced_motion() { 0 } else { 1 };
+            self.motion.on_screen_pop(self.last_mono_ms, self.settings.reduced_motion());
         }
         self.status_banner = "Welcome to Ind OS";
         self.full_dirty = true;

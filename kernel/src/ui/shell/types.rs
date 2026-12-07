@@ -15,7 +15,7 @@ use crate::ui::tokens::{
     LocaleId, ThemeId, HANOIP_HEIGHT, HANOIP_WIDTH, STATUS_BAR_H,
 };
 
-pub const MAX_UI_TARGETS: usize = 64;
+pub const MAX_UI_TARGETS: usize = 80;
 pub const LAUNCHER_QUERY_CAP: usize = 20;
 pub const NAV_STACK_DEPTH: usize = 16;
 pub const TOUCH_TRACE_CAP: usize = 48;
@@ -54,8 +54,15 @@ pub enum ShellScreen {
     CalculatorApp,
     CalendarApp,
     ContactsApp,
+    MusicApp,
+    PhoneApp,
+    MessagesApp,
+    StoreApp,
+    CameraApp,
+    Screenshots,
     LockScreen,
     PowerOptions,
+    Companion,
 }
 
 impl ShellScreen {
@@ -77,8 +84,15 @@ impl ShellScreen {
             Self::CalculatorApp => "Calc",
             Self::CalendarApp => "Cal",
             Self::ContactsApp => "Contacts",
+            Self::MusicApp => "Music",
+            Self::PhoneApp => "Phone",
+            Self::MessagesApp => "Messages",
+            Self::StoreApp => "Ind Store",
+            Self::CameraApp => "Camera",
+            Self::Screenshots => "Shots",
             Self::LockScreen => "Lock",
             Self::PowerOptions => "Power",
+            Self::Companion => "Companion",
         }
     }
 
@@ -100,8 +114,15 @@ impl ShellScreen {
             (LocaleId::Hindi, Self::CalculatorApp) => "कैलकुलेटर",
             (LocaleId::Hindi, Self::CalendarApp) => "कैलेंडर",
             (LocaleId::Hindi, Self::ContactsApp) => "संपर्क",
+            (LocaleId::Hindi, Self::MusicApp) => "संगीत",
+            (LocaleId::Hindi, Self::PhoneApp) => "फ़ोन",
+            (LocaleId::Hindi, Self::MessagesApp) => "संदेश",
+            (LocaleId::Hindi, Self::StoreApp) => "इंड स्टोर",
+            (LocaleId::Hindi, Self::CameraApp) => "कैमरा",
+            (LocaleId::Hindi, Self::Screenshots) => "स्क्रीनशॉट",
             (LocaleId::Hindi, Self::LockScreen) => "लॉक स्क्रीन",
             (LocaleId::Hindi, Self::PowerOptions) => "पावर विकल्प",
+            (LocaleId::Hindi, Self::Companion) => "साथी",
             (LocaleId::Tamil, Self::Home) => "முகப்பு",
             (LocaleId::Tamil, Self::AppLauncher) => "செயலிகள்",
             (LocaleId::Tamil, Self::QuickSettings) => "விரைவு",
@@ -118,8 +139,15 @@ impl ShellScreen {
             (LocaleId::Tamil, Self::CalculatorApp) => "கணிப்பான்",
             (LocaleId::Tamil, Self::CalendarApp) => "நாட்காட்டி",
             (LocaleId::Tamil, Self::ContactsApp) => "தொடர்புகள்",
+            (LocaleId::Tamil, Self::MusicApp) => "இசை",
+            (LocaleId::Tamil, Self::PhoneApp) => "தொலைபேசி",
+            (LocaleId::Tamil, Self::MessagesApp) => "செய்திகள்",
+            (LocaleId::Tamil, Self::StoreApp) => "இந்த் ஸ்டோர்",
+            (LocaleId::Tamil, Self::CameraApp) => "கேமரா",
+            (LocaleId::Tamil, Self::Screenshots) => "திரைப்படம்",
             (LocaleId::Tamil, Self::LockScreen) => "பூட்டு திரை",
             (LocaleId::Tamil, Self::PowerOptions) => "சக்தி நிலை",
+            (LocaleId::Tamil, Self::Companion) => "துணைவர்",
             (_, Self::Home) => "Ind OS",
             (_, Self::AppLauncher) => "Applications",
             (_, Self::QuickSettings) => "Quick Settings",
@@ -136,13 +164,20 @@ impl ShellScreen {
             (_, Self::CalculatorApp) => "Calculator",
             (_, Self::CalendarApp) => "Calendar",
             (_, Self::ContactsApp) => "Contacts",
+            (_, Self::MusicApp) => "Music",
+            (_, Self::PhoneApp) => "Phone",
+            (_, Self::MessagesApp) => "Messages",
+            (_, Self::StoreApp) => "Ind Store",
+            (_, Self::CameraApp) => "Camera",
+            (_, Self::Screenshots) => "Screenshots",
             (_, Self::LockScreen) => "Lock Screen",
             (_, Self::PowerOptions) => "Power & Restart",
+            (_, Self::Companion) => "Ind Companion",
         }
     }
 }
 
-pub const ALL_SHELL_SCREENS: [ShellScreen; 18] = [
+pub const ALL_SHELL_SCREENS: [ShellScreen; 25] = [
     ShellScreen::Home,
     ShellScreen::AppLauncher,
     ShellScreen::QuickSettings,
@@ -159,8 +194,15 @@ pub const ALL_SHELL_SCREENS: [ShellScreen; 18] = [
     ShellScreen::CalculatorApp,
     ShellScreen::CalendarApp,
     ShellScreen::ContactsApp,
+    ShellScreen::MusicApp,
+    ShellScreen::PhoneApp,
+    ShellScreen::MessagesApp,
+    ShellScreen::StoreApp,
+    ShellScreen::CameraApp,
+    ShellScreen::Screenshots,
     ShellScreen::LockScreen,
     ShellScreen::PowerOptions,
+    ShellScreen::Companion,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -366,6 +408,110 @@ pub enum UiAction {
     StepStreamVolume(AudioStreamKind, i8),
     SetSoundMode(SoundMode),
     SelectAudioRoute(AudioOutputRoute),
+    TestAudioChime,
+    RefreshBatteryStatus,
+    AlarmOpenNew,
+    AlarmOpenEdit(u32),
+    AlarmToggleEnabled(u32),
+    AlarmDelete(u32),
+    AlarmStepPage(i8),
+    AlarmAdjustHour(i8),
+    AlarmAdjustMin(i8),
+    AlarmToggleDay(u8),
+    AlarmCycleLabel,
+    AlarmToggleLabelKeyboard,
+    AlarmCycleRingtone,
+    AlarmCycleSnooze,
+    AlarmSaveDraft,
+    AlarmCancelEdit,
+    AlarmSnoozeRinging,
+    AlarmDismissRinging,
+    CaptureScreenshotQuick,
+    CaptureScreenshotNow,
+    ScreenshotCycleFormat,
+    ScreenshotCycleLocation,
+    ScreenshotToggleNotify,
+    ScreenshotTogglePreview,
+    ScreenshotCycleShortcut,
+    ScreenshotOpenGallery,
+    ScreenshotSelectEntry(u32),
+    ScreenshotDeleteEntry(u32),
+    LocationToggleMaster,
+    LocationCycleMode,
+    LocationToggleAppPerm(crate::ui::location::LocationAppId),
+    LocationRequestProbeFix,
+    MusicSetTab(crate::ui::music::MusicTab),
+    MusicPlayPause,
+    MusicStop,
+    MusicNext,
+    MusicPrev,
+    MusicSelectTrack(u32),
+    MusicToggleFavorite,
+    MusicCycleRepeat,
+    MusicToggleShuffle,
+    MusicCyclePlaylist,
+    MusicScanMedia,
+    PhoneSetTab(crate::ui::phone::PhoneTab),
+    PhoneDialDigit(u8),
+    PhoneDialBackspace,
+    PhoneDialClear,
+    PhoneDialCall,
+    PhoneCallLogIdx(usize),
+    PhoneEndCall,
+    PhoneToggleMute,
+    PhoneToggleSpeaker,
+    PhoneClearLog,
+    MsgOpenCompose,
+    MsgOpenThread(usize),
+    MsgBackToThreads,
+    MsgSetField(crate::ui::messages::MsgField),
+    MsgSendDraft,
+    MsgSimulateIncomingSample,
+    MsgDeleteThread,
+    StoreSetTab(crate::ui::store::StoreTab),
+    StoreSelectPkg(usize),
+    StoreBeginInstall(usize),
+    StoreTogglePendingPerm(u16),
+    StoreConfirmInstall,
+    StoreCancelPrompt,
+    StoreUninstallPkg(usize),
+    StoreLaunchPkg(usize),
+    StoreToggleInstalledPerm(usize, u16),
+    StoreTestTamperReject,
+    CameraSetMode(crate::ui::camera::CameraMode),
+    CameraToggleFacing,
+    CameraCycleFlash,
+    CameraStepZoom,
+    CameraToggleGrid,
+    CameraToggleGeotag,
+    CameraCapturePhoto,
+    CameraToggleRecordVideo,
+    CameraCaptureDiagnosticPattern,
+    CameraSelectEntry(u32),
+    CameraDeleteEntry(u32),
+    CameraProbeHardware,
+    CameraSetZoom(u16),
+    OpenCompanion,
+    CompanionPreset(usize),
+    CompanionToggleKeyboard,
+    CompanionKeyChar(u8),
+    CompanionBackspace,
+    CompanionSubmit,
+    CompanionClear,
+    CompanionRunFollowUp,
+    LearnerToggleEnable,
+    LearnerTogglePause,
+    LearnerClearAll,
+    CalcMemoryOp(u8),
+    MusicSeekDelta(i32),
+    StoreOpenDetail(usize),
+    StoreSetCategory(crate::ui::store::StoreCategory),
+    StoreToggleSecurity,
+    StoreToggleSearch,
+    StoreSearchChar(u8),
+    StoreSearchBackspace,
+    StoreSearchClear,
+    PhoneSelectContactIdx(usize),
     ShowUnavailable(&'static str),
     LockDevice,
     UnlockDevice,
@@ -407,7 +553,7 @@ pub struct LauncherAppEntry {
     pub badge_slot: Option<AppSlot>,
 }
 
-pub const LAUNCHER_CATALOG_LEN: usize = 14;
+pub const LAUNCHER_CATALOG_LEN: usize = 19;
 pub const LAUNCHER_CATALOG: [LauncherAppEntry; LAUNCHER_CATALOG_LEN] = [
     LauncherAppEntry {
         title: "Clock",
@@ -458,6 +604,56 @@ pub const LAUNCHER_CATALOG: [LauncherAppEntry; LAUNCHER_CATALOG_LEN] = [
         icon: AppIconKind::Notes,
         action: UiAction::OpenApp(AppSlot::Notes),
         badge_slot: Some(AppSlot::Notes),
+    },
+    LauncherAppEntry {
+        title: "Music",
+        short_label: "Music",
+        subtitle: "Native WAV/FLAC audio & playlists",
+        keywords: "music audio song player wav flac playlist",
+        category: LauncherCategory::Everyday,
+        icon: AppIconKind::Music,
+        action: UiAction::OpenApp(AppSlot::Music),
+        badge_slot: Some(AppSlot::Music),
+    },
+    LauncherAppEntry {
+        title: "Phone",
+        short_label: "Phone",
+        subtitle: "Dialer keypad, call log & voice",
+        keywords: "phone dialer call voice sim modem keypad",
+        category: LauncherCategory::Everyday,
+        icon: AppIconKind::Phone,
+        action: UiAction::OpenApp(AppSlot::Phone),
+        badge_slot: Some(AppSlot::Phone),
+    },
+    LauncherAppEntry {
+        title: "Messages",
+        short_label: "Messages",
+        subtitle: "SMS threads & messaging",
+        keywords: "messages sms text chat inbox compose thread",
+        category: LauncherCategory::Everyday,
+        icon: AppIconKind::Messages,
+        action: UiAction::OpenApp(AppSlot::Messages),
+        badge_slot: Some(AppSlot::Messages),
+    },
+    LauncherAppEntry {
+        title: "Ind Store",
+        short_label: "Ind Store",
+        subtitle: "Signed native apps & permission control",
+        keywords: "ind store apps packages install ipk market",
+        category: LauncherCategory::Everyday,
+        icon: AppIconKind::IndStore,
+        action: UiAction::OpenApp(AppSlot::IndStore),
+        badge_slot: Some(AppSlot::IndStore),
+    },
+    LauncherAppEntry {
+        title: "Camera",
+        short_label: "Camera",
+        subtitle: "Photo, video, flash & gallery",
+        keywords: "camera photo video flash shutter lens gallery",
+        category: LauncherCategory::Everyday,
+        icon: AppIconKind::Camera,
+        action: UiAction::OpenApp(AppSlot::Camera),
+        badge_slot: Some(AppSlot::Camera),
     },
     LauncherAppEntry {
         title: "Settings",
@@ -848,6 +1044,8 @@ pub struct SystemSnapshot {
     pub wifi_status_label: &'static str,
     pub wifi_stage_detail: &'static str,
     pub wifi_power_on: bool,
+    pub wifi_ipv4: [u8; 4],
+    pub wifi_dhcp_bound: bool,
     pub bt_dtb_present: bool,
     pub bt_driver_ready: bool,
     pub bt_hw_initializing: bool,
@@ -858,6 +1056,9 @@ pub struct SystemSnapshot {
     pub bt_stage_detail: &'static str,
     pub bt_power_on: bool,
     pub bt_fw_loaded: bool,
+    pub bt_connected: bool,
+    pub bt_edl_soc_id: u32,
+    pub bt_hci_version: u8,
     pub wireless_power_summary: &'static str,
     pub rpmh_diag_tuple: (u32, u32, u32, u32),
     pub bt_diag_tuple: (u32, u32, u32, u32),
@@ -871,9 +1072,35 @@ pub struct SystemSnapshot {
     pub audio_dtb_present: bool,
     pub audio_driver_ready: bool,
     pub audio_status_label: &'static str,
+    pub audio_hw_path: crate::ui::audio_service::AudioHardwarePath,
+    pub audio_playback_state: crate::ui::audio_service::AudioPlaybackState,
+    pub audio_frames_mixed: u32,
+    pub audio_spectrum_bands: [u8; 8],
+    pub aw882xx_chip_id: Option<u16>,
+    pub wired_headset_present: bool,
+    pub battery: crate::ui::battery::BatteryStatusSnapshot,
+    pub location_hw: crate::ui::location::LocationHardwareStatus,
+    pub camera_hw: crate::ui::camera::CameraHwSnapshot,
+    pub modem_voice_online: bool,
+    pub modem_wms_online: bool,
+    pub modem_sim_ready: bool,
+    pub modem_signal_dbm: Option<i16>,
+    pub modem_status_label: &'static str,
+    pub alarm_wake_cap: crate::ui::alarm::AlarmWakeCapability,
+    pub pm6150_alarm_ctl_raw: u8,
     pub haptics_dtb_present: bool,
     pub haptics_driver_ready: bool,
     pub haptics_status_label: &'static str,
+    pub disp_active_fb: u32,
+    pub disp_shadow_active: bool,
+    pub disp_vig0_addr: u32,
+    pub disp_vig0_out: u32,
+    pub disp_dma0_addr: u32,
+    pub disp_dma0_out: u32,
+    pub disp_lm0_out: u32,
+    pub disp_stride_bytes: u16,
+    pub disp_src_format: u32,
+    pub free_ram_kib: u32,
 }
 
 pub const DMA_FLAG_ALIGNED_1K: u8 = 1 << 0;
@@ -1059,6 +1286,8 @@ impl SystemSnapshot {
             wifi_status_label: "UNPROBED (HOST)",
             wifi_stage_detail: "UNPROBED (HOST)",
             wifi_power_on: false,
+            wifi_ipv4: [0; 4],
+            wifi_dhcp_bound: false,
             bt_dtb_present: false,
             bt_driver_ready: false,
             bt_hw_initializing: false,
@@ -1069,6 +1298,9 @@ impl SystemSnapshot {
             bt_stage_detail: "UNPROBED (HOST)",
             bt_power_on: false,
             bt_fw_loaded: false,
+            bt_connected: false,
+            bt_edl_soc_id: 0,
+            bt_hci_version: 0,
             wireless_power_summary: "RPMh unprobed (HOST)",
             rpmh_diag_tuple: (0, 0, 0, 0),
             bt_diag_tuple: (0, 0, 0, 0),
@@ -1082,9 +1314,35 @@ impl SystemSnapshot {
             audio_dtb_present: false,
             audio_driver_ready: false,
             audio_status_label: "UNPROBED (HOST)",
+            audio_hw_path: crate::ui::audio_service::AudioHardwarePath::Unavailable,
+            audio_playback_state: crate::ui::audio_service::AudioPlaybackState::Idle,
+            audio_frames_mixed: 0,
+            audio_spectrum_bands: [0; 8],
+            aw882xx_chip_id: None,
+            wired_headset_present: false,
+            battery: crate::ui::battery::BatteryStatusSnapshot::unavailable(),
+            location_hw: crate::ui::location::LocationHardwareStatus::unprobed(),
+            camera_hw: crate::ui::camera::CameraHwSnapshot::unprobed(),
+            modem_voice_online: false,
+            modem_wms_online: false,
+            modem_sim_ready: false,
+            modem_signal_dbm: None,
+            modem_status_label: "Modem Offline / No Carrier",
+            alarm_wake_cap: crate::ui::alarm::AlarmWakeCapability::OsRunningOnly,
+            pm6150_alarm_ctl_raw: 0,
             haptics_dtb_present: false,
             haptics_driver_ready: false,
             haptics_status_label: "UNPROBED (HOST)",
+            disp_active_fb: 0x9c00_0000,
+            disp_shadow_active: false,
+            disp_vig0_addr: 0,
+            disp_vig0_out: 0,
+            disp_dma0_addr: 0,
+            disp_dma0_out: 0,
+            disp_lm0_out: 0,
+            disp_stride_bytes: 4320,
+            disp_src_format: 0,
+            free_ram_kib: 0,
         }
     }
 }
@@ -1169,12 +1427,19 @@ pub const fn screen_to_app_slot(screen: ShellScreen) -> Option<AppSlot> {
         ShellScreen::CalculatorApp => Some(AppSlot::Calculator),
         ShellScreen::CalendarApp => Some(AppSlot::Calendar),
         ShellScreen::ContactsApp => Some(AppSlot::Contacts),
+        ShellScreen::MusicApp => Some(AppSlot::Music),
+        ShellScreen::PhoneApp => Some(AppSlot::Phone),
+        ShellScreen::MessagesApp => Some(AppSlot::Messages),
+        ShellScreen::StoreApp => Some(AppSlot::IndStore),
+        ShellScreen::CameraApp => Some(AppSlot::Camera),
         ShellScreen::Home
         | ShellScreen::AppLauncher
         | ShellScreen::QuickSettings
         | ShellScreen::Recents
+        | ShellScreen::Screenshots
         | ShellScreen::LockScreen
-        | ShellScreen::PowerOptions => None,
+        | ShellScreen::PowerOptions
+        | ShellScreen::Companion => None,
     }
 }
 
@@ -1192,19 +1457,40 @@ pub const fn app_slot_to_screen(slot: AppSlot) -> ShellScreen {
         AppSlot::Calculator => ShellScreen::CalculatorApp,
         AppSlot::Calendar => ShellScreen::CalendarApp,
         AppSlot::Contacts => ShellScreen::ContactsApp,
+        AppSlot::Music => ShellScreen::MusicApp,
+        AppSlot::Phone => ShellScreen::PhoneApp,
+        AppSlot::Messages => ShellScreen::MessagesApp,
+        AppSlot::IndStore => ShellScreen::StoreApp,
+        AppSlot::Camera => ShellScreen::CameraApp,
     }
 }
 
-pub const PERSIST_DIRTY_SETTINGS: u8 = 1 << 0;
-pub const PERSIST_DIRTY_CALENDAR: u8 = 1 << 1;
-pub const PERSIST_DIRTY_NOTES: u8 = 1 << 2;
-pub const PERSIST_DIRTY_CLOCK: u8 = 1 << 3;
-pub const PERSIST_DIRTY_CONTACTS: u8 = 1 << 4;
-pub const PERSIST_DIRTY_NETCFG: u8 = 1 << 5;
-pub const PERSIST_DIRTY_ALL: u8 = PERSIST_DIRTY_SETTINGS
+pub const PERSIST_DIRTY_SETTINGS: u16 = 1 << 0;
+pub const PERSIST_DIRTY_CALENDAR: u16 = 1 << 1;
+pub const PERSIST_DIRTY_NOTES: u16 = 1 << 2;
+pub const PERSIST_DIRTY_CLOCK: u16 = 1 << 3;
+pub const PERSIST_DIRTY_CONTACTS: u16 = 1 << 4;
+pub const PERSIST_DIRTY_NETCFG: u16 = 1 << 5;
+pub const PERSIST_DIRTY_ALARMS: u16 = 1 << 6;
+pub const PERSIST_DIRTY_SCREENSHOTS: u16 = 1 << 7;
+pub const PERSIST_DIRTY_LOCATION: u16 = 1 << 8;
+pub const PERSIST_DIRTY_MUSIC: u16 = 1 << 9;
+pub const PERSIST_DIRTY_CALLS: u16 = 1 << 10;
+pub const PERSIST_DIRTY_MSGS: u16 = 1 << 11;
+pub const PERSIST_DIRTY_STORE: u16 = 1 << 12;
+pub const PERSIST_DIRTY_CAMERA: u16 = 1 << 13;
+pub const PERSIST_DIRTY_ALL: u16 = PERSIST_DIRTY_SETTINGS
     | PERSIST_DIRTY_CALENDAR
     | PERSIST_DIRTY_NOTES
     | PERSIST_DIRTY_CLOCK
     | PERSIST_DIRTY_CONTACTS
-    | PERSIST_DIRTY_NETCFG;
+    | PERSIST_DIRTY_NETCFG
+    | PERSIST_DIRTY_ALARMS
+    | PERSIST_DIRTY_SCREENSHOTS
+    | PERSIST_DIRTY_LOCATION
+    | PERSIST_DIRTY_MUSIC
+    | PERSIST_DIRTY_CALLS
+    | PERSIST_DIRTY_MSGS
+    | PERSIST_DIRTY_STORE
+    | PERSIST_DIRTY_CAMERA;
 

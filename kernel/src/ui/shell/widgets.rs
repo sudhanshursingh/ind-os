@@ -14,10 +14,11 @@ use crate::ui::notifications::{
 };
 use crate::ui::tokens::{
     ThemePalette, CARD_GAP_PX, CONTENT_W, HANOIP_WIDTH, MAIN_CANVAS_Y, RADIUS_L, RADIUS_M,
-    RADIUS_S, RADIUS_XL, SCREEN_MARGIN_X,
+    RADIUS_S, RADIUS_XL, SCREEN_MARGIN_X, VIEWPORT_BODY_BOTTOM_Y, VIEWPORT_FOOTER_H,
+    VIEWPORT_FOOTER_Y, viewport_span_h,
 };
 
-pub(super) const NOTIF_VIEW_ROWS: usize = 6;
+pub(super) const NOTIF_VIEW_ROWS: usize = 8;
 
 pub(super) struct PanelListGeom {
     pub(super) card_x: usize,
@@ -36,12 +37,31 @@ pub(super) const PANEL_LIST_GEOM: PanelListGeom = PanelListGeom {
     card_w: 780,
     btn_x: SCREEN_MARGIN_X + 796,
     btn_w: 212,
-    row_h: 184,
-    row_stride: 204,
+    row_h: 192,
+    row_stride: 212,
     header_gap: 100,
     btn_h: 76,
-    empty_h: 200,
+    empty_h: 360,
 };
+
+#[inline]
+pub(super) fn render_viewport_footer<S: PixelSurface + ?Sized>(
+    surf: &mut S,
+    text: &str,
+    pal: &ThemePalette,
+) {
+    crate::ui::components::draw_string_centered_aa(
+        surf,
+        SCREEN_MARGIN_X,
+        VIEWPORT_FOOTER_Y + 6,
+        CONTENT_W,
+        VIEWPORT_FOOTER_H.saturating_sub(12),
+        text,
+        pal.text1,
+        pal.base0,
+        2,
+    );
+}
 
 #[inline]
 pub(super) const fn panel_list_row_y(base_y: usize, row_idx: usize) -> usize {
@@ -385,27 +405,11 @@ pub(super) const fn app_slot_icon(slot: AppSlot) -> AppIconKind {
         AppSlot::Calculator => AppIconKind::Calculator,
         AppSlot::Calendar => AppIconKind::Calendar,
         AppSlot::Contacts => AppIconKind::Contacts,
-    }
-}
-
-pub(super) fn month_short(month: u8) -> &'static str {
-    match month {
-        1 => "JAN", 2 => "FEB", 3 => "MAR", 4 => "APR",
-        5 => "MAY", 6 => "JUN", 7 => "JUL", 8 => "AUG",
-        9 => "SEP", 10 => "OCT", 11 => "NOV", 12 => "DEC",
-        _ => "---",
-    }
-}
-
-pub(super) fn format_day_2digits(day: u8, buf: &mut [u8; 4]) -> &str {
-    let d = day.clamp(1, 99);
-    if d >= 10 {
-        buf[0] = b'0' + (d / 10);
-        buf[1] = b'0' + (d % 10);
-        core::str::from_utf8(&buf[..2]).unwrap_or("01")
-    } else {
-        buf[0] = b'0' + d;
-        core::str::from_utf8(&buf[..1]).unwrap_or("1")
+        AppSlot::Music => AppIconKind::Music,
+        AppSlot::Phone => AppIconKind::Phone,
+        AppSlot::Messages => AppIconKind::Messages,
+        AppSlot::IndStore => AppIconKind::IndStore,
+        AppSlot::Camera => AppIconKind::Camera,
     }
 }
 
@@ -453,20 +457,6 @@ pub(super) fn find_target_by_action_and_label(
     None
 }
 
-pub(super) fn find_target_in_y_range(
-    targets: &[UiTarget],
-    action: UiAction,
-    min_y: u32,
-    max_y: u32,
-) -> Option<(usize, UiTarget)> {
-    for (i, &t) in targets.iter().enumerate() {
-        if t.action == action && t.y >= min_y && t.y <= max_y {
-            return Some((i, t));
-        }
-    }
-    None
-}
-
 pub(super) fn render_keyboard_tray_backdrop<S: PixelSurface + ?Sized>(surf: &mut S, pal: &ThemePalette) {
     fill_rounded_rect(
         surf,
@@ -502,15 +492,6 @@ pub(super) fn format_count_label<'a>(prefix: &str, count: usize, suffix: &str, b
         }
     }
     core::str::from_utf8(&buf[..len]).unwrap_or("")
-}
-
-pub(super) fn find_launcher_body_target(targets: &[UiTarget], action: UiAction) -> Option<(usize, UiTarget)> {
-    for (i, &t) in targets.iter().enumerate() {
-        if t.y >= 410 && t.y < 1700 && t.action == action {
-            return Some((i, t));
-        }
-    }
-    None
 }
 
 pub(super) fn render_notif_panel<S: PixelSurface + ?Sized>(
@@ -566,12 +547,13 @@ pub(super) fn render_notif_panel<S: PixelSurface + ?Sized>(
     let cnt = ui.notifications.collect_visible(&mut items).min(NOTIF_VIEW_ROWS);
     if cnt == 0 {
         let empty_y = start_y + PANEL_LIST_GEOM.header_gap;
+        let fill_h = viewport_span_h(empty_y).min(960).max(PANEL_LIST_GEOM.empty_h);
         draw_elevated_card(
             surf,
             PANEL_LIST_GEOM.card_x,
             empty_y,
             CONTENT_W,
-            PANEL_LIST_GEOM.empty_h,
+            fill_h,
             RADIUS_L,
             pal.base1,
             false,
@@ -586,10 +568,18 @@ pub(super) fn render_notif_panel<S: PixelSurface + ?Sized>(
         let hint = if ui.notifications.dnd_enabled {
             "Only Critical system alerts interrupt DND"
         } else {
-            "Genuine OS & hardware notices appear here"
+            "OS updates, messages, alarms & security notices appear here"
         };
         draw_string_aa(surf, SCREEN_MARGIN_X + 36, empty_y + 48, msg, pal.text0, pal.base1, sc);
         draw_string_aa(surf, SCREEN_MARGIN_X + 36, empty_y + 108, hint, pal.text1, pal.base1, 2);
+        let sum_y = empty_y + fill_h + 24;
+        if sum_y + 180 <= VIEWPORT_BODY_BOTTOM_Y {
+            let sum_h = VIEWPORT_BODY_BOTTOM_Y.saturating_sub(sum_y);
+            draw_elevated_card(surf, SCREEN_MARGIN_X, sum_y, CONTENT_W, sum_h, RADIUS_L, pal.surface_alt, false, false, pal);
+            draw_string_aa(surf, SCREEN_MARGIN_X + 36, sum_y + 36, "Notification & Privacy Summary", pal.text0, pal.surface_alt, sc);
+            draw_string_aa(surf, SCREEN_MARGIN_X + 36, sum_y + 98, "Grouped alerts and signed permission receipts remain inspectable here.", pal.text1, pal.surface_alt, 2);
+        }
+        render_viewport_footer(surf, ui.status_banner, pal);
         return;
     }
 
@@ -627,6 +617,14 @@ pub(super) fn render_notif_panel<S: PixelSurface + ?Sized>(
             );
         }
     }
+    let list_bottom = start_y + PANEL_LIST_GEOM.header_gap + cnt * PANEL_LIST_GEOM.row_stride;
+    if list_bottom + 140 <= VIEWPORT_BODY_BOTTOM_Y {
+        let rem_h = VIEWPORT_BODY_BOTTOM_Y.saturating_sub(list_bottom);
+        draw_elevated_card(surf, SCREEN_MARGIN_X, list_bottom, CONTENT_W, rem_h, RADIUS_L, pal.surface_alt, false, false, pal);
+        draw_string_aa(surf, SCREEN_MARGIN_X + 32, list_bottom + 36, "Notification Center", pal.text0, pal.surface_alt, sc);
+        draw_string_aa(surf, SCREEN_MARGIN_X + 32, list_bottom + 94, "Tap a notice card to mark read, or Dismiss to archive.", pal.text1, pal.surface_alt, 2);
+    }
+    render_viewport_footer(surf, ui.status_banner, pal);
 }
 
 pub(super) fn render_receipts_panel<S: PixelSurface + ?Sized>(
@@ -643,12 +641,13 @@ pub(super) fn render_receipts_panel<S: PixelSurface + ?Sized>(
     let cnt = ui.notifications.collect_active_receipts(&mut recs).min(NOTIF_VIEW_ROWS);
 
     if cnt == 0 {
+        let card_h = viewport_span_h(start_y).min(1120).max(PANEL_LIST_GEOM.empty_h);
         draw_elevated_card(
             surf,
             PANEL_LIST_GEOM.card_x,
             start_y,
             CONTENT_W,
-            PANEL_LIST_GEOM.empty_h,
+            card_h,
             RADIUS_L,
             pal.base1,
             false,
@@ -665,6 +664,14 @@ pub(super) fn render_receipts_panel<S: PixelSurface + ?Sized>(
             pal.base1,
             2,
         );
+        let sum_y = start_y + card_h + 24;
+        if sum_y + 180 <= VIEWPORT_BODY_BOTTOM_Y {
+            let sum_h = VIEWPORT_BODY_BOTTOM_Y.saturating_sub(sum_y);
+            draw_elevated_card(surf, SCREEN_MARGIN_X, sum_y, CONTENT_W, sum_h, RADIUS_L, pal.surface_alt, false, false, pal);
+            draw_string_aa(surf, SCREEN_MARGIN_X + 36, sum_y + 36, "Permission Receipt Log", pal.text0, pal.surface_alt, sc);
+            draw_string_aa(surf, SCREEN_MARGIN_X + 36, sum_y + 98, "Every sensitive access grants an auditable receipt.", pal.text1, pal.surface_alt, 2);
+        }
+        render_viewport_footer(surf, ui.status_banner, pal);
         return;
     }
 
@@ -700,12 +707,20 @@ pub(super) fn render_receipts_panel<S: PixelSurface + ?Sized>(
             );
         }
     }
+    let rec_bottom = start_y + cnt * PANEL_LIST_GEOM.row_stride;
+    if rec_bottom + 140 <= VIEWPORT_BODY_BOTTOM_Y {
+        let rem_h = VIEWPORT_BODY_BOTTOM_Y.saturating_sub(rec_bottom);
+        draw_elevated_card(surf, SCREEN_MARGIN_X, rec_bottom, CONTENT_W, rem_h, RADIUS_L, pal.surface_alt, false, false, pal);
+        draw_string_aa(surf, SCREEN_MARGIN_X + 32, rec_bottom + 36, "Audited Consent History", pal.text0, pal.surface_alt, sc);
+        draw_string_aa(surf, SCREEN_MARGIN_X + 32, rec_bottom + 94, "Receipts confirm security spine approval events.", pal.text1, pal.surface_alt, 2);
+    }
+    render_viewport_footer(surf, ui.status_banner, pal);
 }
 
 pub(super) fn render_brightness_slider_card<S: PixelSurface + ?Sized>(
     surf: &mut S,
     ui: &IndosShellState,
-    snap: &SystemSnapshot,
+    _snap: &SystemSnapshot,
     targets: &[UiTarget],
     card_y: usize,
     compact: bool,
@@ -714,7 +729,7 @@ pub(super) fn render_brightness_slider_card<S: PixelSurface + ?Sized>(
     let sc = ui.text_scale().body_scale();
     let cap = ui.captured_target_idx;
     let k_focus = if ui.pointer_k58 { Some(ui.focus_idx) } else { None };
-    let card_h = if compact { 120 } else { 180 };
+    let card_h = if compact { 128 } else { 180 };
     draw_elevated_card(
         surf,
         SCREEN_MARGIN_X,
@@ -744,12 +759,18 @@ pub(super) fn render_brightness_slider_card<S: PixelSurface + ?Sized>(
         if compact { 2 } else { sc },
     );
 
-    let badge_txt = snap.backlight_hw_label;
+    let level_badge = if pct >= 80 {
+        "High"
+    } else if pct <= 25 {
+        "Low"
+    } else {
+        "Balanced"
+    };
     let badge_h = if compact { 32 } else { 36 };
     let badge_y = if compact { card_y + 10 } else { card_y + 16 };
-    let badge_w = crate::ui::font::measure_str_px(badge_txt, 2) + 32;
+    let badge_w = crate::ui::font::measure_str_px(level_badge, 2) + 32;
     let badge_x = (SCREEN_MARGIN_X + CONTENT_W - 24).saturating_sub(badge_w);
-    draw_pill_badge(surf, badge_x, badge_y, badge_h, badge_txt, pal.surface_alt, pal.text1, 2);
+    draw_pill_badge(surf, badge_x, badge_y, badge_h, level_badge, pal.surface_alt, pal.text1, 2);
 
     if let Some((idx, bm)) = find_target_by_action(targets, UiAction::StepBrightness(-10)) {
         draw_pill_button(
@@ -795,6 +816,11 @@ pub(super) fn render_brightness_slider_card<S: PixelSurface + ?Sized>(
             track_h / 2,
             pal.surface_alt,
         );
+        // Subtle 10% haptic notch ticks along track
+        for step in 1..10usize {
+            let tick_x = bar.x as usize + (bar.w as usize * step) / 10;
+            surf.fill_rect(tick_x, track_y + 4, 2, track_h.saturating_sub(8), pal.border_subtle);
+        }
         let pad = 16usize;
         let usable = (bar.w as usize).saturating_sub(pad * 2).max(1);
         let knob_cx = bar.x as usize + pad + (usable * (pct as usize - 10)) / 90;
@@ -824,22 +850,15 @@ pub(super) fn render_brightness_slider_card<S: PixelSurface + ?Sized>(
     }
 
     if !compact {
-        let mut mbuf = [0u8; 72];
-        let mut mpos = 0usize;
-        push_ascii_slice(&mut mbuf, &mut mpos, "Path: ");
-        push_ascii_slice(&mut mbuf, &mut mpos, snap.backlight_mode_label);
-        push_ascii_slice(&mut mbuf, &mut mpos, " | Safe 10-100% floor");
-        if let Ok(mode_line) = core::str::from_utf8(&mbuf[..mpos]) {
-            draw_string_aa(
-                surf,
-                SCREEN_MARGIN_X + 24,
-                card_y + 142,
-                mode_line,
-                pal.text1,
-                pal.base1,
-                2,
-            );
-        }
+        draw_string_aa(
+            surf,
+            SCREEN_MARGIN_X + 24,
+            card_y + 142,
+            "Drag slider or tap - / + to adjust display backlight",
+            pal.text1,
+            pal.base1,
+            2,
+        );
     }
 }
 
@@ -904,45 +923,18 @@ pub(super) fn wireless_lifecycle_label<'a>(
         return phase_label;
     }
     if initializing {
-        if detail.contains("PIL")
-            || detail.contains("LOADING")
-            || detail.contains("CRBTFW")
-            || detail.contains("NVM")
-            || detail.contains("ELF")
-        {
-            return "Loading firmware";
-        }
-        if detail.contains("WLFW")
-            || detail.contains("GLINK")
-            || detail.contains("QRTR")
-            || detail.contains("HTC")
-            || detail.contains("WMI")
-            || detail.contains("EDL")
-            || detail.contains("HCI")
-        {
-            return "Initializing controller";
-        }
         return "Starting";
     }
     if is_wireless_failure_detail(detail) {
-        return "Failed";
+        return "Connection failed";
     }
-    if !desired_enabled
-        && (detail.contains("powered down")
-            || detail.contains("off")
-            || detail.contains("Off")
-            || detail.contains("POWER"))
-    {
+    if !desired_enabled {
         return "Off";
     }
     if saved_count > 0 {
         return format_count_label("", saved_count, saved_suffix, buf);
     }
-    if !desired_enabled {
-        "Not started"
-    } else {
-        "Starting"
-    }
+    "Starting"
 }
 
 pub(super) fn render_scan_row_card<S: PixelSurface + ?Sized>(
@@ -1010,22 +1002,22 @@ pub(super) fn render_wireless_scan_condition<S: PixelSurface + ?Sized>(
     } else if hw_initializing {
         (
             UiConditionKind::Loading,
-            "Initializing Wireless Controller",
+            "Starting wireless radio",
             status_lbl,
             None,
         )
     } else if !hw_ready {
         (
             UiConditionKind::Unavailable,
-            "Radio Scan Hardware Unavailable",
+            "Radio Unavailable",
             status_lbl,
-            Some("Software preference saved; scan waits for driver readiness"),
+            Some("Preference saved; waiting for radio readiness"),
         )
     } else if !desired_enabled {
         (
             UiConditionKind::Empty,
-            "Radio Preference Turned Off",
-            "Hardware is ready; turn on radio preference to scan",
+            "Radio Turned Off",
+            "Turn on radio above to scan nearby devices",
             Some(idle_hint),
         )
     } else {
@@ -1033,7 +1025,7 @@ pub(super) fn render_wireless_scan_condition<S: PixelSurface + ?Sized>(
             UiConditionKind::Empty,
             "No Nearby Results Yet",
             idle_hint,
-            Some("Tap Scan above to refresh nearby hardware discovery"),
+            Some("Tap Scan above to refresh nearby results"),
         )
     };
     draw_status_state_card(

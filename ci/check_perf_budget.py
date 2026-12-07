@@ -36,6 +36,14 @@ RENDER_FAST_PATH_FILES = [
     "kernel/src/ui/shell/render_settings.rs",
     "kernel/src/ui/shell/render_system.rs",
     "kernel/src/ui/shell/render_apps.rs",
+    "kernel/src/ui/shell/render_apps_media.rs",
+    "kernel/src/ui/shell/render_home_living.rs",
+    "kernel/src/ui/shell/render_companion.rs",
+    "kernel/src/ui/shell/layout_core.rs",
+    "kernel/src/ui/shell/layout_apps_media.rs",
+    "kernel/src/ui/motion.rs",
+    "kernel/src/ui/surfaces.rs",
+    "kernel/src/ui/companion.rs",
 ]
 
 FORBIDDEN_ALLOC_PATTERNS = [

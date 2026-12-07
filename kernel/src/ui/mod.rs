@@ -10,24 +10,42 @@
 #![forbid(unsafe_code)]
 
 pub mod a11y;
+pub mod alarm;
 pub mod app_runtime;
+pub mod audio_service;
+pub mod battery;
 pub mod boot_animation;
 pub mod calculator;
 pub mod calendar;
+pub mod camera;
 pub mod clock;
+pub mod companion;
 pub mod components;
 pub mod connectivity;
 pub mod contacts;
 pub mod font;
 pub mod font_data;
+pub mod location;
 pub mod logo;
 pub mod logo_data;
+pub mod messages;
+pub mod motion;
+pub mod music;
 pub mod notifications;
+pub mod phone;
+pub mod screenshot;
 pub mod security;
 pub mod settings_store;
 pub mod shell;
+pub mod store;
+pub mod surfaces;
 pub mod tokens;
 
+pub use alarm::{
+    AlarmEntry, AlarmError, AlarmFireEvent, AlarmSchedulerState, AlarmView, AlarmWakeCapability,
+    ALARMS_BLOCK_BYTES, DAYS_EVERY_DAY, DAYS_WEEKDAYS, DAYS_WEEKENDS, DAY_FRI, DAY_MON, DAY_SAT,
+    DAY_SUN, DAY_THU, DAY_TUE, DAY_WED, MAX_ALARMS,
+};
 pub use a11y::{
     build_semantic_tree, clamp_zoom, next_zoom_preset, MagnifierViewport, SemanticNode,
     SemanticRole, SemanticTree, SwitchScannerState, MAGNIFIER_MAX_PCT, MAGNIFIER_MIN_PCT,
@@ -74,6 +92,47 @@ pub use shell::{
     tick_active_gesture, ActiveGestureKind, ConfirmModalKind, IndosShellState, LauncherCategory,
     ShellRefreshKind, ShellScreen, SystemSnapshot, UiAction, UiRole, UiTarget, EDGE_SWIPE_ZONE_PX,
     GESTURE_HOLD_RECENTS_MS, MAX_UI_TARGETS, PANEL_DISMISS_THRESHOLD_PX,
+};
+pub use audio_service::{
+    synthesize_tone_frame_s16_le, AudioClientKind, AudioCompletionEvent, AudioError,
+    AudioFocusPriority, AudioHardwarePath, AudioPlaybackState, AudioServiceSnapshot,
+    AudioServiceState, AudioSession, RingtoneId, AUDIO_RING_PCM_SAMPLES,
+};
+pub use battery::{
+    build_battery_snapshot, format_battery_badge, BatteryAlertLevel, BatteryChargingState,
+    BatteryHealth, BatteryStatusSnapshot, ChargingSource, BATTERY_CRITICAL_PCT, BATTERY_LOW_PCT,
+};
+pub use camera::{
+    format_unique_camera_filename, CameraError, CameraFacing, CameraHwSnapshot, CameraMediaEntry,
+    CameraMode, CameraStage, CameraState, CAM_BLOCK_BYTES, CAM_THUMB_H, CAM_THUMB_LEN, CAM_THUMB_W,
+    FlashMode, MAX_CAMERA_ENTRIES,
+};
+pub use location::{
+    format_microdeg, LocationAppId, LocationAuditEntry, LocationError, LocationFixSample,
+    LocationFixState, LocationHardwareStatus, LocationMode, LocationProviderKind, LocationState,
+    LOC_BLOCK_BYTES,
+};
+pub use messages::{
+    MessagesAppState, MessagesView, MsgDeliveryState, MsgField, SmsMessageRecord, MAX_MESSAGES,
+    MSGS_BLOCK_BYTES,
+};
+pub use music::{
+    MusicPlayerState, MusicPlaylistFilter, MusicTab, MusicTrack, RepeatMode, TrackFormat,
+    MAX_MUSIC_TRACKS, MUSIC_BLOCK_BYTES,
+};
+pub use phone::{
+    CallDirection, CallLogEntry, PhoneAppState, PhoneTab, CALLS_BLOCK_BYTES, MAX_CALL_LOG,
+};
+pub use screenshot::{
+    encode_bmp24_from_reader, encode_qoi_from_reader, format_unique_filename,
+    sample_thumbnail_rgb565, ScreenshotEntry, ScreenshotError, ScreenshotFormat,
+    ScreenshotSaveLocation, ScreenshotShortcut, ScreenshotState, MAX_SCREENSHOTS, SHOTS_BLOCK_BYTES,
+    THUMB_H, THUMB_LEN, THUMB_W,
+};
+pub use store::{
+    IndStoreState, InstallVerifyError, StorePackageEntry, StoreTab, IPK_PERM_AUDIO,
+    IPK_PERM_CAMERA, IPK_PERM_LOCATION, IPK_PERM_NETWORK, IPK_PERM_STORAGE, MAX_STORE_PACKAGES,
+    STORE_BLOCK_BYTES,
 };
 pub use boot_animation::{
     render_boot_frame, render_early_zero_splash, BootAct, BootAnimationState,

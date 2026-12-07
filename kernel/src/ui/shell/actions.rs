@@ -9,7 +9,9 @@ use crate::ui::calendar::{CalEditorField, CalView, CalendarEvent, CivilDate};
 use crate::ui::clock::ClockTab;
 use crate::ui::contacts::{ContactField, ContactsView};
 use crate::ui::connectivity::{format_mac_colon, WifiEditorField, WifiView};
-use crate::ui::notifications::{AisSafetyMode, ShadeViewTab, CAP_QUICK_SETTINGS_WRITE};
+use crate::ui::notifications::{
+    AisSafetyMode, NotifPriority, ShadeViewTab, CAP_NOTIFY_POST, CAP_QUICK_SETTINGS_WRITE,
+};
 use crate::ui::settings_store::{
     AudioOutputRoute, ConsentScope, SettingsCategory, SoundMode, StoreError, STORE_ALL_CAPS,
 };
@@ -414,6 +416,110 @@ fn dispatch_modal_action(ui: &mut IndosShellState, modal: ConfirmModalKind, acti
         | UiAction::StepStreamVolume(_, _)
         | UiAction::SetSoundMode(_)
         | UiAction::SelectAudioRoute(_)
+        | UiAction::TestAudioChime
+        | UiAction::RefreshBatteryStatus
+        | UiAction::AlarmOpenNew
+        | UiAction::AlarmOpenEdit(_)
+        | UiAction::AlarmToggleEnabled(_)
+        | UiAction::AlarmDelete(_)
+        | UiAction::AlarmStepPage(_)
+        | UiAction::AlarmAdjustHour(_)
+        | UiAction::AlarmAdjustMin(_)
+        | UiAction::AlarmToggleDay(_)
+        | UiAction::AlarmCycleLabel
+        | UiAction::AlarmToggleLabelKeyboard
+        | UiAction::AlarmCycleRingtone
+        | UiAction::AlarmCycleSnooze
+        | UiAction::AlarmSaveDraft
+        | UiAction::AlarmCancelEdit
+        | UiAction::AlarmSnoozeRinging
+        | UiAction::AlarmDismissRinging
+        | UiAction::CaptureScreenshotQuick
+        | UiAction::CaptureScreenshotNow
+        | UiAction::ScreenshotCycleFormat
+        | UiAction::ScreenshotCycleLocation
+        | UiAction::ScreenshotToggleNotify
+        | UiAction::ScreenshotTogglePreview
+        | UiAction::ScreenshotCycleShortcut
+        | UiAction::ScreenshotOpenGallery
+        | UiAction::ScreenshotSelectEntry(_)
+        | UiAction::ScreenshotDeleteEntry(_)
+        | UiAction::LocationToggleMaster
+        | UiAction::LocationCycleMode
+        | UiAction::LocationToggleAppPerm(_)
+        | UiAction::LocationRequestProbeFix
+        | UiAction::MusicSetTab(_)
+        | UiAction::MusicPlayPause
+        | UiAction::MusicStop
+        | UiAction::MusicNext
+        | UiAction::MusicPrev
+        | UiAction::MusicSelectTrack(_)
+        | UiAction::MusicToggleFavorite
+        | UiAction::MusicCycleRepeat
+        | UiAction::MusicToggleShuffle
+        | UiAction::MusicCyclePlaylist
+        | UiAction::MusicScanMedia
+        | UiAction::PhoneSetTab(_)
+        | UiAction::PhoneDialDigit(_)
+        | UiAction::PhoneDialBackspace
+        | UiAction::PhoneDialClear
+        | UiAction::PhoneDialCall
+        | UiAction::PhoneCallLogIdx(_)
+        | UiAction::PhoneEndCall
+        | UiAction::PhoneToggleMute
+        | UiAction::PhoneToggleSpeaker
+        | UiAction::PhoneClearLog
+        | UiAction::MsgOpenCompose
+        | UiAction::MsgOpenThread(_)
+        | UiAction::MsgBackToThreads
+        | UiAction::MsgSetField(_)
+        | UiAction::MsgSendDraft
+        | UiAction::MsgSimulateIncomingSample
+        | UiAction::MsgDeleteThread
+        | UiAction::StoreSetTab(_)
+        | UiAction::StoreSelectPkg(_)
+        | UiAction::StoreBeginInstall(_)
+        | UiAction::StoreTogglePendingPerm(_)
+        | UiAction::StoreConfirmInstall
+        | UiAction::StoreCancelPrompt
+        | UiAction::StoreUninstallPkg(_)
+        | UiAction::StoreLaunchPkg(_)
+        | UiAction::StoreToggleInstalledPerm(_, _)
+        | UiAction::StoreTestTamperReject
+        | UiAction::CameraSetMode(_)
+        | UiAction::CameraToggleFacing
+        | UiAction::CameraCycleFlash
+        | UiAction::CameraStepZoom
+        | UiAction::CameraToggleGrid
+        | UiAction::CameraToggleGeotag
+        | UiAction::CameraCapturePhoto
+        | UiAction::CameraToggleRecordVideo
+        | UiAction::CameraCaptureDiagnosticPattern
+        | UiAction::CameraSelectEntry(_)
+        | UiAction::CameraDeleteEntry(_)
+        | UiAction::CameraProbeHardware
+        | UiAction::CameraSetZoom(_)
+        | UiAction::OpenCompanion
+        | UiAction::CompanionPreset(_)
+        | UiAction::CompanionToggleKeyboard
+        | UiAction::CompanionKeyChar(_)
+        | UiAction::CompanionBackspace
+        | UiAction::CompanionSubmit
+        | UiAction::CompanionClear
+        | UiAction::CompanionRunFollowUp
+        | UiAction::LearnerToggleEnable
+        | UiAction::LearnerTogglePause
+        | UiAction::LearnerClearAll
+        | UiAction::CalcMemoryOp(_)
+        | UiAction::MusicSeekDelta(_)
+        | UiAction::StoreOpenDetail(_)
+        | UiAction::StoreSetCategory(_)
+        | UiAction::StoreToggleSecurity
+        | UiAction::StoreToggleSearch
+        | UiAction::StoreSearchChar(_)
+        | UiAction::StoreSearchBackspace
+        | UiAction::StoreSearchClear
+        | UiAction::PhoneSelectContactIdx(_)
         | UiAction::ShowUnavailable(_)
         | UiAction::LockDevice
         | UiAction::UnlockDevice
@@ -428,6 +534,11 @@ const fn is_action_allowed_while_locked(action: UiAction) -> bool {
     match action {
         UiAction::UnlockDevice
         | UiAction::LockDevice
+        | UiAction::AlarmSnoozeRinging
+        | UiAction::AlarmDismissRinging
+        | UiAction::MusicPlayPause
+        | UiAction::MusicNext
+        | UiAction::MusicPrev
         | UiAction::NavBack
         | UiAction::OpenScreen(ShellScreen::LockScreen | ShellScreen::PowerOptions)
         | UiAction::RestartDevice
@@ -577,7 +688,106 @@ const fn is_action_allowed_while_locked(action: UiAction) -> bool {
         | UiAction::BtUnpairDevice(_)
         | UiAction::StepStreamVolume(_, _)
         | UiAction::SetSoundMode(_)
-        | UiAction::SelectAudioRoute(_) => false,
+        | UiAction::SelectAudioRoute(_)
+        | UiAction::TestAudioChime
+        | UiAction::RefreshBatteryStatus
+        | UiAction::AlarmOpenNew
+        | UiAction::AlarmOpenEdit(_)
+        | UiAction::AlarmToggleEnabled(_)
+        | UiAction::AlarmDelete(_)
+        | UiAction::AlarmStepPage(_)
+        | UiAction::AlarmAdjustHour(_)
+        | UiAction::AlarmAdjustMin(_)
+        | UiAction::AlarmToggleDay(_)
+        | UiAction::AlarmCycleLabel
+        | UiAction::AlarmToggleLabelKeyboard
+        | UiAction::AlarmCycleRingtone
+        | UiAction::AlarmCycleSnooze
+        | UiAction::AlarmSaveDraft
+        | UiAction::AlarmCancelEdit
+        | UiAction::CaptureScreenshotQuick
+        | UiAction::CaptureScreenshotNow
+        | UiAction::ScreenshotCycleFormat
+        | UiAction::ScreenshotCycleLocation
+        | UiAction::ScreenshotToggleNotify
+        | UiAction::ScreenshotTogglePreview
+        | UiAction::ScreenshotCycleShortcut
+        | UiAction::ScreenshotOpenGallery
+        | UiAction::ScreenshotSelectEntry(_)
+        | UiAction::ScreenshotDeleteEntry(_)
+        | UiAction::LocationToggleMaster
+        | UiAction::LocationCycleMode
+        | UiAction::LocationToggleAppPerm(_)
+        | UiAction::LocationRequestProbeFix
+        | UiAction::MusicSetTab(_)
+        | UiAction::MusicStop
+        | UiAction::MusicSelectTrack(_)
+        | UiAction::MusicToggleFavorite
+        | UiAction::MusicCycleRepeat
+        | UiAction::MusicToggleShuffle
+        | UiAction::MusicCyclePlaylist
+        | UiAction::MusicScanMedia
+        | UiAction::PhoneSetTab(_)
+        | UiAction::PhoneDialDigit(_)
+        | UiAction::PhoneDialBackspace
+        | UiAction::PhoneDialClear
+        | UiAction::PhoneDialCall
+        | UiAction::PhoneCallLogIdx(_)
+        | UiAction::PhoneEndCall
+        | UiAction::PhoneToggleMute
+        | UiAction::PhoneToggleSpeaker
+        | UiAction::PhoneClearLog
+        | UiAction::MsgOpenCompose
+        | UiAction::MsgOpenThread(_)
+        | UiAction::MsgBackToThreads
+        | UiAction::MsgSetField(_)
+        | UiAction::MsgSendDraft
+        | UiAction::MsgSimulateIncomingSample
+        | UiAction::MsgDeleteThread
+        | UiAction::StoreSetTab(_)
+        | UiAction::StoreSelectPkg(_)
+        | UiAction::StoreBeginInstall(_)
+        | UiAction::StoreTogglePendingPerm(_)
+        | UiAction::StoreConfirmInstall
+        | UiAction::StoreCancelPrompt
+        | UiAction::StoreUninstallPkg(_)
+        | UiAction::StoreLaunchPkg(_)
+        | UiAction::StoreToggleInstalledPerm(_, _)
+        | UiAction::StoreTestTamperReject
+        | UiAction::CameraSetMode(_)
+        | UiAction::CameraToggleFacing
+        | UiAction::CameraCycleFlash
+        | UiAction::CameraStepZoom
+        | UiAction::CameraToggleGrid
+        | UiAction::CameraToggleGeotag
+        | UiAction::CameraCapturePhoto
+        | UiAction::CameraToggleRecordVideo
+        | UiAction::CameraCaptureDiagnosticPattern
+        | UiAction::CameraSelectEntry(_)
+        | UiAction::CameraDeleteEntry(_)
+        | UiAction::CameraProbeHardware
+        | UiAction::CameraSetZoom(_)
+        | UiAction::OpenCompanion
+        | UiAction::CompanionPreset(_)
+        | UiAction::CompanionToggleKeyboard
+        | UiAction::CompanionKeyChar(_)
+        | UiAction::CompanionBackspace
+        | UiAction::CompanionSubmit
+        | UiAction::CompanionClear
+        | UiAction::CompanionRunFollowUp
+        | UiAction::LearnerToggleEnable
+        | UiAction::LearnerTogglePause
+        | UiAction::LearnerClearAll
+        | UiAction::CalcMemoryOp(_)
+        | UiAction::MusicSeekDelta(_)
+        | UiAction::StoreOpenDetail(_)
+        | UiAction::StoreSetCategory(_)
+        | UiAction::StoreToggleSecurity
+        | UiAction::StoreToggleSearch
+        | UiAction::StoreSearchChar(_)
+        | UiAction::StoreSearchBackspace
+        | UiAction::StoreSearchClear
+        | UiAction::PhoneSelectContactIdx(_) => false,
     }
 }
 
@@ -636,11 +846,15 @@ pub fn execute_ui_action(
             let next_t = ui.theme().next();
             let res = ui.settings.set_theme(STORE_ALL_CAPS, next_t);
             let lbl = next_t.label();
+            let hr = ui.current_local_hour();
+            ui.learner.record_theme_change(hr);
             apply_settings_persist_result(ui, res, lbl);
         }
         UiAction::SelectTheme(t) => {
             let res = ui.settings.set_theme(STORE_ALL_CAPS, t);
             let lbl = t.label();
+            let hr = ui.current_local_hour();
+            ui.learner.record_theme_change(hr);
             apply_settings_persist_result(ui, res, lbl);
         }
         UiAction::CycleTextScale => {
@@ -658,11 +872,14 @@ pub fn execute_ui_action(
         UiAction::CycleTimezone => {
             let next_tz = ui.settings.timezone().next();
             let res = ui.settings.set_timezone(STORE_ALL_CAPS, next_tz);
+            let wall_utc = ui.today_utc_sec;
+            ui.alarms.reconcile_clock_or_tz_change(wall_utc, next_tz.offset_sec());
             apply_settings_persist_result(ui, res, next_tz.label());
         }
         UiAction::ToggleClock24h => {
             let next_24h = !ui.settings.clock_24h();
             let res = ui.settings.set_clock_24h(STORE_ALL_CAPS, next_24h);
+            ui.motion.on_toggle_change(4, next_24h, ui.last_mono_ms, (36, 424, 1008, 108), ui.settings.reduced_motion());
             apply_settings_persist_result(
                 ui,
                 res,
@@ -673,6 +890,7 @@ pub fn execute_ui_action(
             ui.clock_app.tab = tab;
             ui.status_banner = match tab {
                 ClockTab::Clock => "World & System Clock",
+                ClockTab::Alarm => "Alarm Scheduler (Active OS)",
                 ClockTab::Stopwatch => "Monotonic Stopwatch",
                 ClockTab::Timer => "Countdown Timer",
             };
@@ -687,13 +905,22 @@ pub fn execute_ui_action(
                 // Honest explicit user manual entry anchor (`2026-11-29 06:30:00 UTC` = `12:00:00 IST`)
                 1_795_933_800
             };
-            ui.manual_epoch_override = Some((cur_utc.saturating_add(delta), ui.last_mono_ms));
+            let new_utc = cur_utc.saturating_add(delta);
+            ui.manual_epoch_override = Some((new_utc, ui.last_mono_ms));
+            ui.alarms
+                .reconcile_clock_or_tz_change(new_utc, ui.settings.timezone().offset_sec());
             ui.persist_dirty_flags |= PERSIST_DIRTY_CLOCK;
             ui.status_banner = "Manual wall clock adjusted";
             ui.full_dirty = true;
         }
         UiAction::SyncHardwareRtc => {
             ui.manual_epoch_override = None;
+            if ui.last_hw_valid {
+                ui.alarms.reconcile_clock_or_tz_change(
+                    ui.last_hw_epoch_sec,
+                    ui.settings.timezone().offset_sec(),
+                );
+            }
             ui.persist_dirty_flags |= PERSIST_DIRTY_CLOCK;
             ui.status_banner = if ui.last_hw_valid {
                 "Synced to hardware RTC"
@@ -775,9 +1002,9 @@ pub fn execute_ui_action(
             {
                 ui.mark_region_dirty(DirtyRect {
                     x: SCREEN_MARGIN_X,
-                    y: 324,
+                    y: 288,
                     w: CONTENT_W,
-                    h: 276,
+                    h: 348,
                 });
             } else {
                 ui.full_dirty = true;
@@ -927,12 +1154,14 @@ pub fn execute_ui_action(
             } else {
                 let next_r = ui.reticle_mode().toggle();
                 let res = ui.settings.set_reticle_mode(STORE_ALL_CAPS, next_r);
+                ui.motion.on_toggle_change(5, next_r == crate::ui::settings_store::ShellReticleMode::Always, ui.last_mono_ms, (36, 432, 1008, 116), ui.settings.reduced_motion());
                 apply_settings_persist_result(ui, res, next_r.label());
             }
         }
         UiAction::ToggleReducedMotion => {
             let next_m = !ui.reduced_motion();
             let res = ui.settings.set_reduced_motion(STORE_ALL_CAPS, next_m);
+            ui.motion.on_toggle_change(2, next_m, ui.last_mono_ms, (36, 316, 1008, 116), next_m);
             apply_settings_persist_result(
                 ui,
                 res,
@@ -941,6 +1170,8 @@ pub fn execute_ui_action(
         }
         UiAction::SetSettingsCategory(cat) => {
             ui.settings_category = cat;
+            ui.settings_scroll_y = 0;
+            ui.motion.on_screen_push(ui.last_mono_ms, ui.settings.reduced_motion());
             ui.focus_idx = 0;
             ui.captured_target_idx = None;
             ui.status_banner = cat.title();
@@ -949,6 +1180,7 @@ pub fn execute_ui_action(
         UiAction::ToggleHighContrast => {
             let next_hc = !ui.settings.high_contrast();
             let res = ui.settings.set_high_contrast(STORE_ALL_CAPS, next_hc);
+            ui.motion.on_toggle_change(1, next_hc, ui.last_mono_ms, (36, 316, 1008, 116), ui.settings.reduced_motion());
             apply_settings_persist_result(
                 ui,
                 res,
@@ -994,6 +1226,7 @@ pub fn execute_ui_action(
                     if next_sw {
                         ui.pointer_k58 = true;
                     }
+                    ui.motion.on_toggle_change(3, next_sw, ui.last_mono_ms, (36, 664, 1008, 116), ui.settings.reduced_motion());
                     ui.status_banner = if next_sw {
                         "Switch access scanning active"
                     } else {
@@ -1053,6 +1286,7 @@ pub fn execute_ui_action(
                         scope.label(),
                     );
                     ui.persist_dirty_flags |= PERSIST_DIRTY_SETTINGS;
+                    ui.motion.on_toggle_change(10 + (scope as u32), granted, ui.last_mono_ms, (36, 432, 1008, 600), ui.settings.reduced_motion());
                     ui.status_banner = summary;
                 }
                 Err(e) => ui.status_banner = store_err_banner(e),
@@ -1061,9 +1295,9 @@ pub fn execute_ui_action(
         }
         UiAction::VerifySettingsIntegrity => {
             ui.status_banner = if ui.settings.verify_integrity() {
-                "Store checksum verified (FNV-1a OK)"
+                "Settings integrity verified"
             } else {
-                "Store checksum mismatch detected"
+                "Settings checksum mismatch detected"
             };
             ui.full_dirty = true;
         }
@@ -1349,7 +1583,7 @@ pub fn execute_ui_action(
                     x: 0,
                     y: 196,
                     w: HANOIP_WIDTH,
-                    h: 1516,
+                    h: 2128,
                 });
             } else {
                 ui.full_dirty = true;
@@ -1363,7 +1597,7 @@ pub fn execute_ui_action(
                     x: 0,
                     y: 196,
                     w: HANOIP_WIDTH,
-                    h: 1516,
+                    h: 2128,
                 });
             } else {
                 ui.full_dirty = true;
@@ -1394,10 +1628,19 @@ pub fn execute_ui_action(
             match ui.settings.toggle_silent_mode(STORE_ALL_CAPS) {
                 Ok(silent) => {
                     ui.persist_dirty_flags |= PERSIST_DIRTY_SETTINGS;
+                    sync_audio_policy_state(ui);
+                    let hr = ui.current_local_hour();
+                    ui.learner.record_shortcut_tap(hr);
+                    ui.motion.trigger_hud(
+                        crate::ui::motion::HudKind::SilentMode,
+                        if silent { 0 } else { ui.settings.volume_percent() },
+                        ui.last_mono_ms,
+                        ui.settings.reduced_motion(),
+                    );
                     ui.status_banner = if silent {
-                        "Silent mode active (policy saved; WCD937x codec pending)"
+                        "Silent mode enabled"
                     } else {
-                        "Ring policy active (WCD937x codec pending)"
+                        "Ring mode active"
                     };
                 }
                 Err(e) => ui.status_banner = store_err_banner(e),
@@ -1408,10 +1651,17 @@ pub fn execute_ui_action(
             match ui.settings.adjust_volume_percent(STORE_ALL_CAPS, delta as i16) {
                 Ok(pct) => {
                     ui.persist_dirty_flags |= PERSIST_DIRTY_SETTINGS;
+                    sync_audio_policy_state(ui);
+                    ui.motion.trigger_hud(
+                        crate::ui::motion::HudKind::Volume,
+                        pct,
+                        ui.last_mono_ms,
+                        ui.settings.reduced_motion(),
+                    );
                     ui.status_banner = if pct == 0 {
-                        "Volume 0% (Silent policy; audio driver pending)"
+                        "Volume muted (0%)"
                     } else {
-                        "Volume policy updated (WCD937x codec pending)"
+                        "Volume updated"
                     };
                 }
                 Err(e) => ui.status_banner = store_err_banner(e),
@@ -1420,7 +1670,15 @@ pub fn execute_ui_action(
         }
         UiAction::StepBrightness(delta) => {
             match ui.settings.adjust_brightness_percent(STORE_ALL_CAPS, delta as i16) {
-                Ok(pct) => record_brightness_update(ui, pct),
+                Ok(pct) => {
+                    record_brightness_update(ui, pct);
+                    ui.motion.trigger_hud(
+                        crate::ui::motion::HudKind::Brightness,
+                        pct,
+                        ui.last_mono_ms,
+                        ui.settings.reduced_motion(),
+                    );
+                }
                 Err(e) => {
                     ui.status_banner = store_err_banner(e);
                     ui.full_dirty = true;
@@ -1431,6 +1689,12 @@ pub fn execute_ui_action(
             let cur = ui.settings.brightness_percent();
             let next = if cur >= 100 { 10 } else { cur.saturating_add(10).min(100) };
             set_brightness_pref(ui, next);
+            ui.motion.trigger_hud(
+                crate::ui::motion::HudKind::Brightness,
+                ui.settings.brightness_percent(),
+                ui.last_mono_ms,
+                ui.settings.reduced_motion(),
+            );
         }
         UiAction::ToggleDiagUfsPage => {
             ui.diag_ufs_page = !ui.diag_ufs_page;
@@ -1460,12 +1724,41 @@ pub fn execute_ui_action(
                     }
                     _ => {}
                 }
+            } else if ui.screen == ShellScreen::ClockApp
+                && ui.clock_app.tab == ClockTab::Alarm
+                && ui.alarms.view == crate::ui::alarm::AlarmView::Editor
+                && ui.alarms.draft_editing_label
+            {
+                ui.alarms.push_draft_label_char(ch);
+                ui.full_dirty = true;
+                return;
             } else if ui.screen == ShellScreen::Settings
                 && ui.settings_category == SettingsCategory::Network
                 && ui.wifi.view == WifiView::AddProfile
             {
                 ui.wifi.draft_push_byte(ch);
                 ui.mark_region_dirty(DirtyRect { x: 0, y: 296, w: HANOIP_WIDTH, h: 612 });
+                return;
+            } else if ui.screen == ShellScreen::MessagesApp
+                && matches!(
+                    ui.messages.view,
+                    crate::ui::messages::MessagesView::Compose
+                        | crate::ui::messages::MessagesView::ThreadDetail
+                )
+            {
+                ui.messages.push_char(ch);
+                ui.full_dirty = true;
+                return;
+            } else if ui.screen == ShellScreen::Companion && ui.companion.keyboard_open {
+                ui.companion.push_char(ch);
+                ui.full_dirty = true;
+                return;
+            } else if ui.screen == ShellScreen::StoreApp && ui.store_search_open {
+                if ui.store_search_len < ui.store_search_query.len() {
+                    ui.store_search_query[ui.store_search_len] = ch.to_ascii_lowercase();
+                    ui.store_search_len += 1;
+                }
+                ui.full_dirty = true;
                 return;
             }
             ui.full_dirty = true;
@@ -1485,12 +1778,41 @@ pub fn execute_ui_action(
                     }
                     _ => {}
                 }
+            } else if ui.screen == ShellScreen::ClockApp
+                && ui.clock_app.tab == ClockTab::Alarm
+                && ui.alarms.view == crate::ui::alarm::AlarmView::Editor
+                && ui.alarms.draft_editing_label
+            {
+                ui.alarms.pop_draft_label_char();
+                ui.full_dirty = true;
+                return;
             } else if ui.screen == ShellScreen::Settings
                 && ui.settings_category == SettingsCategory::Network
                 && ui.wifi.view == WifiView::AddProfile
             {
                 ui.wifi.draft_backspace();
                 ui.mark_region_dirty(DirtyRect { x: 0, y: 296, w: HANOIP_WIDTH, h: 612 });
+                return;
+            } else if ui.screen == ShellScreen::MessagesApp
+                && matches!(
+                    ui.messages.view,
+                    crate::ui::messages::MessagesView::Compose
+                        | crate::ui::messages::MessagesView::ThreadDetail
+                )
+            {
+                ui.messages.pop_char();
+                ui.full_dirty = true;
+                return;
+            } else if ui.screen == ShellScreen::Companion && ui.companion.keyboard_open {
+                ui.companion.pop_char();
+                ui.full_dirty = true;
+                return;
+            } else if ui.screen == ShellScreen::StoreApp && ui.store_search_open {
+                if ui.store_search_len > 0 {
+                    ui.store_search_len -= 1;
+                    ui.store_search_query[ui.store_search_len] = 0;
+                }
+                ui.full_dirty = true;
                 return;
             }
             ui.full_dirty = true;
@@ -1510,12 +1832,39 @@ pub fn execute_ui_action(
                     }
                     _ => {}
                 }
+            } else if ui.screen == ShellScreen::ClockApp
+                && ui.clock_app.tab == ClockTab::Alarm
+                && ui.alarms.view == crate::ui::alarm::AlarmView::Editor
+                && ui.alarms.draft_editing_label
+            {
+                ui.alarms.set_draft_label("");
+                ui.full_dirty = true;
+                return;
             } else if ui.screen == ShellScreen::Settings
                 && ui.settings_category == SettingsCategory::Network
                 && ui.wifi.view == WifiView::AddProfile
             {
                 ui.wifi.draft_clear_field();
                 ui.mark_region_dirty(DirtyRect { x: 0, y: 296, w: HANOIP_WIDTH, h: 612 });
+                return;
+            } else if ui.screen == ShellScreen::MessagesApp
+                && matches!(
+                    ui.messages.view,
+                    crate::ui::messages::MessagesView::Compose
+                        | crate::ui::messages::MessagesView::ThreadDetail
+                )
+            {
+                ui.messages.clear_field();
+                ui.full_dirty = true;
+                return;
+            } else if ui.screen == ShellScreen::Companion && ui.companion.keyboard_open {
+                ui.companion.clear_query();
+                ui.full_dirty = true;
+                return;
+            } else if ui.screen == ShellScreen::StoreApp && ui.store_search_open {
+                ui.store_search_query = [0u8; 24];
+                ui.store_search_len = 0;
+                ui.full_dirty = true;
                 return;
             }
             ui.full_dirty = true;
@@ -1537,6 +1886,13 @@ pub fn execute_ui_action(
                 } else {
                     ui.contacts.search_active = false;
                 }
+            } else if ui.screen == ShellScreen::ClockApp
+                && ui.clock_app.tab == ClockTab::Alarm
+                && ui.alarms.view == crate::ui::alarm::AlarmView::Editor
+                && ui.alarms.draft_editing_label
+            {
+                ui.alarms.draft_editing_label = false;
+                ui.status_banner = "Alarm label updated";
             } else if ui.screen == ShellScreen::Settings
                 && ui.settings_category == SettingsCategory::Network
                 && ui.wifi.view == WifiView::AddProfile
@@ -1547,6 +1903,23 @@ pub fn execute_ui_action(
                         ui.status_banner = "Saved Wi-Fi network to IndFS";
                     }
                     Err(e) => ui.status_banner = e.label(),
+                }
+            } else if ui.screen == ShellScreen::Companion && ui.companion.keyboard_open {
+                ui.companion.keyboard_open = false;
+                execute_companion_query(ui);
+                return;
+            } else if ui.screen == ShellScreen::StoreApp && ui.store_search_open {
+                ui.store_search_open = false;
+                ui.status_banner = "Search applied";
+            } else if ui.screen == ShellScreen::MessagesApp {
+                if ui.messages.draft_recip_str().trim().is_empty()
+                    || ui.messages.draft_body_str().trim().is_empty()
+                {
+                    ui.messages.last_error = Some("Recipient and SMS message body required");
+                    ui.status_banner = "Recipient and SMS message body required";
+                } else {
+                    ui.pending_msg_send = true;
+                    ui.status_banner = "Preparing message...";
                 }
             }
             ui.full_dirty = true;
@@ -1720,28 +2093,34 @@ pub fn execute_ui_action(
         UiAction::OpenSettingsCategory(cat) => {
             ui.navigate_to(ShellScreen::Settings);
             ui.settings_category = cat;
+            ui.settings_scroll_y = 0;
             ui.focus_idx = 0;
             ui.captured_target_idx = None;
             ui.status_banner = match cat {
                 SettingsCategory::Network => {
                     if ui.wifi_hw_ready {
-                        "Wi-Fi & Network (WCN3990 WMI ready)"
+                        "Wi-Fi & Network: Ready"
                     } else if ui.wifi_hw_initializing {
-                        "Wi-Fi & Network (WCN3990 initializing...)"
+                        "Wi-Fi & Network: Starting"
+                    } else if ui.wifi.desired_enabled {
+                        "Wi-Fi & Network: Disconnected"
                     } else {
-                        "Wi-Fi & Network (WCN3990 ICNSS driver; QMI pending)"
+                        "Wi-Fi & Network: Off"
                     }
                 }
                 SettingsCategory::Bluetooth => {
                     if ui.bt_hw_ready {
-                        "Bluetooth (WCN3990 H4/HCI ready)"
+                        "Bluetooth: Ready"
                     } else if ui.bt_hw_initializing {
-                        "Bluetooth (WCN3990 initializing...)"
+                        "Bluetooth: Starting"
+                    } else if ui.bluetooth.desired_enabled {
+                        "Bluetooth: Disconnected"
                     } else {
-                        "Bluetooth (WCN3990 SE3 driver; NVM pending)"
+                        "Bluetooth: Off"
                     }
                 }
-                SettingsCategory::Audio => "Sound & Audio (LPASS/WCD937x codec pending)",
+                SettingsCategory::Audio => "Sound & Audio",
+                SettingsCategory::Battery => ui.battery.status_summary,
                 _ => cat.title(),
             };
             ui.full_dirty = true;
@@ -1764,7 +2143,7 @@ pub fn execute_ui_action(
                     ui.status_banner = ui
                         .wifi
                         .last_error
-                        .unwrap_or("Scan failed: WCN3990 QMI/MSA PD offline");
+                        .unwrap_or("Unable to scan Wi-Fi right now");
                 }
             }
             ui.full_dirty = true;
@@ -1817,7 +2196,7 @@ pub fn execute_ui_action(
                     ui.status_banner = ui
                         .wifi
                         .last_error
-                        .unwrap_or("Connect failed: WCN3990 driver pending");
+                        .unwrap_or("Unable to connect right now");
                 }
             }
             ui.full_dirty = true;
@@ -1851,7 +2230,7 @@ pub fn execute_ui_action(
                                         ui.status_banner = ui
                                             .wifi
                                             .last_error
-                                            .unwrap_or("Connect failed: WCN3990 driver pending");
+                                            .unwrap_or("Unable to connect right now");
                                     }
                                 }
                             }
@@ -1895,7 +2274,7 @@ pub fn execute_ui_action(
                     ui.status_banner = ui
                         .bluetooth
                         .last_error
-                        .unwrap_or("Scan failed: WCN3990 silent / no NVM patch");
+                        .unwrap_or("Unable to scan for Bluetooth devices");
                 }
             }
             ui.full_dirty = true;
@@ -1904,7 +2283,7 @@ pub fn execute_ui_action(
             ui.bluetooth.discoverable = !ui.bluetooth.discoverable;
             ui.persist_dirty_flags |= PERSIST_DIRTY_NETCFG;
             ui.status_banner = if ui.bluetooth.discoverable {
-                "Discoverable pref On (HCI page/inq scan pending)"
+                "Discoverable On"
             } else {
                 "Discoverable Off"
             };
@@ -1923,7 +2302,7 @@ pub fn execute_ui_action(
                     ui.status_banner = ui
                         .bluetooth
                         .last_error
-                        .unwrap_or("Connect failed: WCN3990 HCI pending");
+                        .unwrap_or("Unable to connect right now");
                 }
             }
             ui.full_dirty = true;
@@ -1967,7 +2346,7 @@ pub fn execute_ui_action(
                             ui.status_banner = ui
                                 .bluetooth
                                 .last_error
-                                .unwrap_or("Connect failed: WCN3990 HCI pending");
+                                .unwrap_or("Unable to connect right now");
                         }
                     }
                 }
@@ -1985,10 +2364,11 @@ pub fn execute_ui_action(
             match ui.settings.adjust_stream_volume(STORE_ALL_CAPS, kind, delta as i16) {
                 Ok(pct) => {
                     ui.persist_dirty_flags |= PERSIST_DIRTY_SETTINGS;
+                    sync_audio_policy_state(ui);
                     ui.status_banner = if pct == 0 {
-                        "Stream volume 0% (LPASS/WCD codec pending)"
+                        "Stream volume muted"
                     } else {
-                        "Stream volume saved (LPASS/WCD codec pending)"
+                        "Stream volume updated"
                     };
                 }
                 Err(e) => ui.status_banner = store_err_banner(e),
@@ -1999,21 +2379,24 @@ pub fn execute_ui_action(
             match ui.settings.set_sound_mode(STORE_ALL_CAPS, mode, ui.haptics_hw_ready) {
                 Ok(SoundMode::Silent) => {
                     ui.persist_dirty_flags |= PERSIST_DIRTY_SETTINGS;
-                    ui.status_banner = "Silent mode saved (LPASS/WCD codec pending)";
+                    sync_audio_policy_state(ui);
+                    ui.status_banner = "Silent mode enabled";
                 }
                 Ok(SoundMode::Sound) => {
                     ui.persist_dirty_flags |= PERSIST_DIRTY_SETTINGS;
-                    ui.status_banner = "Sound mode active (LPASS/WCD codec pending)";
+                    sync_audio_policy_state(ui);
+                    ui.status_banner = "Sound mode enabled";
                 }
                 Ok(SoundMode::VibrateOnly) => {
                     ui.persist_dirty_flags |= PERSIST_DIRTY_SETTINGS;
+                    sync_audio_policy_state(ui);
                     if ui.haptics_hw_ready {
                         ui.pending_haptic_pulse = true;
                     }
-                    ui.status_banner = "Vibrate mode active (PM6150L @0x5300)";
+                    ui.status_banner = "Vibrate mode enabled";
                 }
                 Err(StoreError::HardwareDriverPending) => {
-                    ui.status_banner = "Vibrate unavailable: PM6150L @5300 SPMI driver pending";
+                    ui.status_banner = "Vibrate unavailable";
                 }
                 Err(e) => ui.status_banner = store_err_banner(e),
             }
@@ -2028,17 +2411,687 @@ pub fn execute_ui_action(
             ) {
                 Ok(_) => {
                     ui.persist_dirty_flags |= PERSIST_DIRTY_SETTINGS;
+                    sync_audio_policy_state(ui);
                     ui.status_banner = "Audio output route updated";
                 }
                 Err(StoreError::HardwareDriverPending) => {
                     ui.status_banner = if route == AudioOutputRoute::BluetoothA2dp {
-                        "BT Audio unavailable: LPASS & WCN3990 BT A2DP pending"
+                        "Bluetooth audio unavailable"
                     } else {
-                        "Route unavailable: LPASS/WCD937x codec driver pending"
+                        "Audio output route unavailable"
                     };
                 }
                 Err(e) => ui.status_banner = store_err_banner(e),
             }
+            ui.full_dirty = true;
+        }
+        UiAction::TestAudioChime => {
+            sync_audio_policy_state(ui);
+            ui.pending_audio_test_chime = true;
+            let res = ui.audio_svc.request_playback(
+                crate::ui::audio_service::AudioClientKind::SystemTest,
+                crate::ui::AudioStreamKind::Media,
+                Some(crate::ui::audio_service::RingtoneId::AuroraChime),
+                ui.last_mono_ms,
+                600,
+            );
+            ui.status_banner = match res {
+                Ok(_) => {
+                    if ui.audio_hw_ready {
+                        "Playing Aurora Chime via shared AudioService"
+                    } else {
+                        "Audio queued (output hardware initializing)"
+                    }
+                }
+                Err(e) => e.label(),
+            };
+            ui.full_dirty = true;
+        }
+        UiAction::RefreshBatteryStatus => {
+            ui.pending_battery_refresh = true;
+            ui.status_banner = ui.battery.status_summary;
+            ui.full_dirty = true;
+        }
+        UiAction::AlarmOpenNew => {
+            ui.clock_app.tab = ClockTab::Alarm;
+            ui.alarms.open_new_editor();
+            ui.status_banner = "Create new alarm";
+            ui.full_dirty = true;
+        }
+        UiAction::AlarmOpenEdit(id) => {
+            ui.clock_app.tab = ClockTab::Alarm;
+            match ui.alarms.open_edit_editor(id) {
+                Ok(()) => ui.status_banner = "Edit alarm schedule",
+                Err(e) => ui.status_banner = e.label(),
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::AlarmToggleEnabled(id) => {
+            match ui.alarms.toggle_alarm(id) {
+                Ok(on) => {
+                    ui.persist_dirty_flags |= PERSIST_DIRTY_ALARMS;
+                    ui.status_banner = if on { "Alarm enabled (saved)" } else { "Alarm disabled (saved)" };
+                }
+                Err(e) => ui.status_banner = e.label(),
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::AlarmDelete(id) => {
+            match ui.alarms.delete_alarm(id) {
+                Ok(()) => {
+                    ui.persist_dirty_flags |= PERSIST_DIRTY_ALARMS;
+                    ui.status_banner = "Alarm deleted";
+                }
+                Err(e) => ui.status_banner = e.label(),
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::AlarmStepPage(delta) => {
+            let total = ui.alarms.active_count();
+            let pages = ((total + 2) / 3).max(1);
+            if delta < 0 && ui.alarms.page > 0 {
+                ui.alarms.page -= 1;
+            } else if delta > 0 && ui.alarms.page + 1 < pages {
+                ui.alarms.page += 1;
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::AlarmAdjustHour(dh) => {
+            ui.alarms.adjust_draft_time(dh, 0);
+            ui.full_dirty = true;
+        }
+        UiAction::AlarmAdjustMin(dm) => {
+            ui.alarms.adjust_draft_time(0, dm);
+            ui.full_dirty = true;
+        }
+        UiAction::AlarmToggleDay(bit) => {
+            ui.alarms.toggle_draft_day(bit);
+            ui.full_dirty = true;
+        }
+        UiAction::AlarmCycleLabel => {
+            ui.alarms.cycle_draft_label();
+            ui.status_banner = "Alarm label preset cycled";
+            ui.full_dirty = true;
+        }
+        UiAction::AlarmToggleLabelKeyboard => {
+            ui.alarms.draft_editing_label = !ui.alarms.draft_editing_label;
+            ui.status_banner = if ui.alarms.draft_editing_label {
+                "Type custom alarm label"
+            } else {
+                "Label keyboard hidden"
+            };
+            ui.full_dirty = true;
+        }
+        UiAction::AlarmCycleRingtone => {
+            ui.alarms.cycle_draft_ringtone();
+            ui.status_banner = ui.alarms.draft_ringtone.label();
+            ui.full_dirty = true;
+        }
+        UiAction::AlarmCycleSnooze => {
+            ui.alarms.cycle_draft_snooze();
+            ui.status_banner = "Snooze duration updated";
+            ui.full_dirty = true;
+        }
+        UiAction::AlarmSaveDraft => {
+            match ui.alarms.save_draft() {
+                Ok(_) => {
+                    ui.persist_dirty_flags |= PERSIST_DIRTY_ALARMS;
+                    ui.status_banner = "Alarm saved to IndFS";
+                }
+                Err(e) => ui.status_banner = e.label(),
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::AlarmCancelEdit => {
+            ui.alarms.editing_id = None;
+            ui.alarms.draft_editing_label = false;
+            ui.alarms.view = crate::ui::alarm::AlarmView::List;
+            ui.status_banner = "Alarm edit canceled";
+            ui.full_dirty = true;
+        }
+        UiAction::AlarmSnoozeRinging => {
+            let now_utc = if ui.today_valid { ui.today_utc_sec } else { 0 };
+            match ui.alarms.snooze_ringing(now_utc) {
+                Ok((_, _mins)) => {
+                    ui.pending_alarm_stop = true;
+                    ui.audio_svc.stop_client(crate::ui::audio_service::AudioClientKind::ClockAlarm);
+                    ui.persist_dirty_flags |= PERSIST_DIRTY_ALARMS;
+                    ui.status_banner = "Alarm snoozed";
+                }
+                Err(e) => ui.status_banner = e.label(),
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::AlarmDismissRinging => {
+            match ui.alarms.dismiss_ringing() {
+                Ok(_) => {
+                    ui.pending_alarm_stop = true;
+                    ui.audio_svc.stop_client(crate::ui::audio_service::AudioClientKind::ClockAlarm);
+                    ui.persist_dirty_flags |= PERSIST_DIRTY_ALARMS;
+                    ui.status_banner = "Alarm dismissed";
+                }
+                Err(e) => ui.status_banner = e.label(),
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::CaptureScreenshotQuick => {
+            if ui.screen == ShellScreen::QuickSettings {
+                ui.navigate_back();
+            }
+            ui.pending_screenshot_capture = true;
+            ui.screenshots.last_error = None;
+            ui.status_banner = "Capturing displayed screen...";
+            ui.full_dirty = true;
+        }
+        UiAction::CaptureScreenshotNow => {
+            ui.pending_screenshot_capture = true;
+            ui.screenshots.last_error = None;
+            ui.status_banner = "Capturing current screen...";
+            ui.full_dirty = true;
+        }
+        UiAction::ScreenshotCycleFormat => {
+            ui.screenshots.format = ui.screenshots.format.next();
+            ui.persist_dirty_flags |= PERSIST_DIRTY_SCREENSHOTS;
+            ui.status_banner = ui.screenshots.format.label();
+            ui.full_dirty = true;
+        }
+        UiAction::ScreenshotCycleLocation => {
+            ui.screenshots.save_location = ui.screenshots.save_location.toggle();
+            ui.persist_dirty_flags |= PERSIST_DIRTY_SCREENSHOTS;
+            ui.status_banner = ui.screenshots.save_location.label();
+            ui.full_dirty = true;
+        }
+        UiAction::ScreenshotToggleNotify => {
+            ui.screenshots.notify_enabled = !ui.screenshots.notify_enabled;
+            ui.persist_dirty_flags |= PERSIST_DIRTY_SCREENSHOTS;
+            ui.status_banner = if ui.screenshots.notify_enabled {
+                "Screenshot notifications enabled"
+            } else {
+                "Screenshot notifications muted"
+            };
+            ui.full_dirty = true;
+        }
+        UiAction::ScreenshotTogglePreview => {
+            ui.screenshots.preview_enabled = !ui.screenshots.preview_enabled;
+            ui.persist_dirty_flags |= PERSIST_DIRTY_SCREENSHOTS;
+            ui.status_banner = if ui.screenshots.preview_enabled {
+                "Auto-open preview after capture"
+            } else {
+                "Silent capture preview off"
+            };
+            ui.full_dirty = true;
+        }
+        UiAction::ScreenshotCycleShortcut => {
+            ui.screenshots.shortcut = ui.screenshots.shortcut.next();
+            ui.persist_dirty_flags |= PERSIST_DIRTY_SCREENSHOTS;
+            ui.status_banner = ui.screenshots.shortcut.label();
+            ui.full_dirty = true;
+        }
+        UiAction::ScreenshotOpenGallery => {
+            ui.navigate_to(ShellScreen::Screenshots);
+            ui.status_banner = "Screenshots Gallery";
+            ui.full_dirty = true;
+        }
+        UiAction::ScreenshotSelectEntry(id) => {
+            ui.screenshots.selected_id = Some(id);
+            ui.status_banner = "Selected screenshot";
+            ui.full_dirty = true;
+        }
+        UiAction::ScreenshotDeleteEntry(id) => {
+            let mut del_name = None;
+            for e in ui.screenshots.entries.iter() {
+                if e.active && e.id == id {
+                    del_name = Some((e.filename, e.filename_len));
+                    break;
+                }
+            }
+            if ui.screenshots.delete_entry(id).is_ok() {
+                if del_name.is_some() {
+                    ui.pending_screenshot_delete_name = del_name;
+                }
+                ui.persist_dirty_flags |= PERSIST_DIRTY_SCREENSHOTS;
+                ui.status_banner = "Screenshot deleted";
+            } else {
+                ui.status_banner = "Screenshot not found";
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::LocationToggleMaster => {
+            let enabled = ui.location.toggle_master();
+            ui.persist_dirty_flags |= PERSIST_DIRTY_LOCATION;
+            ui.status_banner = if enabled {
+                "Location Services enabled"
+            } else {
+                "Location Services off"
+            };
+            ui.full_dirty = true;
+        }
+        UiAction::LocationCycleMode => {
+            ui.location.cycle_mode();
+            ui.persist_dirty_flags |= PERSIST_DIRTY_LOCATION;
+            ui.status_banner = ui.location.mode.label();
+            ui.full_dirty = true;
+        }
+        UiAction::LocationToggleAppPerm(app) => {
+            let next = !ui.location.is_app_allowed(app);
+            ui.location.set_app_permission(app, next);
+            ui.persist_dirty_flags |= PERSIST_DIRTY_LOCATION;
+            ui.status_banner = if next {
+                "App location permission granted"
+            } else {
+                "App location permission revoked"
+            };
+            ui.full_dirty = true;
+        }
+        UiAction::LocationRequestProbeFix => {
+            match ui.location.evaluate_access(
+                crate::ui::location::LocationAppId::Diagnostics,
+                true,
+                ui.clock_sec as i64,
+            ) {
+                Ok(()) => {
+                    ui.pending_location_probe = true;
+                    ui.status_banner = "Requesting location update...";
+                }
+                Err(e) => {
+                    ui.pending_location_probe = false;
+                    ui.status_banner = e.label();
+                }
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::MusicSetTab(tab) => {
+            ui.music.tab = tab;
+            ui.status_banner = "Music";
+            ui.full_dirty = true;
+        }
+        UiAction::MusicPlayPause => {
+            match ui.music.toggle_play_pause(ui.settings.silent_mode()) {
+                Ok(true) => {
+                    let _ = ui.audio_svc.request_playback(
+                        crate::ui::audio_service::AudioClientKind::MusicPlayer,
+                        crate::ui::settings_store::AudioStreamKind::Media,
+                        None,
+                        ui.last_mono_ms,
+                        20_000,
+                    );
+                    ui.status_banner = "Playing via shared AudioService";
+                }
+                Ok(false) => {
+                    ui.audio_svc.stop_client(crate::ui::audio_service::AudioClientKind::MusicPlayer);
+                    ui.status_banner = "Music paused";
+                }
+                Err(e) => {
+                    ui.audio_svc.stop_client(crate::ui::audio_service::AudioClientKind::MusicPlayer);
+                    ui.status_banner = e;
+                }
+            }
+            ui.persist_dirty_flags |= PERSIST_DIRTY_MUSIC;
+            ui.full_dirty = true;
+        }
+        UiAction::MusicStop => {
+            ui.music.stop();
+            ui.audio_svc.stop_client(crate::ui::audio_service::AudioClientKind::MusicPlayer);
+            ui.persist_dirty_flags |= PERSIST_DIRTY_MUSIC;
+            ui.status_banner = "Music stopped";
+            ui.full_dirty = true;
+        }
+        UiAction::MusicNext => {
+            ui.music.step_track(true);
+            ui.motion.on_media_track_change(ui.last_mono_ms, ui.settings.reduced_motion());
+            ui.persist_dirty_flags |= PERSIST_DIRTY_MUSIC;
+            ui.status_banner = "Skipped to next track";
+            ui.full_dirty = true;
+        }
+        UiAction::MusicPrev => {
+            ui.music.step_track(false);
+            ui.motion.on_media_track_change(ui.last_mono_ms, ui.settings.reduced_motion());
+            ui.persist_dirty_flags |= PERSIST_DIRTY_MUSIC;
+            ui.status_banner = "Skipped to previous track";
+            ui.full_dirty = true;
+        }
+        UiAction::MusicSelectTrack(id) => {
+            if ui.music.select_track_by_id(id) {
+                ui.music.tab = crate::ui::music::MusicTab::NowPlaying;
+                ui.motion.on_media_track_change(ui.last_mono_ms, ui.settings.reduced_motion());
+                ui.persist_dirty_flags |= PERSIST_DIRTY_MUSIC;
+                ui.status_banner = "Track selected";
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::MusicToggleFavorite => {
+            let fav = ui.music.toggle_favorite_current();
+            ui.persist_dirty_flags |= PERSIST_DIRTY_MUSIC;
+            ui.status_banner = if fav { "Added to Favorites playlist" } else { "Removed from Favorites" };
+            ui.full_dirty = true;
+        }
+        UiAction::MusicCycleRepeat => {
+            ui.music.repeat = ui.music.repeat.next();
+            ui.persist_dirty_flags |= PERSIST_DIRTY_MUSIC;
+            ui.status_banner = ui.music.repeat.label();
+            ui.full_dirty = true;
+        }
+        UiAction::MusicToggleShuffle => {
+            ui.music.shuffle = !ui.music.shuffle;
+            ui.persist_dirty_flags |= PERSIST_DIRTY_MUSIC;
+            ui.status_banner = if ui.music.shuffle { "Shuffle enabled" } else { "Shuffle off" };
+            ui.full_dirty = true;
+        }
+        UiAction::MusicCyclePlaylist => {
+            ui.music.playlist_filter = ui.music.playlist_filter.next();
+            ui.status_banner = ui.music.playlist_filter.label();
+            ui.full_dirty = true;
+        }
+        UiAction::MusicScanMedia => {
+            ui.pending_music_scan = true;
+            ui.status_banner = "Scanning IndFS WAV/FLAC media...";
+            ui.full_dirty = true;
+        }
+        UiAction::PhoneSetTab(tab) => {
+            ui.phone.tab = tab;
+            ui.phone.last_error = None;
+            ui.status_banner = if tab == crate::ui::phone::PhoneTab::Keypad {
+                "Phone Keypad"
+            } else {
+                "Recent Call Log"
+            };
+            ui.full_dirty = true;
+        }
+        UiAction::PhoneDialDigit(ch) => {
+            ui.phone.push_dial_char(ch);
+            ui.status_banner = "Dialing";
+            ui.full_dirty = true;
+        }
+        UiAction::PhoneDialBackspace => {
+            ui.phone.pop_dial_char();
+            ui.full_dirty = true;
+        }
+        UiAction::PhoneDialClear => {
+            ui.phone.dial_buf.fill(0);
+            ui.phone.dial_len = 0;
+            ui.phone.last_error = None;
+            ui.full_dirty = true;
+        }
+        UiAction::PhoneDialCall => {
+            let trimmed = ui.phone.dial_str().trim();
+            if trimmed.is_empty() {
+                ui.phone.last_error = Some("Enter a phone number to dial");
+                ui.status_banner = "Enter a phone number to dial";
+            } else {
+                ui.pending_phone_dial = true;
+                ui.status_banner = "Checking cellular network...";
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::PhoneCallLogIdx(idx) => {
+            if let Some(l) = ui.phone.logs.get(idx).copied() {
+                if l.active {
+                    ui.phone.set_dial_number(l.number_str());
+                    ui.phone.tab = crate::ui::phone::PhoneTab::Keypad;
+                    ui.status_banner = "Loaded number from call log";
+                }
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::PhoneEndCall => {
+            ui.phone.in_call = false;
+            ui.phone.call_elapsed_sec = 0;
+            ui.phone.call_muted = false;
+            ui.pending_phone_end = true;
+            ui.audio_svc.stop_client(crate::ui::audio_service::AudioClientKind::PhoneCall);
+            ui.status_banner = "Call ended";
+            ui.full_dirty = true;
+        }
+        UiAction::PhoneToggleMute => {
+            if ui.phone.in_call {
+                ui.phone.call_muted = !ui.phone.call_muted;
+                ui.status_banner = if ui.phone.call_muted { "Microphone muted" } else { "Microphone active" };
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::PhoneToggleSpeaker => {
+            if ui.phone.in_call {
+                ui.phone.speaker_on = !ui.phone.speaker_on;
+                ui.status_banner = if ui.phone.speaker_on { "Speakerphone enabled" } else { "Earpiece audio route" };
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::PhoneClearLog => {
+            ui.phone.clear_log();
+            ui.persist_dirty_flags |= PERSIST_DIRTY_CALLS;
+            ui.status_banner = "Call log cleared in IndFS";
+            ui.full_dirty = true;
+        }
+        UiAction::MsgOpenCompose => {
+            ui.messages.begin_compose(None);
+            ui.status_banner = "Compose 3GPP SMS";
+            ui.full_dirty = true;
+        }
+        UiAction::MsgOpenThread(msg_idx) => {
+            if let Some(m) = ui.messages.messages.get(msg_idx).copied() {
+                if m.active {
+                    ui.messages.open_thread(m.addr_str());
+                    ui.persist_dirty_flags |= PERSIST_DIRTY_MSGS;
+                    ui.status_banner = "Opened SMS conversation";
+                }
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::MsgBackToThreads => {
+            ui.messages.view = crate::ui::messages::MessagesView::Threads;
+            ui.status_banner = "Messages";
+            ui.full_dirty = true;
+        }
+        UiAction::MsgSetField(f) => {
+            ui.messages.active_field = f;
+            ui.full_dirty = true;
+        }
+        UiAction::MsgSendDraft => {
+            if ui.messages.draft_recip_str().trim().is_empty()
+                || ui.messages.draft_body_str().trim().is_empty()
+            {
+                ui.messages.last_error = Some("Recipient and message text required");
+                ui.status_banner = "Recipient and message text required";
+            } else {
+                ui.pending_msg_send = true;
+                ui.status_banner = "Preparing message...";
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::MsgSimulateIncomingSample => {
+            ui.messages.record_message(
+                "+919800112233",
+                "Ind OS 3GPP SMS verification ping",
+                crate::ui::messages::MsgDeliveryState::Received,
+                false,
+                42,
+                ui.clock_sec as i64,
+            );
+            let _ = ui.notifications.post(
+                CAP_NOTIFY_POST,
+                "indos.messages",
+                "Messages",
+                NotifPriority::High,
+                ui.clock_sec,
+                "New SMS (+919800112233)",
+                "Ind OS 3GPP SMS verification ping",
+                None,
+            );
+            ui.persist_dirty_flags |= PERSIST_DIRTY_MSGS;
+            ui.status_banner = "Received sample SMS & posted notification";
+            ui.full_dirty = true;
+        }
+        UiAction::MsgDeleteThread => {
+            let mut abuf = [0u8; crate::ui::messages::MSG_ADDR_CAP];
+            let alen = (ui.messages.selected_addr_len as usize).min(abuf.len());
+            abuf[..alen].copy_from_slice(&ui.messages.selected_addr[..alen]);
+            let addr = core::str::from_utf8(&abuf[..alen]).unwrap_or("");
+            ui.messages.delete_thread(addr);
+            ui.persist_dirty_flags |= PERSIST_DIRTY_MSGS;
+            ui.status_banner = "SMS thread deleted";
+            ui.full_dirty = true;
+        }
+        UiAction::StoreSetTab(tab) => {
+            ui.store.tab = tab;
+            ui.store.last_error = None;
+            ui.full_dirty = true;
+        }
+        UiAction::StoreSelectPkg(idx) => {
+            if idx < crate::ui::store::MAX_STORE_PACKAGES {
+                ui.store.selected_idx = idx;
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::StoreBeginInstall(idx) => {
+            ui.store.open_install_prompt(idx);
+            ui.status_banner = "Approve capabilities to verify & install .ipk";
+            ui.full_dirty = true;
+        }
+        UiAction::StoreTogglePendingPerm(bit) => {
+            ui.store.toggle_pending_perm(bit);
+            ui.full_dirty = true;
+        }
+        UiAction::StoreConfirmInstall => {
+            if (ui.store.pending_perm_mask & crate::ui::store::IPK_PERM_STORAGE) == 0 {
+                let msg = crate::ui::store::InstallVerifyError::PermissionDeniedByUser.label();
+                ui.store.last_error = Some(msg);
+                ui.status_banner = msg;
+            } else {
+                ui.pending_store_install = Some((ui.store.selected_idx, ui.store.pending_perm_mask));
+                ui.status_banner = "Verifying .ipk SHA-256 & HMAC signature...";
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::StoreCancelPrompt => {
+            ui.store.tab = crate::ui::store::StoreTab::Catalog;
+            ui.store.last_error = None;
+            ui.status_banner = "Install canceled";
+            ui.full_dirty = true;
+        }
+        UiAction::StoreUninstallPkg(idx) => {
+            ui.pending_store_uninstall = Some(idx);
+            ui.status_banner = "Removing verified package from IndFS...";
+            ui.full_dirty = true;
+        }
+        UiAction::StoreLaunchPkg(idx) => {
+            if let Some(pkg) = ui.store.packages.get(idx) {
+                if pkg.installed && pkg.signature_verified {
+                    ui.store.running_idx = Some(idx);
+                    ui.store.runner_ticks = ui.store.runner_ticks.saturating_add(1);
+                    ui.store.tab = crate::ui::store::StoreTab::AppRunner;
+                    ui.status_banner = pkg.title;
+                } else {
+                    ui.store.last_error = Some("Package signature not verified");
+                    ui.status_banner = "Refused launch: unverified package";
+                }
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::StoreToggleInstalledPerm(idx, bit) => {
+            ui.store.toggle_installed_perm(idx, bit);
+            ui.persist_dirty_flags |= PERSIST_DIRTY_STORE;
+            ui.status_banner = "Updated app runtime permission grant";
+            ui.full_dirty = true;
+        }
+        UiAction::StoreTestTamperReject => {
+            ui.pending_store_tamper_test = true;
+            ui.status_banner = "Running SHA-256 / HMAC / protected-path rejection self-test...";
+            ui.full_dirty = true;
+        }
+        UiAction::CameraSetMode(mode) => {
+            ui.camera.mode = mode;
+            ui.camera.last_error = None;
+            ui.persist_dirty_flags |= PERSIST_DIRTY_CAMERA;
+            ui.status_banner = mode.label();
+            ui.full_dirty = true;
+        }
+        UiAction::CameraToggleFacing => {
+            ui.camera.facing = ui.camera.facing.toggle();
+            ui.persist_dirty_flags |= PERSIST_DIRTY_CAMERA;
+            ui.status_banner = ui.camera.facing.label();
+            ui.full_dirty = true;
+        }
+        UiAction::CameraCycleFlash => {
+            ui.camera.flash = ui.camera.flash.next();
+            ui.persist_dirty_flags |= PERSIST_DIRTY_CAMERA;
+            ui.status_banner = ui.camera.flash.label();
+            ui.full_dirty = true;
+        }
+        UiAction::CameraStepZoom => {
+            ui.camera.step_zoom();
+            ui.persist_dirty_flags |= PERSIST_DIRTY_CAMERA;
+            ui.status_banner = match ui.camera.zoom_pct {
+                200 => "Zoom: 2.0x",
+                400 => "Zoom: 4.0x",
+                _ => "Zoom: 1.0x",
+            };
+            ui.full_dirty = true;
+        }
+        UiAction::CameraToggleGrid => {
+            ui.camera.grid_enabled = !ui.camera.grid_enabled;
+            ui.persist_dirty_flags |= PERSIST_DIRTY_CAMERA;
+            ui.status_banner = if ui.camera.grid_enabled { "Composition grid on" } else { "Composition grid off" };
+            ui.full_dirty = true;
+        }
+        UiAction::CameraToggleGeotag => {
+            ui.camera.geotag_enabled = !ui.camera.geotag_enabled;
+            ui.camera.last_geotag_note = if ui.camera.geotag_enabled {
+                if ui.location.is_app_allowed(crate::ui::location::LocationAppId::Camera) {
+                    "Geotagging active (Location granted)"
+                } else {
+                    "Geotag enabled - grant Location perm in Settings"
+                }
+            } else {
+                "Geotagging disabled"
+            };
+            ui.persist_dirty_flags |= PERSIST_DIRTY_CAMERA;
+            ui.status_banner = ui.camera.last_geotag_note;
+            ui.full_dirty = true;
+        }
+        UiAction::CameraCapturePhoto => {
+            ui.pending_camera_capture = true;
+            ui.motion.on_camera_capture(ui.last_mono_ms, ui.settings.reduced_motion());
+            ui.status_banner = "Checking camera sensor...";
+            ui.full_dirty = true;
+        }
+        UiAction::CameraToggleRecordVideo => {
+            if !ui.camera.is_recording {
+                // Recording starts only if sensor stream active; otherwise surface honest hardware check
+                ui.pending_camera_capture = true;
+                ui.status_banner = "Checking video camera...";
+            } else {
+                ui.camera.is_recording = false;
+                ui.camera.record_elapsed_sec = 0;
+                ui.status_banner = "Video recording stopped";
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::CameraCaptureDiagnosticPattern => {
+            ui.pending_camera_diag_capture = true;
+            ui.status_banner = "Saving captured image to Gallery...";
+            ui.full_dirty = true;
+        }
+        UiAction::CameraSelectEntry(id) => {
+            if ui.camera.find(id).is_some() {
+                ui.camera.selected_id = Some(id);
+                ui.status_banner = "Selected gallery image";
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::CameraDeleteEntry(id) => {
+            if let Ok(fname) = ui.camera.delete_entry(id) {
+                let flen = fname.iter().position(|&b| b == 0).unwrap_or(24) as u8;
+                if flen > 0 {
+                    ui.pending_camera_delete_name = Some((fname, flen));
+                }
+                ui.persist_dirty_flags |= PERSIST_DIRTY_CAMERA;
+                ui.status_banner = "Deleted camera media from IndFS";
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::CameraProbeHardware => {
+            ui.pending_camera_probe = true;
+            ui.status_banner = "Checking camera sensor...";
             ui.full_dirty = true;
         }
         UiAction::LockDevice => {
@@ -2048,6 +3101,230 @@ pub fn execute_ui_action(
         UiAction::UnlockDevice => {
             ui.unlock_device();
             ui.status_banner = "Ind OS Unlocked";
+        }
+        UiAction::CameraSetZoom(zoom_pct) => {
+            ui.camera.zoom_pct = zoom_pct.clamp(100, 400);
+            ui.persist_dirty_flags |= PERSIST_DIRTY_CAMERA;
+            ui.status_banner = match ui.camera.zoom_pct {
+                100 => "Camera 1.0x",
+                200 => "Camera 2.0x",
+                _ => "Camera 4.0x",
+            };
+            ui.full_dirty = true;
+        }
+        UiAction::OpenCompanion => {
+            ui.navigate_to(ShellScreen::Companion);
+            ui.status_banner = "Ind Companion";
+        }
+        UiAction::CompanionPreset(idx) => {
+            let prompt = match idx {
+                0 => "Check battery",
+                1 => "Toggle Wi-Fi",
+                2 => "Brightness up",
+                3 => "Set 5 min timer",
+                4 => "Privacy and AIS status",
+                _ => "Open Camera",
+            };
+            ui.companion.set_query_preset(prompt);
+            execute_companion_query(ui);
+        }
+        UiAction::CompanionToggleKeyboard => {
+            ui.companion.keyboard_open = !ui.companion.keyboard_open;
+            ui.status_banner = if ui.companion.keyboard_open {
+                "Companion keyboard open"
+            } else {
+                "Companion keyboard hidden"
+            };
+            ui.full_dirty = true;
+        }
+        UiAction::CompanionKeyChar(ch) => {
+            ui.companion.push_char(ch);
+            ui.full_dirty = true;
+        }
+        UiAction::CompanionBackspace => {
+            ui.companion.pop_char();
+            ui.full_dirty = true;
+        }
+        UiAction::CompanionClear => {
+            ui.companion.clear_query();
+            ui.companion.set_response_text(
+                "Ready on this device",
+                "Ask for settings, battery, alarms, apps, or local privacy controls.",
+                None,
+            );
+            ui.status_banner = "Companion cleared";
+            ui.full_dirty = true;
+        }
+        UiAction::CompanionSubmit => {
+            execute_companion_query(ui);
+            ui.motion.tab.trigger(ui.last_mono_ms, 320, ui.settings.reduced_motion());
+        }
+        UiAction::CompanionRunFollowUp => {
+            if let Some(app_idx) = ui.companion.follow_up_app_idx {
+                let target = IndosShellState::learn_idx_to_screen(app_idx);
+                ui.navigate_to(target);
+                ui.status_banner = "Opened suggested app";
+            } else {
+                ui.status_banner = "No follow-up action selected";
+                ui.full_dirty = true;
+            }
+        }
+        UiAction::LearnerToggleEnable => {
+            let next = !ui.learner.enabled;
+            ui.learner.set_enabled(next);
+            ui.motion.on_toggle_change(6, next, ui.last_mono_ms, (36, 1024, 1008, 432), ui.settings.reduced_motion());
+            ui.status_banner = if next {
+                "On-device learning enabled (local only)"
+            } else {
+                "On-device learning disabled"
+            };
+            ui.full_dirty = true;
+        }
+        UiAction::LearnerTogglePause => {
+            ui.learner.toggle_paused();
+            ui.status_banner = if ui.learner.paused {
+                "On-device learning paused"
+            } else {
+                "On-device learning active"
+            };
+            ui.full_dirty = true;
+        }
+        UiAction::LearnerClearAll => {
+            ui.learner.clear_all();
+            ui.status_banner = "Cleared learned local preferences";
+            ui.full_dirty = true;
+        }
+        UiAction::CalcMemoryOp(op) => {
+            let cur_val = if !ui.calculator.expr_str().is_empty() {
+                crate::ui::calculator::evaluate_bytes(
+                    ui.calculator.expr_str().as_bytes(),
+                    ui.calculator.deg_mode,
+                )
+                .ok()
+            } else {
+                None
+            };
+            match op {
+                0 => {
+                    ui.calc_mem_val = 0.0;
+                    ui.calc_has_mem = false;
+                    ui.status_banner = "Calculator memory cleared";
+                }
+                1 => {
+                    if ui.calc_has_mem {
+                        let mut buf = [0u8; crate::ui::calculator::CALC_RESULT_CAP];
+                        let mem_s = crate::ui::calculator::format_calc_f64(ui.calc_mem_val, &mut buf);
+                        ui.calculator.press(CalcKey::ClearAll);
+                        for &b in mem_s.as_bytes() {
+                            match b {
+                                b'0'..=b'9' => ui.calculator.press(CalcKey::Digit(b - b'0')),
+                                b'.' => ui.calculator.press(CalcKey::Dot),
+                                b'-' => ui.calculator.press(CalcKey::Sub),
+                                _ => {}
+                            }
+                        }
+                        ui.status_banner = "Recalled M";
+                    } else {
+                        ui.status_banner = "Memory empty";
+                    }
+                }
+                2 => {
+                    if let Some(v) = cur_val {
+                        ui.calc_mem_val = if ui.calc_has_mem { ui.calc_mem_val + v } else { v };
+                        ui.calc_has_mem = true;
+                        ui.status_banner = "Added to M";
+                    } else {
+                        ui.status_banner = "Nothing to store in M";
+                    }
+                }
+                3 => {
+                    if let Some(v) = cur_val {
+                        ui.calc_mem_val = if ui.calc_has_mem { ui.calc_mem_val - v } else { -v };
+                        ui.calc_has_mem = true;
+                        ui.status_banner = "Subtracted from M";
+                    } else {
+                        ui.status_banner = "Nothing to subtract from M";
+                    }
+                }
+                _ => {
+                    ui.calc_copied_until_ms = ui.last_mono_ms.saturating_add(1800);
+                    ui.status_banner = "Result ready to copy";
+                }
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::MusicSeekDelta(delta) => {
+            ui.music.seek_delta_sec(delta);
+            ui.status_banner = if delta < 0 { "Rewound 10s" } else { "Skipped 10s" };
+            ui.full_dirty = true;
+        }
+        UiAction::StoreOpenDetail(idx) => {
+            ui.store.selected_idx = idx;
+            ui.store_detail_return_tab = ui.store.tab;
+            ui.store.tab = crate::ui::store::StoreTab::Detail;
+            ui.store_security_expanded = false;
+            ui.store_search_open = false;
+            ui.status_banner = "App details";
+            ui.full_dirty = true;
+        }
+        UiAction::StoreSetCategory(cat) => {
+            ui.store_category = cat;
+            ui.status_banner = cat.label();
+            ui.full_dirty = true;
+        }
+        UiAction::StoreToggleSecurity => {
+            ui.store_security_expanded = !ui.store_security_expanded;
+            ui.status_banner = if ui.store_security_expanded {
+                "Package verification details shown"
+            } else {
+                "Package verification details collapsed"
+            };
+            ui.full_dirty = true;
+        }
+        UiAction::StoreToggleSearch => {
+            ui.store_search_open = !ui.store_search_open;
+            ui.status_banner = if ui.store_search_open {
+                "Search Ind Store"
+            } else {
+                "Ind Store"
+            };
+            ui.full_dirty = true;
+        }
+        UiAction::StoreSearchChar(ch) => {
+            if ui.store_search_len < ui.store_search_query.len() {
+                ui.store_search_query[ui.store_search_len] = ch.to_ascii_lowercase();
+                ui.store_search_len += 1;
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::StoreSearchBackspace => {
+            if ui.store_search_len > 0 {
+                ui.store_search_len -= 1;
+                ui.store_search_query[ui.store_search_len] = 0;
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::StoreSearchClear => {
+            ui.store_search_query = [0u8; 24];
+            ui.store_search_len = 0;
+            ui.full_dirty = true;
+        }
+        UiAction::PhoneSelectContactIdx(idx) => {
+            if let Some(c) = ui.contacts.entries.get(idx).filter(|c| c.active) {
+                let mut nbuf = [0u8; 20];
+                let nb = c.phone_str().as_bytes();
+                let nlen = nb.len().min(nbuf.len());
+                nbuf[..nlen].copy_from_slice(&nb[..nlen]);
+                let num_s = core::str::from_utf8(&nbuf[..nlen]).unwrap_or("");
+                ui.phone.set_dial_number(num_s);
+                ui.phone.tab = crate::ui::phone::PhoneTab::Keypad;
+                ui.pending_phone_dial = true;
+                ui.phone.last_error = None;
+                ui.status_banner = "Dialing contact...";
+            } else {
+                ui.status_banner = "Contact not found";
+            }
+            ui.full_dirty = true;
         }
         UiAction::OpenConfirmModal(kind) => {
             if matches!(kind, ConfirmModalKind::RestartDevice | ConfirmModalKind::ShutdownDevice) {
@@ -2069,6 +3346,12 @@ pub fn execute_ui_action(
 
 fn record_brightness_update(ui: &mut IndosShellState, pct: u8) {
     ui.persist_dirty_flags |= PERSIST_DIRTY_SETTINGS;
+    ui.motion.trigger_hud(
+        crate::ui::motion::HudKind::Brightness,
+        pct,
+        ui.last_mono_ms,
+        ui.settings.reduced_motion(),
+    );
     ui.status_banner = if pct <= 10 {
         "Brightness at 10% safety floor"
     } else if pct >= 100 {
@@ -2079,16 +3362,16 @@ fn record_brightness_update(ui: &mut IndosShellState, pct: u8) {
     if ui.screen == ShellScreen::Settings && ui.settings_category == SettingsCategory::Appearance {
         ui.mark_region_dirty(DirtyRect {
             x: SCREEN_MARGIN_X,
-            y: 932,
+            y: 108,
             w: CONTENT_W,
-            h: 396,
+            h: 2210,
         });
     } else if ui.screen == ShellScreen::QuickSettings {
         ui.mark_region_dirty(DirtyRect {
             x: SCREEN_MARGIN_X,
             y: 108,
             w: CONTENT_W,
-            h: 1036,
+            h: 2210,
         });
     } else {
         ui.full_dirty = true;
@@ -2112,5 +3395,237 @@ pub(super) fn apply_brightness_bar_x(ui: &mut IndosShellState, tgt: UiTarget, px
     let rel = px.clamp(x0, x0.saturating_add(span)).saturating_sub(x0);
     let pct = 10u8 + (((rel * 90) + (span / 2)) / span) as u8;
     set_brightness_pref(ui, pct);
+}
+
+fn sync_audio_policy_state(ui: &mut IndosShellState) {
+    ui.pending_audio_policy_sync = true;
+    ui.audio_svc.sync_policy(
+        ui.settings.sound_mode(),
+        ui.settings.stream_volume(crate::ui::AudioStreamKind::Media),
+        ui.settings.stream_volume(crate::ui::AudioStreamKind::Ring),
+        ui.settings.stream_volume(crate::ui::AudioStreamKind::Alarm),
+        ui.settings.audio_route(),
+    );
+}
+
+fn execute_companion_query(ui: &mut IndosShellState) {
+    use crate::ui::companion::CompanionIntent;
+    use crate::ui::notifications::AisSafetyMode;
+
+    if ui.notifications.ais_mode == AisSafetyMode::Killed {
+        ui.companion.set_response_text(
+            "Companion paused by Kill Switch",
+            "AIS Kill Switch is active. Restore AIS in Privacy Settings to resume assistant actions.",
+            Some(10),
+        );
+        ui.status_banner = "AIS Kill Switch active";
+        ui.full_dirty = true;
+        return;
+    }
+
+    let intent = crate::ui::companion::CompanionState::classify_query(ui.companion.query_str());
+    ui.companion.last_intent = intent;
+    match intent {
+        CompanionIntent::BatteryStatus => {
+            if let (true, Some(pct)) = (ui.battery.telemetry_valid, ui.battery.soc_pct) {
+                let mut msg = [0u8; 96];
+                let state_s = if ui.battery.charging_state.is_charging() { "charging" } else { "discharging" };
+                let s = format_companion_u8_msg("Battery at ", pct, "% (", state_s, ")", &mut msg);
+                ui.companion.set_response_text("Battery Status", s, Some(10));
+            } else {
+                ui.companion.set_response_text(
+                    "Battery Telemetry",
+                    "Battery gauge is awaiting hardware probe on this boot; Power & Battery settings open cleanly.",
+                    Some(10),
+                );
+            }
+            ui.status_banner = "Companion checked battery";
+        }
+        CompanionIntent::ConnectivityStatus => {
+            let wifi_s = if ui.wifi.desired_enabled { "Wi-Fi on" } else { "Wi-Fi off" };
+            let bt_s = if ui.bluetooth.desired_enabled { "Bluetooth on" } else { "Bluetooth off" };
+            let mut buf = [0u8; 96];
+            let s = join_two_parts(wifi_s, "  |  ", bt_s, &mut buf);
+            ui.companion.set_response_text("Connectivity", s, Some(10));
+            ui.status_banner = "Companion checked connectivity";
+        }
+        CompanionIntent::ToggleWifi => {
+            let next_on = !ui.wifi.desired_enabled;
+            ui.wifi.request_toggle(ui.wifi_hw_ready || ui.wifi_hw_initializing, ui.last_mono_ms);
+            ui.pending_wifi_hw_toggle = Some(ui.wifi.desired_enabled);
+            ui.persist_dirty_flags |= PERSIST_DIRTY_NETCFG;
+            ui.companion.set_response_text(
+                "Wi-Fi Updated",
+                if next_on { "Requested Wi-Fi radio activation." } else { "Turned Wi-Fi radio off." },
+                Some(10),
+            );
+            ui.status_banner = "Companion toggled Wi-Fi";
+        }
+        CompanionIntent::ToggleBluetooth => {
+            let next_on = !ui.bluetooth.desired_enabled;
+            ui.bluetooth.request_toggle(ui.bt_hw_ready || ui.bt_hw_initializing, ui.last_mono_ms);
+            ui.pending_bt_hw_toggle = Some(ui.bluetooth.desired_enabled);
+            ui.persist_dirty_flags |= PERSIST_DIRTY_NETCFG;
+            ui.companion.set_response_text(
+                "Bluetooth Updated",
+                if next_on { "Requested Bluetooth radio activation." } else { "Turned Bluetooth off." },
+                None,
+            );
+            ui.status_banner = "Companion toggled Bluetooth";
+        }
+        CompanionIntent::BrightnessUp | CompanionIntent::BrightnessDown => {
+            let delta = if intent == CompanionIntent::BrightnessUp { 15 } else { -15 };
+            if let Ok(pct) = ui.settings.adjust_brightness_percent(STORE_ALL_CAPS, delta) {
+                record_brightness_update(ui, pct);
+                let mut msg = [0u8; 96];
+                let s = format_companion_u8_msg("Screen brightness set to ", pct, "%", "", "", &mut msg);
+                ui.companion.set_response_text("Display Brightness", s, Some(10));
+            } else {
+                ui.companion.set_response_text("Display Brightness", "Could not adjust brightness.", None);
+            }
+        }
+        CompanionIntent::ToggleSilent => {
+            if let Ok(silent) = ui.settings.toggle_silent_mode(STORE_ALL_CAPS) {
+                ui.persist_dirty_flags |= PERSIST_DIRTY_SETTINGS;
+                sync_audio_policy_state(ui);
+                ui.companion.set_response_text(
+                    "Sound Profile",
+                    if silent { "Device switched to Silent mode." } else { "Device restored to Ring mode." },
+                    None,
+                );
+                ui.status_banner = "Companion updated sound";
+            }
+        }
+        CompanionIntent::StartTimer5m => {
+            ui.clock_app.timer.reset();
+            ui.clock_app.timer.set_duration_sec(300);
+            ui.clock_app.timer.start_or_pause(ui.last_mono_ms);
+            ui.clock_app.tab = crate::ui::clock::ClockTab::Timer;
+            ui.companion.set_response_text(
+                "5-Minute Timer Running",
+                "Started a 5:00 countdown in Clock. Tap below to inspect timer.",
+                Some(6),
+            );
+            ui.status_banner = "Started 5m timer";
+        }
+        CompanionIntent::OpenCamera => {
+            ui.companion.set_response_text("Camera Ready", "Opening Camera viewfinder.", Some(2));
+            ui.navigate_to(ShellScreen::CameraApp);
+            return;
+        }
+        CompanionIntent::OpenMusic => {
+            ui.companion.set_response_text("Music Ready", "Opening Music Player.", Some(3));
+            ui.navigate_to(ShellScreen::MusicApp);
+            return;
+        }
+        CompanionIntent::OpenStore => {
+            ui.companion.set_response_text("Ind Store Ready", "Opening Ind Store marketplace.", Some(4));
+            ui.navigate_to(ShellScreen::StoreApp);
+            return;
+        }
+        CompanionIntent::OpenPhone => {
+            ui.companion.set_response_text("Phone Ready", "Opening Phone & Contacts.", Some(0));
+            ui.navigate_to(ShellScreen::PhoneApp);
+            return;
+        }
+        CompanionIntent::OpenCalculator => {
+            ui.companion.set_response_text("Calculator Ready", "Opening Calculator.", Some(5));
+            ui.navigate_to(ShellScreen::CalculatorApp);
+            return;
+        }
+        CompanionIntent::OpenAlarms => {
+            ui.clock_app.tab = crate::ui::clock::ClockTab::Alarm;
+            ui.companion.set_response_text("Alarms & Clock", "Opening Clock alarms.", Some(6));
+            ui.navigate_to(ShellScreen::ClockApp);
+            return;
+        }
+        CompanionIntent::OpenMessages => {
+            ui.companion.set_response_text("Messages Ready", "Opening Messages inbox.", Some(1));
+            ui.navigate_to(ShellScreen::MessagesApp);
+            return;
+        }
+        CompanionIntent::OpenActivityLog => {
+            ui.companion.set_response_text("Why Explorer", "Opening on-device transparency log.", Some(11));
+            ui.navigate_to(ShellScreen::WhyExplorer);
+            return;
+        }
+        CompanionIntent::OpenSettings => {
+            ui.companion.set_response_text("Settings", "Opening Settings.", Some(10));
+            ui.navigate_to(ShellScreen::Settings);
+            return;
+        }
+        CompanionIntent::PrivacyReport => {
+            let msg = if ui.learner.is_collecting() {
+                "Local learning active on device only. No cloud upload; inspect or clear counts below."
+            } else {
+                "On-device learning is paused/off. AIS action engine runs locally without network telemetry."
+            };
+            ui.companion.set_response_text("Privacy & AI Runtime", msg, Some(11));
+            ui.status_banner = "Companion privacy summary";
+        }
+        CompanionIntent::HelpCapabilities | CompanionIntent::None => {
+            ui.companion.set_response_text(
+                "Supported On-Device Actions",
+                "Try: battery status, toggle Wi-Fi, brightness up, set 5m timer, open Camera/Music/Store.",
+                Some(4),
+            );
+            ui.status_banner = "Companion help";
+        }
+    }
+    ui.runtime.record_why(
+        ui.clock_sec as u32,
+        crate::ui::app_runtime::WhyCategory::System,
+        "Companion",
+        ui.companion.response_title,
+        "On-device assistant action",
+    );
+    ui.full_dirty = true;
+}
+
+fn format_companion_u8_msg<'a>(
+    prefix: &'a str,
+    val: u8,
+    mid: &str,
+    suffix: &str,
+    tail: &str,
+    buf: &'a mut [u8; 96],
+) -> &'a str {
+    let mut p = 0usize;
+    for chunk in [prefix.as_bytes()] {
+        let n = chunk.len().min(buf.len() - p);
+        buf[p..p + n].copy_from_slice(&chunk[..n]);
+        p += n;
+    }
+    let d100 = val / 100;
+    let d10 = (val / 10) % 10;
+    let d1 = val % 10;
+    if d100 > 0 && p < buf.len() {
+        buf[p] = b'0' + d100;
+        p += 1;
+    }
+    if (d100 > 0 || d10 > 0) && p < buf.len() {
+        buf[p] = b'0' + d10;
+        p += 1;
+    }
+    if p < buf.len() {
+        buf[p] = b'0' + d1;
+        p += 1;
+    }
+    for chunk in [mid.as_bytes(), suffix.as_bytes(), tail.as_bytes()] {
+        let n = chunk.len().min(buf.len() - p);
+        buf[p..p + n].copy_from_slice(&chunk[..n]);
+        p += n;
+    }
+    core::str::from_utf8(&buf[..p]).unwrap_or(prefix)
+}
+
+fn join_two_parts<'a>(a: &'a str, sep: &str, b: &str, buf: &'a mut [u8; 96]) -> &'a str {
+    let mut p = 0usize;
+    for chunk in [a.as_bytes(), sep.as_bytes(), b.as_bytes()] {
+        let n = chunk.len().min(buf.len() - p);
+        buf[p..p + n].copy_from_slice(&chunk[..n]);
+        p += n;
+    }
+    core::str::from_utf8(&buf[..p]).unwrap_or(a)
 }
 

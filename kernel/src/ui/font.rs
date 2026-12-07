@@ -1054,6 +1054,11 @@ pub enum AppIconKind {
     Calculator,
     Calendar,
     Contacts,
+    Music,
+    Phone,
+    Messages,
+    IndStore,
+    Camera,
     ThemeSwatch,
 }
 
@@ -1079,6 +1084,11 @@ pub fn draw_app_icon<S: PixelSurface + ?Sized>(
         AppIconKind::Calculator => (tint_ok, pal.text0, pal.ok),
         AppIconKind::Notes => (tint_cyan, pal.text0, pal.cyan),
         AppIconKind::Contacts => (tint_blue, if is_light { pal.accent } else { pal.cyan }, pal.accent),
+        AppIconKind::Music => (pal.saffron_soft, pal.text0, pal.saffron),
+        AppIconKind::Phone => (tint_ok, pal.ok, pal.cyan),
+        AppIconKind::Messages => (tint_cyan, pal.text0, pal.cyan),
+        AppIconKind::IndStore => (tint_gold, pal.text0, pal.accent),
+        AppIconKind::Camera => (pal.surface_alt, pal.text0, pal.cyan),
         AppIconKind::Settings => (pal.surface_alt, pal.text0, pal.cyan),
         AppIconKind::QuickSettings => (pal.accent_soft, pal.text0, pal.cyan),
         AppIconKind::Notifications => (tint_gold, pal.text0, pal.gold),
@@ -1283,6 +1293,38 @@ pub fn draw_app_icon<S: PixelSurface + ?Sized>(
             fill_rounded_rect(surf, ix + 2, iy + (inner - dot) / 2, dot, dot, dot / 2, pal.cyan);
             fill_rounded_rect(surf, ix + inner / 2 - dot / 2, iy + 2, dot, dot, dot / 2, pal.accent);
             fill_rounded_rect(surf, ix + inner - dot - 2, iy + (inner - dot) / 2, dot, dot, dot / 2, pal.saffron);
+        }
+        AppIconKind::Music => {
+            let bw = (inner / 4).max(8);
+            fill_rounded_rect(surf, ix + 4, iy + inner / 2, bw, inner / 2 - 2, 4, pal.cyan);
+            fill_rounded_rect(surf, ix + inner / 2 - bw / 2, iy + inner / 5, bw, (inner * 4) / 5 - 2, 4, hi);
+            fill_rounded_rect(surf, ix + inner - bw - 4, iy + (inner * 3) / 8, bw, (inner * 5) / 8 - 2, 4, fg);
+        }
+        AppIconKind::Phone => {
+            let pad = (inner / 4).max(8);
+            fill_rounded_rect(surf, ix + pad, iy + 2, inner - pad * 2, inner - 4, 8, hi);
+            fill_rounded_rect(surf, ix + pad + 4, iy + 10, inner - pad * 2 - 8, (inner * 5) / 8, 4, fg);
+        }
+        AppIconKind::Messages => {
+            let bh = (inner * 3) / 4;
+            fill_rounded_rect(surf, ix + 2, iy + 4, inner - 4, bh, 10, hi);
+            fill_rounded_rect(surf, ix + 10, iy + bh / 3, inner / 2, 6, 3, bg);
+            fill_rounded_rect(surf, ix + 10, iy + bh / 3 + 12, inner / 3, 6, 3, bg);
+        }
+        AppIconKind::IndStore => {
+            let bh = (inner * 3) / 4;
+            fill_rounded_rect(surf, ix + 4, iy + inner / 4, inner - 8, bh - 2, 8, fg);
+            draw_rounded_ring(surf, ix + inner / 4, iy + 2, inner / 2, inner / 3, 8, 4, hi);
+            let dot = (inner / 4).max(10);
+            fill_rounded_rect(surf, x + size / 2 - dot / 2, y + size / 2, dot, dot, 4, pal.cyan);
+        }
+        AppIconKind::Camera => {
+            let lens = (inner * 4) / 5;
+            let lx = x + (size.saturating_sub(lens)) / 2;
+            let ly = y + (size.saturating_sub(lens)) / 2;
+            draw_rounded_ring(surf, lx, ly, lens, lens, lens / 2, 6, fg);
+            let core = (lens / 2).max(10);
+            fill_rounded_rect(surf, x + (size - core) / 2, y + (size - core) / 2, core, core, core / 2, hi);
         }
     }
 }
@@ -1628,6 +1670,12 @@ mod tests {
             AppIconKind::Clock,
             AppIconKind::Calculator,
             AppIconKind::Calendar,
+            AppIconKind::Contacts,
+            AppIconKind::Music,
+            AppIconKind::Phone,
+            AppIconKind::Messages,
+            AppIconKind::IndStore,
+            AppIconKind::Camera,
             AppIconKind::ThemeSwatch,
         ];
         for a in app_icons {

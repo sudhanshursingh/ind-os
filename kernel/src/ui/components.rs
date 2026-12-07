@@ -194,6 +194,57 @@ pub fn draw_border<S: PixelSurface + ?Sized>(
     surf.fill_rect(x + w.saturating_sub(t), y, t, h, color);
 }
 
+/// Computes symmetric press-scale (`0.96×` at `scale_permille = 960`) rectangle inset toward center.
+#[inline]
+pub const fn apply_press_scale(
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    scale_permille: u32,
+) -> (usize, usize, usize, usize) {
+    if scale_permille >= 1000 || w < 16 || h < 16 {
+        return (x, y, w, h);
+    }
+    let s = if scale_permille < 880 { 880 } else { scale_permille } as usize;
+    let nw = (w * s) / 1000;
+    let nh = (h * s) / 1000;
+    let dx = (w.saturating_sub(nw)) / 2;
+    let dy = (h.saturating_sub(nh)) / 2;
+    let nw_c = if nw < 4 { 4 } else { nw };
+    let nh_c = if nh < 4 { 4 } else { nh };
+    (x + dx, y + dy, nw_c, nh_c)
+}
+
+/// Crisp tonal surface card framed by subtle border (`INV-TOK-001` Appendix A.2) with global 0.96 press micro-feedback.
+pub fn draw_elevated_card_scaled<S: PixelSurface + ?Sized>(
+    surf: &mut S,
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    radius: usize,
+    bg: u32,
+    pressed: bool,
+    focused: bool,
+    scale_permille: u32,
+    pal: &ThemePalette,
+) {
+    let eff_scale = if pressed && scale_permille >= 1000 { 960 } else { scale_permille };
+    let (sx, sy, sw, sh) = apply_press_scale(x, y, w, h, eff_scale);
+    let fill = if pressed {
+        mix_rgb(0xFFFF_FFFF, pal.accent_soft, 22)
+    } else {
+        bg
+    };
+    fill_rounded_rect(surf, sx, sy, sw, sh, radius, fill);
+    if pressed || focused {
+        draw_rounded_ring(surf, sx, sy, sw, sh, radius, 3, pal.border_focus);
+    } else if pal.border_subtle != fill {
+        draw_rounded_ring(surf, sx, sy, sw, sh, radius, 1, pal.border_subtle);
+    }
+}
+
 /// Crisp tonal surface card framed by subtle border (`INV-TOK-001` Appendix A.2 — zero offset drop shadow).
 pub fn draw_elevated_card<S: PixelSurface + ?Sized>(
     surf: &mut S,
@@ -207,13 +258,7 @@ pub fn draw_elevated_card<S: PixelSurface + ?Sized>(
     focused: bool,
     pal: &ThemePalette,
 ) {
-    let fill = if pressed { pal.accent_soft } else { bg };
-    fill_rounded_rect(surf, x, y, w, h, radius, fill);
-    if pressed || focused {
-        draw_rounded_ring(surf, x, y, w, h, radius, 3, pal.border_focus);
-    } else if pal.border_subtle != fill {
-        draw_rounded_ring(surf, x, y, w, h, radius, 1, pal.border_subtle);
-    }
+    draw_elevated_card_scaled(surf, x, y, w, h, radius, bg, pressed, focused, 1000, pal);
 }
 
 /// Renders the restrained official 5-stop Ind OS brand spectrum pill (`Cyan -> Blue -> Emerald -> Gold -> Orange`).
@@ -336,6 +381,60 @@ pub fn draw_pill_badge<S: PixelSurface + ?Sized>(
     w
 }
 
+pub fn draw_pill_button_scaled<S: PixelSurface + ?Sized>(
+    surf: &mut S,
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    radius: usize,
+    label: &str,
+    role: ButtonRole,
+    pressed: bool,
+    focused: bool,
+    scale_permille: u32,
+    text_scale: usize,
+    pal: &ThemePalette,
+) {
+    let eff_scale = if pressed && scale_permille >= 1000 { 960 } else { scale_permille };
+    let (bx, by, bw, bh) = apply_press_scale(x, y, w, h, eff_scale);
+    let (bg, fg) = match role {
+        ButtonRole::Primary => {
+            if pressed {
+                let lifted = mix_rgb(0xFFFF_FFFF, pal.accent, 34);
+                (mix_rgb(pal.cyan, lifted, 72), pal.on_accent)
+            } else {
+                (pal.accent, pal.on_accent)
+            }
+        }
+        ButtonRole::Secondary => {
+            if pressed {
+                (mix_rgb(0xFFFF_FFFF, pal.accent_soft, 24), pal.border_focus)
+            } else {
+                (pal.base1, pal.text0)
+            }
+        }
+        ButtonRole::Chip => {
+            if pressed {
+                (mix_rgb(0xFFFF_FFFF, pal.accent, 30), pal.on_accent)
+            } else {
+                (pal.surface_alt, pal.text0)
+            }
+        }
+        ButtonRole::Destructive => (mix_rgb(pal.alert, pal.surface_alt, 38), pal.alert),
+        ButtonRole::Unavailable => (pal.disabled_bg, pal.disabled_fg),
+    };
+    fill_rounded_rect(surf, bx, by, bw, bh, radius, bg);
+    if focused || pressed {
+        draw_rounded_ring(surf, bx, by, bw, bh, radius, 3, pal.border_focus);
+    } else if role == ButtonRole::Secondary && pal.border_subtle != bg {
+        draw_rounded_ring(surf, bx, by, bw, bh, radius, 1, pal.border_subtle);
+    } else if role == ButtonRole::Destructive {
+        draw_rounded_ring(surf, bx, by, bw, bh, radius, 1, mix_rgb(pal.alert, bg, 110));
+    }
+    draw_string_centered_aa(surf, bx, by, bw, bh, label, fg, bg, text_scale);
+}
+
 pub fn draw_pill_button<S: PixelSurface + ?Sized>(
     surf: &mut S,
     x: usize,
@@ -350,40 +449,7 @@ pub fn draw_pill_button<S: PixelSurface + ?Sized>(
     scale: usize,
     pal: &ThemePalette,
 ) {
-    let (bg, fg) = match role {
-        ButtonRole::Primary => {
-            if pressed {
-                (mix_rgb(pal.cyan, pal.accent, 64), pal.on_accent)
-            } else {
-                (pal.accent, pal.on_accent)
-            }
-        }
-        ButtonRole::Secondary => {
-            if pressed {
-                (pal.accent_soft, pal.border_focus)
-            } else {
-                (pal.base1, pal.text0)
-            }
-        }
-        ButtonRole::Chip => {
-            if pressed {
-                (pal.accent, pal.on_accent)
-            } else {
-                (pal.surface_alt, pal.text0)
-            }
-        }
-        ButtonRole::Destructive => (mix_rgb(pal.alert, pal.surface_alt, 38), pal.alert),
-        ButtonRole::Unavailable => (pal.disabled_bg, pal.disabled_fg),
-    };
-    fill_rounded_rect(surf, x, y, w, h, radius, bg);
-    if focused || pressed {
-        draw_rounded_ring(surf, x, y, w, h, radius, 3, pal.border_focus);
-    } else if role == ButtonRole::Secondary && pal.border_subtle != bg {
-        draw_rounded_ring(surf, x, y, w, h, radius, 1, pal.border_subtle);
-    } else if role == ButtonRole::Destructive {
-        draw_rounded_ring(surf, x, y, w, h, radius, 1, mix_rgb(pal.alert, bg, 110));
-    }
-    draw_string_centered_aa(surf, x, y, w, h, label, fg, bg, scale);
+    draw_pill_button_scaled(surf, x, y, w, h, radius, label, role, pressed, focused, 1000, scale, pal);
 }
 
 pub fn draw_line_segment<S: PixelSurface + ?Sized>(
@@ -527,6 +593,8 @@ pub fn draw_status_bar<S: PixelSurface + ?Sized>(
     unread_notifs: usize,
     dnd_enabled: bool,
     ais_mode: AisSafetyMode,
+    battery: &crate::ui::battery::BatteryStatusSnapshot,
+    loc_active: bool,
     pal: &ThemePalette,
 ) {
     surf.fill_rect(0, 0, HANOIP_WIDTH, STATUS_BAR_H, pal.status_bar_bg);
@@ -540,51 +608,74 @@ pub fn draw_status_bar<S: PixelSurface + ?Sized>(
         "--:--"
     };
 
-    // Left of punch-hole (`x = 36..440`): official compact emblem + time on Home, crisp time in apps
+    // Left of punch-hole (`x = 64..456`, clear of R=103 rounded bezel and punch hole)
     let badge_x = if on_home {
         let light_bar = ((pal.status_bar_bg >> 8) & 0xFF) > 0xA0;
         let logo_mono = if light_bar { Some(pal.text0) } else { None };
         crate::ui::logo::draw_indos_logo_scaled(
             surf,
-            SCREEN_MARGIN_X,
-            19,
+            64,
+            58,
             32,
             25,
             pal.status_bar_bg,
             logo_mono,
         );
-        draw_string_aa(surf, SCREEN_MARGIN_X + 40, 18, clk, pal.text0, pal.status_bar_bg, 2);
-        196usize
+        draw_string_aa(surf, 104, 57, clk, pal.text0, pal.status_bar_bg, 2);
+        224usize
     } else {
-        draw_string_aa(surf, SCREEN_MARGIN_X, 18, clk, pal.text0, pal.status_bar_bg, 2);
-        180usize
+        draw_string_aa(surf, 64, 57, clk, pal.text0, pal.status_bar_bg, 2);
+        204usize
     };
 
     if unread_notifs > 0 {
         let cnt_str = format_u64_buf(unread_notifs as u64, &mut cnt_buf);
-        let _ = draw_pill_badge(surf, badge_x, 15, 34, cnt_str, pal.saffron_soft, pal.saffron, 2);
+        let _ = draw_pill_badge(surf, badge_x, 54, 34, cnt_str, pal.saffron_soft, pal.saffron, 2);
     } else if dnd_enabled {
-        let _ = draw_pill_badge(surf, badge_x, 15, 34, "DND", pal.surface_alt, pal.text1, 2);
+        let _ = draw_pill_badge(surf, badge_x, 54, 34, "DND", pal.surface_alt, pal.text1, 2);
     }
 
     // Center camera cutout clearance (`460..620`) explicitly clean
     let _ = (PUNCH_HOLE_X0, PUNCH_HOLE_X1);
 
-    // Right of punch-hole (`x = 640..1044`): clear consumer indicators + pull chevron (retires theme label)
+    // Right of punch-hole (`x = 624..1016`, clear of cutout & R=103 top-right corner)
     match ais_mode {
         AisSafetyMode::Killed => {
-            let _ = draw_pill_badge(surf, 650, 15, 34, "AI Off", pal.alert, pal.on_accent, 2);
+            let _ = draw_pill_badge(surf, 646, 54, 34, "AI Off", pal.alert, pal.on_accent, 2);
         }
         AisSafetyMode::Restricted => {
-            let _ = draw_pill_badge(surf, 646, 15, 34, "Safe", pal.saffron_soft, pal.saffron, 2);
+            let _ = draw_pill_badge(surf, 646, 54, 34, "Safe", pal.saffron_soft, pal.saffron, 2);
         }
         AisSafetyMode::Active => {
             if !touch_ready && !on_home {
-                fill_rounded_rect(surf, 964, 26, 10, 10, 5, pal.warn);
+                fill_rounded_rect(surf, 960, 66, 10, 10, 5, pal.warn);
             }
         }
     }
-    draw_icon(surf, 996, 16, 32, IconKind::ChevronDown, pal.text1);
+    let mut bbuf = [0u8; 12];
+    let bat_lbl = crate::ui::battery::format_battery_badge(battery, &mut bbuf);
+    let (bat_bg, bat_fg) = if !battery.telemetry_valid {
+        (pal.surface_alt, pal.text1)
+    } else if battery.alert_level == crate::ui::battery::BatteryAlertLevel::Critical {
+        (pal.alert, pal.on_accent)
+    } else if battery.alert_level == crate::ui::battery::BatteryAlertLevel::Low {
+        (pal.saffron_soft, pal.saffron)
+    } else if battery.charging_state == crate::ui::battery::BatteryChargingState::Charging
+        || battery.charging_state == crate::ui::battery::BatteryChargingState::Full
+    {
+        (pal.accent_soft, pal.ok)
+    } else {
+        (pal.surface_alt, pal.text0)
+    };
+    let bat_w = crate::ui::font::measure_str_px(bat_lbl, 2) + 24;
+    let bat_x = 956usize.saturating_sub(bat_w);
+    if loc_active {
+        let loc_w = crate::ui::font::measure_str_px("LOC", 2) + 22;
+        let loc_x = bat_x.saturating_sub(loc_w + 8).max(756);
+        let _ = draw_pill_badge(surf, loc_x, 54, 34, "LOC", pal.accent_soft, pal.cyan, 2);
+    }
+    let _ = draw_pill_badge(surf, bat_x, 54, 34, bat_lbl, bat_bg, bat_fg, 2);
+    draw_icon(surf, 976, 55, 32, IconKind::ChevronDown, pal.text1);
 }
 
 /// Sleek Zone 3 Navigation Bar (`y = 2332..2460`): whisper-clean gesture chrome with press highlights.

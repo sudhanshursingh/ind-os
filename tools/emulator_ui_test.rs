@@ -1050,17 +1050,22 @@ mod ux01_shell_acceptance {
         assert_eq!(ui.locale(), LocaleId::English);
 
         let mut fbs = [alloc_fb(), alloc_fb(), alloc_fb(), alloc_fb()];
-        let home_t = screen_layout_targets(ShellScreen::Home);
-        let theme_btn = home_t
+        // Switch across all 4 themes via QuickSettings Appearance tile and verify Home re-renders distinctly
+        ui.navigate_to(ShellScreen::QuickSettings);
+        let qs_targets = screen_layout_targets(ShellScreen::QuickSettings);
+        let theme_btn = qs_targets
             .slice()
             .iter()
             .find(|t| t.action == UiAction::CycleTheme)
             .copied()
-            .expect("Home Appearance theme toggle");
+            .expect("QuickSettings Appearance theme toggle");
+        ui.navigate_home();
 
         for i in 0..4 {
             render_full(&mut fbs[i], &ui, 25);
+            ui.navigate_to(ShellScreen::QuickSettings);
             tap_target(&mut harness, &mut ui, theme_btn);
+            ui.navigate_home();
         }
         assert_eq!(ui.theme(), ThemeId::MidnightZero);
         assert_ne!(fbs[0], fbs[1], "DaylightCrisp theme must differ visually from MidnightZero");
@@ -1136,7 +1141,7 @@ mod ux01_shell_acceptance {
             .copied()
             .expect("Unavailable tile");
         tap_target(&mut harness, &mut ui, unavailable_btn);
-        assert!(ui.status_banner.contains("driver") || ui.status_banner.contains("pending"));
+        assert!(ui.status_banner.contains("unavailable"));
     }
 
     #[test]
@@ -1517,10 +1522,10 @@ mod ux02_notifications_and_controls {
 
         ui.navigate_home();
         render_full(&mut fb_killed, &ui, 20);
-        // Status bar AIS dot (`x=675, y=31`) & DND pill must visually reflect killed state on Home
+        // Status bar AIS indicator (`y = 54..88`, center `y = 71`, `x = 675`) must reflect Kill Switch state
         assert_ne!(
-            fb_active[31 * HANOIP_PANEL_WIDTH + 675],
-            fb_killed[31 * HANOIP_PANEL_WIDTH + 675],
+            fb_active[71 * HANOIP_PANEL_WIDTH + 675],
+            fb_killed[71 * HANOIP_PANEL_WIDTH + 675],
             "Status bar AIS safety indicator must reflect Kill Switch state"
         );
     }
@@ -1602,6 +1607,9 @@ mod ux03_settings_and_personalization {
             SettingsCategory::Network,
             SettingsCategory::Bluetooth,
             SettingsCategory::Audio,
+            SettingsCategory::Battery,
+            SettingsCategory::Screenshots,
+            SettingsCategory::Location,
             SettingsCategory::Appearance,
             SettingsCategory::Navigation,
             SettingsCategory::Privacy,
@@ -1914,16 +1922,23 @@ mod ux04_application_architecture_and_lifecycle {
         let mut ui = IndosShellState::new();
         ui.runtime.sync_boot_causes(true, true, 1);
 
-        // Open DisplayLab, then switch to Notes and trigger isolated fault
+        // Open DisplayLab, then switch to Notes and verify Notes exposes zero fault-test UI button
         ui.navigate_to(ShellScreen::DisplayTest);
         ui.navigate_to(ShellScreen::NotesApp);
-        let fault_btn = layout_targets(&ui)
-            .slice()
-            .iter()
-            .find(|t| t.action == UiAction::SimulateAppFault(AppSlot::Notes))
-            .copied()
-            .expect("Fault Isolate Test button");
-        tap_target(&mut harness, &mut ui, fault_btn);
+        assert!(
+            !layout_targets(&ui)
+                .slice()
+                .iter()
+                .any(|t| matches!(t.action, UiAction::SimulateAppFault(_))),
+            "NotesApp consumer screen must not expose Fault Isolate Test button"
+        );
+        // Simulate kernel fault isolation cleanly via runtime action dispatch
+        crate::ui::shell::execute_ui_action(
+            &mut ui,
+            UiAction::SimulateAppFault(AppSlot::Notes),
+            true,
+            &mut || {},
+        );
 
         assert_eq!(ui.screen, ShellScreen::Recents);
         assert_eq!(ui.runtime.instance(AppSlot::Notes).state, AppLifecycleState::Terminated);
@@ -2052,6 +2067,9 @@ mod ux05_accessibility_and_cross_system_quality {
             SettingsCategory::Network,
             SettingsCategory::Bluetooth,
             SettingsCategory::Audio,
+            SettingsCategory::Battery,
+            SettingsCategory::Screenshots,
+            SettingsCategory::Location,
             SettingsCategory::Appearance,
             SettingsCategory::Navigation,
             SettingsCategory::Privacy,
@@ -2478,14 +2496,22 @@ mod ux05_accessibility_and_cross_system_quality {
         render_snap(&mut fb_rtc, &ui, &snap_rtc);
         assert_ne!(fb, fb_rtc, "Live RTC frame must render distinctly from unset frame");
 
-        // Tapping Home Hero Clock surface launches ClockApp
-        let hero_tgt = layout_targets(&ui)
+        // Tapping Home Search & App Library -> launches ClockApp from Search-First Launcher
+        let app_btn = layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::OpenScreen(ShellScreen::AppLauncher))
+            .copied()
+            .expect("Home AppLauncher pill");
+        tap_target(&mut harness, &mut ui, app_btn);
+        assert_eq!(ui.screen, ShellScreen::AppLauncher);
+        let clk_tgt = layout_targets(&ui)
             .slice()
             .iter()
             .find(|t| t.action == UiAction::OpenApp(crate::ui::AppSlot::Clock))
             .copied()
-            .expect("Home hero clock target");
-        tap_target(&mut harness, &mut ui, hero_tgt);
+            .expect("Launcher Clock icon");
+        tap_target(&mut harness, &mut ui, clk_tgt);
         assert_eq!(ui.screen, ShellScreen::ClockApp);
     }
 
@@ -3117,8 +3143,18 @@ mod ux05_accessibility_and_cross_system_quality {
         snap.monotonic_ms = 5_000;
         ui.sync_time_tick(&snap);
 
-        // 1. Consumer Home & Dock never promote hardware diagnostics / touch canvas
+        // 1. Consumer Home strictly obeys <= 6 interactive body elements & never exposes dev tools
         let home_t = layout_targets(&ui);
+        let body_targets: Vec<&crate::ui::UiTarget> = home_t
+            .slice()
+            .iter()
+            .filter(|t| t.y >= crate::ui::tokens::MAIN_CANVAS_Y as u32 && t.y < crate::ui::NAV_BAR_Y as u32)
+            .collect();
+        assert!(
+            body_targets.len() <= 6,
+            "Phase C Home must stay decluttered (<= 6 body elements), found {}",
+            body_targets.len()
+        );
         for t in home_t.slice() {
             assert!(
                 !matches!(
@@ -3137,35 +3173,28 @@ mod ux05_accessibility_and_cross_system_quality {
             .filter(|t| t.y >= 1880 && t.y < crate::ui::NAV_BAR_Y as u32)
             .map(|t| t.action)
             .collect();
-        assert_eq!(
-            dock_actions,
-            vec![
-                UiAction::OpenApp(AppSlot::Calendar),
-                UiAction::OpenApp(AppSlot::Clock),
-                UiAction::OpenApp(AppSlot::Calculator),
-                UiAction::OpenScreen(ShellScreen::AppLauncher),
-            ]
-        );
+        assert_eq!(dock_actions, vec![UiAction::OpenScreen(ShellScreen::AppLauncher)]);
 
-        // 2. Adding a genuine Calendar event updates Home Today's Schedule widget visibly
+        // 2. Adding a genuine Calendar event updates Home adaptive Live Glance card visibly
         render_snap(&mut fb, &ui, &snap);
         let mut noop = || {};
         crate::ui::shell::execute_ui_action(&mut ui, UiAction::CalNewEvent, true, &mut noop);
         crate::ui::shell::execute_ui_action(&mut ui, UiAction::CalEditorAppend("Design Review"), true, &mut noop);
         crate::ui::shell::execute_ui_action(&mut ui, UiAction::CalEditorSave, true, &mut noop);
+        ui.navigate_home();
         render_snap(&mut fb_with_ev, &ui, &snap);
-        assert_ne!(fb, fb_with_ev, "Home Today Schedule widget must reflect genuine events");
+        assert_ne!(fb, fb_with_ev, "Home Live Glance card must reflect genuine Calendar event");
 
-        // 3. Tapping Search Capsule on Home opens AppLauncher with interactive QWERTY search
+        // 3. Tapping Search & App Library capsule on Home opens Search-First AppLauncher automatically
         let srch_btn = layout_targets(&ui)
             .slice()
             .iter()
-            .find(|t| t.action == UiAction::LauncherOpenSearch)
+            .find(|t| t.action == UiAction::OpenScreen(ShellScreen::AppLauncher))
             .copied()
-            .expect("Home Search Capsule");
+            .expect("Home Search & App Library Capsule");
         tap_target(&mut harness, &mut ui, srch_btn);
         assert_eq!(ui.screen, ShellScreen::AppLauncher);
-        assert!(ui.launcher_search_open);
+        assert!(ui.launcher_search_open, "Launcher must open Search-First with keyboard focused");
 
         for ch in [b'c', b'a', b'l'] {
             let key = layout_targets(&ui)
@@ -3523,13 +3552,19 @@ mod ux05_accessibility_and_cross_system_quality {
         assert!(!ui.settings.silent_mode());
         tap_target(&mut harness, &mut ui, silent_btn);
         assert!(ui.settings.silent_mode());
-        assert!(ui.status_banner.contains("WCD937x"));
+        assert!(ui.status_banner.contains("Silent mode"));
 
-        // Honest unavailable checks for Wi-Fi, Bluetooth, Vibrate (Brightness upgraded to interactive slider)
+        // Consumer-clean unavailable/toggle checks for Wi-Fi, Bluetooth, Vibrate (zero internal chipset jargon)
         for lbl in ["Wi-Fi", "Bluetooth", "Vibrate"] {
             let tgt = exp_t.slice().iter().find(|t| t.label == lbl).copied().expect(lbl);
             tap_target(&mut harness, &mut ui, tgt);
-            assert!(ui.status_banner.contains("driver") || ui.status_banner.contains("pending"));
+            assert!(
+                !ui.status_banner.contains("WCN3990")
+                    && !ui.status_banner.contains("WCD937x")
+                    && !ui.status_banner.contains("PM6150"),
+                "QuickSettings consumer banner leaked internal chipset name: {}",
+                ui.status_banner
+            );
         }
         assert!(
             exp_t.slice().iter().any(|t| t.action == UiAction::ApplyBrightnessBar),
@@ -3772,7 +3807,6 @@ mod ux05_accessibility_and_cross_system_quality {
 
     #[test]
     fn sp139_contacts_crud_search_groups_favorites_shred_and_ui_flow() {
-        use crate::ui::shell::screen_layout_targets;
         use crate::ui::{
             AppSlot, ContactField, ContactGroup, ContactsView, UiTarget, CONTACTS_BLOCK_BYTES,
             TOUCH_TARGET_MIN_H,
@@ -3784,13 +3818,16 @@ mod ux05_accessibility_and_cross_system_quality {
         let mut fb = alloc_fb();
         let mut noop = || {};
 
-        // 1. Launch Contacts from Home pinned essentials
-        let home_t = screen_layout_targets(ShellScreen::Home);
-        let pin_ct = home_t
+        // 1. Launch Contacts via Search-First AppLauncher (Apps moved off cluttered Home onto Launcher)
+        crate::ui::shell::execute_ui_action(&mut ui, UiAction::ToggleLauncher, true, &mut noop);
+        assert_eq!(ui.screen, ShellScreen::AppLauncher);
+        assert!(ui.launcher_search_open);
+        let launcher_t = layout_targets(&ui);
+        let pin_ct = launcher_t
             .slice()
             .iter()
             .find(|t| t.action == UiAction::OpenApp(AppSlot::Contacts))
-            .expect("Home pinned Contacts icon");
+            .expect("Launcher Contacts icon");
         crate::ui::shell::execute_ui_action(&mut ui, pin_ct.action, true, &mut noop);
         assert_eq!(ui.screen, ShellScreen::ContactsApp);
         assert_eq!(ui.contacts.view, ContactsView::List);
@@ -3931,7 +3968,7 @@ mod ux05_accessibility_and_cross_system_quality {
         crate::ui::shell::execute_ui_action(&mut ui, wifi_tile.action, true, &mut noop);
         assert_eq!(ui.screen, ShellScreen::Settings);
         assert_eq!(ui.settings_category, SettingsCategory::Network);
-        assert!(ui.status_banner.contains("pending"));
+        assert!(ui.status_banner.contains("Wi-Fi"));
 
         // 2. Render with honest WCN3990 DTB snapshot & verify Scan / Toggle stay strictly truthful
         let mut snap = collect_system_snapshot(20, true);
@@ -4050,7 +4087,7 @@ mod ux05_accessibility_and_cross_system_quality {
         crate::ui::shell::execute_ui_action(&mut ui, bt_tile.action, true, &mut noop);
         assert_eq!(ui.screen, ShellScreen::Settings);
         assert_eq!(ui.settings_category, SettingsCategory::Bluetooth);
-        assert!(ui.status_banner.contains("pending"));
+        assert!(ui.status_banner.contains("Bluetooth"));
 
         // 2. Render with honest WCN3990 + HSUART@88c000 snapshot & verify zero fake devices
         let mut snap = collect_system_snapshot(20, true);
@@ -4183,10 +4220,10 @@ mod ux05_accessibility_and_cross_system_quality {
             }
         }
 
-        // 1. VibrateOnly blocked honestly while PM6150L @5300 SPMI driver pending
+        // 1. VibrateOnly blocked honestly while hardware haptics driver not ready (clean consumer banner)
         crate::ui::shell::execute_ui_action(&mut ui, UiAction::SetSoundMode(SoundMode::VibrateOnly), true, &mut noop);
         assert_eq!(ui.settings.sound_mode(), SoundMode::Sound);
-        assert!(ui.status_banner.contains("PM6150L"));
+        assert!(ui.status_banner.contains("unavailable"));
 
         // 2. Output routes blocked honestly without audio/BT hardware readiness
         crate::ui::shell::execute_ui_action(
@@ -4195,7 +4232,7 @@ mod ux05_accessibility_and_cross_system_quality {
             true,
             &mut noop,
         );
-        assert!(ui.status_banner.contains("pending"));
+        assert!(ui.status_banner.contains("unavailable"));
 
         // 3. Per-stream Media/Ring/Alarm volume stepping + Silent Mode sync + persistence
         crate::ui::shell::execute_ui_action(
@@ -4350,7 +4387,9 @@ mod ux05_accessibility_and_cross_system_quality {
                 };
                 crate::ui::shell::render_shell_frame(&mut painter, &ui, &snap);
                 assert_eq!(painter.oob_attempts, 0, "OOB write on {:?} ({:?})", scr, theme);
-                assert_eq!(fb[0], pal.status_bar_bg, "status bar mismatch on {:?}", scr);
+                if scr != ShellScreen::DisplayTest {
+                    assert_eq!(fb[0], pal.status_bar_bg, "status bar mismatch on {:?}", scr);
+                }
             }
         }
     }
@@ -5092,7 +5131,7 @@ mod ux05_accessibility_and_cross_system_quality {
 
         ui = IndosShellState::new();
         execute_ui_action(&mut ui, UiAction::OpenScreen(ShellScreen::AppLauncher), false, &mut || {});
-        execute_ui_action(&mut ui, UiAction::LauncherToggleSearch, false, &mut || {});
+        assert!(ui.launcher_search_open);
         let l_list = layout_targets(&ui);
         assert!(!l_list.has_overflow());
         let l_kbd: Vec<(u32, u32, u32, u32, &'static str)> = l_list
@@ -5310,7 +5349,9 @@ mod ux05_accessibility_and_cross_system_quality {
         check_parity(
             &mut |ui| {
                 execute_ui_action(ui, UiAction::OpenScreen(ShellScreen::AppLauncher), false, &mut || {});
-                execute_ui_action(ui, UiAction::LauncherToggleSearch, false, &mut || {});
+                if !ui.launcher_search_open {
+                    execute_ui_action(ui, UiAction::LauncherToggleSearch, false, &mut || {});
+                }
             },
             &mut |ui| {
                 execute_ui_action(ui, UiAction::LauncherSearchChar(b'c'), false, &mut || {});
@@ -5500,5 +5541,1635 @@ mod ux05_accessibility_and_cross_system_quality {
         assert!(ui.security_baseline_synced);
         assert!(ui.security_baseline_enforced);
         assert_eq!(ui.security_sync_failures, 0);
+    }
+
+    #[test]
+    fn a1_battery_power_status_service_alerts_honesty_and_ui_surfaces() {
+        use crate::ui::battery::{
+            build_battery_snapshot, BatteryAlertLevel, BatteryChargingState, ChargingSource,
+        };
+        use crate::ui::notifications::{NotificationEntry, MAX_NOTIFS};
+        use crate::ui::shell::{execute_ui_action, layout_targets};
+        use crate::ui::{NotifPriority, SettingsCategory};
+
+        let mut ui = IndosShellState::new();
+        let mut fb = alloc_fb();
+
+        // 1. Default/host state must NEVER fabricate battery percentage
+        let mut snap = collect_system_snapshot(10, true);
+        assert!(!snap.battery.telemetry_valid);
+        assert_eq!(snap.battery.soc_pct, None);
+        ui.sync_time_tick(&snap);
+        assert_eq!(ui.notifications.unread_visible_count(), 0);
+
+        // Render QuickSettings & Battery Settings & PowerOptions & AboutDevice & Diagnostics cleanly
+        ui.navigate_to(ShellScreen::QuickSettings);
+        render_snap(&mut fb, &ui, &snap);
+        let q_targets = layout_targets(&ui);
+        let bat_tile = q_targets
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::OpenSettingsCategory(SettingsCategory::Battery))
+            .copied()
+            .expect("Quick Settings Battery tile");
+        execute_ui_action(&mut ui, bat_tile.action, true, &mut || {});
+        assert_eq!(ui.screen, ShellScreen::Settings);
+        assert_eq!(ui.settings_category, SettingsCategory::Battery);
+        render_snap(&mut fb, &ui, &snap);
+
+        // 2. Live telemetry triggers Low (15%) and Critical (5%) notifications once each without duplicates
+        snap.battery = build_battery_snapshot(
+            true, true, Some(3460), None, Some(15), Some(275), false, 7, 0, 0, 0, 1, 2,
+        );
+        assert_eq!(snap.battery.alert_level, BatteryAlertLevel::Low);
+        ui.sync_time_tick(&snap);
+        assert_eq!(ui.notifications.unread_visible_count(), 1);
+        ui.sync_time_tick(&snap);
+        assert_eq!(ui.notifications.unread_visible_count(), 1, "No duplicate low battery notice");
+
+        snap.battery = build_battery_snapshot(
+            true, true, Some(3300), None, Some(4), Some(280), false, 7, 0, 0, 0, 1, 3,
+        );
+        assert_eq!(snap.battery.alert_level, BatteryAlertLevel::Critical);
+        ui.sync_time_tick(&snap);
+        assert_eq!(ui.notifications.unread_visible_count(), 2);
+        let mut notifs = [NotificationEntry::empty(); MAX_NOTIFS];
+        let n_cnt = ui.notifications.collect_visible(&mut notifs);
+        assert!(notifs[..n_cnt]
+            .iter()
+            .any(|e| e.priority == NotifPriority::Critical));
+
+        // 3. Charging via AC DCP clears alert and updates surfaces cleanly
+        snap.battery = build_battery_snapshot(
+            true, true, Some(4080), Some(5040), Some(72), Some(305), true, 2, 1 << 3, 0, 0, 1, 4,
+        );
+        assert_eq!(snap.battery.charging_state, BatteryChargingState::Charging);
+        assert_eq!(snap.battery.charging_source, ChargingSource::AcDcp);
+        ui.sync_time_tick(&snap);
+        for scr in [
+            ShellScreen::Home,
+            ShellScreen::QuickSettings,
+            ShellScreen::PowerOptions,
+            ShellScreen::AboutDevice,
+            ShellScreen::HardwareDiagnostics,
+        ] {
+            ui.screen = scr;
+            render_snap(&mut fb, &ui, &snap);
+        }
+    }
+
+    #[test]
+    fn a3_alarm_scheduler_ui_lock_screen_tz_and_persistence_roundtrip() {
+        use crate::ui::alarm::{AlarmView, DAYS_WEEKDAYS, DAY_WED};
+        use crate::ui::audio_service::{AudioClientKind, AudioPlaybackState, RingtoneId};
+        use crate::ui::clock::{ClockTab, DateTime, TimezoneId};
+        use crate::ui::settings_store::STORE_ALL_CAPS;
+        use crate::ui::shell::{execute_ui_action, PERSIST_DIRTY_ALARMS};
+
+        let mut ui = IndosShellState::new();
+        let mut fb = alloc_fb();
+
+        // 1. Navigate to Clock -> Alarm tab and create an alarm via editor UI
+        execute_ui_action(&mut ui, UiAction::OpenScreen(ShellScreen::ClockApp), true, &mut || {});
+        execute_ui_action(&mut ui, UiAction::SetClockTab(ClockTab::Alarm), true, &mut || {});
+        assert_eq!(ui.clock_app.tab, ClockTab::Alarm);
+        execute_ui_action(&mut ui, UiAction::AlarmOpenNew, true, &mut || {});
+        assert_eq!(ui.alarms.view, AlarmView::Editor);
+        execute_ui_action(&mut ui, UiAction::AlarmToggleLabelKeyboard, true, &mut || {});
+        render_snap(&mut fb, &ui, &collect_system_snapshot(5, true));
+        execute_ui_action(&mut ui, UiAction::AlarmToggleLabelKeyboard, true, &mut || {});
+        execute_ui_action(&mut ui, UiAction::AlarmAdjustHour(0), true, &mut || {}); // 07:00
+        execute_ui_action(&mut ui, UiAction::AlarmToggleDay(DAY_WED), true, &mut || {});
+        execute_ui_action(&mut ui, UiAction::AlarmCycleRingtone, true, &mut || {});
+        ui.persist_dirty_flags = 0;
+        execute_ui_action(&mut ui, UiAction::AlarmSaveDraft, true, &mut || {});
+        assert_eq!(ui.alarms.view, AlarmView::List);
+        assert_eq!(ui.alarms.active_count(), 1);
+        assert_ne!(ui.persist_dirty_flags & PERSIST_DIRTY_ALARMS, 0);
+
+        // 2. Schedule a Wed 07:30 UTC alarm, lock screen, trigger it & verify Audio + Notif + LockScreen Snooze/Dismiss
+        let _ = ui.settings.set_timezone(STORE_ALL_CAPS, TimezoneId::Utc);
+        let wed_id = ui
+            .alarms
+            .create_alarm_direct(7, 30, DAYS_WEEKDAYS, "Standup", RingtoneId::AuroraChime)
+            .unwrap();
+        let wed_0730_utc = DateTime {
+            year: 2026, month: 12, day: 9, hour: 7, minute: 30, second: 5, weekday: 3,
+        }
+        .to_unix_sec(0);
+        ui.manual_epoch_override = Some((wed_0730_utc, 100));
+        let mut snap = collect_system_snapshot(10, true);
+        snap.monotonic_ms = 100;
+        ui.lock_device();
+        ui.sync_time_tick(&snap);
+
+        assert!(ui.alarms.active_ringing().is_some());
+        assert_eq!(ui.alarms.active_ringing().unwrap().id, wed_id);
+        assert_eq!(ui.audio_svc.snapshot().playback_state, AudioPlaybackState::Playing);
+        assert_eq!(ui.audio_svc.snapshot().active_client, Some(AudioClientKind::ClockAlarm));
+        assert!(ui.notifications.unread_visible_count() >= 1);
+        render_snap(&mut fb, &ui, &snap);
+
+        // Snooze allowed while locked
+        execute_ui_action(&mut ui, UiAction::AlarmSnoozeRinging, true, &mut || {});
+        assert!(ui.alarms.active_ringing().is_none());
+        assert!(ui.pending_alarm_stop);
+
+        // Refires after 10 min snooze, Dismiss allowed while locked
+        ui.manual_epoch_override = Some((wed_0730_utc + 605, 200));
+        snap.monotonic_ms = 200;
+        ui.sync_time_tick(&snap);
+        assert!(ui.alarms.active_ringing().is_some());
+        execute_ui_action(&mut ui, UiAction::AlarmDismissRinging, true, &mut || {});
+        assert!(ui.alarms.active_ringing().is_none());
+    }
+
+    #[test]
+    fn screenshot_settings_quick_panel_gallery_and_persistence() {
+        use crate::ui::shell::execute_ui_action;
+        use crate::ui::tokens::TOUCH_TARGET_MIN_H;
+
+        let mut fb = alloc_fb();
+        let mut ui = IndosShellState::new();
+        let snap = collect_system_snapshot(20, true);
+
+        // 1. Lock screen gate: cannot capture or browse screenshots while locked
+        ui.lock_device();
+        execute_ui_action(&mut ui, UiAction::CaptureScreenshotNow, true, &mut || {});
+        assert!(!ui.pending_screenshot_capture);
+        ui.unlock_device();
+
+        // 2. Quick Settings compact & expanded Screenshot tiles exist cleanly and navigate back before capture
+        execute_ui_action(&mut ui, UiAction::OpenScreen(ShellScreen::NotesApp), true, &mut || {});
+        execute_ui_action(&mut ui, UiAction::OpenScreen(ShellScreen::QuickSettings), true, &mut || {});
+        let qs_t = layout_targets(&ui);
+        assert!(qs_t.slice().iter().any(|t| t.action == UiAction::CaptureScreenshotQuick));
+        render_snap(&mut fb, &ui, &snap);
+        execute_ui_action(&mut ui, UiAction::CaptureScreenshotQuick, true, &mut || {});
+        assert_eq!(ui.screen, ShellScreen::NotesApp);
+        assert!(ui.pending_screenshot_capture);
+        ui.pending_screenshot_capture = false;
+
+        // 3. Configure Screenshot settings & verify persistence flags + serialization roundtrip
+        ui.persist_dirty_flags = 0;
+        execute_ui_action(&mut ui, UiAction::OpenSettingsCategory(SettingsCategory::Screenshots), true, &mut || {});
+        execute_ui_action(&mut ui, UiAction::ScreenshotCycleFormat, true, &mut || {});
+        execute_ui_action(&mut ui, UiAction::ScreenshotCycleLocation, true, &mut || {});
+        execute_ui_action(&mut ui, UiAction::ScreenshotToggleNotify, true, &mut || {});
+        execute_ui_action(&mut ui, UiAction::ScreenshotTogglePreview, true, &mut || {});
+        execute_ui_action(&mut ui, UiAction::ScreenshotCycleShortcut, true, &mut || {});
+        assert_ne!(ui.persist_dirty_flags & crate::ui::shell::PERSIST_DIRTY_SCREENSHOTS, 0);
+
+        let mut blk = [0u8; crate::ui::SHOTS_BLOCK_BYTES];
+        let mut entry = crate::ui::ScreenshotEntry::empty();
+        entry.id = 1;
+        entry.active = true;
+        entry.filename_len = crate::ui::format_unique_filename(1, ui.screenshots.format, &mut entry.filename);
+        entry.format = ui.screenshots.format;
+        entry.width = 540;
+        entry.height = 1230;
+        entry.byte_len = 4096;
+        entry.crc32c = 0x12345678;
+        entry.persisted = true;
+        entry.thumb_rgb565.fill(0x07E0);
+        ui.screenshots.record_entry(entry);
+
+        ui.screenshots.serialize_block(&mut blk);
+        let mut restored = crate::ui::ScreenshotState::new();
+        let cnt = restored.deserialize_block(&blk).expect("shots.db block deserialize");
+        assert_eq!(cnt, 1);
+        assert_eq!(restored.format, ui.screenshots.format);
+        assert_eq!(restored.shortcut, ui.screenshots.shortcut);
+
+        // 4. Open Gallery screen, verify layout geometry (no overlap, valid target sizes) & deletion cleanup
+        execute_ui_action(&mut ui, UiAction::ScreenshotOpenGallery, true, &mut || {});
+        assert_eq!(ui.screen, ShellScreen::Screenshots);
+        let g_t = layout_targets(&ui);
+        for (i, &t) in g_t.slice().iter().enumerate() {
+            assert!(t.h as usize >= TOUCH_TARGET_MIN_H);
+            for (j, &o) in g_t.slice().iter().enumerate() {
+                if i != j {
+                    let ov = t.x < o.x + o.w && t.x + t.w > o.x && t.y < o.y + o.h && t.y + t.h > o.y;
+                    assert!(!ov, "Screenshot gallery target overlap {} vs {}", t.label, o.label);
+                }
+            }
+        }
+        render_snap(&mut fb, &ui, &snap);
+        execute_ui_action(&mut ui, UiAction::ScreenshotDeleteEntry(1), true, &mut || {});
+        assert_eq!(ui.screenshots.count(), 0);
+        assert!(ui.pending_screenshot_delete_name.is_some());
+    }
+
+    #[test]
+    fn b2_location_services_privacy_permissions_quick_panel_and_persistence() {
+        use crate::ui::location::{LocationAppId, LocationError, LocationFixSample, LocationMode, LocationProviderKind, LOC_BLOCK_BYTES};
+        use crate::ui::shell::{execute_ui_action, PERSIST_DIRTY_LOCATION};
+
+        let mut fb = alloc_fb();
+        let mut ui = IndosShellState::new();
+        let mut snap = collect_system_snapshot(30, true);
+
+        // 1. Lock screen gate blocks Location toggles/permissions
+        ui.lock_device();
+        execute_ui_action(&mut ui, UiAction::LocationToggleMaster, true, &mut || {});
+        assert!(!ui.location.enabled);
+        ui.unlock_device();
+
+        // 2. Quick Settings Location toggle enables master switch, Status bar LOC pill renders, and persists
+        ui.persist_dirty_flags = 0;
+        execute_ui_action(&mut ui, UiAction::OpenScreen(ShellScreen::QuickSettings), true, &mut || {});
+        let qs_t = layout_targets(&ui);
+        assert!(qs_t.slice().iter().any(|t| t.action == UiAction::LocationToggleMaster));
+        execute_ui_action(&mut ui, UiAction::LocationToggleMaster, true, &mut || {});
+        assert!(ui.location.enabled);
+        assert_ne!(ui.persist_dirty_flags & PERSIST_DIRTY_LOCATION, 0);
+
+        // 3. Per-app permissions default denied (no silent background tracking) and toggle cleanly
+        assert_eq!(
+            ui.location.evaluate_access(LocationAppId::Camera, true, 100),
+            Err(LocationError::AppPermissionDenied)
+        );
+        execute_ui_action(&mut ui, UiAction::OpenSettingsCategory(SettingsCategory::Location), true, &mut || {});
+        execute_ui_action(&mut ui, UiAction::LocationCycleMode, true, &mut || {});
+        assert_eq!(ui.location.mode, LocationMode::DeviceGnssOnly);
+        execute_ui_action(&mut ui, UiAction::LocationToggleAppPerm(LocationAppId::Camera), true, &mut || {});
+        assert!(ui.location.is_app_allowed(LocationAppId::Camera));
+
+        // 4. Verified QMI LOC fix renders coordinates cleanly when present
+        ui.location.last_fix = LocationFixSample {
+            valid: true,
+            lat_e6: 28_613_900,
+            lon_e6: 77_209_000,
+            alt_m_tenths: 2160,
+            accuracy_m: 6,
+            satellites_used: 11,
+            provider: LocationProviderKind::GnssQmiLoc,
+            timestamp_sec: 1700000100,
+        };
+        snap.location_hw.qmi_loc_online = true;
+        render_snap(&mut fb, &ui, &snap);
+
+        // 5. Block roundtrip preserves Location master, mode, and app permissions
+        let mut blk = [0u8; LOC_BLOCK_BYTES];
+        ui.location.serialize_block(&mut blk);
+        let mut restored = crate::ui::location::LocationState::new();
+        restored.deserialize_block(&blk).unwrap();
+        assert!(restored.enabled);
+        assert_eq!(restored.mode, LocationMode::DeviceGnssOnly);
+        assert!(restored.is_app_allowed(LocationAppId::Camera));
+    }
+
+    #[test]
+    fn c_sprint_music_phone_messages_ind_store_ui_and_persistence() {
+        use crate::ui::a11y::build_semantic_tree;
+        use crate::ui::messages::{MessagesView, MsgField, MSGS_BLOCK_BYTES};
+        use crate::ui::music::{MusicTab, MUSIC_BLOCK_BYTES};
+        use crate::ui::phone::{CallDirection, PhoneTab, CALLS_BLOCK_BYTES};
+        use crate::ui::shell::{
+            execute_ui_action, UiRole, PERSIST_DIRTY_CALLS, PERSIST_DIRTY_MSGS,
+            PERSIST_DIRTY_MUSIC, PERSIST_DIRTY_STORE,
+        };
+        use crate::ui::store::{
+            StoreTab, IPK_PERM_AUDIO, IPK_PERM_LOCATION, IPK_PERM_STORAGE, STORE_BLOCK_BYTES,
+        };
+        use crate::ui::tokens::{MAIN_CANVAS_Y, NAV_BAR_Y, TOUCH_TARGET_MIN_H};
+        use crate::ui::AppSlot;
+
+        reset_telemetry_for_test();
+        let mut harness = KernelTouchControllerHarness::new();
+        let mut ui = IndosShellState::new();
+        let mut fb = alloc_fb();
+        let snap = collect_system_snapshot(45, true);
+
+        let mut audit_screen = |u: &IndosShellState, label: &str| {
+            let tgts = layout_targets(u);
+            assert!(!tgts.has_overflow(), "UiTarget overflow on {}", label);
+            let sl = tgts.slice();
+            for (i, &t) in sl.iter().enumerate() {
+                assert!(t.h as usize >= TOUCH_TARGET_MIN_H, "Target {} too short on {}", t.label, label);
+                if matches!(t.role, UiRole::StatusBarPull | UiRole::NavBackBtn | UiRole::NavHomeBtn | UiRole::NavAppsBtn) {
+                    continue;
+                }
+                assert!(
+                    t.y as usize >= MAIN_CANVAS_Y && (t.y + t.h) as usize <= NAV_BAR_Y,
+                    "Out-of-canvas target {} on {}", t.label, label
+                );
+                for (j, &o) in sl.iter().enumerate() {
+                    if i != j {
+                        let ov = t.x < o.x + o.w && t.x + t.w > o.x && t.y < o.y + o.h && t.y + t.h > o.y;
+                        assert!(!ov, "Overlap {} vs {} on {}", t.label, o.label, label);
+                    }
+                }
+            }
+            assert!(build_semantic_tree(u, sl).audit_complete(sl.len()).is_ok(), "a11y tree incomplete on {}", label);
+            render_snap(&mut fb, u, &snap);
+        };
+
+        // Add Contact so Phone & Messages resolve caller/sender name cleanly
+        ui.contacts.create_contact("Asha IndOS", "+919800112233", "asha@indos.org", "Colleague", crate::ui::contacts::ContactGroup::Work, true).unwrap();
+
+        // 1. Music Player across tabs, playback + LockScreen mini transport
+        execute_ui_action(&mut ui, UiAction::OpenApp(AppSlot::Music), true, &mut || {});
+        assert_eq!(ui.screen, ShellScreen::MusicApp);
+        audit_screen(&ui, "Music NowPlaying");
+        execute_ui_action(&mut ui, UiAction::MusicPlayPause, true, &mut || {});
+        assert!(ui.music.is_playing);
+        assert_ne!(ui.persist_dirty_flags & PERSIST_DIRTY_MUSIC, 0);
+
+        execute_ui_action(&mut ui, UiAction::LockDevice, true, &mut || {});
+        assert_eq!(ui.screen, ShellScreen::LockScreen);
+        let lock_t = layout_targets(&ui);
+        let pause_btn = lock_t.slice().iter().find(|t| t.action == UiAction::MusicPlayPause).copied().expect("LockScreen Music Pause");
+        tap_target(&mut harness, &mut ui, pause_btn);
+        assert!(!ui.music.is_playing && ui.music.is_paused);
+        execute_ui_action(&mut ui, UiAction::UnlockDevice, true, &mut || {});
+
+        for tab in [MusicTab::Library, MusicTab::Playlists] {
+            execute_ui_action(&mut ui, UiAction::MusicSetTab(tab), true, &mut || {});
+            audit_screen(&ui, "Music Library/Playlists");
+        }
+
+        // 2. Phone Dialer & Contacts lookup + Recents
+        execute_ui_action(&mut ui, UiAction::OpenApp(AppSlot::Phone), true, &mut || {});
+        assert_eq!(ui.screen, ShellScreen::PhoneApp);
+        for &b in b"+919800112233" {
+            execute_ui_action(&mut ui, UiAction::PhoneDialDigit(b), true, &mut || {});
+        }
+        assert_eq!(crate::ui::phone::PhoneAppState::resolve_contact_name(&ui.contacts, ui.phone.dial_str()), Some("Asha IndOS"));
+        execute_ui_action(&mut ui, UiAction::PhoneDialCall, true, &mut || {});
+        assert!(ui.pending_phone_dial);
+        audit_screen(&ui, "Phone Keypad");
+        ui.phone.record_call("+919800112233", CallDirection::FailedOffline, 0, 1200);
+        ui.phone.in_call = true;
+        audit_screen(&ui, "Phone InCall");
+        ui.phone.in_call = false;
+        execute_ui_action(&mut ui, UiAction::PhoneSetTab(PhoneTab::Recents), true, &mut || {});
+        audit_screen(&ui, "Phone Recents");
+
+        // 3. Messages SMS threads, Compose + inline keyboard + notification badge (no consumer Test SMS button)
+        execute_ui_action(&mut ui, UiAction::OpenApp(AppSlot::Messages), true, &mut || {});
+        assert_eq!(ui.screen, ShellScreen::MessagesApp);
+        assert!(
+            !layout_targets(&ui)
+                .slice()
+                .iter()
+                .any(|t| t.action == UiAction::MsgSimulateIncomingSample),
+            "MessagesApp must not expose a Receive Test SMS button in consumer UI"
+        );
+        ui.messages.record_message(
+            "+919800112233",
+            "Ind OS 3GPP SMS verification",
+            crate::ui::messages::MsgDeliveryState::Received,
+            false,
+            42,
+            ui.clock_sec as i64,
+        );
+        ui.persist_dirty_flags |= PERSIST_DIRTY_MSGS;
+        assert_eq!(ui.messages.unread_count(), 1);
+        assert_ne!(ui.persist_dirty_flags & PERSIST_DIRTY_MSGS, 0);
+        audit_screen(&ui, "Messages Threads");
+
+        execute_ui_action(&mut ui, UiAction::MsgOpenThread(0), true, &mut || {});
+        assert_eq!(ui.messages.view, MessagesView::ThreadDetail);
+        assert_eq!(ui.messages.unread_count(), 0);
+        audit_screen(&ui, "Messages ThreadDetail");
+
+        execute_ui_action(&mut ui, UiAction::MsgOpenCompose, true, &mut || {});
+        assert_eq!(ui.messages.view, MessagesView::Compose);
+        execute_ui_action(&mut ui, UiAction::MsgSetField(MsgField::Recipient), true, &mut || {});
+        for &ch in b"12345" {
+            execute_ui_action(&mut ui, UiAction::TextKeyChar(ch), true, &mut || {});
+        }
+        assert_eq!(ui.messages.draft_recip_str(), "12345");
+        audit_screen(&ui, "Messages Compose");
+
+        // 4. Ind Store repository, permission approval prompt & runtime revocation
+        execute_ui_action(&mut ui, UiAction::OpenApp(AppSlot::IndStore), true, &mut || {});
+        assert_eq!(ui.screen, ShellScreen::StoreApp);
+        audit_screen(&ui, "Store Catalog");
+        execute_ui_action(&mut ui, UiAction::StoreBeginInstall(1), true, &mut || {});
+        assert_eq!(ui.store.tab, StoreTab::PermPrompt);
+        audit_screen(&ui, "Store PermPrompt");
+        execute_ui_action(&mut ui, UiAction::StoreTogglePendingPerm(IPK_PERM_STORAGE), true, &mut || {});
+        execute_ui_action(&mut ui, UiAction::StoreConfirmInstall, true, &mut || {});
+        assert!(ui.pending_store_install.is_none(), "Storage perm required to approve install");
+        execute_ui_action(&mut ui, UiAction::StoreTogglePendingPerm(IPK_PERM_STORAGE), true, &mut || {});
+        execute_ui_action(&mut ui, UiAction::StoreConfirmInstall, true, &mut || {});
+        assert_eq!(ui.pending_store_install, Some((1, IPK_PERM_STORAGE | IPK_PERM_LOCATION)));
+
+        ui.store.packages[1].installed = true;
+        ui.store.packages[1].signature_verified = true;
+        ui.store.packages[1].granted_perms = IPK_PERM_STORAGE | IPK_PERM_LOCATION;
+        execute_ui_action(&mut ui, UiAction::StoreSetTab(StoreTab::Installed), true, &mut || {});
+        audit_screen(&ui, "Store Installed");
+        execute_ui_action(&mut ui, UiAction::StoreToggleInstalledPerm(1, IPK_PERM_LOCATION), true, &mut || {});
+        assert_ne!(ui.persist_dirty_flags & PERSIST_DIRTY_STORE, 0);
+        assert_eq!(ui.store.packages[1].granted_perms & IPK_PERM_LOCATION, 0);
+        execute_ui_action(&mut ui, UiAction::StoreLaunchPkg(1), true, &mut || {});
+        assert_eq!(ui.store.tab, StoreTab::AppRunner);
+        audit_screen(&ui, "Store AppRunner");
+        let _ = (MUSIC_BLOCK_BYTES, CALLS_BLOCK_BYTES, MSGS_BLOCK_BYTES, STORE_BLOCK_BYTES, PERSIST_DIRTY_CALLS, IPK_PERM_AUDIO);
+    }
+
+    #[test]
+    fn d_sprint_camera_app_ui_and_persistence() {
+        use crate::ui::a11y::build_semantic_tree;
+        use crate::ui::camera::{CameraFacing, CameraMediaEntry, CameraMode, FlashMode, CAM_BLOCK_BYTES};
+        use crate::ui::shell::{execute_ui_action, UiRole, PERSIST_DIRTY_CAMERA};
+        use crate::ui::tokens::{MAIN_CANVAS_Y, NAV_BAR_Y, TOUCH_TARGET_MIN_H};
+        use crate::ui::AppSlot;
+
+        reset_telemetry_for_test();
+        let mut ui = IndosShellState::new();
+        let mut fb = alloc_fb();
+        let snap = collect_system_snapshot(60, true);
+
+        let audit_cam = |u: &IndosShellState, label: &str, fbuf: &mut Vec<u32>| {
+            let tgts = layout_targets(u);
+            assert!(!tgts.has_overflow(), "UiTarget overflow on {}", label);
+            let sl = tgts.slice();
+            for (i, &t) in sl.iter().enumerate() {
+                assert!(t.h as usize >= TOUCH_TARGET_MIN_H, "Target {} short on {}", t.label, label);
+                if matches!(t.role, UiRole::StatusBarPull | UiRole::NavBackBtn | UiRole::NavHomeBtn | UiRole::NavAppsBtn) {
+                    continue;
+                }
+                assert!(
+                    t.y as usize >= MAIN_CANVAS_Y && (t.y + t.h) as usize <= NAV_BAR_Y,
+                    "Out of bounds {} on {}", t.label, label
+                );
+                for (j, &o) in sl.iter().enumerate() {
+                    if i != j {
+                        let ov = t.x < o.x + o.w && t.x + t.w > o.x && t.y < o.y + o.h && t.y + t.h > o.y;
+                        assert!(!ov, "Overlap {} vs {} on {}", t.label, o.label, label);
+                    }
+                }
+            }
+            assert!(build_semantic_tree(u, sl).audit_complete(sl.len()).is_ok());
+            render_snap(fbuf, u, &snap);
+        };
+
+        execute_ui_action(&mut ui, UiAction::OpenApp(AppSlot::Camera), true, &mut || {});
+        assert_eq!(ui.screen, ShellScreen::CameraApp);
+        audit_cam(&ui, "Camera Photo", &mut fb);
+
+        execute_ui_action(&mut ui, UiAction::CameraToggleFacing, true, &mut || {});
+        assert_eq!(ui.camera.facing, CameraFacing::FrontSelfie);
+        execute_ui_action(&mut ui, UiAction::CameraCycleFlash, true, &mut || {});
+        assert_eq!(ui.camera.flash, FlashMode::On);
+        execute_ui_action(&mut ui, UiAction::CameraStepZoom, true, &mut || {});
+        assert_eq!(ui.camera.zoom_pct, 200);
+        execute_ui_action(&mut ui, UiAction::CameraToggleGeotag, true, &mut || {});
+        assert!(ui.camera.geotag_enabled);
+        execute_ui_action(&mut ui, UiAction::CameraCapturePhoto, true, &mut || {});
+        assert!(ui.pending_camera_capture);
+        assert_ne!(ui.persist_dirty_flags & PERSIST_DIRTY_CAMERA, 0);
+
+        execute_ui_action(&mut ui, UiAction::CameraSetMode(CameraMode::Video), true, &mut || {});
+        audit_cam(&ui, "Camera Video", &mut fb);
+
+        let mut e = CameraMediaEntry::empty();
+        e.id = 1;
+        e.active = true;
+        e.persisted = true;
+        e.facing = CameraFacing::FrontSelfie;
+        e.filename_len = crate::ui::camera::format_unique_camera_filename(1, false, &mut e.filename);
+        e.thumb_rgb565.fill(0x07E0);
+        ui.camera.record_entry(e);
+        execute_ui_action(&mut ui, UiAction::CameraSetMode(CameraMode::Gallery), true, &mut || {});
+        audit_cam(&ui, "Camera Gallery", &mut fb);
+
+        let mut blk = [0u8; CAM_BLOCK_BYTES];
+        ui.camera.serialize_block(&mut blk);
+        let mut restored = crate::ui::camera::CameraState::new();
+        assert_eq!(restored.deserialize_block(&blk).unwrap(), 1);
+        assert_eq!(restored.facing, CameraFacing::FrontSelfie);
+        assert_eq!(restored.entries[0].filename_str(), "img_0001.qoi");
+    }
+}
+
+#[cfg(test)]
+mod phase2_3_fullscreen_and_clean_ux {
+    use crate::hanoip_display::{
+        collect_system_snapshot, HardwareScreenPainter, HANOIP_PANEL_HEIGHT, HANOIP_PANEL_WIDTH,
+    };
+    use crate::touch_controller_core::reset_telemetry_for_test;
+    use crate::ui::a11y::build_semantic_tree;
+    use crate::ui::notifications::ShadeViewTab;
+    use crate::ui::shell::{
+        layout_targets, render_shell_frame, IndosShellState, ShellScreen, UiAction, UiRole,
+    };
+    use crate::ui::tokens::{MAIN_CANVAS_Y, NAV_BAR_Y, TOUCH_TARGET_MIN_H, VIEWPORT_BODY_BOTTOM_Y};
+    use crate::ui::SettingsCategory;
+
+    fn write_bmp_if_requested(name: &str, fb: &[u32]) {
+        let Ok(dir) = std::env::var("INDOS_DUMP_DIR") else {
+            return;
+        };
+        if dir.is_empty() {
+            return;
+        }
+        let path = format!("{}/{}.bmp", dir.trim_end_matches('/'), name);
+        let w = HANOIP_PANEL_WIDTH as u32;
+        let h = HANOIP_PANEL_HEIGHT as u32;
+        let pixel_bytes = w * h * 3;
+        let file_size = 54 + pixel_bytes;
+        let mut out = Vec::with_capacity(file_size as usize);
+        out.extend_from_slice(b"BM");
+        out.extend_from_slice(&file_size.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&54u32.to_le_bytes());
+        out.extend_from_slice(&40u32.to_le_bytes());
+        out.extend_from_slice(&w.to_le_bytes());
+        out.extend_from_slice(&(-(h as i32)).to_le_bytes()); // top-down
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&24u16.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&pixel_bytes.to_le_bytes());
+        out.extend_from_slice(&2835u32.to_le_bytes());
+        out.extend_from_slice(&2835u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        for &px in fb.iter().take((w * h) as usize) {
+            out.push((px & 0xFF) as u8);
+            out.push(((px >> 8) & 0xFF) as u8);
+            out.push(((px >> 16) & 0xFF) as u8);
+        }
+        std::fs::write(&path, &out).expect("write BMP screenshot");
+    }
+
+    fn verify_fullscreen_surface(
+        ui: &IndosShellState,
+        snap: &crate::ui::shell::SystemSnapshot,
+        label: &str,
+        fb: &mut Vec<u32>,
+        dump_name: Option<&str>,
+    ) {
+        let tgts = layout_targets(ui);
+        assert!(!tgts.has_overflow(), "UiTarget overflow on {}", label);
+        let sl = tgts.slice();
+        for (i, &t) in sl.iter().enumerate() {
+            assert!(
+                t.h as usize >= TOUCH_TARGET_MIN_H,
+                "Target '{}' too short ({}) on {}",
+                t.label,
+                t.h,
+                label
+            );
+            if matches!(
+                t.role,
+                UiRole::StatusBarPull | UiRole::NavBackBtn | UiRole::NavHomeBtn | UiRole::NavAppsBtn
+            ) {
+                continue;
+            }
+            assert!(
+                t.y as usize >= MAIN_CANVAS_Y && (t.y + t.h) as usize <= NAV_BAR_Y,
+                "Out of canvas bounds '{}' ({}..{}) on {}",
+                t.label,
+                t.y,
+                t.y + t.h,
+                label
+            );
+            for (j, &o) in sl.iter().enumerate() {
+                if i != j {
+                    let ov = t.x < o.x + o.w && t.x + t.w > o.x && t.y < o.y + o.h && t.y + t.h > o.y;
+                    assert!(!ov, "Overlap '{}' vs '{}' on {}", t.label, o.label, label);
+                }
+            }
+        }
+        assert!(
+            build_semantic_tree(ui, sl).audit_complete(sl.len()).is_ok(),
+            "Semantic tree incomplete on {}",
+            label
+        );
+        unsafe {
+            let mut painter = HardwareScreenPainter::from_host_buffer(
+                fb.as_mut_slice(),
+                HANOIP_PANEL_WIDTH,
+                HANOIP_PANEL_HEIGHT,
+            );
+            render_shell_frame(&mut painter, ui, snap);
+        }
+        let pal = ui.settings.theme().palette();
+        let mut lower_non_bg = 0usize;
+        let mut mid_non_bg = 0usize;
+        for y in 1480..VIEWPORT_BODY_BOTTOM_Y {
+            let row = y * HANOIP_PANEL_WIDTH;
+            for x in 48..(HANOIP_PANEL_WIDTH - 48) {
+                if fb[row + x] != pal.base0 {
+                    lower_non_bg += 1;
+                    if y >= 1800 {
+                        mid_non_bg += 1;
+                    }
+                }
+            }
+        }
+        assert!(
+            lower_non_bg >= 8_000 && mid_non_bg >= 2_500,
+            "Blank lower viewport detected on {} (lower_non_bg={}, y>=1800={})",
+            label,
+            lower_non_bg,
+            mid_non_bg
+        );
+        if let Some(dname) = dump_name {
+            write_bmp_if_requested(dname, fb);
+        }
+    }
+
+    #[test]
+    fn all_screens_fill_1080x2460_viewport_and_consumer_ui_clean() {
+        reset_telemetry_for_test();
+        let mut fb = vec![0u32; HANOIP_PANEL_WIDTH * HANOIP_PANEL_HEIGHT];
+        let snap = collect_system_snapshot(90, true);
+        let mut ui = IndosShellState::new();
+        ui.runtime.sync_boot_causes(true, true, 1);
+
+        let all_screens = [
+            ShellScreen::LockScreen,
+            ShellScreen::Home,
+            ShellScreen::AppLauncher,
+            ShellScreen::Recents,
+            ShellScreen::QuickSettings,
+            ShellScreen::Notifications,
+            ShellScreen::NotesApp,
+            ShellScreen::Settings,
+            ShellScreen::AboutDevice,
+            ShellScreen::DisplayTest,
+            ShellScreen::TouchTest,
+            ShellScreen::PowerOptions,
+            ShellScreen::HardwareDiagnostics,
+            ShellScreen::WhyExplorer,
+            ShellScreen::ClockApp,
+            ShellScreen::CalculatorApp,
+            ShellScreen::CalendarApp,
+            ShellScreen::ContactsApp,
+            ShellScreen::Screenshots,
+            ShellScreen::MusicApp,
+            ShellScreen::PhoneApp,
+            ShellScreen::MessagesApp,
+            ShellScreen::StoreApp,
+            ShellScreen::CameraApp,
+            ShellScreen::Companion,
+        ];
+        for scr in all_screens {
+            ui.screen = scr;
+            ui.active_modal = None;
+            ui.shade_expanded = false;
+            ui.notifications.active_tab = ShadeViewTab::QuickControls;
+            let dump = match scr {
+                ShellScreen::LockScreen => Some("screen_lock_screen"),
+                ShellScreen::Home => Some("screen_home"),
+                ShellScreen::AppLauncher => Some("screen_launcher"),
+                ShellScreen::QuickSettings => Some("screen_quick_settings_compact"),
+                ShellScreen::Settings => Some("screen_settings_root"),
+                ShellScreen::MusicApp => Some("screen_music_now_playing"),
+                ShellScreen::PhoneApp => Some("screen_phone_dialpad"),
+                ShellScreen::MessagesApp => Some("screen_messages_threads"),
+                ShellScreen::StoreApp => Some("screen_store_catalog"),
+                ShellScreen::CameraApp => Some("screen_camera_photo"),
+                ShellScreen::CalculatorApp => Some("screen_calculator"),
+                ShellScreen::Companion => Some("screen_companion"),
+                _ => None,
+            };
+            verify_fullscreen_surface(&ui, &snap, scr.title(ui.locale()), &mut fb, dump);
+        }
+
+        // Store Detail View screenshot + fullscreen coverage
+        ui.screen = ShellScreen::StoreApp;
+        ui.store.selected_idx = 0;
+        ui.store.tab = crate::ui::store::StoreTab::Detail;
+        verify_fullscreen_surface(&ui, &snap, "Ind Store Detail", &mut fb, Some("screen_store_detail"));
+        ui.store.tab = crate::ui::store::StoreTab::Catalog;
+
+        // QuickSettings Expanded + Notifications Drawer + Receipts
+        ui.screen = ShellScreen::QuickSettings;
+        ui.shade_expanded = true;
+        verify_fullscreen_surface(&ui, &snap, "QuickSettings Expanded", &mut fb, Some("screen_quick_settings_expanded"));
+        ui.shade_expanded = false;
+        ui.screen = ShellScreen::Notifications;
+        ui.notifications.active_tab = ShadeViewTab::Notifications;
+        verify_fullscreen_surface(&ui, &snap, "Notifications Drawer", &mut fb, None);
+        ui.notifications.active_tab = ShadeViewTab::ConsentReceipts;
+        verify_fullscreen_surface(&ui, &snap, "Notifications Receipts", &mut fb, None);
+
+        // Every Settings Subtab
+        ui.screen = ShellScreen::Settings;
+        let cats = [
+            SettingsCategory::Root,
+            SettingsCategory::Location,
+            SettingsCategory::Screenshots,
+            SettingsCategory::Battery,
+            SettingsCategory::Audio,
+            SettingsCategory::Bluetooth,
+            SettingsCategory::Network,
+            SettingsCategory::Appearance,
+            SettingsCategory::Navigation,
+            SettingsCategory::Privacy,
+            SettingsCategory::Accessibility,
+            SettingsCategory::System,
+        ];
+        for cat in cats {
+            ui.settings_category = cat;
+            let d = if cat == SettingsCategory::Network {
+                Some("screen_settings_wifi")
+            } else if cat == SettingsCategory::Bluetooth {
+                Some("screen_settings_bluetooth")
+            } else {
+                None
+            };
+            verify_fullscreen_surface(&ui, &snap, cat.title(), &mut fb, d);
+        }
+
+        // Camera Video & Gallery never expose Diagnostic Test Pattern button
+        ui.screen = ShellScreen::CameraApp;
+        for mode in [
+            crate::ui::camera::CameraMode::Photo,
+            crate::ui::camera::CameraMode::Video,
+            crate::ui::camera::CameraMode::Gallery,
+        ] {
+            ui.camera.mode = mode;
+            let tgts = layout_targets(&ui);
+            assert!(
+                !tgts.slice().iter().any(|t| t.action == UiAction::CameraCaptureDiagnosticPattern),
+                "Camera consumer mode must not expose Diagnostic Test Pattern button"
+            );
+            verify_fullscreen_surface(&ui, &snap, "Camera Mode", &mut fb, None);
+        }
+
+        // Verify QuickSettings & Connectivity labels stay free of firmware/chipset internals
+        for ph in [
+            crate::ui::connectivity::WifiRadioPhase::Disabled,
+            crate::ui::connectivity::WifiRadioPhase::Enabling,
+            crate::ui::connectivity::WifiRadioPhase::Ready,
+            crate::ui::connectivity::WifiRadioPhase::Scanning,
+            crate::ui::connectivity::WifiRadioPhase::Authenticating,
+            crate::ui::connectivity::WifiRadioPhase::Connected,
+            crate::ui::connectivity::WifiRadioPhase::HardwareUnavailable,
+        ] {
+            let lbl = ph.label();
+            assert!(!lbl.contains("WCN3990") && !lbl.contains("QMI") && !lbl.contains("firmware"));
+        }
+    }
+}
+
+#[cfg(test)]
+mod living_interface_2026 {
+    use crate::hanoip_display::{
+        collect_system_snapshot, HardwareScreenPainter, HANOIP_PANEL_HEIGHT, HANOIP_PANEL_WIDTH,
+    };
+    use crate::touch_controller_core::reset_telemetry_for_test;
+    use crate::ui::audio_service::compute_pcm_spectrum_bands;
+    use crate::ui::camera::CameraFacing;
+    use crate::ui::companion::BehaviorLearnerState;
+    use crate::ui::contacts::ContactField;
+    use crate::ui::motion::{HudKind, MotionState};
+    use crate::ui::notifications::AisSafetyMode;
+    use crate::ui::shell::{
+        evaluate_shell_refresh, execute_ui_action, render_shell_frame, IndosShellState,
+        ShellScreen, UiAction,
+    };
+    use crate::ui::store::StoreTab;
+    use crate::ui::{AppSlot, CalcKey, PhoneTab, ShellRefreshKind};
+
+    #[test]
+    fn motion_engine_transitions_reduce_motion_and_idle_budget() {
+        let mut m = MotionState::new();
+        assert!(!m.is_animating(0));
+
+        // 1. Trigger transitions without Reduce Motion: eases and auto-settles
+        m.on_screen_change(1000, false);
+        assert!(m.is_animating(1000));
+        assert!(m.step(1060, false, false));
+        assert!(m.screen.progress_permille > 0 && m.screen.progress_permille < 1000);
+        // After full settle (screen + staggered child entrances), finishes cleanly and returns to idle
+        assert!(m.step(1550, false, false));
+        assert_eq!(m.screen.progress_permille, 1000);
+        assert!(!m.screen.active);
+        assert!(!m.is_animating(1550));
+
+        // 2. Reduce Motion enabled snaps immediately & yields zero idle redraws
+        m.on_tab_switch(0, 2, 2000, true);
+        assert!(!m.tab.active);
+        assert_eq!(m.tab.progress_permille, 1000);
+        m.on_press((10, 20, 100, 80), 2010, true);
+        assert!(!m.press.active);
+        assert!(!m.is_animating(2010));
+
+        // 3. HUD expires cleanly without leaving infinite redraws
+        m.trigger_hud(HudKind::Volume, 70, 3000, false);
+        assert!(m.is_animating(3050));
+        let _ = m.step(5000, false, false);
+        assert_eq!(m.hud_kind, HudKind::None);
+        assert!(!m.is_animating(5000));
+    }
+
+    #[test]
+    fn companion_intent_execution_ais_kill_switch_and_local_learner_privacy() {
+        reset_telemetry_for_test();
+        let mut ui = IndosShellState::new();
+        let mut noop = || {};
+
+        // 1. Local learning MUST start OFF by default and ignore launches until opted in
+        assert!(!ui.learner.enabled);
+        assert_eq!(ui.learner.total_events, 0);
+        execute_ui_action(&mut ui, UiAction::OpenApp(AppSlot::Music), true, &mut noop);
+        assert_eq!(ui.learner.total_events, 0, "Disabled learner must record zero events");
+
+        // 2. Opt in -> real app launches update local ranking & persistence block round-trips
+        execute_ui_action(&mut ui, UiAction::LearnerToggleEnable, true, &mut noop);
+        assert!(ui.learner.enabled);
+        for _ in 0..3 {
+            execute_ui_action(&mut ui, UiAction::NavHome, true, &mut noop);
+            execute_ui_action(&mut ui, UiAction::OpenApp(AppSlot::Music), true, &mut noop);
+        }
+        assert_eq!(ui.learner.total_events, 3);
+        let top = ui.learner.top_app_indices();
+        assert_eq!(top[0], 3, "Music (idx 3) should rank #1 locally after repeated opens");
+
+        let mut blk = [0u8; 4096];
+        ui.learner.serialize_block(&mut blk);
+        let mut restored = BehaviorLearnerState::new();
+        assert!(restored.deserialize_block(&blk), "valid CRC32C block");
+        assert_eq!(restored.total_events, 3);
+        assert!(restored.enabled);
+        blk[40] ^= 0xFF;
+        assert!(!restored.deserialize_block(&blk), "Corrupt block rejected");
+
+        // Pause halts event writes cleanly while preserving totals; Clear resets everything
+        execute_ui_action(&mut ui, UiAction::LearnerTogglePause, true, &mut noop);
+        assert!(ui.learner.paused);
+        execute_ui_action(&mut ui, UiAction::OpenApp(AppSlot::Phone), true, &mut noop);
+        assert_eq!(ui.learner.total_events, 3);
+        execute_ui_action(&mut ui, UiAction::LearnerClearAll, true, &mut noop);
+        assert_eq!(ui.learner.total_events, 0);
+
+        // 3. Companion honesty & real command routing
+        execute_ui_action(&mut ui, UiAction::OpenCompanion, true, &mut noop);
+        assert_eq!(ui.screen, ShellScreen::Companion);
+        assert!(!ui.companion.local_model_loaded, "Local LLM runtime slot must report false honestly");
+
+        execute_ui_action(&mut ui, UiAction::CompanionPreset(1), true, &mut noop); // Toggle Wi-Fi
+        execute_ui_action(&mut ui, UiAction::CompanionPreset(3), true, &mut noop); // 5m Timer
+        assert!(ui.clock_app.timer.running, "5m Timer preset must start real hardware timer");
+
+        // 4. AIS Kill Switch immediately disables Companion query execution
+        execute_ui_action(&mut ui, UiAction::ToggleAisKillSwitch, true, &mut noop);
+        assert_eq!(ui.notifications.ais_mode, AisSafetyMode::Killed);
+        let prev_title = ui.companion.response_title;
+        for &b in b"battery" {
+            execute_ui_action(&mut ui, UiAction::CompanionKeyChar(b), true, &mut noop);
+        }
+        execute_ui_action(&mut ui, UiAction::CompanionSubmit, true, &mut noop);
+        assert!(
+            ui.companion.response_title != prev_title || ui.companion.response_title.contains("Paused"),
+            "AIS Kill Switch must pause Companion intent execution"
+        );
+    }
+
+    #[test]
+    fn living_priority_apps_hardware_honesty_and_waveform_behavior() {
+        reset_telemetry_for_test();
+        let mut ui = IndosShellState::new();
+        let mut noop = || {};
+
+        // 1. PCM audio spectrum analyzer produces strict zero when stopped/silent, real response with signal
+        let zeros = [0i16; 128];
+        assert_eq!(compute_pcm_spectrum_bands(&[]), [0u8; 8]);
+        assert_eq!(compute_pcm_spectrum_bands(&zeros), [0u8; 8]);
+
+        let mut tone = [0i16; 256];
+        for (i, s) in tone.iter_mut().enumerate() {
+            let phase = (i % 16) as i32 - 8;
+            *s = (phase * 2400) as i16;
+        }
+        let spec = compute_pcm_spectrum_bands(&tone);
+        assert!(spec.iter().any(|&v| v > 16), "Live multi-sample PCM buffer must yield real energy: {:?}", spec);
+
+        // Stopped UI should settle with zero idle animation
+        let _ = evaluate_shell_refresh(&mut ui, true, false, false, false);
+        assert_eq!(evaluate_shell_refresh(&mut ui, false, false, false, false), ShellRefreshKind::None);
+
+        // 2. Camera labels stay strictly honest without fabricated megapixel claims
+        assert_eq!(CameraFacing::RearMain.label(), "Rear Camera");
+        assert_eq!(CameraFacing::FrontSelfie.label(), "Front Camera");
+
+        // 3. Ind Store Detail view & collapsible Security details
+        execute_ui_action(&mut ui, UiAction::OpenApp(AppSlot::IndStore), true, &mut noop);
+        execute_ui_action(&mut ui, UiAction::StoreOpenDetail(0), true, &mut noop);
+        assert_eq!(ui.store.tab, StoreTab::Detail);
+        assert!(!ui.store_security_expanded, "Crypto internals hidden behind Security accordion by default");
+        execute_ui_action(&mut ui, UiAction::StoreToggleSecurity, true, &mut noop);
+        assert!(ui.store_security_expanded);
+        execute_ui_action(&mut ui, UiAction::StoreTestTamperReject, true, &mut noop);
+
+        // 4. Phone 4 tabs & Contacts quick dial
+        execute_ui_action(&mut ui, UiAction::OpenApp(AppSlot::Contacts), true, &mut noop);
+        execute_ui_action(&mut ui, UiAction::ContactsNew, true, &mut noop);
+        for &b in b"Asha Rao" {
+            execute_ui_action(&mut ui, UiAction::TextKeyChar(b), true, &mut noop);
+        }
+        execute_ui_action(&mut ui, UiAction::ContactsSetField(ContactField::Phone), true, &mut noop);
+        for &b in b"9880012345" {
+            execute_ui_action(&mut ui, UiAction::TextKeyChar(b), true, &mut noop);
+        }
+        execute_ui_action(&mut ui, UiAction::ContactsSaveDraft, true, &mut noop);
+        assert!(ui.contacts.active_count() >= 1);
+        execute_ui_action(&mut ui, UiAction::OpenApp(AppSlot::Phone), true, &mut noop);
+        execute_ui_action(&mut ui, UiAction::PhoneSetTab(PhoneTab::Contacts), true, &mut noop);
+        execute_ui_action(&mut ui, UiAction::PhoneSelectContactIdx(0), true, &mut noop);
+        assert_eq!(ui.phone.dial_str(), "9880012345");
+
+        // 5. Calculator memory operations (`M+`, `MC`, `MR`, `M-`)
+        execute_ui_action(&mut ui, UiAction::OpenApp(AppSlot::Calculator), true, &mut noop);
+        execute_ui_action(&mut ui, UiAction::CalcPress(CalcKey::Digit(4)), true, &mut noop);
+        execute_ui_action(&mut ui, UiAction::CalcPress(CalcKey::Digit(2)), true, &mut noop);
+        execute_ui_action(&mut ui, UiAction::CalcMemoryOp(2), true, &mut noop); // M+
+        assert!(ui.calc_has_mem);
+        assert_eq!(ui.calc_mem_val, 42.0);
+        execute_ui_action(&mut ui, UiAction::CalcPress(CalcKey::ClearAll), true, &mut noop);
+        execute_ui_action(&mut ui, UiAction::CalcMemoryOp(1), true, &mut noop); // MR
+        assert!(ui.calculator.expr_str().contains("42"));
+        execute_ui_action(&mut ui, UiAction::CalcMemoryOp(0), true, &mut noop); // MC
+        assert!(!ui.calc_has_mem);
+
+        // Render Companion + StoreDetail sanity check on 1080x2460 buffer
+        let snap = collect_system_snapshot(30, true);
+        let mut fb = vec![0u32; HANOIP_PANEL_WIDTH * HANOIP_PANEL_HEIGHT];
+        ui.screen = ShellScreen::Companion;
+        unsafe {
+            let mut p = HardwareScreenPainter::from_host_buffer(&mut fb, HANOIP_PANEL_WIDTH, HANOIP_PANEL_HEIGHT);
+            render_shell_frame(&mut p, &ui, &snap);
+            assert_eq!(p.oob_attempts, 0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod liquid_motion {
+    use crate::hanoip_display::{
+        collect_system_snapshot, HardwareScreenPainter, HANOIP_PANEL_HEIGHT, HANOIP_PANEL_WIDTH,
+    };
+    use crate::touch_controller_core::reset_telemetry_for_test;
+    use crate::ui::components::{apply_press_scale, draw_pill_button, ButtonRole};
+    use crate::ui::motion::{
+        ColorSpring, MotionState, RectSpring, SpringParams, SpringPool, REDUCE_MOTION_FADE_MS,
+    };
+    use crate::ui::shell::{
+        evaluate_shell_refresh, execute_ui_action, handle_pointer_input, render_shell_frame,
+        IndosShellState, PointerInputKind, UiAction,
+    };
+    use crate::ui::{AppSlot, ShellRefreshKind, ThemeId};
+
+    #[test]
+    fn spring_interrupt_retarget_continuity_zero_jump() {
+        let mut pool = SpringPool::new();
+        pool.start_from(
+            77,
+            0,
+            1_000_000,
+            SpringParams::DEFAULT,
+            100,
+            0,
+            false,
+            false,
+            (0, 0, 100, 80),
+            false,
+        );
+        // Step 64 ms forward mid-flight
+        let _ = pool.step_all(164, false);
+        let mid_val = pool.value_or(77, -1);
+        let mid_vel = pool.velocity_of(77);
+        assert!(mid_val > 1000 && mid_val < 1_000_000 && mid_vel > 0);
+
+        // Retarget mid-flight back to 0: zero discontinuity in position or velocity
+        pool.retarget(77, 0, 0, SpringParams::DEFAULT, 164, 0, false, false, (0, 0, 100, 80), false);
+        assert_eq!(pool.value_or(77, -1), mid_val);
+        assert_eq!(pool.velocity_of(77), mid_vel);
+
+        // Next 8 ms step moves smoothly using prior momentum before reversing
+        let _ = pool.step_all(172, false);
+        assert!(pool.value_or(77, 0).abs_diff(mid_val) < 100_000);
+        let _ = pool.step_all(1400, false);
+        assert_eq!(pool.value_or(77, -1), 0);
+        assert!(!pool.has_any_active());
+    }
+
+    #[test]
+    fn spring_rect_and_color_channels_and_static_pool_capacity() {
+        let mut pool = SpringPool::new();
+        let rect_sp = RectSpring::new(300);
+        let col_sp = ColorSpring::new(310);
+
+        rect_sp.retarget(&mut pool, (20, 40, 200, 80), (120, 140, 400, 120), SpringParams::SCREEN, 0, false);
+        col_sp.retarget(&mut pool, 0xFF00_1020, 0xFF20_80F0, SpringParams::GENTLE, 0, false);
+        assert!(pool.active_count() >= 7 && pool.active_count() <= 32);
+
+        let _ = pool.step_all(80, false);
+        let r_mid = rect_sp.current_rect(&pool, (0, 0, 0, 0));
+        assert!(r_mid.0 > 20 && r_mid.0 <= 120);
+        let c_mid = col_sp.current_rgb(&pool, 0);
+        assert_ne!(c_mid, 0xFF00_1020);
+
+        let _ = pool.step_all(1200, false);
+        assert_eq!(rect_sp.current_rect(&pool, (0, 0, 0, 0)), (120, 140, 400, 120));
+        assert_eq!(col_sp.current_rgb(&pool, 0), 0xFF20_80F0);
+    }
+
+    #[test]
+    fn touch_follow_drag_and_velocity_capture_release() {
+        reset_telemetry_for_test();
+        let mut ui = IndosShellState::new();
+        let mut noop = || {};
+        ui.last_mono_ms = 1000;
+
+        // Touch down near top status zone and drag smoothly downward (+96 px over 32 ms => +3000 px/s velocity)
+        handle_pointer_input(&mut ui, 540, 40, PointerInputKind::Down, true, false, &mut noop);
+        ui.last_mono_ms = 1016;
+        handle_pointer_input(&mut ui, 540, 88, PointerInputKind::Move, true, false, &mut noop);
+        ui.last_mono_ms = 1032;
+        handle_pointer_input(&mut ui, 540, 136, PointerInputKind::Move, true, false, &mut noop);
+        assert!(ui.motion.drag_velocity_y > 500, "Downward drag velocity must be captured: {}", ui.motion.drag_velocity_y);
+        assert!(ui.motion.container_transform().2 > 0, "1:1 drag follow must track downward offset");
+
+        // Cancel/Release preserves captured velocity and springs smoothly back to rest
+        handle_pointer_input(&mut ui, 540, 136, PointerInputKind::Cancel, true, false, &mut noop);
+        assert!(ui.motion.is_animating(1032));
+        ui.last_mono_ms = 2400;
+        let _ = evaluate_shell_refresh(&mut ui, false, false, false, false);
+        assert_eq!(ui.motion.container_transform().2, 0);
+    }
+
+    #[test]
+    fn entrance_stagger_timing_and_reduce_motion_120ms_fade() {
+        let mut m = MotionState::new();
+        m.trigger_container_transition(1, 1000, false);
+        // At t = 1016ms: child 0 started (delay 0ms), child 2 still waiting (delay 48ms)
+        let _ = m.step(1016, false, false);
+        let (y0, a0) = m.stagger_child(0);
+        let (y2, a2) = m.stagger_child(2);
+        assert!(a0 >= a2 && y0 <= y2, "Child 0 must lead child 2 in stagger entrance: ({},{}) vs ({},{})", y0, a0, y2, a2);
+
+        // Shared container transition starts with scale 0.94..1.0 and settles to 1.0
+        assert!(m.container_transform().0 >= 940 && m.container_transform().0 <= 1000);
+        let _ = m.step(2000, false, false);
+        assert_eq!(m.container_transform(), (1000, 0, 0, 1000));
+
+        // Reduce Motion: same code path swaps springs for 120 ms fades without spatial slide/scale
+        m.trigger_container_transition(1, 3000, true);
+        assert_eq!(m.container_transform().0, 1000);
+        assert_eq!(m.container_transform().1, 0);
+        assert_eq!(m.container_transform().2, 0);
+        let _ = m.step(3000 + REDUCE_MOTION_FADE_MS / 2, true, false);
+        let mid_alpha = m.container_transform().3;
+        assert!(mid_alpha > 400 && mid_alpha < 1000, "120ms fade must progress cleanly: {}", mid_alpha);
+        let _ = m.step(3000 + REDUCE_MOTION_FADE_MS + 10, true, false);
+        assert_eq!(m.container_transform().3, 1000);
+        assert!(!m.is_animating(3200));
+    }
+
+    #[test]
+    fn global_press_scale_toggle_overshoot_and_dirty_rect_isolation() {
+        let mut ui = IndosShellState::new();
+        ui.last_mono_ms = 500;
+        let _ = evaluate_shell_refresh(&mut ui, true, false, false, false);
+
+        // Global press inset computes exact 0.96x symmetric scale around center
+        assert_eq!(apply_press_scale(100, 200, 200, 100, 960), (104, 202, 192, 96));
+
+        // Micro-press spring uses dirty-rect isolation rather than forcing FullFrame
+        ui.motion.on_press((100, 200, 200, 100), 500, false);
+        ui.last_mono_ms = 532;
+        match evaluate_shell_refresh(&mut ui, false, false, false, false) {
+            ShellRefreshKind::Region(r) => {
+                assert!(r.x <= 100 && r.y <= 200 && r.w >= 200 && r.h >= 100);
+            }
+            other => panic!("Localized button spring must emit dirty Region, got {:?}", other),
+        }
+
+        // Toggle switch spring can overshoot slightly before settling cleanly
+        ui.motion.on_toggle_change(1, true, 600, (700, 300, 120, 60), false);
+        let mut saw_overshoot = false;
+        for step_ms in (616..=860).step_by(16) {
+            let _ = ui.motion.step_with_dirty(step_ms as u64, false, false);
+            if ui.motion.toggle_progress_permille(1, true) > 1000 {
+                saw_overshoot = true;
+            }
+        }
+        assert!(saw_overshoot, "Toggle spring should exhibit crisp overshoot with damping=20");
+        let _ = ui.motion.step_with_dirty(1600, false, false);
+        assert_eq!(ui.motion.toggle_progress_permille(1, true), 1000);
+
+        // Shared TransitionSurface renders cleanly mid-flight within bounds
+        let mut fb = vec![0u32; HANOIP_PANEL_WIDTH * HANOIP_PANEL_HEIGHT];
+        let snap = collect_system_snapshot(20, true);
+        let pal = ThemeId::MidnightZero.palette();
+        ui.last_mono_ms = 2000;
+        let mut noop = || {};
+        execute_ui_action(&mut ui, UiAction::OpenApp(AppSlot::Settings), true, &mut noop);
+        ui.last_mono_ms = 2032;
+        unsafe {
+            let mut p = HardwareScreenPainter::from_host_buffer(&mut fb, HANOIP_PANEL_WIDTH, HANOIP_PANEL_HEIGHT);
+            draw_pill_button(&mut p, 100, 200, 200, 100, 20, "Test", ButtonRole::Primary, true, false, 2, &pal);
+            render_shell_frame(&mut p, &ui, &snap);
+            assert_eq!(p.oob_attempts, 0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod liquid_glass {
+    use crate::hanoip_display::{
+        collect_system_snapshot, HardwareScreenPainter, HANOIP_PANEL_HEIGHT, HANOIP_PANEL_WIDTH,
+    };
+    use crate::touch_controller_core::SIMULATED_TOUCH_ID;
+    use crate::ui::components::mix_rgb;
+    use crate::ui::shell::{
+        evaluate_shell_refresh, execute_ui_action, handle_pointer_input, layout_targets,
+        render_shell_frame, PointerInputKind,
+    };
+    use crate::ui::surfaces::{
+        backdrop_cache_generation, contrast_ratio_x100,
+        draw_liquid_glass_rect, sample_blurred_backdrop_px, GlassMaterial,
+    };
+    use crate::ui::tokens::{MAIN_CANVAS_Y, NAV_BAR_Y};
+    use crate::ui::{
+        IndosShellState, SettingsCategory, ShellScreen, ThemeId, UiAction, PUNCH_HOLE_X0,
+        PUNCH_HOLE_X1,
+    };
+
+    #[test]
+    fn quarter_res_backdrop_capture_blur_and_drag_refraction() {
+        let mut ui = IndosShellState::new();
+        ui.last_mono_ms = 2000;
+        let mut noop = || {};
+        execute_ui_action(&mut ui, UiAction::OpenScreen(ShellScreen::Settings), true, &mut noop);
+        ui.last_mono_ms = 2800; // Settle entry spring cleanly
+        let _ = evaluate_shell_refresh(&mut ui, true, false, false, false);
+
+        let mut fb = vec![0u32; HANOIP_PANEL_WIDTH * HANOIP_PANEL_HEIGHT];
+        let snap = collect_system_snapshot(40, true);
+        let gen_before = backdrop_cache_generation();
+        unsafe {
+            let mut p = HardwareScreenPainter::from_host_buffer(&mut fb, HANOIP_PANEL_WIDTH, HANOIP_PANEL_HEIGHT);
+            render_shell_frame(&mut p, &ui, &snap);
+            assert_eq!(p.oob_attempts, 0);
+        }
+        let gen_after = backdrop_cache_generation();
+        assert!(gen_after > gen_before, "render_shell_frame must capture & blur ¼-res backdrop");
+
+        // Top-right ambient orb glow vs bottom base produces distinct blurred backdrop pixels,
+        // and refraction offset across the orb gradient / pill edge samples distinct blurred coordinates.
+        let top_right = sample_blurred_backdrop_px(892, 152, 0, 0);
+        let bottom_left = sample_blurred_backdrop_px(120, 1800, 0, 0);
+        assert_ne!(top_right, bottom_left, "blurred backdrop must preserve spatial gradient");
+
+        let s0 = sample_blurred_backdrop_px(800, 152, 0, 0);
+        let s_shift = sample_blurred_backdrop_px(800, 152, 92, 0);
+        assert_ne!(s0, s_shift, "drag refraction offset must shift sampled backdrop");
+
+        // Drawing frosted Liquid Glass rect with drag refraction must not write out of bounds
+        let pal = ThemeId::MidnightZero.palette();
+        let mat = GlassMaterial::card(&pal, 1);
+        unsafe {
+            let mut p = HardwareScreenPainter::from_host_buffer(&mut fb, HANOIP_PANEL_WIDTH, HANOIP_PANEL_HEIGHT);
+            draw_liquid_glass_rect(&mut p, 36, 400, 1008, 220, 24, &mat, 3, -3, 1800, pal.base0);
+            assert_eq!(p.oob_attempts, 0);
+        }
+    }
+
+    #[test]
+    fn wcag_contrast_passes_all_four_themes_and_glass_layers() {
+        for &th in &[
+            ThemeId::MidnightZero,
+            ThemeId::DaylightCrisp,
+            ThemeId::OledObsidian,
+            ThemeId::AmberNight,
+        ] {
+            let pal = th.palette();
+            for hour in [8u8, 14, 21] {
+                let (sky_top, sky_bot, _) = pal.ambient_header_stops_animated(hour, 500);
+                for &bd in &[pal.base0, sky_top, sky_bot] {
+                    let chrome = GlassMaterial::chrome(&pal);
+                    let chrome_bg = mix_rgb(chrome.base_tint, bd, chrome.tint_alpha as u32);
+                    assert!(
+                        contrast_ratio_x100(pal.text0, chrome_bg) >= 450,
+                        "{:?} chrome contrast < 4.5:1 ({}) at hr {}",
+                        th,
+                        contrast_ratio_x100(pal.text0, chrome_bg),
+                        hour
+                    );
+
+                    for layer in 0..=2u8 {
+                        let card = GlassMaterial::card(&pal, layer);
+                        let card_bg = mix_rgb(card.base_tint, bd, card.tint_alpha as u32);
+                        assert!(
+                            contrast_ratio_x100(pal.text0, card_bg) >= 450,
+                            "{:?} card layer {} contrast < 4.5:1 ({})",
+                            th,
+                            layer,
+                            contrast_ratio_x100(pal.text0, card_bg)
+                        );
+                    }
+
+                    let sheet = GlassMaterial::sheet(&pal);
+                    let sheet_bg = mix_rgb(sheet.base_tint, bd, sheet.tint_alpha as u32);
+                    assert!(
+                        contrast_ratio_x100(pal.text0, sheet_bg) >= 450,
+                        "{:?} sheet contrast < 4.5:1 ({})",
+                        th,
+                        contrast_ratio_x100(pal.text0, sheet_bg)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn settings_scrolls_under_glass_chrome_and_clips_hidden_targets() {
+        let _ = SIMULATED_TOUCH_ID;
+        let mut ui = IndosShellState::new();
+        let mut noop = || {};
+        ui.last_mono_ms = 1000;
+        execute_ui_action(&mut ui, UiAction::OpenScreen(ShellScreen::Settings), true, &mut noop);
+        ui.last_mono_ms = 2000; // Settle container transition
+        let _ = evaluate_shell_refresh(&mut ui, true, false, false, false);
+
+        let targets_top = layout_targets(&ui);
+        let first_top_y = targets_top
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::SetSettingsCategory(SettingsCategory::Network))
+            .map(|t| t.y)
+            .expect("Wi-Fi row");
+
+        // Drag upward from middle of Settings list to scroll down into lower cards
+        handle_pointer_input(&mut ui, 540, 1300, PointerInputKind::Down, true, false, &mut noop);
+        ui.last_mono_ms = 2016;
+        handle_pointer_input(&mut ui, 540, 1020, PointerInputKind::Move, true, false, &mut noop);
+        ui.last_mono_ms = 2032;
+        handle_pointer_input(&mut ui, 540, 940, PointerInputKind::Move, true, false, &mut noop);
+        ui.last_mono_ms = 2048;
+        handle_pointer_input(&mut ui, 540, 940, PointerInputKind::Up, true, false, &mut noop);
+        ui.last_mono_ms = 2600;
+        let _ = evaluate_shell_refresh(&mut ui, false, false, false, false);
+        assert!(ui.settings_scroll_y >= 300, "Settings scroll offset must advance on swipe: {}", ui.settings_scroll_y);
+
+        // Targets shifted by -scroll_y and scrolled-above-canvas targets clipped (`h == 0`)
+        let targets_scrolled = layout_targets(&ui);
+        let wifi_scrolled = targets_scrolled
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::SetSettingsCategory(SettingsCategory::Network))
+            .expect("Wi-Fi row exists in slice");
+        assert!(
+            wifi_scrolled.y < first_top_y || wifi_scrolled.h == 0,
+            "Wi-Fi row must shift upward or clip out above Status Bar when scrolled: top={} cur_y={} h={}",
+            first_top_y,
+            wifi_scrolled.y,
+            wifi_scrolled.h
+        );
+        for t in targets_scrolled.slice().iter().skip(4) {
+            if t.h > 0 {
+                assert!(
+                    t.y >= MAIN_CANVAS_Y as u32 && (t.y + t.h) <= NAV_BAR_Y as u32,
+                    "Scrolled Settings target '{}' leaked behind chrome bars: y={} h={}",
+                    t.label,
+                    t.y,
+                    t.h
+                );
+            }
+        }
+
+        // Render both un-scrolled & scrolled 1080x2460 frames and verify punch-hole purity + chrome difference
+        let mut fb_top = vec![0u32; HANOIP_PANEL_WIDTH * HANOIP_PANEL_HEIGHT];
+        let mut fb_scrolled = vec![0u32; HANOIP_PANEL_WIDTH * HANOIP_PANEL_HEIGHT];
+        let snap = collect_system_snapshot(42, true);
+        let pal = ui.settings.effective_palette();
+
+        ui.settings_scroll_y = 0;
+        unsafe {
+            let mut p = HardwareScreenPainter::from_host_buffer(&mut fb_top, HANOIP_PANEL_WIDTH, HANOIP_PANEL_HEIGHT);
+            render_shell_frame(&mut p, &ui, &snap);
+            assert_eq!(p.oob_attempts, 0);
+        }
+        ui.settings_scroll_y = 320;
+        unsafe {
+            let mut p = HardwareScreenPainter::from_host_buffer(&mut fb_scrolled, HANOIP_PANEL_WIDTH, HANOIP_PANEL_HEIGHT);
+            render_shell_frame(&mut p, &ui, &snap);
+            assert_eq!(p.oob_attempts, 0);
+        }
+        assert_ne!(fb_top, fb_scrolled, "Scrolling Settings must visually shift content under chrome");
+
+        // Punch hole (`460..620, 12..52`) stays exact `status_bar_bg` even when scrolled content passes under header!
+        for py in 12..52 {
+            for px in PUNCH_HOLE_X0..PUNCH_HOLE_X1 {
+                assert_eq!(
+                    fb_scrolled[py * HANOIP_PANEL_WIDTH + px],
+                    pal.status_bar_bg,
+                    "Punch hole ({},{}) contaminated when scrolling under header",
+                    px,
+                    py
+                );
+            }
+        }
+
+        if let Ok(path) = std::env::var("INDOS_DUMP_PHASE_B_PPM") {
+            let mut bytes = Vec::with_capacity(32 + HANOIP_PANEL_WIDTH * HANOIP_PANEL_HEIGHT * 3);
+            let hdr = format!("P6\n{} {}\n255\n", HANOIP_PANEL_WIDTH, HANOIP_PANEL_HEIGHT);
+            bytes.extend_from_slice(hdr.as_bytes());
+            for &px in &fb_scrolled {
+                bytes.push(((px >> 16) & 0xFF) as u8);
+                bytes.push(((px >> 8) & 0xFF) as u8);
+                bytes.push((px & 0xFF) as u8);
+            }
+            std::fs::write(path, &bytes).expect("write Phase B PPM dump");
+        }
+    }
+
+    #[test]
+    fn liquid_glass_settings_1080x2460_within_frame_budget() {
+        let mut ui = IndosShellState::new();
+        let mut noop = || {};
+        ui.last_mono_ms = 1000;
+        execute_ui_action(&mut ui, UiAction::OpenScreen(ShellScreen::Settings), true, &mut noop);
+        ui.last_mono_ms = 2000;
+        ui.settings_scroll_y = 220;
+        let _ = evaluate_shell_refresh(&mut ui, true, false, false, false);
+
+        let mut fb = vec![0u32; HANOIP_PANEL_WIDTH * HANOIP_PANEL_HEIGHT];
+        let snap = collect_system_snapshot(42, true);
+        let _pal = ui.settings.effective_palette();
+
+        let t0 = std::time::Instant::now();
+        let iters = 10u32;
+        for _ in 0..iters {
+            unsafe {
+                let mut p = HardwareScreenPainter::from_host_buffer(&mut fb, HANOIP_PANEL_WIDTH, HANOIP_PANEL_HEIGHT);
+                render_shell_frame(&mut p, &ui, &snap);
+            }
+        }
+        let elapsed_us = t0.elapsed().as_micros() as u64 / (iters as u64);
+        assert!(
+            elapsed_us < 16_600,
+            "1080x2460 Liquid Glass Settings render took {} us (exceeds 16600 us 60Hz budget)",
+            elapsed_us
+        );
+        eprintln!("[PERF] 1080x2460 Liquid Glass scrolled Settings avg frame = {} us", elapsed_us);
+    }
+}
+
+#[cfg(test)]
+mod phase_c_home_and_launcher {
+    use crate::hanoip_display::{
+        collect_system_snapshot, HardwareScreenPainter, HANOIP_PANEL_HEIGHT, HANOIP_PANEL_WIDTH,
+    };
+    use crate::ui::clock::WallClockSource;
+    use crate::ui::shell::{evaluate_shell_refresh, execute_ui_action, layout_targets, render_shell_frame};
+    use crate::ui::tokens::{MAIN_CANVAS_Y, NAV_BAR_Y};
+    use crate::ui::{AppSlot, IndosShellState, ShellScreen, UiAction};
+
+    #[test]
+    fn home_declutter_six_element_budget_and_adaptive_glance_states() {
+        let mut ui = IndosShellState::new();
+        let mut noop = || {};
+        let mut snap = collect_system_snapshot(30, true);
+        snap.timer_live = true;
+        snap.wall_source = WallClockSource::QemuPl031Rtc;
+        snap.wall_epoch_sec = 1_795_933_800;
+        snap.monotonic_ms = 2_000;
+        ui.last_mono_ms = 2_000;
+        ui.sync_time_tick(&snap);
+
+        // Idle -> Companion Glance, playing Music -> Music Glance
+        for playing in [false, true] {
+            ui.music.is_playing = playing;
+            let t = layout_targets(&ui);
+            let body: Vec<_> = t
+                .slice()
+                .iter()
+                .filter(|x| x.y >= MAIN_CANVAS_Y as u32 && x.y < NAV_BAR_Y as u32)
+                .collect();
+            assert_eq!(body.len(), 6, "Home must contain exactly 6 interactive elements below chrome");
+            assert_eq!(
+                body[0].action,
+                if playing { UiAction::OpenApp(AppSlot::Music) } else { UiAction::OpenCompanion }
+            );
+            assert_eq!(body[1].action, UiAction::OpenApp(AppSlot::Phone));
+            assert_eq!(body[2].action, UiAction::OpenApp(AppSlot::Messages));
+            assert_eq!(body[3].action, UiAction::OpenApp(AppSlot::Camera));
+            assert_eq!(body[4].action, UiAction::OpenScreen(ShellScreen::Settings));
+            assert_eq!(body[5].action, UiAction::OpenScreen(ShellScreen::AppLauncher));
+
+            let mut fb = vec![0u32; HANOIP_PANEL_WIDTH * HANOIP_PANEL_HEIGHT];
+            unsafe {
+                let mut p = HardwareScreenPainter::from_host_buffer(&mut fb, HANOIP_PANEL_WIDTH, HANOIP_PANEL_HEIGHT);
+                render_shell_frame(&mut p, &ui, &snap);
+                assert_eq!(p.oob_attempts, 0);
+            }
+            if !playing {
+                if let Ok(dir) = std::env::var("INDOS_DUMP_PHASE_C_DIR") {
+                    let mut bytes = Vec::with_capacity(32 + fb.len() * 3);
+                    bytes.extend_from_slice(format!("P6\n{} {}\n255\n", HANOIP_PANEL_WIDTH, HANOIP_PANEL_HEIGHT).as_bytes());
+                    for px in fb {
+                        bytes.push(((px >> 16) & 0xFF) as u8);
+                        bytes.push(((px >> 8) & 0xFF) as u8);
+                        bytes.push((px & 0xFF) as u8);
+                    }
+                    std::fs::write(format!("{}/phase_c_home.ppm", dir), &bytes).expect("write home ppm");
+                }
+            }
+        }
+
+        // Opening Launcher starts Search-First with keyboard open and live-filters immediately
+        execute_ui_action(&mut ui, UiAction::OpenScreen(ShellScreen::AppLauncher), true, &mut noop);
+        assert_eq!(ui.screen, ShellScreen::AppLauncher);
+        assert!(ui.launcher_search_open);
+        ui.last_mono_ms = 2_800;
+        let _ = evaluate_shell_refresh(&mut ui, true, false, false, false);
+        let mut fb_launch = vec![0u32; HANOIP_PANEL_WIDTH * HANOIP_PANEL_HEIGHT];
+        unsafe {
+            let mut p = HardwareScreenPainter::from_host_buffer(&mut fb_launch, HANOIP_PANEL_WIDTH, HANOIP_PANEL_HEIGHT);
+            render_shell_frame(&mut p, &ui, &snap);
+            assert_eq!(p.oob_attempts, 0);
+        }
+        if let Ok(dir) = std::env::var("INDOS_DUMP_PHASE_C_DIR") {
+            let mut bytes = Vec::with_capacity(32 + fb_launch.len() * 3);
+            bytes.extend_from_slice(format!("P6\n{} {}\n255\n", HANOIP_PANEL_WIDTH, HANOIP_PANEL_HEIGHT).as_bytes());
+            for px in fb_launch {
+                bytes.push(((px >> 16) & 0xFF) as u8);
+                bytes.push(((px >> 8) & 0xFF) as u8);
+                bytes.push((px & 0xFF) as u8);
+            }
+            std::fs::write(format!("{}/phase_c_launcher.ppm", dir), &bytes).expect("write launcher ppm");
+        }
+    }
+}
+
+#[cfg(test)]
+mod phase_d_living_contracts {
+    use crate::hanoip_display::{
+        collect_system_snapshot, HardwareScreenPainter, HANOIP_PANEL_HEIGHT, HANOIP_PANEL_WIDTH,
+    };
+    use crate::ui::clock::WallClockSource;
+    use crate::ui::shell::{
+        evaluate_shell_refresh, execute_ui_action, handle_pointer_input, render_shell_frame,
+        PointerInputKind,
+    };
+    use crate::ui::{AppSlot, IndosShellState, ShellScreen, UiAction};
+
+    fn dump_ppm_if_set(dir: &str, name: &str, fb: &[u32]) {
+        let mut bytes = Vec::with_capacity(32 + fb.len() * 3);
+        bytes.extend_from_slice(format!("P6\n{} {}\n255\n", HANOIP_PANEL_WIDTH, HANOIP_PANEL_HEIGHT).as_bytes());
+        for &px in fb {
+            bytes.push(((px >> 16) & 0xFF) as u8);
+            bytes.push(((px >> 8) & 0xFF) as u8);
+            bytes.push((px & 0xFF) as u8);
+        }
+        std::fs::write(format!("{}/{}.ppm", dir, name), &bytes).expect("write screenshot ppm");
+    }
+
+    #[test]
+    fn camera_touch_focus_reticle_and_shutter_ripple() {
+        let mut ui = IndosShellState::new();
+        let mut noop = || {};
+        ui.last_mono_ms = 1000;
+        execute_ui_action(&mut ui, UiAction::OpenApp(AppSlot::Camera), true, &mut noop);
+        ui.last_mono_ms = 1800; // Settle entrance transition
+
+        let snap = collect_system_snapshot(20, true);
+        let (x0, y0) = ui.motion.reticle_pos_px(540, 860);
+        // Touch inside optical viewfinder (`320, 620`) moves reticle smoothly via spring
+        handle_pointer_input(&mut ui, 320, 620, PointerInputKind::Down, true, false, &mut noop);
+        ui.last_mono_ms = 1920;
+        let _ = evaluate_shell_refresh(&mut ui, false, false, false, false);
+        let (x1, y1) = ui.motion.reticle_pos_px(540, 860);
+        assert!(x1 < x0 && y1 < y0, "Camera reticle must track viewfinder tap toward (320,620): ({},{}) -> ({},{})", x0, y0, x1, y1);
+
+        // Shutter action triggers tactile flash ring
+        execute_ui_action(&mut ui, UiAction::CameraCapturePhoto, true, &mut noop);
+        assert!(ui.motion.shutter_flash.active);
+
+        let mut fb = vec![0u32; HANOIP_PANEL_WIDTH * HANOIP_PANEL_HEIGHT];
+        unsafe {
+            let mut p = HardwareScreenPainter::from_host_buffer(&mut fb, HANOIP_PANEL_WIDTH, HANOIP_PANEL_HEIGHT);
+            render_shell_frame(&mut p, &ui, &snap);
+            assert_eq!(p.oob_attempts, 0);
+        }
+    }
+
+    #[test]
+    fn music_phone_store_lock_and_companion_living_surfaces() {
+        let mut ui = IndosShellState::new();
+        let mut noop = || {};
+        let mut snap = collect_system_snapshot(40, true);
+        snap.timer_live = true;
+        snap.wall_source = WallClockSource::QemuPl031Rtc;
+        snap.wall_epoch_sec = 1_795_933_800;
+        snap.audio_spectrum_bands = [70, 55, 88, 64, 92, 48, 76, 40];
+
+        let mut fb_a = vec![0u32; HANOIP_PANEL_WIDTH * HANOIP_PANEL_HEIGHT];
+        let mut fb_b = vec![0u32; HANOIP_PANEL_WIDTH * HANOIP_PANEL_HEIGHT];
+
+        // 1. Music: idle vs playing renders distinct disc arc & PCM spectrum
+        ui.last_mono_ms = 1000;
+        execute_ui_action(&mut ui, UiAction::OpenApp(AppSlot::Music), true, &mut noop);
+        ui.last_mono_ms = 2000;
+        let _ = evaluate_shell_refresh(&mut ui, true, false, false, false);
+        unsafe {
+            let mut p = HardwareScreenPainter::from_host_buffer(&mut fb_a, HANOIP_PANEL_WIDTH, HANOIP_PANEL_HEIGHT);
+            render_shell_frame(&mut p, &ui, &snap);
+        }
+        ui.music.is_playing = true;
+        snap.monotonic_ms = 3200;
+        unsafe {
+            let mut p = HardwareScreenPainter::from_host_buffer(&mut fb_b, HANOIP_PANEL_WIDTH, HANOIP_PANEL_HEIGHT);
+            render_shell_frame(&mut p, &ui, &snap);
+        }
+        assert_ne!(fb_a, fb_b, "Music playing state must visibly drive waveform & disc arc");
+
+        // 2. Store: pending package install triggers shimmer + arc progress ring
+        ui.navigate_to(ShellScreen::StoreApp);
+        ui.last_mono_ms = 4000;
+        let _ = evaluate_shell_refresh(&mut ui, true, false, false, false);
+        unsafe {
+            let mut p = HardwareScreenPainter::from_host_buffer(&mut fb_a, HANOIP_PANEL_WIDTH, HANOIP_PANEL_HEIGHT);
+            render_shell_frame(&mut p, &ui, &snap);
+        }
+        ui.pending_store_install = Some((0, 0xFFFF));
+        ui.last_mono_ms = 4200;
+        unsafe {
+            let mut p = HardwareScreenPainter::from_host_buffer(&mut fb_b, HANOIP_PANEL_WIDTH, HANOIP_PANEL_HEIGHT);
+            render_shell_frame(&mut p, &ui, &snap);
+        }
+        assert_ne!(fb_a, fb_b, "Store install progress state must render visual progress indicator");
+        ui.pending_store_install = None;
+
+        // 3. Phone, LockScreen, Companion render cleanly with zero OOB writes
+        for &scr in &[
+            ShellScreen::PhoneApp,
+            ShellScreen::LockScreen,
+            ShellScreen::Companion,
+        ] {
+            if scr == ShellScreen::LockScreen {
+                ui.lock_device();
+            } else {
+                if ui.locked {
+                    ui.unlock_device();
+                }
+                ui.navigate_to(scr);
+            }
+            ui.last_mono_ms += 1000;
+            let _ = evaluate_shell_refresh(&mut ui, true, false, false, false);
+            unsafe {
+                let mut p = HardwareScreenPainter::from_host_buffer(&mut fb_a, HANOIP_PANEL_WIDTH, HANOIP_PANEL_HEIGHT);
+                render_shell_frame(&mut p, &ui, &snap);
+                assert_eq!(p.oob_attempts, 0);
+            }
+        }
+        if ui.locked {
+            ui.unlock_device();
+        }
+
+        // Optional full 12-screen screenshot gallery export for visual audit
+        if let Ok(dir) = std::env::var("INDOS_DUMP_ALL_DIR") {
+            ui.last_mono_ms = 9000;
+            snap.monotonic_ms = 9000;
+            ui.sync_time_tick(&snap);
+            let mut shots: Vec<(&str, ShellScreen, bool)> = vec![
+                ("01_home", ShellScreen::Home, false),
+                ("02_launcher", ShellScreen::AppLauncher, false),
+                ("03_companion", ShellScreen::Companion, false),
+                ("04_quick_panel", ShellScreen::QuickSettings, false),
+                ("05_notifications", ShellScreen::Notifications, false),
+                ("06_settings", ShellScreen::Settings, false),
+                ("07_store", ShellScreen::StoreApp, false),
+                ("08_camera", ShellScreen::CameraApp, false),
+                ("09_phone", ShellScreen::PhoneApp, false),
+                ("10_calculator", ShellScreen::CalculatorApp, false),
+                ("11_music", ShellScreen::MusicApp, false),
+                ("12_lock_screen", ShellScreen::LockScreen, true),
+                ("13_messages", ShellScreen::MessagesApp, false),
+            ];
+            for (fname, scr, lock) in shots.drain(..) {
+                if lock {
+                    ui.lock_device();
+                } else {
+                    if ui.locked {
+                        ui.unlock_device();
+                    }
+                    ui.navigate_to(scr);
+                    if scr == ShellScreen::MusicApp {
+                        ui.music.is_playing = true;
+                    }
+                }
+                ui.last_mono_ms += 1000;
+                let _ = evaluate_shell_refresh(&mut ui, true, false, false, false);
+                unsafe {
+                    let mut p = HardwareScreenPainter::from_host_buffer(&mut fb_a, HANOIP_PANEL_WIDTH, HANOIP_PANEL_HEIGHT);
+                    render_shell_frame(&mut p, &ui, &snap);
+                    assert_eq!(p.oob_attempts, 0);
+                }
+                dump_ppm_if_set(&dir, fname, &fb_a);
+            }
+        }
     }
 }
