@@ -122,6 +122,7 @@ pub struct HardwareScreenPainter {
     zoom_percent: u16,
     view_ox: usize,
     view_oy: usize,
+    readable: bool,
     #[cfg(test)]
     pub writes: usize,
     #[cfg(test)]
@@ -139,6 +140,7 @@ impl HardwareScreenPainter {
             zoom_percent: 100,
             view_ox: 0,
             view_oy: 0,
+            readable: false,
         }
     }
 
@@ -153,6 +155,7 @@ impl HardwareScreenPainter {
             zoom_percent: 100,
             view_ox: 0,
             view_oy: 0,
+            readable: true,
         }
     }
 
@@ -167,6 +170,7 @@ impl HardwareScreenPainter {
             zoom_percent: 100,
             view_ox: 0,
             view_oy: 0,
+            readable: true,
             writes: 0,
             oob_attempts: 0,
         }
@@ -376,6 +380,21 @@ impl crate::ui::PixelSurface for HardwareScreenPainter {
 
     fn height(&self) -> usize {
         self.height
+    }
+
+    #[inline]
+    fn read_pixel(&self, x: usize, y: usize) -> Option<u32> {
+        if !self.readable || self.zoom_percent > 100 || x >= self.width || y >= self.height {
+            return None;
+        }
+        // SAFETY: `self.readable` guarantees cached RAM backing and `x < self.width && y < self.height`.
+        let val = unsafe { core::ptr::read(self.fb_base.add(y * self.width + x)) };
+        Some(val)
+    }
+
+    #[inline]
+    fn is_clipped(&self) -> bool {
+        self.clip.is_some()
     }
 
     fn fill_rect(&mut self, x: usize, y: usize, w: usize, h: usize, color: u32) {
@@ -2309,13 +2328,22 @@ pub fn collect_system_snapshot(uptime_sec: u32, timer_live: bool) -> crate::ui::
         tsens_probed_ok: probes.tsens.status.is_ready(),
         tsens_status_label: probes.tsens.status.as_label(),
         tsens0_deci_c: super::hanoip_pmic::report().tsens0_deci_c.or(probes.tsens.tsens0.temp_deci_c),
-        usb_dwc3_probed_ok: probes.usb_dwc3.status.is_ready() || crate::drivers::usb_dwc3::report().initialized,
+        usb_dwc3_probed_ok: {
+            let u = crate::drivers::usb_dwc3::report();
+            if u.last_error == "DEFERRED: USB DWC3 ISOLATED" {
+                false
+            } else {
+                probes.usb_dwc3.status.is_ready() || u.initialized
+            }
+        },
         usb_dwc3_status_label: {
             let u = crate::drivers::usb_dwc3::report();
             if u.configured {
                 "USB CDC-ACM CONNECTED"
             } else if u.initialized {
                 "USB DWC3 DEVICE ARMED"
+            } else if u.last_error == "DEFERRED: USB DWC3 ISOLATED" {
+                "USB DWC3 DEFERRED"
             } else {
                 probes.usb_dwc3.status.as_label()
             }
@@ -2412,6 +2440,8 @@ pub fn collect_system_snapshot(uptime_sec: u32, timer_live: bool) -> crate::ui::
         wifi_status_label: probes.wifi.status_label(),
         wifi_stage_detail: ws.wifi_detail_label,
         wifi_power_on: ws.wifi_power_rails_on,
+        wifi_ipv4: ws.wifi_ipv4,
+        wifi_dhcp_bound: ws.wifi_dhcp_bound,
         bt_dtb_present: probes.bt.wcn3990_dtb && probes.bt.hsuart_dtb,
         bt_driver_ready: probes.bt.status.is_ready(),
         bt_hw_initializing: ws.bt_initializing,
@@ -2422,6 +2452,9 @@ pub fn collect_system_snapshot(uptime_sec: u32, timer_live: bool) -> crate::ui::
         bt_stage_detail: ws.bt_detail_label,
         bt_power_on: ws.bt_power_rails_on,
         bt_fw_loaded: ws.bt_fw_bytes > 0,
+        bt_connected: matches!(ws.bt_stage, crate::drivers::wcn3990_bt::BtHwStage::Connected),
+        bt_edl_soc_id: ws.bt_edl_soc_id,
+        bt_hci_version: ws.bt_hci_version,
         wireless_power_summary: if ws.executed_on_target {
             ws.rpmh_diag_label
         } else {
@@ -2437,6 +2470,35 @@ pub fn collect_system_snapshot(uptime_sec: u32, timer_live: bool) -> crate::ui::
         audio_dtb_present: probes.audio.lpass_dtb,
         audio_driver_ready: probes.audio.status.is_ready(),
         audio_status_label: probes.audio.audio_label(),
+        audio_hw_path: {
+            let asnap = crate::services::audio::snapshot();
+            if asnap.hw_path != crate::ui::audio_service::AudioHardwarePath::Unavailable {
+                asnap.hw_path
+            } else if super::audio_hanoip::status().aw882xx_chip_id.is_some()
+                || super::audio_hanoip::status().fsa4480_dev_id.is_some()
+            {
+                crate::ui::audio_service::AudioHardwarePath::CodecProbedAdspPending
+            } else {
+                crate::ui::audio_service::AudioHardwarePath::Unavailable
+            }
+        },
+        audio_playback_state: crate::services::audio::snapshot().playback_state,
+        audio_frames_mixed: crate::services::audio::snapshot()
+            .pcm_frames_mixed
+            .min(u32::MAX as u64) as u32,
+        audio_spectrum_bands: crate::hal::platform::audio_hanoip::pcm_spectrum_bands(),
+        aw882xx_chip_id: super::audio_hanoip::status().aw882xx_chip_id,
+        wired_headset_present: super::audio_hanoip::status().wired_headset_present,
+        battery: crate::services::battery::snapshot(),
+        location_hw: crate::services::location::hardware_status(),
+        camera_hw: crate::services::camera::snapshot(),
+        modem_voice_online: crate::services::telephony::snapshot().voice_qmi_online,
+        modem_wms_online: crate::services::messaging::snapshot().wms_qmi_online,
+        modem_sim_ready: crate::services::telephony::snapshot().sim_status == crate::services::telephony::SimSlotStatus::Present,
+        modem_signal_dbm: crate::services::telephony::snapshot().signal_dbm,
+        modem_status_label: crate::services::telephony::snapshot().reg_status.label(),
+        alarm_wake_cap: crate::services::alarm::report().wake_capability,
+        pm6150_alarm_ctl_raw: crate::services::alarm::report().pm6150_alarm_en_ctl,
         haptics_dtb_present: probes.audio.vibrator_dtb,
         haptics_driver_ready: super::hanoip_pmic::report().vib_writable || probes.audio.vibrator_write_ready,
         haptics_status_label: if super::hanoip_pmic::report().initialized {
@@ -2444,6 +2506,17 @@ pub fn collect_system_snapshot(uptime_sec: u32, timer_live: bool) -> crate::ui::
         } else {
             probes.audio.haptics_label()
         },
+        disp_active_fb: super::display_panel::mdss_scanout_geometry().active_scanout_fb as u32,
+        disp_shadow_active: super::display_panel::mdss_scanout_geometry().shadow_fb_active,
+        disp_vig0_addr: super::display_panel::mdss_scanout_geometry().vig0_addr,
+        disp_vig0_out: super::display_panel::mdss_scanout_geometry().vig0_out_size,
+        disp_dma0_addr: super::display_panel::mdss_scanout_geometry().dma0_addr,
+        disp_dma0_out: super::display_panel::mdss_scanout_geometry().dma0_out_size,
+        disp_lm0_out: super::display_panel::mdss_scanout_geometry().lm0_out_size,
+        disp_stride_bytes: super::display_panel::mdss_scanout_geometry().active_stride_bytes,
+        disp_src_format: super::display_panel::mdss_scanout_geometry().active_src_format,
+        free_ram_kib: ((crate::mm::FRAME_ALLOCATOR.lock().free_frames() * crate::mm::PAGE_SIZE) / 1024)
+            .min(u32::MAX as usize) as u32,
     }
 }
 
@@ -2667,61 +2740,6 @@ fn play_cold_boot_animation(timer_freq: u64, timer_live: bool) {
     }
 }
 
-#[cfg(not(test))]
-fn delay_ms_petting(ms: u32, timer_freq: u64) {
-    let mut rem = ms;
-    while rem > 0 {
-        pet_watchdog();
-        let step = rem.min(40);
-        delay_ms_freq(step, timer_freq);
-        rem -= step;
-    }
-    pet_watchdog();
-}
-
-#[cfg(not(test))]
-pub fn boot_trace_step(idx: usize, label: &str, hold_ms: u32) {
-    draw_boot_trace_line(idx, label, hold_ms, read_cntfrq_safe());
-}
-
-#[cfg(not(test))]
-fn draw_boot_trace_line(idx: usize, label: &str, hold_ms: u32, timer_freq: u64) {
-    let y = 196usize.saturating_add((idx % 22) * 52);
-    for &fb_addr in &[HANOIP_SPLASH_FB_PRIMARY, HANOIP_SPLASH_FB_SECONDARY] {
-        pet_watchdog();
-        unsafe {
-            let mut painter = HardwareScreenPainter::new(fb_addr);
-            painter.set_clip(None);
-            painter.set_viewport(100, 0, 0);
-            painter.fill_rect(40, y, 1000, 44, 0xFF0A_1224);
-            painter.draw_border(40, y, 1000, 44, 2, 0xFF38_BDF8);
-            painter.draw_string(56, y + 12, label, 0xFFF8_FAFC, 2);
-            #[cfg(target_arch = "aarch64")]
-            core::arch::asm!("dsb sy", options(nostack, preserves_flags));
-        }
-    }
-    if hold_ms > 0 {
-        delay_ms_petting(hold_ms, timer_freq);
-    }
-}
-
-#[cfg(not(test))]
-fn draw_boot_stage_pill(label: &str) {
-    // Paint pre-Frame-0 hardware bring-up breadcrumbs onto both splash FBs.
-    for &fb_addr in &[HANOIP_SPLASH_FB_PRIMARY, HANOIP_SPLASH_FB_SECONDARY] {
-        unsafe {
-            let mut painter = HardwareScreenPainter::new(fb_addr);
-            painter.set_clip(None);
-            painter.set_viewport(100, 0, 0);
-            painter.fill_rect(40, 128, 1000, 56, 0xFF0A_1224);
-            painter.draw_border(40, 128, 1000, 56, 3, 0xFF22_D3EE);
-            painter.draw_centered_string(40, 128, 1000, 56, label, 0xFF22_D3EE, 3);
-            #[cfg(target_arch = "aarch64")]
-            core::arch::asm!("dsb sy", options(nostack, preserves_flags));
-        }
-    }
-}
-
 /// Copy finished pixels inside `[rx..rx+rw, ry..ry+rh)` from cached shadow RAM -> live VRAM.
 /// Never clears VRAM first, eliminating live scanout flicker/tearing flashes.
 #[cfg(not(test))]
@@ -2772,19 +2790,8 @@ pub fn run_interactive_display_loop() -> ! {
         }
     }
 
-    // [DIAGNOSTIC TRACE] Temporarily bypass 4.8s cold boot animation and paint Dark Navy
-    // (`0xFF0A_1224`) so boot trace rows 00..20 remain clearly legible from t=0 without white splash.
-    let _ = (timer_live, play_cold_boot_animation);
-    for &fb_addr in &[HANOIP_SPLASH_FB_PRIMARY, HANOIP_SPLASH_FB_SECONDARY] {
-        pet_watchdog();
-        unsafe {
-            let mut painter = HardwareScreenPainter::new(fb_addr);
-            painter.set_clip(None);
-            painter.set_viewport(100, 0, 0);
-            painter.fill_rect(0, 0, HANOIP_PANEL_WIDTH, HANOIP_PANEL_HEIGHT, 0xFF0A_1224);
-        }
-    }
-    draw_boot_trace_line(0, "00: NAVY CLEAR OK -> ALLOC SHADOW", 120, timer_freq);
+    // Play the official Five-Act "From Zero to Infinity" cold boot identity cleanly into Frame 0.
+    play_cold_boot_animation(timer_freq, timer_live);
 
     let mut last_second = 0u64;
     let mut last_wireless_slot_ms = 0u64;
@@ -2813,7 +2820,6 @@ pub fn run_interactive_display_loop() -> ! {
         crate::consent::KERNEL_UI_SECURITY_HOOKS,
     );
     ui_state.sync_security_baseline();
-    draw_boot_trace_line(1, "01: UI_STATE LOCKED INIT OK", 150, timer_freq);
 
     // Allocate Cached Normal-WB Shadow Composition Buffer (`1080 * 2460 * 4` = 10.14 MiB)
     // so UI clearing & layered widget compositing NEVER hit live scanout VRAM mid-refresh.
@@ -2825,17 +2831,9 @@ pub fn run_interactive_display_loop() -> ! {
     .ok()
     .map(|(pa, _)| (crate::mm::PHYS_DIRECT_MAP + pa as usize) as *mut u32);
     super::display_panel::set_shadow_buffer_active(shadow_fb_ptr.is_some(), active_scanout_fb);
-    draw_boot_trace_line(
-        2,
-        if shadow_fb_ptr.is_some() {
-            "02: SHADOW FB 10MB OK"
-        } else {
-            "02: SHADOW FB NONE (DIRECT VRAM)"
-        },
-        180,
-        timer_freq,
-    );
     let mut last_applied_brightness_pct: u8 = 0;
+    let mut last_synced_alarm_delta: Option<Option<u32>> = None;
+    let mut prev_pmic_batt_sec: u64 = 0;
     let mut last_minute_bucket: i64 = -1;
     let mut fastboot_chord_since_ms: Option<u64> = None;
     let mut prev_kpdpwr_pressed = false;
@@ -2846,6 +2844,7 @@ pub fn run_interactive_display_loop() -> ! {
     let mut resin_next_repeat_ms: u64 = 0;
     let mut prev_vol_up_pressed = false;
     let mut vol_up_next_repeat_ms: u64 = 0;
+    let mut prev_shot_chord_pressed = false;
 
     let mut touch_harness = KernelTouchControllerHarness::new();
     let mut hw_initialized = false;
@@ -2873,18 +2872,16 @@ pub fn run_interactive_display_loop() -> ! {
 
         if !hw_initialized {
             hw_initialized = true;
-            draw_boot_stage_pill("INIT 0/5: CORE & PANEL...");
+            pet_watchdog();
             let _ = super::hanoip::verify_sp72_boot_chain(boot_cnt);
             let _ = super::hanoip::verify_sp73_kernel_core();
             let _ = super::display_panel::probe_display_panel();
-            draw_boot_trace_line(3, "03: SP72+SP73+DISPLAY PROBE OK", 180, timer_freq);
 
             // Finalized touchscreen initialization boundary before storage or wireless probes.
-            draw_boot_stage_pill("INIT 1/5: TOUCH ILI7807S...");
+            pet_watchdog();
             init_finalized_touch_subsystem(&mut touch_harness);
-            draw_boot_trace_line(4, "04: TOUCH ILI7807S INIT OK", 180, timer_freq);
 
-            draw_boot_stage_pill("INIT 2/7: UFS PERSIST...");
+            pet_watchdog();
             let ts_boot = crate::time::snapshot_now();
             let pboot = crate::fs::mount_and_restore(&mut ui_state, ts_boot.utc_epoch_sec, loop_mono_ms);
             super::hanoip_resources::record_device_state(
@@ -2896,18 +2893,7 @@ pub fn run_interactive_display_loop() -> ! {
                 },
                 pboot.boot_count as u32,
             );
-            let ufs_rep_boot = super::ufs_hanoip::ufs_report();
-            draw_boot_trace_line(
-                12,
-                if pboot.disk_present && (pboot.mounted_existing || pboot.formatted_fresh) {
-                    "12: UFS PERSIST OK (INDFS ACTIVE)"
-                } else {
-                    ufs_rep_boot.persistent_stage_note
-                },
-                260,
-                timer_freq,
-            );
-            draw_boot_stage_pill("INIT 3/5: SILICON & SPMI...");
+            pet_watchdog();
             let _ = super::hanoip_probes::probe_hanoip_silicon_ro();
             // Refresh PM6150 RTC anchor once SPMI is initialized
             if let Ok(rtc_secs) = crate::drivers::spmi::spmi_read_pm6150_rtc_secs() {
@@ -2916,32 +2902,24 @@ pub fn run_interactive_display_loop() -> ! {
                     crate::time::init_wall_clock();
                 }
             }
-            draw_boot_trace_line(13, "13: SPMI+RTC PROBE OK -> APPLY BL", 220, timer_freq);
             // Apply restored (or safe default) display brightness to WLED + DSI0 immediately
             let target_bl = ui_state.settings.brightness_percent();
-            let bl_st = super::display_panel::apply_display_brightness(target_bl);
+            let _ = super::display_panel::apply_display_brightness(target_bl);
             last_applied_brightness_pct = target_bl;
-            draw_boot_trace_line(14, bl_st.as_label(), 280, timer_freq);
-            draw_boot_stage_pill("INIT 4/7: PMIC & HAPTICS...");
-            draw_boot_trace_line(15, "15: CALL PMIC INIT...", 180, timer_freq);
-            let pmic_init_rep = super::hanoip_pmic::init(loop_mono_ms);
-            draw_boot_trace_line(16, pmic_init_rep.vib_last_status, 280, timer_freq);
-            draw_boot_stage_pill("INIT 5/7: USB & DEBUG GADGET...");
-            draw_boot_trace_line(17, "17: CALL USB DWC3 INIT...", 180, timer_freq);
-            let usb_init_rep = crate::drivers::usb_dwc3::init();
-            draw_boot_trace_line(
-                18,
-                if usb_init_rep.initialized {
-                    "18: USB DWC3 INIT OK"
-                } else {
-                    usb_init_rep.last_error
-                },
-                280,
-                timer_freq,
-            );
-            draw_boot_stage_pill("INIT 6/7: WIRELESS SYNC...");
+            pet_watchdog();
+            let _ = super::hanoip_pmic::init(loop_mono_ms);
+            let _ = crate::services::battery::refresh_from_hardware();
+            pet_watchdog();
+            // USB DWC3 initialization is isolated/deferred by default because calling
+            // `usb_dwc3::init()` on physical SM7150 causes a ~5s hang and white-screen reset.
+            // Enable explicitly via `INDK_ENABLE_USB_DWC3_INIT=1` only for isolated debugging.
+            let _ = if option_env!("INDK_ENABLE_USB_DWC3_INIT").is_some() {
+                crate::drivers::usb_dwc3::init()
+            } else {
+                crate::drivers::usb_dwc3::mark_deferred("DEFERRED: USB DWC3 ISOLATED")
+            };
+            pet_watchdog();
             super::hanoip_probes::hanoip_sync_wireless_probe_report();
-            draw_boot_trace_line(19, "19: WIRELESS SYNC OK -> ENTER LOOP", 220, timer_freq);
             let ws_boot = super::hanoip_wireless::wireless_snapshot();
             ui_state.wifi_hw_ready = ws_boot.wifi_ready;
             ui_state.wifi_hw_initializing = ws_boot.wifi_initializing;
@@ -2961,7 +2939,7 @@ pub fn run_interactive_display_loop() -> ! {
                 ui_state.wifi.desired_enabled = true;
                 ui_state.wifi.phase = crate::ui::connectivity::WifiRadioPhase::Ready;
                 ui_state.wifi.last_error = None;
-                ui_state.wifi.last_notice = Some("WCN3990 Wi-Fi WMI Ready");
+                ui_state.wifi.last_notice = Some("Wi-Fi Ready");
             } else {
                 if !ws_boot.wifi_initializing {
                     ui_state.wifi.desired_enabled = false;
@@ -2978,7 +2956,7 @@ pub fn run_interactive_display_loop() -> ! {
                 ui_state.bluetooth.desired_enabled = true;
                 ui_state.bluetooth.phase = crate::ui::connectivity::BtRadioPhase::Ready;
                 ui_state.bluetooth.last_error = None;
-                ui_state.bluetooth.last_notice = Some("WCN3990 Bluetooth HCI Ready");
+                ui_state.bluetooth.last_notice = Some("Bluetooth Ready");
             } else {
                 if !ws_boot.bt_initializing {
                     ui_state.bluetooth.desired_enabled = false;
@@ -3021,6 +2999,27 @@ pub fn run_interactive_display_loop() -> ! {
                 let _ = super::hanoip_subsystems_hw::probe_and_init(
                     super::hanoip_wireless::wireless_prefer_slot_b(),
                 );
+                let _ = super::camera_hanoip::probe_and_init();
+                let _ = crate::services::audio::probe_hardware_and_sync(
+                    ui_state.settings.sound_mode(),
+                    ui_state.settings.stream_volume(crate::ui::settings_store::AudioStreamKind::Media),
+                    ui_state.settings.stream_volume(crate::ui::settings_store::AudioStreamKind::Ring),
+                    ui_state.settings.stream_volume(crate::ui::settings_store::AudioStreamKind::Alarm),
+                    ui_state.settings.audio_route(),
+                    ui_state.bluetooth.phase == crate::ui::connectivity::BtRadioPhase::Connected,
+                );
+                let snap_pre = collect_system_snapshot(current_second as u32, timer_live);
+                let (wall_epoch, _, wall_src) = ui_state.resolve_wall_time(&snap_pre);
+                let delta_s = ui_state
+                    .alarms
+                    .next_alarm(
+                        wall_epoch,
+                        wall_src.is_valid_wall_clock(),
+                        ui_state.settings.timezone().offset_sec(),
+                    )
+                    .map(|(_, t_utc, _, _)| t_utc.saturating_sub(wall_epoch).max(1) as u32);
+                let _ = crate::services::alarm::sync_rtc_alarm_hardware(delta_s);
+                last_synced_alarm_delta = Some(delta_s);
                 crate::hal::platform::qcom_watchdog::pet();
                 crate::drivers::usb_dwc3::log_line("SUBSYS: probes complete");
                 ui_state.full_dirty = true;
@@ -3104,30 +3103,30 @@ pub fn run_interactive_display_loop() -> ! {
                         ui_state.wifi.phase = crate::ui::connectivity::WifiRadioPhase::Ready;
                         ui_state.wifi.phase_since_ms = loop_mono_ms;
                         ui_state.wifi.last_error = None;
-                        ui_state.wifi.last_notice = Some("WCN3990 Wi-Fi WMI Ready");
+                        ui_state.wifi.last_notice = Some("Wi-Fi ready");
                     } else if ws_kick.wifi_initializing {
                         ui_state.wifi.desired_enabled = true;
                         ui_state.wifi.phase = crate::ui::connectivity::WifiRadioPhase::Enabling;
                         ui_state.wifi.phase_since_ms = loop_mono_ms;
                         ui_state.wifi.last_error = None;
-                        ui_state.wifi.last_notice = Some(ws_kick.wifi_detail_label);
+                        ui_state.wifi.last_notice = Some("Starting Wi-Fi");
                     } else {
-                        ui_state.wifi.fail_scan_with_hw_error(ws_kick.wifi_detail_label);
+                        ui_state.wifi.fail_scan_with_hw_error("Wi-Fi unavailable");
                     }
                     if ws_kick.bt_ready {
                         ui_state.bluetooth.desired_enabled = true;
                         ui_state.bluetooth.phase = crate::ui::connectivity::BtRadioPhase::Ready;
                         ui_state.bluetooth.phase_since_ms = loop_mono_ms;
                         ui_state.bluetooth.last_error = None;
-                        ui_state.bluetooth.last_notice = Some("WCN3990 Bluetooth HCI Ready");
+                        ui_state.bluetooth.last_notice = Some("Bluetooth ready");
                     } else if ws_kick.bt_initializing {
                         ui_state.bluetooth.desired_enabled = true;
                         ui_state.bluetooth.phase = crate::ui::connectivity::BtRadioPhase::HciResetting;
                         ui_state.bluetooth.phase_since_ms = loop_mono_ms;
                         ui_state.bluetooth.last_error = None;
-                        ui_state.bluetooth.last_notice = Some(ws_kick.bt_detail_label);
+                        ui_state.bluetooth.last_notice = Some("Starting Bluetooth");
                     } else {
-                        ui_state.bluetooth.fail_scan_with_hw_error(ws_kick.bt_detail_label);
+                        ui_state.bluetooth.fail_scan_with_hw_error("Bluetooth unavailable");
                     }
                     last_ipc_redraw_ms = loop_mono_ms;
                     last_bt_redraw_ms = loop_mono_ms;
@@ -3156,22 +3155,22 @@ pub fn run_interactive_display_loop() -> ! {
                         };
                         ui_state.wifi.last_error = None;
                         ui_state.wifi.last_notice = Some(if !enable {
-                            "Wi-Fi powered down (shared rails preserved)"
+                            "Wi-Fi off"
                         } else if ws.wifi_ready {
-                            "WCN3990 Wi-Fi WMI Ready"
+                            "Wi-Fi ready"
                         } else {
-                            ws.wifi_detail_label
+                            "Starting Wi-Fi"
                         });
                         ui_state.status_banner = ui_state.wifi.last_notice.unwrap_or("Wi-Fi updated");
                     }
-                    Err(msg) => {
+                    Err(_msg) => {
                         super::hanoip_probes::hanoip_sync_wireless_probe_report();
                         ui_state.wifi_hw_ready = false;
                         ui_state.wifi_hw_initializing = false;
                         if enable {
-                            ui_state.wifi.fail_scan_with_hw_error(msg);
+                            ui_state.wifi.fail_scan_with_hw_error("Wi-Fi unavailable");
                         }
-                        ui_state.status_banner = msg;
+                        ui_state.status_banner = "Wi-Fi unavailable";
                     }
                 }
                 ui_state.full_dirty = true;
@@ -3227,12 +3226,12 @@ pub fn run_interactive_display_loop() -> ! {
                                 crate::ui::connectivity::WifiRadioPhase::Authenticating
                             };
                             ui_state.wifi.last_error = None;
-                            ui_state.wifi.last_notice = Some("Associated with AP; negotiating link/IP");
-                            ui_state.status_banner = "Associated with Wi-Fi AP";
+                            ui_state.wifi.last_notice = Some("Connecting to Wi-Fi...");
+                            ui_state.status_banner = "Connecting to Wi-Fi...";
                         }
-                        Err(msg) => {
-                            ui_state.wifi.fail_scan_with_hw_error(msg);
-                            ui_state.status_banner = msg;
+                        Err(_msg) => {
+                            ui_state.wifi.fail_scan_with_hw_error("Wi-Fi connection failed");
+                            ui_state.status_banner = "Wi-Fi connection failed";
                         }
                     }
                 }
@@ -3245,8 +3244,8 @@ pub fn run_interactive_display_loop() -> ! {
                     ui_state.wifi.phase = crate::ui::connectivity::WifiRadioPhase::Enabling;
                     ui_state.wifi.phase_since_ms = loop_mono_ms;
                     ui_state.wifi.last_error = None;
-                    ui_state.wifi.last_notice = Some("Starting WCN3990 radio...");
-                    ui_state.status_banner = "WCN3990 radio initializing...";
+                    ui_state.wifi.last_notice = Some("Starting Wi-Fi...");
+                    ui_state.status_banner = "Starting Wi-Fi...";
                 } else {
                     match super::hanoip_probes::hanoip_wifi_start_scan_async() {
                         Ok(()) => {
@@ -3255,8 +3254,8 @@ pub fn run_interactive_display_loop() -> ! {
                             ui_state.wifi.phase = crate::ui::connectivity::WifiRadioPhase::Scanning;
                             ui_state.wifi.phase_since_ms = loop_mono_ms;
                             ui_state.wifi.last_error = None;
-                            ui_state.wifi.last_notice = Some("Scanning 2.4/5 GHz channels...");
-                            ui_state.status_banner = "Scanning 2.4/5 GHz networks...";
+                            ui_state.wifi.last_notice = Some("Scanning for Wi-Fi networks...");
+                            ui_state.status_banner = "Scanning for Wi-Fi networks...";
                         }
                         Err(msg) => {
                             wifi_scan_active = false;
@@ -3268,11 +3267,13 @@ pub fn run_interactive_display_loop() -> ! {
                                 ui_state.wifi.phase = crate::ui::connectivity::WifiRadioPhase::Enabling;
                                 ui_state.wifi.phase_since_ms = loop_mono_ms;
                                 ui_state.wifi.last_error = None;
-                                ui_state.wifi.last_notice = Some(msg);
+                                ui_state.wifi.last_notice = Some("Starting Wi-Fi");
+                                ui_state.status_banner = "Starting Wi-Fi...";
                             } else {
-                                ui_state.wifi.fail_scan_with_hw_error(msg);
+                                ui_state.wifi.fail_scan_with_hw_error("Unable to scan Wi-Fi right now");
+                                let _ = msg;
+                                ui_state.status_banner = "Unable to scan Wi-Fi right now";
                             }
-                            ui_state.status_banner = msg;
                         }
                     }
                 }
@@ -3299,23 +3300,23 @@ pub fn run_interactive_display_loop() -> ! {
                         };
                         ui_state.bluetooth.last_error = None;
                         ui_state.bluetooth.last_notice = Some(if !enable {
-                            "Bluetooth off (shared rails preserved)"
+                            "Bluetooth off"
                         } else if ws.bt_ready {
-                            "WCN3990 Bluetooth HCI Ready"
+                            "Bluetooth ready"
                         } else {
-                            ws.bt_detail_label
+                            "Starting Bluetooth"
                         });
                         ui_state.status_banner =
                             ui_state.bluetooth.last_notice.unwrap_or("Bluetooth updated");
                     }
-                    Err(msg) => {
+                    Err(_msg) => {
                         super::hanoip_probes::hanoip_sync_wireless_probe_report();
                         ui_state.bt_hw_ready = false;
                         ui_state.bt_hw_initializing = false;
                         if enable {
-                            ui_state.bluetooth.fail_scan_with_hw_error(msg);
+                            ui_state.bluetooth.fail_scan_with_hw_error("Bluetooth unavailable");
                         }
-                        ui_state.status_banner = msg;
+                        ui_state.status_banner = "Bluetooth unavailable";
                     }
                 }
                 ui_state.full_dirty = true;
@@ -3350,10 +3351,10 @@ pub fn run_interactive_display_loop() -> ! {
                             ui_state.bluetooth.last_notice = Some("Connecting Bluetooth link...");
                             ui_state.status_banner = "Connecting Bluetooth device...";
                         }
-                        Err(msg) => {
+                        Err(_msg) => {
                             bt_conn_active = false;
-                            ui_state.bluetooth.fail_scan_with_hw_error(msg);
-                            ui_state.status_banner = msg;
+                            ui_state.bluetooth.fail_scan_with_hw_error("Bluetooth connection failed");
+                            ui_state.status_banner = "Bluetooth connection failed";
                         }
                     }
                 }
@@ -3367,8 +3368,8 @@ pub fn run_interactive_display_loop() -> ! {
                     ui_state.bluetooth.phase = crate::ui::connectivity::BtRadioPhase::HciResetting;
                     ui_state.bluetooth.phase_since_ms = loop_mono_ms;
                     ui_state.bluetooth.last_error = None;
-                    ui_state.bluetooth.last_notice = Some("Starting WCN3990 Bluetooth...");
-                    ui_state.status_banner = "WCN3990 Bluetooth initializing...";
+                    ui_state.bluetooth.last_notice = Some("Starting Bluetooth...");
+                    ui_state.status_banner = "Starting Bluetooth...";
                 } else {
                     match super::hanoip_probes::hanoip_bt_start_scan_async(loop_mono_ms) {
                         Ok(()) => {
@@ -3376,19 +3377,35 @@ pub fn run_interactive_display_loop() -> ! {
                             ui_state.bluetooth.phase = crate::ui::connectivity::BtRadioPhase::Scanning;
                             ui_state.bluetooth.phase_since_ms = loop_mono_ms;
                             ui_state.bluetooth.last_error = None;
-                            ui_state.bluetooth.last_notice = Some("Scanning BLE & Classic BT...");
+                            ui_state.bluetooth.last_notice = Some("Scanning for nearby devices...");
                             ui_state.status_banner = "Scanning Bluetooth devices...";
                         }
-                        Err(msg) => {
+                        Err(_msg) => {
                             bt_scan_active = false;
-                            ui_state.bluetooth.fail_scan_with_hw_error(msg);
-                            ui_state.status_banner = msg;
+                            ui_state.bluetooth.fail_scan_with_hw_error("Unable to scan for Bluetooth devices");
+                            ui_state.status_banner = "Unable to scan for Bluetooth devices";
                         }
                     }
                 }
                 ui_state.full_dirty = true;
             }
 
+            if (ui_state.persist_dirty_flags & crate::ui::shell::PERSIST_DIRTY_ALARMS) != 0 {
+                let snap_now = collect_system_snapshot(current_second as u32, timer_live);
+                let (wall_epoch, _, wall_src) = ui_state.resolve_wall_time(&snap_now);
+                let delta_s = ui_state
+                    .alarms
+                    .next_alarm(
+                        wall_epoch,
+                        wall_src.is_valid_wall_clock(),
+                        ui_state.settings.timezone().offset_sec(),
+                    )
+                    .map(|(_, t_utc, _, _)| t_utc.saturating_sub(wall_epoch).max(1) as u32);
+                if Some(delta_s) != last_synced_alarm_delta {
+                    let _ = crate::services::alarm::sync_rtc_alarm_hardware(delta_s);
+                    last_synced_alarm_delta = Some(delta_s);
+                }
+            }
             let tp_idle_for_flush = !ui_state.pointer_down && !super::ilitek_tddi::get_report().touch_down;
             if ui_state.persist_dirty_flags != 0
                 && crate::fs::is_persistent_active()
@@ -3412,7 +3429,8 @@ pub fn run_interactive_display_loop() -> ! {
             }
         }
 
-        let snap = collect_system_snapshot(current_second as u32, timer_live);
+        let mut snap = collect_system_snapshot(current_second as u32, timer_live);
+        let mut refresh_wireless_snap = false;
         ui_state.sync_time_tick(&snap);
         crate::time::set_tz_and_format(
             ui_state.settings.timezone().offset_sec(),
@@ -3458,22 +3476,12 @@ pub fn run_interactive_display_loop() -> ! {
                 && (bt_due || ipc_due || scan_due || net_due);
 
             if can_step_wireless {
-                if bt_due && (wireless_next_is_bt || ui_state.bt_hw_initializing || !(ipc_due || scan_due || net_due)) {
+                if bt_due && (wireless_next_is_bt || !(ipc_due || scan_due || net_due)) {
                     wireless_next_is_bt = false;
                     last_bt_poll_ms = loop_mono_ms;
-                    if ui_state.bt_hw_initializing
-                        && matches!(
-                            ui_state.bluetooth.phase,
-                            crate::ui::connectivity::BtRadioPhase::HciResetting
-                        )
-                    {
-                        ui_state.bluetooth.phase_since_ms = loop_mono_ms;
-                    }
-                    if bt_scan_active && ui_state.bluetooth.phase == crate::ui::connectivity::BtRadioPhase::Scanning {
-                        ui_state.bluetooth.phase_since_ms = loop_mono_ms;
-                    }
                     let bt_changed = super::hanoip_wireless::poll_bt_async_step(loop_mono_ms);
                     if bt_changed {
+                        refresh_wireless_snap = true;
                         super::hanoip_probes::hanoip_sync_wireless_probe_report();
                         let ws = super::hanoip_wireless::wireless_snapshot();
                         let prev_bt_ready = ui_state.bt_hw_ready;
@@ -3505,11 +3513,11 @@ pub fn run_interactive_display_loop() -> ! {
                                         }
                                         ui_state.bluetooth.set_real_scan_results(&mapped[..n]);
                                         ui_state.status_banner =
-                                            ui_state.bluetooth.last_notice.unwrap_or("BT scan complete");
+                                            ui_state.bluetooth.last_notice.unwrap_or("Bluetooth scan complete");
                                     }
-                                    Err(msg) => {
-                                        ui_state.bluetooth.fail_scan_with_hw_error(msg);
-                                        ui_state.status_banner = msg;
+                                    Err(_msg) => {
+                                        ui_state.bluetooth.fail_scan_with_hw_error("Unable to scan for Bluetooth devices");
+                                        ui_state.status_banner = "Unable to scan for Bluetooth devices";
                                     }
                                 }
                                 ui_state.full_dirty = true;
@@ -3523,12 +3531,12 @@ pub fn run_interactive_display_loop() -> ! {
                                     Ok(()) => {
                                         ui_state.bluetooth.phase = crate::ui::connectivity::BtRadioPhase::Connected;
                                         ui_state.bluetooth.last_error = None;
-                                        ui_state.bluetooth.last_notice = Some("Bluetooth L2CAP/LE link up");
+                                        ui_state.bluetooth.last_notice = Some("Bluetooth connected");
                                         ui_state.status_banner = "Connected Bluetooth device";
                                     }
-                                    Err(msg) => {
-                                        ui_state.bluetooth.fail_scan_with_hw_error(msg);
-                                        ui_state.status_banner = msg;
+                                    Err(_msg) => {
+                                        ui_state.bluetooth.fail_scan_with_hw_error("Connection failed");
+                                        ui_state.status_banner = "Bluetooth connection failed";
                                     }
                                 }
                                 ui_state.full_dirty = true;
@@ -3541,19 +3549,24 @@ pub fn run_interactive_display_loop() -> ! {
                                 crate::ui::connectivity::BtRadioPhase::Disabled
                                     | crate::ui::connectivity::BtRadioPhase::HardwareUnavailable
                                     | crate::ui::connectivity::BtRadioPhase::HciResetting
+                                    | crate::ui::connectivity::BtRadioPhase::ErrorTimeout
                             )
                         {
                             ui_state.bluetooth.desired_enabled = true;
                             ui_state.bluetooth.phase = crate::ui::connectivity::BtRadioPhase::Ready;
+                            ui_state.bluetooth.phase_since_ms = loop_mono_ms;
                             ui_state.bluetooth.last_error = None;
-                            ui_state.bluetooth.last_notice = Some("WCN3990 Bluetooth HCI Ready");
+                            ui_state.bluetooth.last_notice = Some("Bluetooth ready");
                         } else if ws.bt_initializing && ui_state.bluetooth.desired_enabled {
-                            ui_state.bluetooth.phase = crate::ui::connectivity::BtRadioPhase::HciResetting;
+                            if ui_state.bluetooth.phase != crate::ui::connectivity::BtRadioPhase::HciResetting {
+                                ui_state.bluetooth.phase = crate::ui::connectivity::BtRadioPhase::HciResetting;
+                            }
+                            ui_state.bluetooth.phase_since_ms = loop_mono_ms;
                             ui_state.bluetooth.last_error = None;
-                            ui_state.bluetooth.last_notice = Some(ws.bt_detail_label);
+                            ui_state.bluetooth.last_notice = Some("Starting Bluetooth");
                         } else if !ws.bt_ready && !ws.bt_initializing && ui_state.bluetooth.desired_enabled && !bt_scan_active && !bt_conn_active {
-                            ui_state.bluetooth.fail_scan_with_hw_error(ws.bt_detail_label);
-                            ui_state.status_banner = ws.bt_detail_label;
+                            ui_state.bluetooth.fail_scan_with_hw_error("Bluetooth unavailable");
+                            ui_state.status_banner = "Bluetooth unavailable";
                         }
                         let discrete_change = ws.bt_ready != prev_bt_ready
                             || ws.bt_initializing != prev_bt_init
@@ -3565,26 +3578,19 @@ pub fn run_interactive_display_loop() -> ! {
                         }
                         if prev_bt_init && !ws.bt_initializing {
                             ui_state.status_banner = if ws.bt_ready {
-                                "Bluetooth HCI ready"
+                                "Bluetooth ready"
                             } else {
-                                ws.bt_detail_label
+                                "Bluetooth unavailable"
                             };
                             ui_state.full_dirty = true;
                         }
                     }
-                } else if ipc_due && !ui_state.bt_hw_initializing {
+                } else if ipc_due {
                     wireless_next_is_bt = true;
                     last_ipc_poll_ms = loop_mono_ms;
-                    if ui_state.wifi_hw_initializing
-                        && matches!(
-                            ui_state.wifi.phase,
-                            crate::ui::connectivity::WifiRadioPhase::Enabling
-                        )
-                    {
-                        ui_state.wifi.phase_since_ms = loop_mono_ms;
-                    }
-                    let ipc_changed = super::hanoip_wireless::poll_wireless_ipc_step();
+                    let ipc_changed = super::hanoip_wireless::poll_wireless_ipc_step(loop_mono_ms);
                     if ipc_changed {
+                        refresh_wireless_snap = true;
                         super::hanoip_probes::hanoip_sync_wireless_probe_report();
                         let ws = super::hanoip_wireless::wireless_snapshot();
                         let prev_wifi_ready = ui_state.wifi_hw_ready;
@@ -3599,20 +3605,25 @@ pub fn run_interactive_display_loop() -> ! {
                                 crate::ui::connectivity::WifiRadioPhase::Disabled
                                     | crate::ui::connectivity::WifiRadioPhase::HardwareUnavailable
                                     | crate::ui::connectivity::WifiRadioPhase::Enabling
+                                    | crate::ui::connectivity::WifiRadioPhase::ErrorTimeout
                             )
                         {
                             ui_state.wifi.desired_enabled = true;
                             ui_state.wifi.phase = crate::ui::connectivity::WifiRadioPhase::Ready;
+                            ui_state.wifi.phase_since_ms = loop_mono_ms;
                             ui_state.wifi.last_error = None;
-                            ui_state.wifi.last_notice = Some("WCN3990 Wi-Fi WMI Ready");
+                            ui_state.wifi.last_notice = Some("Wi-Fi ready");
                         } else if ws.wifi_initializing && ui_state.wifi.desired_enabled {
-                            ui_state.wifi.phase = crate::ui::connectivity::WifiRadioPhase::Enabling;
+                            if ui_state.wifi.phase != crate::ui::connectivity::WifiRadioPhase::Enabling {
+                                ui_state.wifi.phase = crate::ui::connectivity::WifiRadioPhase::Enabling;
+                            }
+                            ui_state.wifi.phase_since_ms = loop_mono_ms;
                             ui_state.wifi.last_error = None;
-                            ui_state.wifi.last_notice = Some(ws.wifi_detail_label);
+                            ui_state.wifi.last_notice = Some("Starting Wi-Fi");
                         } else if !ws.wifi_ready && !ws.wifi_initializing && ui_state.wifi.desired_enabled {
                             ui_state.wifi.desired_enabled = false;
-                            ui_state.wifi.fail_scan_with_hw_error(ws.wifi_detail_label);
-                            ui_state.status_banner = ws.wifi_detail_label;
+                            ui_state.wifi.fail_scan_with_hw_error("Wi-Fi unavailable");
+                            ui_state.status_banner = "Wi-Fi unavailable";
                         }
                         if !ws.wifi_initializing && !ws.bt_initializing {
                             super::hanoip_wireless::set_boot_trace_hook(None);
@@ -3638,6 +3649,7 @@ pub fn run_interactive_display_loop() -> ! {
                         crate::drivers::wcn3990_wifi::WIFI_MAX_SCAN_RESULTS];
                     match super::hanoip_probes::hanoip_wifi_poll_scan_step(&mut raw_wifi) {
                         Some(Ok(cnt)) => {
+                            refresh_wireless_snap = true;
                             wifi_scan_active = false;
                             let mut mapped = [crate::ui::connectivity::WifiScanResultEntry::empty();
                                 crate::ui::connectivity::MAX_WIFI_SCAN_RESULTS];
@@ -3669,10 +3681,11 @@ pub fn run_interactive_display_loop() -> ! {
                             ui_state.status_banner = ui_state.wifi.last_notice.unwrap_or("Scan complete");
                             ui_state.full_dirty = true;
                         }
-                        Some(Err(msg)) => {
+                        Some(Err(_msg)) => {
+                            refresh_wireless_snap = true;
                             wifi_scan_active = false;
-                            ui_state.wifi.fail_scan_with_hw_error(msg);
-                            ui_state.status_banner = msg;
+                            ui_state.wifi.fail_scan_with_hw_error("Unable to scan Wi-Fi right now");
+                            ui_state.status_banner = "Unable to scan Wi-Fi right now";
                             ui_state.full_dirty = true;
                         }
                         None => {}
@@ -3681,22 +3694,23 @@ pub fn run_interactive_display_loop() -> ! {
                     wireless_next_is_bt = true;
                     last_wifi_net_poll_ms = loop_mono_ms;
                     if super::hanoip_wireless::poll_wifi_net_step(loop_mono_ms) {
+                        refresh_wireless_snap = true;
                         super::hanoip_probes::hanoip_sync_wireless_probe_report();
                         let ws = super::hanoip_wireless::wireless_snapshot();
-                        if let Some(Err(msg)) = super::hanoip_probes::hanoip_wifi_connect_poll_status() {
-                            ui_state.wifi.fail_scan_with_hw_error(msg);
-                            ui_state.status_banner = msg;
+                        if let Some(Err(_msg)) = super::hanoip_probes::hanoip_wifi_connect_poll_status() {
+                            ui_state.wifi.fail_scan_with_hw_error("Wi-Fi connection failed");
+                            ui_state.status_banner = "Wi-Fi connection failed";
                         } else if ws.wifi_dhcp_bound {
                             ui_state.wifi.phase = crate::ui::connectivity::WifiRadioPhase::Connected;
                             ui_state.wifi.last_error = None;
-                            ui_state.wifi.last_notice = Some("Wi-Fi connected (IPv4 DHCP bound)");
+                            ui_state.wifi.last_notice = Some("Connected");
                             ui_state.status_banner = "Connected to Wi-Fi network";
                         } else if matches!(ws.wifi_stage, crate::drivers::wcn3990_wifi::WifiHwStage::Connected)
                             && ui_state.wifi.phase == crate::ui::connectivity::WifiRadioPhase::Authenticating
                         {
                             ui_state.wifi.phase = crate::ui::connectivity::WifiRadioPhase::DhcpWait;
                             ui_state.wifi.phase_since_ms = loop_mono_ms;
-                            ui_state.wifi.last_notice = Some("Associated; awaiting DHCPv4 lease");
+                            ui_state.wifi.last_notice = Some("Obtaining IP address...");
                         }
                         ui_state.full_dirty = true;
                     }
@@ -3723,6 +3737,303 @@ pub fn run_interactive_display_loop() -> ! {
             ui_state.pending_haptic_pulse = false;
             let _ = super::hanoip_pmic::trigger_vibrator_pulse(40, loop_mono_ms);
         }
+
+        if ui_state.pending_audio_policy_sync {
+            ui_state.pending_audio_policy_sync = false;
+            crate::services::audio::sync_policy(
+                ui_state.settings.sound_mode(),
+                ui_state.settings.stream_volume(crate::ui::settings_store::AudioStreamKind::Media),
+                ui_state.settings.stream_volume(crate::ui::settings_store::AudioStreamKind::Ring),
+                ui_state.settings.stream_volume(crate::ui::settings_store::AudioStreamKind::Alarm),
+                ui_state.settings.audio_route(),
+                ui_state.bluetooth.phase == crate::ui::connectivity::BtRadioPhase::Connected,
+            );
+        }
+
+        if ui_state.pending_audio_test_chime {
+            ui_state.pending_audio_test_chime = false;
+            let _ = crate::services::audio::request_chime(
+                crate::ui::audio_service::AudioClientKind::SystemTest,
+                crate::ui::settings_store::AudioStreamKind::Media,
+                crate::ui::audio_service::RingtoneId::AuroraChime,
+                loop_mono_ms,
+                Some(600),
+            );
+            ui_state.full_dirty = true;
+        }
+        if ui_state.pending_battery_refresh || (hw_initialized && current_second != prev_pmic_batt_sec) {
+            prev_pmic_batt_sec = current_second;
+            ui_state.pending_battery_refresh = false;
+            let _ = crate::services::battery::refresh_from_hardware();
+            let _ = crate::services::location::refresh_from_hardware();
+            let _ = crate::services::net::refresh_from_hardware();
+            let _ = crate::services::telephony::refresh_from_hardware();
+            let _ = crate::services::messaging::refresh_from_hardware();
+            ui_state.full_dirty = true;
+        }
+        if ui_state.pending_location_probe {
+            ui_state.pending_location_probe = false;
+            let _ = super::hanoip_wireless::modem_loc_start_fix();
+            let _ = crate::services::location::refresh_from_hardware();
+            match crate::services::location::request_fix_for_app(
+                &mut ui_state.location,
+                crate::ui::location::LocationAppId::Diagnostics,
+                true,
+                ui_state.clock_sec as i64,
+            ) {
+                Ok(_) => ui_state.status_banner = "Location updated",
+                Err(e) => ui_state.status_banner = e.label(),
+            }
+            refresh_wireless_snap = true;
+            ui_state.full_dirty = true;
+        }
+        if let Some((_alarm_id, ringtone)) = ui_state.pending_alarm_ring.take() {
+            crate::services::alarm::trigger_alarm_audio(ringtone, loop_mono_ms);
+        }
+        if ui_state.pending_alarm_stop {
+            ui_state.pending_alarm_stop = false;
+            crate::services::alarm::stop_alarm_audio();
+        }
+        if let Some((fname, flen)) = ui_state.pending_screenshot_delete_name.take() {
+            if let Ok(s) = core::str::from_utf8(&fname[..flen as usize]) {
+                let _ = crate::fs::persist::delete_named_blob(s);
+            }
+        }
+        if ui_state.pending_music_scan {
+            ui_state.pending_music_scan = false;
+            let found = crate::services::music::scan_indfs_media(&mut ui_state.music);
+            ui_state.persist_dirty_flags |= crate::ui::shell::PERSIST_DIRTY_MUSIC;
+            ui_state.status_banner = if found > 0 {
+                "Loaded IndFS WAV/FLAC media tracks"
+            } else {
+                "Media scan complete (built-in synth tracks ready)"
+            };
+            ui_state.full_dirty = true;
+        }
+        if ui_state.music.is_playing {
+            let _ = crate::services::music::step_playback(
+                &mut ui_state.music,
+                loop_mono_ms,
+                ui_state.settings.silent_mode(),
+            );
+        }
+        if ui_state.pending_phone_dial {
+            ui_state.pending_phone_dial = false;
+            let mut num_buf = [0u8; crate::ui::phone::DIAL_BUF_CAP];
+            let nlen = ui_state.phone.dial_len.min(num_buf.len());
+            num_buf[..nlen].copy_from_slice(&ui_state.phone.dial_buf[..nlen]);
+            let num_s = core::str::from_utf8(&num_buf[..nlen]).unwrap_or("");
+            match crate::services::telephony::dial_call(num_s, loop_mono_ms) {
+                Ok(_) => {
+                    ui_state.phone.in_call = true;
+                    ui_state.phone.call_elapsed_sec = 0;
+                    ui_state.phone.last_error = None;
+                    ui_state.phone.record_call(
+                        num_s,
+                        crate::ui::phone::CallDirection::Outgoing,
+                        0,
+                        ui_state.clock_sec as i64,
+                    );
+                    ui_state.status_banner = "Dialing...";
+                }
+                Err(e) => {
+                    ui_state.phone.in_call = false;
+                    ui_state.phone.last_error = Some(e.label());
+                    ui_state.phone.record_call(
+                        num_s,
+                        crate::ui::phone::CallDirection::FailedOffline,
+                        0,
+                        ui_state.clock_sec as i64,
+                    );
+                    ui_state.status_banner = e.label();
+                }
+            }
+            ui_state.persist_dirty_flags |= crate::ui::shell::PERSIST_DIRTY_CALLS;
+            ui_state.full_dirty = true;
+        }
+        if ui_state.pending_phone_end {
+            ui_state.pending_phone_end = false;
+            let _ = crate::services::telephony::end_active_call();
+        }
+        if ui_state.pending_msg_send {
+            ui_state.pending_msg_send = false;
+            let mut rbuf = [0u8; crate::ui::messages::MSG_ADDR_CAP];
+            let rlen = ui_state.messages.draft_recip_len.min(rbuf.len());
+            rbuf[..rlen].copy_from_slice(&ui_state.messages.draft_recip[..rlen]);
+            let mut bbuf = [0u8; crate::ui::messages::MSG_BODY_CAP];
+            let blen = ui_state.messages.draft_body_len.min(bbuf.len());
+            bbuf[..blen].copy_from_slice(&ui_state.messages.draft_body[..blen]);
+            let recip = core::str::from_utf8(&rbuf[..rlen]).unwrap_or("");
+            let body = core::str::from_utf8(&bbuf[..blen]).unwrap_or("");
+            let mref = ui_state.messages.next_msg_ref;
+            match crate::services::messaging::submit_sms(recip, body, mref) {
+                Ok((_, pdu_len)) => {
+                    ui_state.messages.record_message(
+                        recip,
+                        body,
+                        crate::ui::messages::MsgDeliveryState::Sent,
+                        true,
+                        pdu_len.min(255) as u8,
+                        ui_state.clock_sec as i64,
+                    );
+                    ui_state.messages.open_thread(recip);
+                    ui_state.messages.last_error = None;
+                    ui_state.status_banner = "Message sent";
+                }
+                Err((err, pdu_len)) => {
+                    let msg_state = if matches!(
+                        err,
+                        crate::services::messaging::SmsSendError::WmsServiceOffline
+                            | crate::services::messaging::SmsSendError::SimAbsent
+                    ) {
+                        crate::ui::messages::MsgDeliveryState::QueuedOffline
+                    } else {
+                        crate::ui::messages::MsgDeliveryState::Failed
+                    };
+                    if pdu_len > 0 {
+                        ui_state.messages.record_message(
+                            recip,
+                            body,
+                            msg_state,
+                            true,
+                            pdu_len.min(255) as u8,
+                            ui_state.clock_sec as i64,
+                        );
+                        ui_state.messages.open_thread(recip);
+                    }
+                    ui_state.messages.last_error = Some(err.label());
+                    ui_state.status_banner = err.label();
+                }
+            }
+            ui_state.persist_dirty_flags |= crate::ui::shell::PERSIST_DIRTY_MSGS;
+            ui_state.full_dirty = true;
+        }
+        if let Some((pkg_idx, approved_perms)) = ui_state.pending_store_install.take() {
+            match crate::services::pkgmgr::install_package_kernel(
+                &mut ui_state.store,
+                pkg_idx,
+                approved_perms,
+            ) {
+                Ok(()) => {
+                    let pkg_title = ui_state
+                        .store
+                        .packages
+                        .get(pkg_idx)
+                        .map(|p| p.title)
+                        .unwrap_or("App");
+                    let _ = ui_state.notifications.post(
+                        crate::ui::notifications::CAP_NOTIFY_POST,
+                        "indos.store",
+                        "Ind Store",
+                        crate::ui::notifications::NotifPriority::Normal,
+                        ui_state.clock_sec,
+                        "Package Installed",
+                        pkg_title,
+                        None,
+                    );
+                    ui_state.persist_dirty_flags |= crate::ui::shell::PERSIST_DIRTY_STORE;
+                    ui_state.status_banner = "Verified & installed package in IndFS";
+                }
+                Err(e) => {
+                    ui_state.status_banner = e.label();
+                }
+            }
+            ui_state.full_dirty = true;
+        }
+        if let Some(pkg_idx) = ui_state.pending_store_uninstall.take() {
+            if crate::services::pkgmgr::uninstall_package_kernel(&mut ui_state.store, pkg_idx) {
+                ui_state.persist_dirty_flags |= crate::ui::shell::PERSIST_DIRTY_STORE;
+                ui_state.status_banner = "Package removed from IndFS";
+            } else {
+                ui_state.status_banner = "Package not installed";
+            }
+            ui_state.full_dirty = true;
+        }
+        if ui_state.pending_store_tamper_test {
+            ui_state.pending_store_tamper_test = false;
+            let mut buf = [0u8; crate::services::pkgmgr::MAX_IPK_BUNDLE_BYTES];
+            let ok = if let Ok(len) = crate::services::pkgmgr::build_signed_repo_ipk(&ui_state.store, 0, &mut buf) {
+                let mut bad_sha = buf;
+                bad_sha[crate::services::pkgmgr::IPK_HEADER_LEN + 2] ^= 0xAA;
+                let sha_rej = crate::services::pkgmgr::verify_ipk_bundle(&bad_sha[..len])
+                    == Err(crate::ui::store::InstallVerifyError::CorruptSha256);
+                let mut bad_sig = buf;
+                bad_sig[100] ^= 0x55;
+                let sig_rej = crate::services::pkgmgr::verify_ipk_bundle(&bad_sig[..len])
+                    == Err(crate::ui::store::InstallVerifyError::InvalidSignature);
+                let mut bad_path = buf;
+                bad_path[16..40].fill(0);
+                bad_path[16..27].copy_from_slice(b"settings.db");
+                let path_rej = crate::services::pkgmgr::verify_ipk_bundle(&bad_path[..len])
+                    == Err(crate::ui::store::InstallVerifyError::ProtectedPathViolation);
+                sha_rej && sig_rej && path_rej
+            } else {
+                false
+            };
+            ui_state.store.last_error = None;
+            ui_state.store.last_status = if ok {
+                "SHA-256, HMAC-SHA256 & Protected Path Gate: PASS"
+            } else {
+                "Package verification self-test FAILED"
+            };
+            ui_state.status_banner = ui_state.store.last_status;
+            ui_state.full_dirty = true;
+        }
+        if ui_state.pending_camera_probe {
+            ui_state.pending_camera_probe = false;
+            let hw = crate::services::camera::refresh_hardware_status();
+            ui_state.status_banner = if hw.sensor_streaming {
+                "Camera ready"
+            } else {
+                "Camera sensor unavailable"
+            };
+            ui_state.full_dirty = true;
+        }
+        if ui_state.pending_camera_capture {
+            ui_state.pending_camera_capture = false;
+            let ts = ui_state.clock_sec as i64;
+            let res = crate::services::camera::capture_photo_kernel(
+                &mut ui_state.camera,
+                &mut ui_state.location,
+                loop_mono_ms,
+                ts,
+            );
+            match res {
+                Ok(_) => {
+                    ui_state.persist_dirty_flags |= crate::ui::shell::PERSIST_DIRTY_CAMERA;
+                    ui_state.status_banner = "Photo saved to Gallery";
+                }
+                Err(e) => {
+                    ui_state.camera.is_recording = false;
+                    ui_state.status_banner = e.label();
+                }
+            }
+            ui_state.full_dirty = true;
+        }
+        if ui_state.pending_camera_diag_capture {
+            ui_state.pending_camera_diag_capture = false;
+            let ts = ui_state.clock_sec as i64;
+            let res = crate::services::camera::capture_diagnostic_pattern_kernel(
+                &mut ui_state.camera,
+                &mut ui_state.location,
+                loop_mono_ms,
+                ts,
+            );
+            match res {
+                Ok(_) => {
+                    ui_state.persist_dirty_flags |= crate::ui::shell::PERSIST_DIRTY_CAMERA;
+                    ui_state.status_banner = "Saved QOI test pattern to IndFS Camera Gallery";
+                }
+                Err(e) => ui_state.status_banner = e.label(),
+            }
+            ui_state.full_dirty = true;
+        }
+        if let Some((fname, flen)) = ui_state.pending_camera_delete_name.take() {
+            if let Ok(s) = core::str::from_utf8(&fname[..flen as usize]) {
+                let _ = crate::fs::persist::delete_named_blob(s);
+            }
+        }
+        let _ = crate::services::audio::tick(loop_mono_ms);
 
         let tlmm_keys = unsafe { get_key_levels() };
         let pmic = super::hanoip_pmic::report();
@@ -3834,6 +4145,27 @@ pub fn run_interactive_display_loop() -> ! {
         );
         // Hardware safety chord: (Assistant K58 + Vol-) OR all 3 PMIC buttons (Power + Vol- + Vol+)
         // held >= 2500 ms -> flush IndFS & enter fastboot. Never trigger on two floating/idle pins.
+        let shot_chord_held = buttons_armed && match ui_state.screenshots.shortcut {
+            crate::ui::screenshot::ScreenshotShortcut::VolDownAndVolUp => {
+                vol_down_active && vol_up_active && !pmic.kpdpwr_pressed && tlmm_keys.0 != 0
+            }
+            crate::ui::screenshot::ScreenshotShortcut::AssistantAndVolUp => {
+                tlmm_keys.0 == 0 && vol_up_active && !vol_down_active && !pmic.kpdpwr_pressed
+            }
+            crate::ui::screenshot::ScreenshotShortcut::QuickPanelOnly => false,
+        };
+        if shot_chord_held && !prev_shot_chord_pressed {
+            prev_shot_chord_pressed = true;
+            let mut noop_reprobe = || {};
+            crate::ui::shell::execute_ui_action(
+                &mut ui_state,
+                crate::ui::shell::UiAction::CaptureScreenshotNow,
+                false,
+                &mut noop_reprobe,
+            );
+        } else if !shot_chord_held {
+            prev_shot_chord_pressed = false;
+        }
         let fastboot_chord_held = buttons_armed
             && ((tlmm_keys.0 == 0 && pmic.resin_pressed)
                 || (pmic.kpdpwr_pressed && pmic.resin_pressed && pmic.vol_up_pressed));
@@ -3872,6 +4204,10 @@ pub fn run_interactive_display_loop() -> ! {
                 && ui_state.screen == crate::ui::ShellScreen::HardwareDiagnostics
                 && diag_changed);
 
+        if refresh_wireless_snap {
+            snap = collect_system_snapshot(current_second as u32, timer_live);
+        }
+
         let refresh = crate::ui::shell::evaluate_shell_refresh(
             &mut ui_state,
             first_frame,
@@ -3883,9 +4219,6 @@ pub fn run_interactive_display_loop() -> ! {
         match refresh {
             crate::ui::ShellRefreshKind::FullFrame => {
                 let was_first_frame = first_frame;
-                if was_first_frame {
-                    draw_boot_trace_line(20, "20: INIT COMPLETE (HOLD 5S -> FRAME0)", 5_000, timer_freq);
-                }
                 first_frame = false;
                 last_second = current_second;
                 last_minute_bucket = minute_bucket;
@@ -3900,9 +4233,6 @@ pub fn run_interactive_display_loop() -> ! {
                     painter.set_clip(None);
                     painter.set_viewport(vp.zoom_percent, vp.origin_x, vp.origin_y);
                     crate::ui::shell::render_shell_frame(&mut painter, &ui_state, &snap);
-                    if was_first_frame {
-                        draw_boot_trace_line(21, "21: FRAME0 RENDERED -> FLUSH VRAM", 350, timer_freq);
-                    }
                     unsafe {
                         flush_shadow_rect_to_vram(
                             s_ptr,
@@ -3922,27 +4252,6 @@ pub fn run_interactive_display_loop() -> ! {
                                 HANOIP_PANEL_HEIGHT,
                             );
                         }
-                    }
-                    if was_first_frame {
-                        unsafe {
-                            let mut pill_painter = HardwareScreenPainter::new(active_scanout_fb);
-                            pill_painter.set_clip(None);
-                            pill_painter.set_viewport(100, 0, 0);
-                            pill_painter.fill_rect(40, 2140, 1000, 48, 0xFF0A_1224);
-                            pill_painter.draw_border(40, 2140, 1000, 48, 2, 0xFF10_B981);
-                            pill_painter.draw_string(
-                                56,
-                                2154,
-                                if super::ufs_hanoip::ufs_report().persistent_rw_active {
-                                    "13: FRAME0 FLUSH OK | UFS RW ACTIVE"
-                                } else {
-                                    super::ufs_hanoip::ufs_report().persistent_stage_note
-                                },
-                                0xFF34_D399,
-                                2,
-                            );
-                        }
-                        delay_ms_petting(450, timer_freq);
                     }
                 } else {
                     pet_watchdog();
@@ -3993,6 +4302,79 @@ pub fn run_interactive_display_loop() -> ! {
                 }
             }
             crate::ui::ShellRefreshKind::None => {}
+        }
+
+        if ui_state.pending_screenshot_capture {
+            ui_state.pending_screenshot_capture = false;
+            let res = crate::services::screenshot::capture_from_kernel_surface(
+                &mut ui_state.screenshots,
+                HANOIP_PANEL_WIDTH,
+                HANOIP_PANEL_HEIGHT,
+                ui_state.clock_sec as i64,
+                |x, y| {
+                    let off = y * HANOIP_PANEL_WIDTH + x;
+                    if let Some(s_ptr) = shadow_fb_ptr {
+                        // SAFETY: `(x, y)` is bounded to active panel dimensions within coherent DMA `shadow_fb_ptr`.
+                        unsafe { core::ptr::read(s_ptr.add(off)) }
+                    } else {
+                        let vaddr = crate::mm::PHYS_DIRECT_MAP + active_scanout_fb;
+                        // SAFETY: `(x, y)` is bounded to active panel dimensions inside scanout VRAM mapping.
+                        unsafe { core::ptr::read_volatile((vaddr as *const u32).add(off)) }
+                    }
+                },
+            );
+            match res {
+                Ok(outcome) => {
+                    ui_state.persist_dirty_flags |= crate::ui::shell::PERSIST_DIRTY_SCREENSHOTS;
+                    if ui_state.settings.sound_mode() == crate::ui::settings_store::SoundMode::Sound {
+                        let _ = crate::services::audio::request_chime(
+                            crate::ui::audio_service::AudioClientKind::CameraShutter,
+                            crate::ui::settings_store::AudioStreamKind::Media,
+                            crate::ui::audio_service::RingtoneId::ShutterClick,
+                            loop_mono_ms,
+                            Some(60),
+                        );
+                    }
+                    if ui_state.screenshots.notify_enabled {
+                        let _ = ui_state.notifications.post(
+                            crate::ui::notifications::CAP_NOTIFY_POST,
+                            "ind.sys.screenshots",
+                            "Screenshots",
+                            crate::ui::notifications::NotifPriority::Normal,
+                            ui_state.clock_sec,
+                            "Screenshot captured",
+                            outcome.entry.filename_str(),
+                            None,
+                        );
+                    }
+                    ui_state.status_banner = if outcome.persisted_to_disk {
+                        "Screenshot saved to IndFS"
+                    } else {
+                        "Screenshot captured (RAM preview)"
+                    };
+                    if ui_state.screenshots.preview_enabled
+                        && ui_state.screen != crate::ui::shell::ShellScreen::Screenshots
+                    {
+                        ui_state.navigate_to(crate::ui::shell::ShellScreen::Screenshots);
+                    }
+                }
+                Err(e) => {
+                    ui_state.status_banner = e.label();
+                    if ui_state.screenshots.notify_enabled {
+                        let _ = ui_state.notifications.post(
+                            crate::ui::notifications::CAP_NOTIFY_POST,
+                            "ind.sys.screenshots",
+                            "Screenshots",
+                            crate::ui::notifications::NotifPriority::Normal,
+                            ui_state.clock_sec,
+                            "Screenshot capture failed",
+                            e.label(),
+                            None,
+                        );
+                    }
+                }
+            }
+            ui_state.full_dirty = true;
         }
 
         delay_ms_freq(8, timer_freq);

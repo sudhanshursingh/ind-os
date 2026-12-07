@@ -262,6 +262,8 @@ mod target_rt {
         EdlWaitRsp,
         SwitchBaud,
         SwitchBaudWaitRsp,
+        EdlPatchConfig,
+        EdlPatchConfigWaitRsp,
         UploadFwChunks,
         UploadNvmChunks,
         HciInitSteps,
@@ -325,9 +327,11 @@ mod target_rt {
         pub pil_cur_fat: Option<(u16, vfat_ro::FatFileCursor)>,
         pub pil_cur_ext4: Option<(u16, ext4_ro::Ext4FileCursor)>,
         pub wifi_bringup_active: bool,
+        pub wifi_bringup_started_ms: Option<u64>,
         pub wifi_radio_init_started: bool,
         pub wifi_connect_job: WifiConnectJob,
         pub bt_bringup_pending: bool,
+        pub bt_bringup_started_ms: Option<u64>,
         pub bt_async_phase: BtAsyncPhase,
         pub bt_scan_pending: bool,
         pub bt_scan_done: Option<Result<usize, &'static str>>,
@@ -388,9 +392,11 @@ mod target_rt {
                 pil_cur_fat: None,
                 pil_cur_ext4: None,
                 wifi_bringup_active: false,
+                wifi_bringup_started_ms: None,
                 wifi_radio_init_started: false,
                 wifi_connect_job: WifiConnectJob::empty(),
                 bt_bringup_pending: false,
+                bt_bringup_started_ms: None,
                 bt_async_phase: BtAsyncPhase::Idle,
                 bt_scan_pending: false,
                 bt_scan_done: None,
@@ -1033,134 +1039,164 @@ mod target_rt {
         let smem_bus = Sm7150SmemBus;
         let mut pil = Sm7150ModemPilBackend;
         emit_boot_trace(sess.phase_diag_label());
-        let step_res = {
-            let mdt_buf = PIL_MDT_SCRATCH.lock();
-            let meta_end = coord.pil_meta_len.min(mdt_buf.len());
-            sess.step(
-                &smem_bus,
-                &mut pil,
-                &mdt_buf[..meta_end],
-                |seg_idx, range_start, range_len, _filesz, cb| {
-                    let mut name_buf = [0u8; 10];
-                    let seg_name = format_modem_b_ext(seg_idx, &mut name_buf);
-                    if let Some((ref vol, dir_ino)) = ext4_dir {
-                        let cursor_ok = cur_ext4
-                            .as_ref()
-                            .is_some_and(|(id, c)| *id == seg_idx && c.cur_off == range_start && !c.done);
-                        if !cursor_ok && range_start == 0 {
-                            emit_boot_trace("PIL: EXT4 CURSOR...");
-                            cur_ext4 = ext4_ro::open_file_cursor_in_dir(&mut reader, vol, dir_ino, seg_name)
-                                .ok()
-                                .map(|c| (seg_idx, c));
-                        }
-                        if let Some((id, ref mut c)) = cur_ext4 {
-                            if id == seg_idx && c.cur_off == range_start {
-                                emit_boot_trace("PIL: EXT4 READ/CPY...");
-                                let mut cb_err: Option<qcom_ipc::IpcError> = None;
-                                match c.read_next_chunk(&mut reader, vol, range_len, |off, chunk| {
-                                    crate::hal::platform::qcom_watchdog::pet();
-                                    if let Err(e) = cb(off, chunk) {
-                                        cb_err = Some(e);
-                                        return Err(vfat_ro::VfatRoError::Io("PIL OOB"));
+        let mut step_res = Ok(ModemPilStepResult::Continue {
+            segments_loaded: sess.loaded_segs,
+            bytes_loaded: sess.loaded_bytes,
+        });
+        for sub_idx in 0..4usize {
+            if sub_idx > 0
+                && !matches!(
+                    sess.phase_diag_label(),
+                    "PIL: LOADING SEGMENTS" | "PIL: ZEROING BSS TAIL" | "PIL: FLUSHING CACHE"
+                )
+            {
+                break;
+            }
+            step_res = {
+                let mdt_buf = PIL_MDT_SCRATCH.lock();
+                let meta_end = coord.pil_meta_len.min(mdt_buf.len());
+                sess.step(
+                    &smem_bus,
+                    &mut pil,
+                    &mdt_buf[..meta_end],
+                    |seg_idx, range_start, range_len, _filesz, cb| {
+                        let mut name_buf = [0u8; 10];
+                        let seg_name = format_modem_b_ext(seg_idx, &mut name_buf);
+                        if let Some((ref vol, dir_ino)) = ext4_dir {
+                            let cursor_ok = cur_ext4
+                                .as_ref()
+                                .is_some_and(|(id, c)| *id == seg_idx && c.cur_off == range_start && !c.done);
+                            if !cursor_ok && range_start == 0 {
+                                if sub_idx == 0 {
+                                    emit_boot_trace("PIL: EXT4 CURSOR...");
+                                }
+                                cur_ext4 = ext4_ro::open_file_cursor_in_dir(&mut reader, vol, dir_ino, seg_name)
+                                    .ok()
+                                    .map(|c| (seg_idx, c));
+                            }
+                            if let Some((id, ref mut c)) = cur_ext4 {
+                                if id == seg_idx && c.cur_off == range_start {
+                                    if sub_idx == 0 {
+                                        emit_boot_trace("PIL: EXT4 READ/CPY...");
                                     }
-                                    Ok(())
-                                }) {
-                                    Ok(n) => {
-                                        if c.done {
+                                    let mut cb_err: Option<qcom_ipc::IpcError> = None;
+                                    match c.read_next_chunk(&mut reader, vol, range_len, |off, chunk| {
+                                        crate::hal::platform::qcom_watchdog::pet();
+                                        if let Err(e) = cb(off, chunk) {
+                                            cb_err = Some(e);
+                                            return Err(vfat_ro::VfatRoError::Io("PIL OOB"));
+                                        }
+                                        Ok(())
+                                    }) {
+                                        Ok(n) => {
+                                            if c.done {
+                                                cur_ext4 = None;
+                                            }
+                                            return Ok(n);
+                                        }
+                                        Err(ve) => {
                                             cur_ext4 = None;
+                                            return Err(map_vfat_or_cb_err(ve, cb_err));
                                         }
-                                        return Ok(n);
-                                    }
-                                    Err(ve) => {
-                                        cur_ext4 = None;
-                                        return Err(map_vfat_or_cb_err(ve, cb_err));
                                     }
                                 }
                             }
-                        }
-                        cur_ext4 = None;
-                        emit_boot_trace("PIL: EXT4 STREAM...");
-                        let mut cb_err: Option<qcom_ipc::IpcError> = None;
-                        ext4_ro::stream_named_file_range_in_dir(
-                            &mut reader,
-                            vol,
-                            dir_ino,
-                            seg_name,
-                            range_start,
-                            range_len,
-                            |off, chunk| {
-                                crate::hal::platform::qcom_watchdog::pet();
-                                if let Err(e) = cb(off, chunk) {
-                                    cb_err = Some(e);
-                                    return Err(vfat_ro::VfatRoError::Io("PIL OOB"));
-                                }
-                                Ok(())
-                            },
-                        )
-                        .map_err(|ve| map_vfat_or_cb_err(ve, cb_err))
-                    } else if let Some((ref vol, dir_clus)) = fat_dir {
-                        let cursor_ok = cur_fat
-                            .as_ref()
-                            .is_some_and(|(id, c)| *id == seg_idx && c.cur_off == range_start && !c.done);
-                        if !cursor_ok && range_start == 0 {
-                            emit_boot_trace("PIL: FAT CURSOR...");
-                            cur_fat = vfat_ro::open_file_cursor_in_dir(&mut reader, vol, dir_clus, seg_name)
-                                .ok()
-                                .map(|c| (seg_idx, c));
-                        }
-                        if let Some((id, ref mut c)) = cur_fat {
-                            if id == seg_idx && c.cur_off == range_start {
-                                emit_boot_trace("PIL: FAT READ/CPY...");
-                                let mut cb_err: Option<qcom_ipc::IpcError> = None;
-                                match c.read_next_chunk(&mut reader, vol, range_len, |off, chunk| {
+                            cur_ext4 = None;
+                            if sub_idx == 0 {
+                                emit_boot_trace("PIL: EXT4 STREAM...");
+                            }
+                            let mut cb_err: Option<qcom_ipc::IpcError> = None;
+                            ext4_ro::stream_named_file_range_in_dir(
+                                &mut reader,
+                                vol,
+                                dir_ino,
+                                seg_name,
+                                range_start,
+                                range_len,
+                                |off, chunk| {
                                     crate::hal::platform::qcom_watchdog::pet();
                                     if let Err(e) = cb(off, chunk) {
                                         cb_err = Some(e);
                                         return Err(vfat_ro::VfatRoError::Io("PIL OOB"));
                                     }
                                     Ok(())
-                                }) {
-                                    Ok(n) => {
-                                        if c.done {
-                                            cur_fat = None;
-                                        }
-                                        return Ok(n);
+                                },
+                            )
+                            .map_err(|ve| map_vfat_or_cb_err(ve, cb_err))
+                        } else if let Some((ref vol, dir_clus)) = fat_dir {
+                            let cursor_ok = cur_fat
+                                .as_ref()
+                                .is_some_and(|(id, c)| *id == seg_idx && c.cur_off == range_start && !c.done);
+                            if !cursor_ok && range_start == 0 {
+                                if sub_idx == 0 {
+                                    emit_boot_trace("PIL: FAT CURSOR...");
+                                }
+                                cur_fat = vfat_ro::open_file_cursor_in_dir(&mut reader, vol, dir_clus, seg_name)
+                                    .ok()
+                                    .map(|c| (seg_idx, c));
+                            }
+                            if let Some((id, ref mut c)) = cur_fat {
+                                if id == seg_idx && c.cur_off == range_start {
+                                    if sub_idx == 0 {
+                                        emit_boot_trace("PIL: FAT READ/CPY...");
                                     }
-                                    Err(ve) => {
-                                        cur_fat = None;
-                                        return Err(map_vfat_or_cb_err(ve, cb_err));
+                                    let mut cb_err: Option<qcom_ipc::IpcError> = None;
+                                    match c.read_next_chunk(&mut reader, vol, range_len, |off, chunk| {
+                                        crate::hal::platform::qcom_watchdog::pet();
+                                        if let Err(e) = cb(off, chunk) {
+                                            cb_err = Some(e);
+                                            return Err(vfat_ro::VfatRoError::Io("PIL OOB"));
+                                        }
+                                        Ok(())
+                                    }) {
+                                        Ok(n) => {
+                                            if c.done {
+                                                cur_fat = None;
+                                            }
+                                            return Ok(n);
+                                        }
+                                        Err(ve) => {
+                                            cur_fat = None;
+                                            return Err(map_vfat_or_cb_err(ve, cb_err));
+                                        }
                                     }
                                 }
                             }
+                            cur_fat = None;
+                            if sub_idx == 0 {
+                                emit_boot_trace("PIL: FAT STREAM...");
+                            }
+                            let mut cb_err: Option<qcom_ipc::IpcError> = None;
+                            vfat_ro::stream_named_file_range_in_dir(
+                                &mut reader,
+                                vol,
+                                dir_clus,
+                                seg_name,
+                                range_start,
+                                range_len,
+                                |off, chunk| {
+                                    crate::hal::platform::qcom_watchdog::pet();
+                                    if let Err(e) = cb(off, chunk) {
+                                        cb_err = Some(e);
+                                        return Err(vfat_ro::VfatRoError::Io("PIL OOB"));
+                                    }
+                                    Ok(())
+                                },
+                            )
+                            .map_err(|ve| map_vfat_or_cb_err(ve, cb_err))
+                        } else {
+                            Err(qcom_ipc::IpcError::FirmwareLoadFailed)
                         }
-                        cur_fat = None;
-                        emit_boot_trace("PIL: FAT STREAM...");
-                        let mut cb_err: Option<qcom_ipc::IpcError> = None;
-                        vfat_ro::stream_named_file_range_in_dir(
-                            &mut reader,
-                            vol,
-                            dir_clus,
-                            seg_name,
-                            range_start,
-                            range_len,
-                            |off, chunk| {
-                                crate::hal::platform::qcom_watchdog::pet();
-                                if let Err(e) = cb(off, chunk) {
-                                    cb_err = Some(e);
-                                    return Err(vfat_ro::VfatRoError::Io("PIL OOB"));
-                                }
-                                Ok(())
-                            },
-                        )
-                        .map_err(|ve| map_vfat_or_cb_err(ve, cb_err))
-                    } else {
-                        Err(qcom_ipc::IpcError::FirmwareLoadFailed)
-                    }
-                },
-            )
-        };
+                    },
+                )
+            };
+            if !matches!(step_res, Ok(ModemPilStepResult::Continue { .. })) {
+                break;
+            }
+        }
         coord.pil_cur_fat = cur_fat;
         coord.pil_cur_ext4 = cur_ext4;
+
         match step_res {
             Ok(ModemPilStepResult::Continue { .. }) => {
                 coord.snap.modem_boot_action_label = sess.phase_diag_label();
@@ -1236,6 +1272,7 @@ mod target_rt {
         }
         let already_wlfw_ready = coord.ipc.wlfw_endpoint.online && coord.qrtr.wlfw.stage.is_ready();
         if already_wlfw_ready {
+            let mut ch = step_modem_qmi_poll(coord);
             if !coord.snap.wifi_ready || coord.wifi_bringup_active {
                 let icnss_ok = crate::drivers::wcn3990_wifi::ICNSS_MMIO_MAPPED
                     .load(core::sync::atomic::Ordering::Acquire);
@@ -1243,9 +1280,9 @@ mod target_rt {
                     .wifi_ctrl
                     .as_ref()
                     .map_or(IcnssPlatformConfig::empty(), |w| w.cfg);
-                return step_wifi_controller_async(coord, icnss_ok, cfg);
+                ch |= step_wifi_controller_async(coord, icnss_ok, cfg);
             }
-            return false;
+            return ch;
         }
 
         let mut changed = false;
@@ -1358,7 +1395,7 @@ mod target_rt {
                 let mut glink = coord.glink_client.clone();
                 let mut qrtr = coord.qrtr.clone();
                 let mut ipc = coord.ipc;
-                let rx_res = glink.poll_rx(&mut smem_bus, &mut pipe, 8, |payload| {
+                let rx_res = glink.poll_rx(&mut smem_bus, &mut pipe, 16, |payload| {
                     let _ = qrtr.ingest_packet(payload, &mut ipc);
                 });
                 coord.glink_client = glink;
@@ -1367,6 +1404,16 @@ mod target_rt {
                 coord.ipc.glink_ipcrtr_open = coord.glink_client.is_channel_open();
                 if coord.glink_client.tx_frames != tx_before || !coord.ipc.glink_ipcrtr_open {
                     let _ = qcom_ipc::ring_apcs_modem_glink_doorbell();
+                }
+                if matches!(rx_res, Err(qcom_ipc::IpcError::GlinkRemoteRestart) | Err(qcom_ipc::IpcError::InvalidFrame)) {
+                    let _ = pipe.recover_stale_pipes(&mut smem_bus);
+                    coord.glink_client.reset_after_remote_restart();
+                    coord.qrtr.hello_sent = false;
+                    coord.qrtr.hello_received = false;
+                    coord.qrtr.lookups_sent = false;
+                    coord.qrtr.post_hello_sync_done = false;
+                    coord.ipc.glink_ipcrtr_open = false;
+                    break;
                 }
                 if coord.qrtr.wlfw.stage.is_ready() || rx_res.is_err() {
                     break;
@@ -1381,6 +1428,66 @@ mod target_rt {
             || coord.ipc.wlfw_endpoint.online != prev_wlfw
             || coord.qrtr.wlfw.stage != prev_stage
             || coord.ipc.servreg_wlan_pd_up != prev_servreg
+    }
+
+    pub fn step_modem_qmi_poll(coord: &mut Coordinator) -> bool {
+        if !coord.ipc.smem.valid
+            || !coord.ipc.smem.modem_partition_found
+            || coord.modem_runtime != ModemRuntimeState::ModemOnline
+        {
+            return false;
+        }
+        let mut smem_bus = Sm7150SmemBus;
+        let poff = coord.ipc.smem.modem_part_offset as usize;
+        let psize = coord.ipc.smem.modem_part_size as usize;
+        if coord.glink_pipe.is_none() {
+            if let Ok(pipe) = GlinkSmemPipePair::attach_or_alloc(
+                &mut smem_bus,
+                poff,
+                psize,
+                qcom_ipc::GLINK_DEFAULT_TX_FIFO_LEN,
+            ) {
+                coord.glink_pipe = Some(pipe);
+            }
+        }
+        let Some(mut pipe) = coord.glink_pipe else {
+            return false;
+        };
+        let prev_loc = coord.qrtr.modem_qmi.loc_fix;
+        let prev_reg = coord.qrtr.modem_qmi.nas_reg_state;
+        let prev_rssi = coord.qrtr.modem_qmi.nas_rssi_dbm;
+        let prev_sim = coord.qrtr.modem_qmi.sim_slots_present;
+
+        let tx_before = coord.glink_client.tx_frames;
+        let _ = coord
+            .qrtr
+            .step_modem_telemetry_tx(&mut smem_bus, &mut coord.glink_client, &mut pipe);
+        let mut glink = coord.glink_client.clone();
+        let mut qrtr = coord.qrtr.clone();
+        let mut ipc = coord.ipc;
+        let rx_res = glink.poll_rx(&mut smem_bus, &mut pipe, 16, |payload| {
+            let _ = qrtr.ingest_packet(payload, &mut ipc);
+        });
+        coord.glink_client = glink;
+        coord.qrtr = qrtr;
+        coord.ipc = ipc;
+        coord.ipc.glink_ipcrtr_open = coord.glink_client.is_channel_open();
+        if coord.glink_client.tx_frames != tx_before {
+            let _ = qcom_ipc::ring_apcs_modem_glink_doorbell();
+        }
+        if matches!(
+            rx_res,
+            Err(qcom_ipc::IpcError::GlinkRemoteRestart) | Err(qcom_ipc::IpcError::InvalidFrame)
+        ) {
+            let _ = pipe.recover_stale_pipes(&mut smem_bus);
+            coord.glink_client.reset_after_remote_restart();
+            coord.ipc.glink_ipcrtr_open = false;
+        }
+        coord.glink_pipe = Some(pipe);
+        coord.qrtr.modem_qmi.loc_fix != prev_loc
+            || coord.qrtr.modem_qmi.nas_reg_state != prev_reg
+            || coord.qrtr.modem_qmi.nas_rssi_dbm != prev_rssi
+            || coord.qrtr.modem_qmi.sim_slots_present != prev_sim
     }
 
     pub fn update_bt_uart_diag(coord: &mut Coordinator) {
@@ -1817,7 +1924,7 @@ mod target_rt {
                     bt.stage = crate::drivers::wcn3990_bt::BtHwStage::FirmwareLoading;
                 }
                 if fw_len > 0 {
-                    coord.bt_async_phase = BtAsyncPhase::UploadFwChunks;
+                    coord.bt_async_phase = BtAsyncPhase::EdlPatchConfig;
                 } else {
                     enter_nvm_or_hci_phase(coord, seeded);
                 }
@@ -1839,7 +1946,7 @@ mod target_rt {
                         }
                         coord.bt_power_wait_until_ms = None;
                         if fw_len > 0 {
-                            coord.bt_async_phase = BtAsyncPhase::UploadFwChunks;
+                            coord.bt_async_phase = BtAsyncPhase::EdlPatchConfig;
                         } else {
                             enter_nvm_or_hci_phase(coord, seeded);
                         }
@@ -1861,10 +1968,82 @@ mod target_rt {
                     }
                 }
             }
+            BtAsyncPhase::EdlPatchConfig => {
+                let res = match coord.bt_ctrl.as_mut() {
+                    Some(bt) => bt.start_edl_patch_config_nb(),
+                    None => Err(BtHwError::UartNotReady),
+                };
+                match res {
+                    Ok(()) => {
+                        coord.bt_power_wait_until_ms = Some(now_ms.saturating_add(180));
+                        coord.bt_async_phase = BtAsyncPhase::EdlPatchConfigWaitRsp;
+                        false
+                    }
+                    Err(e) => {
+                        if coord.bt_switched_3m && !coord.bt_skip_3m {
+                            coord.bt_switched_3m = false;
+                            coord.bt_skip_3m = true;
+                            coord.bt_oper_baud_code = crate::drivers::wcn3990_bt::QCA_BAUDRATE_115200;
+                            if let Some(bt) = coord.bt_ctrl.as_mut() {
+                                bt.fallback_baud_115200();
+                                let _ = bt.transport.pulse_poweroff_2400();
+                            }
+                            coord.bt_power_wait_until_ms = Some(now_ms.saturating_add(15));
+                            coord.bt_async_phase = BtAsyncPhase::PulseOffSettle;
+                            false
+                        } else {
+                            if let Some(bt) = coord.bt_ctrl.as_mut() {
+                                bt.last_error = Some(e);
+                            }
+                            update_bt_uart_diag(coord);
+                            coord.bt_bringup_pending = false;
+                            coord.bt_async_phase = BtAsyncPhase::Idle;
+                            true
+                        }
+                    }
+                }
+            }
+            BtAsyncPhase::EdlPatchConfigWaitRsp => {
+                let res = match coord.bt_ctrl.as_mut() {
+                    Some(bt) => bt.poll_edl_patch_config_rsp_nb(),
+                    None => Err(BtHwError::UartNotReady),
+                };
+                match res {
+                    Ok(Some(_)) => {
+                        coord.bt_power_wait_until_ms = None;
+                        coord.bt_async_phase = BtAsyncPhase::UploadFwChunks;
+                        false
+                    }
+                    Ok(None) if !coord.bt_power_wait_until_ms.is_some_and(|d| now_ms >= d) => false,
+                    _ => {
+                        if coord.bt_switched_3m && !coord.bt_skip_3m {
+                            coord.bt_switched_3m = false;
+                            coord.bt_skip_3m = true;
+                            coord.bt_oper_baud_code = crate::drivers::wcn3990_bt::QCA_BAUDRATE_115200;
+                            if let Some(bt) = coord.bt_ctrl.as_mut() {
+                                bt.fallback_baud_115200();
+                                let _ = bt.transport.pulse_poweroff_2400();
+                            }
+                            coord.bt_power_wait_until_ms = Some(now_ms.saturating_add(15));
+                            coord.bt_async_phase = BtAsyncPhase::PulseOffSettle;
+                            false
+                        } else {
+                            // Clear benign patch-config skip on 115200 ROMs and proceed with TLV stream.
+                            if let Some(bt) = coord.bt_ctrl.as_mut() {
+                                bt.last_error = None;
+                                bt.clear_rx_stream();
+                            }
+                            coord.bt_power_wait_until_ms = None;
+                            coord.bt_async_phase = BtAsyncPhase::UploadFwChunks;
+                            false
+                        }
+                    }
+                }
+            }
             BtAsyncPhase::UploadFwChunks => {
                 let fw_len = coord.bt_fw_len;
                 let mut off = coord.bt_fw_offset;
-                let max_chunks = if coord.bt_switched_3m { 2 } else { 1 };
+                let max_chunks = if coord.bt_switched_3m { 4 } else { 1 };
                 let batch_res = {
                     let fw_guard = BT_FW_SCRATCH.lock();
                     match coord.bt_ctrl.as_mut() {
@@ -1883,13 +2062,14 @@ mod target_rt {
                     }
                     Ok(false) => true,
                     Err(e) => {
-                        if matches!(e, BtHwError::HciCommandFailed(_)) && coord.bt_switched_3m && !coord.bt_skip_3m {
+                        if coord.bt_switched_3m && !coord.bt_skip_3m {
                             coord.bt_switched_3m = false;
                             coord.bt_skip_3m = true;
                             coord.bt_fw_offset = 0;
                             coord.bt_nvm_offset = 0;
                             coord.bt_oper_baud_code = crate::drivers::wcn3990_bt::QCA_BAUDRATE_115200;
                             if let Some(bt) = coord.bt_ctrl.as_mut() {
+                                bt.last_error = None;
                                 bt.fallback_baud_115200();
                                 let _ = bt.transport.pulse_poweroff_2400();
                             }
@@ -1932,6 +2112,21 @@ mod target_rt {
                     }
                     Ok(false) => false,
                     Err(e) => {
+                        if coord.bt_switched_3m && !coord.bt_skip_3m {
+                            coord.bt_switched_3m = false;
+                            coord.bt_skip_3m = true;
+                            coord.bt_fw_offset = 0;
+                            coord.bt_nvm_offset = 0;
+                            coord.bt_oper_baud_code = crate::drivers::wcn3990_bt::QCA_BAUDRATE_115200;
+                            if let Some(bt) = coord.bt_ctrl.as_mut() {
+                                bt.last_error = None;
+                                bt.fallback_baud_115200();
+                                let _ = bt.transport.pulse_poweroff_2400();
+                            }
+                            coord.bt_power_wait_until_ms = Some(now_ms.saturating_add(15));
+                            coord.bt_async_phase = BtAsyncPhase::PulseOffSettle;
+                            return false;
+                        }
                         if let Some(bt) = coord.bt_ctrl.as_mut() {
                             bt.last_error = Some(e);
                         }
@@ -2259,6 +2454,85 @@ pub fn modem_qmi_summary() -> (bool, [u8; 48], u8, bool, u8, u8) {
     )
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct ModemCommsSnapshot {
+    pub modem_online: bool,
+    pub voice_qmi_online: bool,
+    pub nas_qmi_online: bool,
+    pub wms_qmi_online: bool,
+    pub uim_qmi_online: bool,
+    pub sim_slots_present: u8,
+    pub nas_reg_state: u8,
+    pub nas_rssi_dbm: Option<i16>,
+    pub dms_rev: [u8; 48],
+    pub dms_rev_len: u8,
+}
+
+#[cfg(not(test))]
+pub fn modem_comms_snapshot() -> ModemCommsSnapshot {
+    let coord = target_rt::HANOIP_WIRELESS.lock();
+    let m = &coord.qrtr.modem_qmi;
+    ModemCommsSnapshot {
+        modem_online: coord.snap.tz_pas_modem_ok && coord.snap.glink_ipcrtr_open,
+        voice_qmi_online: coord.qrtr.lookup_service(crate::drivers::qcom_ipc::QMI_VOICE_SERVICE_ID).is_some(),
+        nas_qmi_online: coord.qrtr.lookup_service(crate::drivers::qcom_ipc::QMI_NAS_SERVICE_ID).is_some(),
+        wms_qmi_online: coord.qrtr.lookup_service(crate::drivers::qcom_ipc::QMI_WMS_SERVICE_ID).is_some(),
+        uim_qmi_online: m.uim_ok,
+        sim_slots_present: m.sim_slots_present,
+        nas_reg_state: m.nas_reg_state,
+        nas_rssi_dbm: m.nas_rssi_dbm,
+        dms_rev: m.dms_rev,
+        dms_rev_len: m.dms_rev_len,
+    }
+}
+
+#[cfg(test)]
+pub fn modem_comms_snapshot() -> ModemCommsSnapshot {
+    ModemCommsSnapshot {
+        modem_online: false,
+        voice_qmi_online: false,
+        nas_qmi_online: false,
+        wms_qmi_online: false,
+        uim_qmi_online: false,
+        sim_slots_present: 0,
+        nas_reg_state: 0,
+        nas_rssi_dbm: None,
+        dms_rev: [0; 48],
+        dms_rev_len: 0,
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct LocationQmiSnapshot {
+    pub service_online: bool,
+    pub events_registered: bool,
+    pub last_fix: Option<crate::drivers::qcom_ipc::QmiLocFix>,
+}
+
+#[cfg(not(test))]
+pub fn location_qmi_snapshot() -> LocationQmiSnapshot {
+    let coord = target_rt::HANOIP_WIRELESS.lock();
+    let online = coord
+        .qrtr
+        .lookup_service(crate::drivers::qcom_ipc::QMI_LOC_SERVICE_ID)
+        .is_some();
+    let fix = coord.qrtr.modem_qmi.loc_fix;
+    LocationQmiSnapshot {
+        service_online: online,
+        events_registered: coord.qrtr.modem_qmi.loc_reg_ok,
+        last_fix: if fix.valid { Some(fix) } else { None },
+    }
+}
+
+#[cfg(test)]
+pub fn location_qmi_snapshot() -> LocationQmiSnapshot {
+    LocationQmiSnapshot {
+        service_online: false,
+        events_registered: false,
+        last_fix: None,
+    }
+}
+
 #[cfg(test)]
 pub fn modem_qmi_summary() -> (bool, [u8; 48], u8, bool, u8, u8) {
     (false, [0; 48], 0, false, 0, 0)
@@ -2267,6 +2541,113 @@ pub fn modem_qmi_summary() -> (bool, [u8; 48], u8, bool, u8, u8) {
 #[cfg(test)]
 pub fn wireless_snapshot() -> WirelessRuntimeSnapshot {
     WirelessRuntimeSnapshot::empty()
+}
+
+#[cfg(not(test))]
+pub fn poll_modem_qmi_step() -> bool {
+    let mut coord = target_rt::HANOIP_WIRELESS.lock();
+    let changed = target_rt::step_modem_qmi_poll(&mut coord);
+    if changed {
+        coord.refresh_snapshot();
+    }
+    changed
+}
+
+#[cfg(test)]
+pub fn poll_modem_qmi_step() -> bool {
+    false
+}
+
+#[cfg(not(test))]
+pub fn modem_loc_start_fix() -> Result<(), &'static str> {
+    let mut coord = target_rt::HANOIP_WIRELESS.lock();
+    let mut pipe = coord.glink_pipe.ok_or("Modem IPC channel offline")?;
+    let mut smem_bus = crate::drivers::qcom_ipc::Sm7150SmemBus;
+    let target_rt::Coordinator {
+        ref mut glink_client,
+        ref mut qrtr,
+        ..
+    } = *coord;
+    let res = qrtr
+        .send_loc_start_session(&mut smem_bus, glink_client, &mut pipe)
+        .map_err(|e| e.as_str());
+    coord.glink_pipe = Some(pipe);
+    let _ = crate::drivers::qcom_ipc::ring_apcs_modem_glink_doorbell();
+    res
+}
+
+#[cfg(test)]
+pub fn modem_loc_start_fix() -> Result<(), &'static str> {
+    Err("Modem IPC channel offline")
+}
+
+#[cfg(not(test))]
+pub fn modem_voice_dial(number: &str) -> Result<u8, &'static str> {
+    let mut coord = target_rt::HANOIP_WIRELESS.lock();
+    let mut pipe = coord.glink_pipe.ok_or("Cellular voice offline")?;
+    let mut smem_bus = crate::drivers::qcom_ipc::Sm7150SmemBus;
+    let target_rt::Coordinator {
+        ref mut glink_client,
+        ref mut qrtr,
+        ..
+    } = *coord;
+    qrtr.send_voice_dial_call(&mut smem_bus, glink_client, &mut pipe, number)
+        .map_err(|e| e.as_str())?;
+    let cid = qrtr.modem_qmi.voice_last_call_id.max(1);
+    coord.glink_pipe = Some(pipe);
+    let _ = crate::drivers::qcom_ipc::ring_apcs_modem_glink_doorbell();
+    Ok(cid)
+}
+
+#[cfg(test)]
+pub fn modem_voice_dial(_number: &str) -> Result<u8, &'static str> {
+    Err("Cellular voice offline")
+}
+
+#[cfg(not(test))]
+pub fn modem_voice_end(call_id: u8) -> Result<(), &'static str> {
+    let mut coord = target_rt::HANOIP_WIRELESS.lock();
+    let mut pipe = coord.glink_pipe.ok_or("Cellular voice offline")?;
+    let mut smem_bus = crate::drivers::qcom_ipc::Sm7150SmemBus;
+    let target_rt::Coordinator {
+        ref mut glink_client,
+        ref mut qrtr,
+        ..
+    } = *coord;
+    let res = qrtr
+        .send_voice_end_call(&mut smem_bus, glink_client, &mut pipe, call_id)
+        .map_err(|e| e.as_str());
+    coord.glink_pipe = Some(pipe);
+    let _ = crate::drivers::qcom_ipc::ring_apcs_modem_glink_doorbell();
+    res
+}
+
+#[cfg(test)]
+pub fn modem_voice_end(_call_id: u8) -> Result<(), &'static str> {
+    Err("Cellular voice offline")
+}
+
+#[cfg(not(test))]
+pub fn modem_wms_send_pdu(pdu: &[u8]) -> Result<u16, &'static str> {
+    let mut coord = target_rt::HANOIP_WIRELESS.lock();
+    let mut pipe = coord.glink_pipe.ok_or("Messaging service offline")?;
+    let mut smem_bus = crate::drivers::qcom_ipc::Sm7150SmemBus;
+    let target_rt::Coordinator {
+        ref mut glink_client,
+        ref mut qrtr,
+        ..
+    } = *coord;
+    qrtr.send_wms_raw_sms(&mut smem_bus, glink_client, &mut pipe, pdu)
+        .map_err(|e| e.as_str())?;
+    let msg_id = qrtr.modem_qmi.wms_last_msg_id;
+    coord.glink_pipe = Some(pipe);
+    let _ = crate::drivers::qcom_ipc::ring_apcs_modem_glink_doorbell();
+    Ok(msg_id)
+}
+
+#[cfg(test)]
+pub fn modem_wms_send_pdu(_pdu: &[u8]) -> Result<u16, &'static str> {
+    Err("Messaging service offline")
 }
 
 #[cfg(not(test))]
@@ -2302,6 +2683,7 @@ pub fn wifi_set_enabled(enable: bool) -> Result<WirelessRuntimeSnapshot, &'stati
     if !enable {
         coord.pil_prep_pending = false;
         coord.wifi_bringup_active = false;
+        coord.wifi_bringup_started_ms = None;
         coord.wifi_radio_init_started = false;
         coord.wifi_scan_in_progress = false;
         coord.wifi_connect_job = target_rt::WifiConnectJob::empty();
@@ -2334,6 +2716,7 @@ pub fn wifi_set_enabled(enable: bool) -> Result<WirelessRuntimeSnapshot, &'stati
     coord.rpmh_err = None;
     coord.pil_prep_pending = true;
     coord.wifi_bringup_active = true;
+    coord.wifi_bringup_started_ms = None;
     coord.wifi_radio_init_started = false;
     coord.snap.modem_boot_action_label = "PIL: QUEUED";
     if let Some(wf) = coord.wifi_ctrl.as_mut() {
@@ -2348,6 +2731,7 @@ pub fn bt_set_enabled(enable: bool) -> Result<WirelessRuntimeSnapshot, &'static 
     let mut coord = target_rt::HANOIP_WIRELESS.lock();
     if !enable {
         coord.bt_bringup_pending = false;
+        coord.bt_bringup_started_ms = None;
         coord.bt_scan_pending = false;
         coord.bt_scan_done = None;
         coord.bt_conn_pending = false;
@@ -2367,6 +2751,7 @@ pub fn bt_set_enabled(enable: bool) -> Result<WirelessRuntimeSnapshot, &'static 
     }
     if !coord.bt_bringup_pending {
         coord.bt_bringup_pending = true;
+        coord.bt_bringup_started_ms = None;
         coord.bt_skip_3m = false;
         coord.bt_edl_retried = false;
         coord.bt_async_phase = target_rt::BtAsyncPhase::Idle;
@@ -2522,10 +2907,35 @@ pub fn wifi_poll_scan_step(
     None
 }
 
+const WIFI_BRINGUP_DEADLINE_MS: u64 = 12_000;
+const BT_BRINGUP_DEADLINE_MS: u64 = 12_000;
+
 #[cfg(not(test))]
-pub fn poll_wireless_ipc_step() -> bool {
+pub fn poll_wireless_ipc_step(now_ms: u64) -> bool {
     let mut coord = target_rt::HANOIP_WIRELESS.lock();
+    if coord.wifi_bringup_active && !coord.snap.wifi_ready {
+        let started = *coord.wifi_bringup_started_ms.get_or_insert(now_ms);
+        if now_ms.saturating_sub(started) >= WIFI_BRINGUP_DEADLINE_MS {
+            coord.wifi_bringup_active = false;
+            coord.wifi_bringup_started_ms = None;
+            coord.pil_prep_pending = false;
+            coord.pil_session = None;
+            coord.snap.modem_boot_action_label = "WIFI BRINGUP TIMEOUT";
+            if let Some(wf) = coord.wifi_ctrl.as_mut() {
+                if wf.last_error.is_none() {
+                    wf.last_error = Some(crate::drivers::wcn3990_wifi::WifiHwError::ModemMsaQmiPending);
+                }
+            }
+            coord.refresh_snapshot();
+            return true;
+        }
+    } else if !coord.wifi_bringup_active {
+        coord.wifi_bringup_started_ms = None;
+    }
     let changed = target_rt::step_wireless_bringup_tick(&mut coord);
+    if !coord.wifi_bringup_active || coord.snap.wifi_ready {
+        coord.wifi_bringup_started_ms = None;
+    }
     if changed {
         coord.refresh_snapshot();
     }
@@ -2533,7 +2943,7 @@ pub fn poll_wireless_ipc_step() -> bool {
 }
 
 #[cfg(test)]
-pub fn poll_wireless_ipc_step() -> bool {
+pub fn poll_wireless_ipc_step(_now_ms: u64) -> bool {
     false
 }
 
@@ -2541,12 +2951,30 @@ pub fn poll_wireless_ipc_step() -> bool {
 pub fn poll_bt_async_step(now_ms: u64) -> bool {
     let mut coord = target_rt::HANOIP_WIRELESS.lock();
     if coord.bt_bringup_pending {
+        let started = *coord.bt_bringup_started_ms.get_or_insert(now_ms);
+        if now_ms.saturating_sub(started) >= BT_BRINGUP_DEADLINE_MS {
+            coord.bt_bringup_pending = false;
+            coord.bt_bringup_started_ms = None;
+            coord.bt_async_phase = target_rt::BtAsyncPhase::Idle;
+            coord.bt_power_wait_until_ms = None;
+            if let Some(bt) = coord.bt_ctrl.as_mut() {
+                if bt.last_error.is_none() {
+                    bt.last_error = Some(crate::drivers::wcn3990_bt::BtHwError::ControllerSilentTimeout);
+                }
+            }
+            coord.refresh_snapshot();
+            return true;
+        }
         let progressed = target_rt::step_bt_async_state(&mut coord, now_ms);
+        if !coord.bt_bringup_pending {
+            coord.bt_bringup_started_ms = None;
+        }
         if progressed {
             coord.refresh_snapshot();
         }
         return progressed;
     }
+    coord.bt_bringup_started_ms = None;
     if coord.bt_scan_pending {
         let res = match coord.bt_ctrl.as_mut() {
             Some(bt) => bt.poll_scan_step_nb(now_ms),

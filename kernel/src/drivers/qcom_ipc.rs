@@ -203,12 +203,23 @@ pub const QRTR_TYPE_RESUME_TX: u32 = 10;
 // QMI Services (`drivers/soc/qcom/icnss_qmi.h`, `service_locator`, `wlan_firmware_service_v01.h`, DMS/UIM/NAS)
 pub const QMI_DMS_SERVICE_ID: u32 = 0x0002;
 pub const QMI_NAS_SERVICE_ID: u32 = 0x0003;
+pub const QMI_WMS_SERVICE_ID: u32 = 0x0005;
+pub const QMI_VOICE_SERVICE_ID: u32 = 0x0009;
 pub const QMI_UIM_SERVICE_ID: u32 = 0x000B;
+pub const QMI_LOC_SERVICE_ID: u32 = 0x0010;
 pub const QMI_WLFW_SERVICE_ID: u32 = 0x0045;
 pub const QMI_SERVREG_SERVICE_ID: u32 = 0x0042;
 pub const QMI_DMS_GET_DEVICE_REV_ID_REQ_V01: u16 = 0x0023;
+pub const QMI_NAS_GET_SERVING_SYSTEM_REQ_V01: u16 = 0x0024;
 pub const QMI_NAS_GET_SIGNAL_INFO_REQ_V01: u16 = 0x004F;
+pub const QMI_WMS_RAW_SEND_REQ_V01: u16 = 0x0020;
+pub const QMI_VOICE_DIAL_CALL_REQ_V02: u16 = 0x0020;
+pub const QMI_VOICE_END_CALL_REQ_V02: u16 = 0x0021;
 pub const QMI_UIM_GET_CARD_STATUS_REQ_V01: u16 = 0x002F;
+pub const QMI_LOC_REG_EVENTS_REQ_V02: u16 = 0x0021;
+pub const QMI_LOC_START_REQ_V02: u16 = 0x0022;
+pub const QMI_LOC_STOP_REQ_V02: u16 = 0x0023;
+pub const QMI_LOC_EVENT_POSITION_REPORT_IND_V02: u16 = 0x0024;
 pub const QMI_FLAG_REQUEST: u8 = 0x00;
 pub const QMI_FLAG_RESPONSE: u8 = 0x02;
 pub const QMI_FLAG_INDICATION: u8 = 0x04;
@@ -233,8 +244,115 @@ pub const QRTR_WLFW_CLIENT_PORT: u32 = 0x4001;
 pub const QRTR_SERVREG_CLIENT_PORT: u32 = 0x4002;
 pub const QRTR_DMS_CLIENT_PORT: u32 = 0x4003;
 pub const QRTR_UIM_CLIENT_PORT: u32 = 0x4004;
+pub const QRTR_LOC_CLIENT_PORT: u32 = 0x4005;
+pub const QRTR_NAS_CLIENT_PORT: u32 = 0x4006;
+pub const QRTR_VOICE_CLIENT_PORT: u32 = 0x4007;
+pub const QRTR_WMS_CLIENT_PORT: u32 = 0x4008;
 
-/// Non-blocking Modem QMI telemetry probe state (`DMS` baseband rev & `UIM` SIM card presence over QRTR).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QmiLocFix {
+    pub valid: bool,
+    pub lat_e6: i32,
+    pub lon_e6: i32,
+    pub alt_m_tenths: i32,
+    pub hor_unc_m: u16,
+    pub satellites_used: u8,
+    pub timestamp_sec: i64,
+}
+
+impl QmiLocFix {
+    pub const fn empty() -> Self {
+        Self {
+            valid: false,
+            lat_e6: 0,
+            lon_e6: 0,
+            alt_m_tenths: 0,
+            hor_unc_m: 0,
+            satellites_used: 0,
+            timestamp_sec: 0,
+        }
+    }
+}
+
+/// Converts IEEE-754 binary64 bits directly into signed scaled integers using integer arithmetic only (`no_std` safe).
+pub fn ieee754_f64_bits_to_scaled_i64(bits: u64, scale: u64) -> Option<i64> {
+    let sign = (bits >> 63) != 0;
+    let exp_bits = ((bits >> 52) & 0x7FF) as i32;
+    let frac = bits & ((1u64 << 52) - 1);
+    if exp_bits == 0x7FF {
+        return None;
+    }
+    if exp_bits == 0 && frac == 0 {
+        return Some(0);
+    }
+    let (mant, exp) = if exp_bits == 0 {
+        (frac, 1 - 1023)
+    } else {
+        ((1u64 << 52) | frac, exp_bits - 1023)
+    };
+    let prod = (mant as u128).checked_mul(scale as u128)?;
+    let shift = exp - 52;
+    let abs = if shift >= 0 {
+        if shift >= 64 {
+            return None;
+        }
+        prod.checked_shl(shift as u32)?
+    } else {
+        let rshift = (-shift) as u32;
+        if rshift >= 127 {
+            0
+        } else if rshift == 0 {
+            prod
+        } else {
+            (prod + (1u128 << (rshift - 1))) >> rshift
+        }
+    };
+    if abs > i64::MAX as u128 {
+        return None;
+    }
+    let v = abs as i64;
+    Some(if sign { -v } else { v })
+}
+
+/// Converts IEEE-754 binary32 bits into signed scaled integers using integer arithmetic only.
+pub fn ieee754_f32_bits_to_scaled_i32(bits: u32, scale: u64) -> Option<i32> {
+    let sign = (bits >> 31) != 0;
+    let exp_bits = ((bits >> 23) & 0xFF) as i32;
+    let frac = bits & 0x7F_FFFF;
+    if exp_bits == 0xFF {
+        return None;
+    }
+    if exp_bits == 0 && frac == 0 {
+        return Some(0);
+    }
+    let (mant, exp) = if exp_bits == 0 {
+        (frac as u64, 1 - 127)
+    } else {
+        (((1u32 << 23) | frac) as u64, exp_bits - 127)
+    };
+    let prod = (mant as u128).checked_mul(scale as u128)?;
+    let shift = exp - 23;
+    let abs = if shift >= 0 {
+        if shift >= 31 {
+            return None;
+        }
+        prod.checked_shl(shift as u32)?
+    } else {
+        let rshift = (-shift) as u32;
+        if rshift >= 127 {
+            0
+        } else {
+            (prod + (1u128 << (rshift - 1))) >> rshift
+        }
+    };
+    if abs > i32::MAX as u128 {
+        return None;
+    }
+    let v = abs as i32;
+    Some(if sign { -v } else { v })
+}
+
+/// Non-blocking Modem QMI telemetry probe state (`DMS`, `UIM`, & `LOC 0x0010` over QRTR).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModemTelemetryQmiClient {
     pub lookups_sent: bool,
@@ -247,6 +365,18 @@ pub struct ModemTelemetryQmiClient {
     pub uim_ok: bool,
     pub uim_err: u16,
     pub sim_slots_present: u8,
+    pub loc_reg_sent: bool,
+    pub loc_reg_ok: bool,
+    pub loc_start_sent: bool,
+    pub loc_err: u16,
+    pub loc_fix: QmiLocFix,
+    pub nas_sent: bool,
+    pub nas_sig_sent: bool,
+    pub nas_ok: bool,
+    pub nas_reg_state: u8,
+    pub nas_rssi_dbm: Option<i16>,
+    pub voice_last_call_id: u8,
+    pub wms_last_msg_id: u16,
     pub txn_seq: u16,
 }
 
@@ -263,6 +393,18 @@ impl ModemTelemetryQmiClient {
             uim_ok: false,
             uim_err: 0,
             sim_slots_present: 0,
+            loc_reg_sent: false,
+            loc_reg_ok: false,
+            loc_start_sent: false,
+            loc_err: 0,
+            loc_fix: QmiLocFix::empty(),
+            nas_sent: false,
+            nas_sig_sent: false,
+            nas_ok: false,
+            nas_reg_state: 0,
+            nas_rssi_dbm: None,
+            voice_last_call_id: 0,
+            wms_last_msg_id: 0,
             txn_seq: 1,
         }
     }
@@ -278,6 +420,18 @@ impl ModemTelemetryQmiClient {
         self.uim_ok = false;
         self.uim_err = 0;
         self.sim_slots_present = 0;
+        self.loc_reg_sent = false;
+        self.loc_reg_ok = false;
+        self.loc_start_sent = false;
+        self.loc_err = 0;
+        self.loc_fix = QmiLocFix::empty();
+        self.nas_sent = false;
+        self.nas_sig_sent = false;
+        self.nas_ok = false;
+        self.nas_reg_state = 0;
+        self.nas_rssi_dbm = None;
+        self.voice_last_call_id = 0;
+        self.wms_last_msg_id = 0;
     }
 
     pub fn rev_str(&self) -> &str {
@@ -286,6 +440,65 @@ impl ModemTelemetryQmiClient {
 
     pub fn handle_qmi_rx(&mut self, dst_port: u32, pkt: &[u8]) -> Result<(), IpcError> {
         let (hdr, reader) = QmiTlvReader::from_qmi_packet(pkt)?;
+        if dst_port == QRTR_LOC_CLIENT_PORT {
+            if hdr.msg_id == QMI_LOC_REG_EVENTS_REQ_V02 {
+                if let Err(code) = reader.check_result_tlv() {
+                    self.loc_err = code;
+                    self.loc_reg_ok = false;
+                } else {
+                    self.loc_err = 0;
+                    self.loc_reg_ok = true;
+                }
+                return Ok(());
+            }
+            if hdr.msg_id == QMI_LOC_EVENT_POSITION_REPORT_IND_V02 {
+                let status = reader
+                    .find(0x01)?
+                    .filter(|v| v.len() >= 4)
+                    .map(|v| le32(v, 0))
+                    .unwrap_or(1);
+                if status == 0 {
+                    let lat_bits = reader.find(0x03)?.filter(|v| v.len() >= 8).map(|v| {
+                        u64::from_le_bytes([v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]])
+                    });
+                    let lon_bits = reader.find(0x04)?.filter(|v| v.len() >= 8).map(|v| {
+                        u64::from_le_bytes([v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]])
+                    });
+                    if let (Some(lb), Some(ob)) = (lat_bits, lon_bits) {
+                        if let (Some(lat), Some(lon)) = (
+                            ieee754_f64_bits_to_scaled_i64(lb, 1_000_000),
+                            ieee754_f64_bits_to_scaled_i64(ob, 1_000_000),
+                        ) {
+                            if lat.abs() <= 90_000_000 && lon.abs() <= 180_000_000 {
+                                let mut fix = QmiLocFix::empty();
+                                fix.valid = true;
+                                fix.lat_e6 = lat as i32;
+                                fix.lon_e6 = lon as i32;
+                                if let Some(unc) = reader.find(0x05)?.filter(|v| v.len() >= 4) {
+                                    let b = le32(unc, 0);
+                                    if let Some(m) = ieee754_f32_bits_to_scaled_i32(b, 1) {
+                                        fix.hor_unc_m = m.clamp(0, u16::MAX as i32) as u16;
+                                    }
+                                }
+                                if let Some(alt) = reader.find(0x07)?.filter(|v| v.len() >= 4) {
+                                    let b = le32(alt, 0);
+                                    if let Some(at) = ieee754_f32_bits_to_scaled_i32(b, 10) {
+                                        fix.alt_m_tenths = at;
+                                    }
+                                }
+                                if let Some(ts) = reader.find(0x16)?.filter(|v| v.len() >= 8) {
+                                    let ms = u64::from_le_bytes([ts[0], ts[1], ts[2], ts[3], ts[4], ts[5], ts[6], ts[7]]);
+                                    fix.timestamp_sec = (ms / 1000) as i64;
+                                }
+                                self.loc_fix = fix;
+                            }
+                        }
+                    }
+                }
+                return Ok(());
+            }
+            return Ok(());
+        }
         if dst_port == QRTR_DMS_CLIENT_PORT && hdr.msg_id == QMI_DMS_GET_DEVICE_REV_ID_REQ_V01 {
             if let Err(code) = reader.check_result_tlv() {
                 self.dms_err = code;
@@ -326,6 +539,45 @@ impl ModemTelemetryQmiClient {
             }
             self.uim_err = 0;
             self.uim_ok = true;
+            return Ok(());
+        }
+        if dst_port == QRTR_NAS_CLIENT_PORT {
+            if let Err(_) = reader.check_result_tlv() {
+                self.nas_ok = false;
+                return Ok(());
+            }
+            if hdr.msg_id == QMI_NAS_GET_SERVING_SYSTEM_REQ_V01 {
+                if let Some(ss) = reader.find(0x01)? {
+                    if !ss.is_empty() {
+                        self.nas_reg_state = ss[0];
+                    }
+                }
+                self.nas_ok = true;
+            } else if hdr.msg_id == QMI_NAS_GET_SIGNAL_INFO_REQ_V01 {
+                // LTE signal strength TLV 0x14 (`[rssi: i8, rsrq: i8, rsrp: i16, snr: i16]`)
+                if let Some(lte) = reader.find(0x14)? {
+                    if !lte.is_empty() {
+                        self.nas_rssi_dbm = Some((lte[0] as i8) as i16);
+                    }
+                }
+                self.nas_ok = true;
+            }
+            return Ok(());
+        }
+        if dst_port == QRTR_VOICE_CLIENT_PORT && hdr.msg_id == QMI_VOICE_DIAL_CALL_REQ_V02 {
+            if reader.check_result_tlv().is_ok() {
+                if let Some(cid) = reader.find(0x10)?.and_then(|v| v.first().copied()) {
+                    self.voice_last_call_id = cid;
+                }
+            }
+            return Ok(());
+        }
+        if dst_port == QRTR_WMS_CLIENT_PORT && hdr.msg_id == QMI_WMS_RAW_SEND_REQ_V01 {
+            if reader.check_result_tlv().is_ok() {
+                if let Some(mid) = reader.find(0x01)?.filter(|v| v.len() >= 2) {
+                    self.wms_last_msg_id = le16(mid, 0);
+                }
+            }
             return Ok(());
         }
         Ok(())
@@ -1368,6 +1620,7 @@ impl GlinkSmemPipePair {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GlinkIntent {
     pub active: bool,
+    pub cid: u16,
     pub id: u32,
     pub size: u32,
 }
@@ -1376,6 +1629,7 @@ impl GlinkIntent {
     pub const fn empty() -> Self {
         Self {
             active: false,
+            cid: 0,
             id: 0,
             size: 0,
         }
@@ -1520,6 +1774,7 @@ impl GlinkNativeClient {
             let iid = (i + 1) as u32;
             *slot = GlinkIntent {
                 active: true,
+                cid: self.lcid,
                 id: iid,
                 size: GLINK_MAX_FRAME_BYTES as u32,
             };
@@ -1549,12 +1804,12 @@ impl GlinkNativeClient {
     }
 
     fn take_remote_intent(&mut self, needed: usize) -> Option<(u32, usize)> {
-        // Prefer an active intent >= needed; otherwise return largest available intent for chunked TX_DATA_CONT
+        // Prefer an active intent matching `"IPCRTR"` (`cid == rcid` or legacy `cid == 0`) with `size >= needed`.
         let mut exact_idx = None;
         let mut best_idx = None;
         let mut best_sz = 0usize;
         for (i, slot) in self.remote_intents.iter().enumerate() {
-            if slot.active && slot.size > 0 {
+            if slot.active && slot.size > 0 && (!self.remote_open || slot.cid == 0 || slot.cid == self.rcid) {
                 let sz = slot.size as usize;
                 if sz >= needed && exact_idx.is_none() {
                     exact_idx = Some(i);
@@ -1584,7 +1839,7 @@ impl GlinkNativeClient {
         let iid = self.next_local_iid.max((GLINK_RX_INTENT_COUNT + 1) as u32);
         self.next_local_iid = iid.saturating_add(1);
         if let Some(slot) = self.local_intents.iter_mut().find(|s| !s.active) {
-            *slot = GlinkIntent { active: true, id: iid, size };
+            *slot = GlinkIntent { active: true, cid: self.lcid, id: iid, size };
         }
         let mut msg = [0u8; 16];
         msg[0..2].copy_from_slice(&GLINK_CMD_RX_INTENT.to_le_bytes());
@@ -1744,7 +1999,7 @@ impl GlinkNativeClient {
                     self.local_open_ack = false;
                 }
                 GLINK_CMD_RX_INTENT => {
-                    let raw_count = (param2 as usize).min(64);
+                    let raw_count = (param2 as usize).min(256);
                     let frame_len = 8 + raw_count * 8;
                     if avail < frame_len {
                         break;
@@ -1759,13 +2014,18 @@ impl GlinkNativeClient {
                         let size = le32(&entry, 0);
                         let iid = le32(&entry, 4);
                         if size > 0 && iid != 0 {
-                            if let Some(slot) = self.remote_intents.iter_mut().find(|s| s.id == iid) {
+                            if let Some(slot) = self.remote_intents.iter_mut().find(|s| s.id == iid && s.cid == param1) {
                                 slot.active = true;
                                 slot.size = size;
                             } else if let Some(slot) = self.remote_intents.iter_mut().find(|s| !s.active && s.id == 0) {
-                                *slot = GlinkIntent { active: true, id: iid, size };
+                                *slot = GlinkIntent { active: true, cid: param1, id: iid, size };
                             } else if let Some(slot) = self.remote_intents.iter_mut().find(|s| !s.active) {
-                                *slot = GlinkIntent { active: true, id: iid, size };
+                                *slot = GlinkIntent { active: true, cid: param1, id: iid, size };
+                            } else if self.remote_open && param1 == self.rcid {
+                                // Evict stale pre-open intent from another GLINK channel so IPCRTR never starves.
+                                if let Some(slot) = self.remote_intents.iter_mut().find(|s| s.cid != self.rcid) {
+                                    *slot = GlinkIntent { active: true, cid: param1, id: iid, size };
+                                }
                             }
                         }
                     }
@@ -1775,32 +2035,35 @@ impl GlinkNativeClient {
                     pipe.rx_advance(bus, 8)?;
                     if param2 != 0 && (!self.remote_open || param1 == self.rcid) {
                         if cmd == GLINK_CMD_RX_DONE_W_REUSE {
-                            if let Some(slot) = self.remote_intents.iter_mut().find(|s| s.id == param2) {
+                            if let Some(slot) = self.remote_intents.iter_mut().find(|s| s.id == param2 && (s.cid == 0 || s.cid == param1)) {
                                 slot.active = true;
+                                slot.cid = param1;
                                 if slot.size == 0 {
                                     slot.size = GLINK_MAX_FRAME_BYTES as u32;
                                 }
                             } else if let Some(slot) = self.remote_intents.iter_mut().find(|s| !s.active && s.id == 0) {
                                 *slot = GlinkIntent {
                                     active: true,
+                                    cid: param1,
                                     id: param2,
                                     size: GLINK_MAX_FRAME_BYTES as u32,
                                 };
                             } else if let Some(slot) = self.remote_intents.iter_mut().find(|s| !s.active) {
                                 *slot = GlinkIntent {
                                     active: true,
+                                    cid: param1,
                                     id: param2,
                                     size: GLINK_MAX_FRAME_BYTES as u32,
                                 };
                             }
-                        } else if let Some(slot) = self.remote_intents.iter_mut().find(|s| s.id == param2) {
+                        } else if let Some(slot) = self.remote_intents.iter_mut().find(|s| s.id == param2 && (s.cid == 0 || s.cid == param1)) {
                             *slot = GlinkIntent::empty();
                         }
                     }
                 }
                 GLINK_CMD_RX_INTENT_REQ => {
                     pipe.rx_advance(bus, 8)?;
-                    if !self.remote_open || param1 == self.rcid {
+                    if self.remote_open && param1 == self.rcid {
                         let _ = self.respond_rx_intent_req(bus, pipe, param1, param2);
                     }
                 }
@@ -1808,10 +2071,7 @@ impl GlinkNativeClient {
                     pipe.rx_advance(bus, 8)?;
                     self.intent_req_pending = false;
                 }
-                GLINK_CMD_TX_DATA | GLINK_CMD_TX_DATA_CONT => {
-                    if !self.is_channel_open() {
-                        return Err(IpcError::GlinkNotOpen);
-                    }
+                GLINK_CMD_TX_DATA | GLINK_CMD_TX_DATA_CONT | 10 | 16 => {
                     if avail < 16 {
                         break;
                     }
@@ -1838,7 +2098,7 @@ impl GlinkNativeClient {
                     if avail < frame_len {
                         break;
                     }
-                    if self.remote_open && self.rcid != 0 && param1 != self.rcid {
+                    if cmd == 10 || cmd == 16 || !self.is_channel_open() || (self.remote_open && self.rcid != 0 && param1 != self.rcid) {
                         pipe.rx_advance(bus, frame_len)?;
                         processed += 1;
                         continue;
@@ -3222,7 +3482,13 @@ impl QrtrRouterClient {
                     let res = self.servreg.handle_qmi_rx(body);
                     ipc_state.servreg_wlan_pd_up = self.servreg.wlan_pd_up;
                     res
-                } else if hdr.dst_port == QRTR_DMS_CLIENT_PORT || hdr.dst_port == QRTR_UIM_CLIENT_PORT {
+                } else if hdr.dst_port == QRTR_DMS_CLIENT_PORT
+                    || hdr.dst_port == QRTR_UIM_CLIENT_PORT
+                    || hdr.dst_port == QRTR_LOC_CLIENT_PORT
+                    || hdr.dst_port == QRTR_NAS_CLIENT_PORT
+                    || hdr.dst_port == QRTR_VOICE_CLIENT_PORT
+                    || hdr.dst_port == QRTR_WMS_CLIENT_PORT
+                {
                     self.modem_qmi.handle_qmi_rx(hdr.dst_port, body)
                 } else {
                     Ok(())
@@ -3404,6 +3670,9 @@ impl QrtrRouterClient {
             let _ = self.send_ctrl_cmd_to(bus, glink, pipe, self.remote_node_id, QRTR_TYPE_NEW_LOOKUP, QMI_DMS_SERVICE_ID, 0);
             let _ = self.send_ctrl_cmd_to(bus, glink, pipe, self.remote_node_id, QRTR_TYPE_NEW_LOOKUP, QMI_UIM_SERVICE_ID, 0);
             let _ = self.send_ctrl_cmd_to(bus, glink, pipe, self.remote_node_id, QRTR_TYPE_NEW_LOOKUP, QMI_NAS_SERVICE_ID, 0);
+            let _ = self.send_ctrl_cmd_to(bus, glink, pipe, self.remote_node_id, QRTR_TYPE_NEW_LOOKUP, QMI_LOC_SERVICE_ID, 0);
+            let _ = self.send_ctrl_cmd_to(bus, glink, pipe, self.remote_node_id, QRTR_TYPE_NEW_LOOKUP, QMI_VOICE_SERVICE_ID, 0);
+            let _ = self.send_ctrl_cmd_to(bus, glink, pipe, self.remote_node_id, QRTR_TYPE_NEW_LOOKUP, QMI_WMS_SERVICE_ID, 0);
         }
         if !self.modem_qmi.dms_sent {
             if let Some(ep) = self.lookup_service(QMI_DMS_SERVICE_ID) {
@@ -3425,7 +3694,118 @@ impl QrtrRouterClient {
                 self.send_qrtr_packet(bus, glink, pipe, QRTR_TYPE_DATA as u8, QRTR_UIM_CLIENT_PORT, ep.node, ep.port, frame)?;
             }
         }
+        if !self.modem_qmi.loc_reg_sent {
+            if let Some(ep) = self.lookup_service(QMI_LOC_SERVICE_ID) {
+                let mut w = QmiTlvWriter::new();
+                let _ = w.push_u64(0x01, 0x0000_0001); // Position report indication
+                let txn = self.modem_qmi.txn_seq;
+                self.modem_qmi.txn_seq = self.modem_qmi.txn_seq.wrapping_add(1).max(1);
+                let frame = w.finish(QMI_FLAG_REQUEST, txn, QMI_LOC_REG_EVENTS_REQ_V02);
+                self.modem_qmi.loc_reg_sent = true;
+                self.send_qrtr_packet(bus, glink, pipe, QRTR_TYPE_DATA as u8, QRTR_LOC_CLIENT_PORT, ep.node, ep.port, frame)?;
+            }
+        }
+        if self.modem_qmi.loc_reg_ok && !self.modem_qmi.loc_start_sent {
+            let _ = self.send_loc_start_session(bus, glink, pipe);
+        }
+        if !self.modem_qmi.nas_sent {
+            if let Some(ep) = self.lookup_service(QMI_NAS_SERVICE_ID) {
+                let mut w = QmiTlvWriter::new();
+                let txn = self.modem_qmi.txn_seq;
+                self.modem_qmi.txn_seq = self.modem_qmi.txn_seq.wrapping_add(1).max(1);
+                let frame = w.finish(QMI_FLAG_REQUEST, txn, QMI_NAS_GET_SERVING_SYSTEM_REQ_V01);
+                self.modem_qmi.nas_sent = true;
+                self.send_qrtr_packet(bus, glink, pipe, QRTR_TYPE_DATA as u8, QRTR_NAS_CLIENT_PORT, ep.node, ep.port, frame)?;
+            }
+        }
+        if !self.modem_qmi.nas_sig_sent {
+            if let Some(ep) = self.lookup_service(QMI_NAS_SERVICE_ID) {
+                let mut w = QmiTlvWriter::new();
+                let txn = self.modem_qmi.txn_seq;
+                self.modem_qmi.txn_seq = self.modem_qmi.txn_seq.wrapping_add(1).max(1);
+                let frame = w.finish(QMI_FLAG_REQUEST, txn, QMI_NAS_GET_SIGNAL_INFO_REQ_V01);
+                self.modem_qmi.nas_sig_sent = true;
+                self.send_qrtr_packet(bus, glink, pipe, QRTR_TYPE_DATA as u8, QRTR_NAS_CLIENT_PORT, ep.node, ep.port, frame)?;
+            }
+        }
         Ok(())
+    }
+
+    pub fn send_loc_start_session<B: SmemHwBus>(
+        &mut self,
+        bus: &mut B,
+        glink: &mut GlinkNativeClient,
+        pipe: &mut GlinkSmemPipePair,
+    ) -> Result<(), IpcError> {
+        let ep = self.lookup_service(QMI_LOC_SERVICE_ID).ok_or(IpcError::QrtrServiceOffline)?;
+        let mut w = QmiTlvWriter::new();
+        w.push_u8(0x01, 1)?;          // session_id = 1
+        w.push_u32(0x10, 1)?;         // fix_recurrence = periodic (1)
+        let txn = self.modem_qmi.txn_seq;
+        self.modem_qmi.txn_seq = self.modem_qmi.txn_seq.wrapping_add(1).max(1);
+        let frame = w.finish(QMI_FLAG_REQUEST, txn, QMI_LOC_START_REQ_V02);
+        self.modem_qmi.loc_start_sent = true;
+        self.send_qrtr_packet(bus, glink, pipe, QRTR_TYPE_DATA as u8, QRTR_LOC_CLIENT_PORT, ep.node, ep.port, frame)
+    }
+
+    pub fn send_voice_dial_call<B: SmemHwBus>(
+        &mut self,
+        bus: &mut B,
+        glink: &mut GlinkNativeClient,
+        pipe: &mut GlinkSmemPipePair,
+        number: &str,
+    ) -> Result<(), IpcError> {
+        let ep = self.lookup_service(QMI_VOICE_SERVICE_ID).ok_or(IpcError::QrtrServiceOffline)?;
+        let digits = number.trim().as_bytes();
+        if digits.is_empty() || digits.len() > 80 {
+            return Err(IpcError::InvalidFrame);
+        }
+        let mut w = QmiTlvWriter::new();
+        w.push_tlv(0x01, digits)?;    // calling_number ASCII
+        w.push_u8(0x10, 0x00)?;       // call_type = VOICE (0x00)
+        let txn = self.modem_qmi.txn_seq;
+        self.modem_qmi.txn_seq = self.modem_qmi.txn_seq.wrapping_add(1).max(1);
+        let frame = w.finish(QMI_FLAG_REQUEST, txn, QMI_VOICE_DIAL_CALL_REQ_V02);
+        self.send_qrtr_packet(bus, glink, pipe, QRTR_TYPE_DATA as u8, QRTR_VOICE_CLIENT_PORT, ep.node, ep.port, frame)
+    }
+
+    pub fn send_voice_end_call<B: SmemHwBus>(
+        &mut self,
+        bus: &mut B,
+        glink: &mut GlinkNativeClient,
+        pipe: &mut GlinkSmemPipePair,
+        call_id: u8,
+    ) -> Result<(), IpcError> {
+        let ep = self.lookup_service(QMI_VOICE_SERVICE_ID).ok_or(IpcError::QrtrServiceOffline)?;
+        let mut w = QmiTlvWriter::new();
+        w.push_u8(0x01, call_id.max(1))?;
+        let txn = self.modem_qmi.txn_seq;
+        self.modem_qmi.txn_seq = self.modem_qmi.txn_seq.wrapping_add(1).max(1);
+        let frame = w.finish(QMI_FLAG_REQUEST, txn, QMI_VOICE_END_CALL_REQ_V02);
+        self.send_qrtr_packet(bus, glink, pipe, QRTR_TYPE_DATA as u8, QRTR_VOICE_CLIENT_PORT, ep.node, ep.port, frame)
+    }
+
+    pub fn send_wms_raw_sms<B: SmemHwBus>(
+        &mut self,
+        bus: &mut B,
+        glink: &mut GlinkNativeClient,
+        pipe: &mut GlinkSmemPipePair,
+        pdu: &[u8],
+    ) -> Result<(), IpcError> {
+        let ep = self.lookup_service(QMI_WMS_SERVICE_ID).ok_or(IpcError::QrtrServiceOffline)?;
+        if pdu.is_empty() || pdu.len() > 240 {
+            return Err(IpcError::InvalidFrame);
+        }
+        let mut raw_msg = [0u8; 244];
+        raw_msg[0] = 0x06; // WMS_MESSAGE_FORMAT_GW_PP (3GPP GSM/UMTS/LTE point-to-point)
+        raw_msg[1..3].copy_from_slice(&(pdu.len() as u16).to_le_bytes());
+        raw_msg[3..3 + pdu.len()].copy_from_slice(pdu);
+        let mut w = QmiTlvWriter::new();
+        w.push_tlv(0x01, &raw_msg[..3 + pdu.len()])?;
+        let txn = self.modem_qmi.txn_seq;
+        self.modem_qmi.txn_seq = self.modem_qmi.txn_seq.wrapping_add(1).max(1);
+        let frame = w.finish(QMI_FLAG_REQUEST, txn, QMI_WMS_RAW_SEND_REQ_V01);
+        self.send_qrtr_packet(bus, glink, pipe, QRTR_TYPE_DATA as u8, QRTR_WMS_CLIENT_PORT, ep.node, ep.port, frame)
     }
 }
 
@@ -3749,9 +4129,9 @@ pub struct ModemPilSession {
 }
 
 impl ModemPilSession {
-    const SEG_CHUNK_BYTES: usize = 64 * 1024;
-    const BSS_CHUNK_BYTES: usize = 256 * 1024;
-    const FLUSH_CHUNK_BYTES: usize = 512 * 1024;
+    const SEG_CHUNK_BYTES: usize = 256 * 1024;
+    const BSS_CHUNK_BYTES: usize = 1024 * 1024;
+    const FLUSH_CHUNK_BYTES: usize = 2048 * 1024;
 
     pub fn new(segments: &[(u16, u32, u32, u32, u32, u32)]) -> Self {
         let mut copy = [(0u16, 0u32, 0u32, 0u32, 0u32, u32::default()); 64];
@@ -4166,8 +4546,8 @@ fn smc_call_raw(fid: u64, arginfo: u64, a0: u64, a1: u64, a2: u64) -> Result<u64
             c = out(reg) smc_t0,
             options(nomem, nostack)
         );
-        let max_wait_ticks = smc_freq / 2; // 500 ms limit for TZ RSA + MSS auth/reset retries
-        for _ in 0..4096 {
+        let max_wait_ticks = smc_freq.saturating_mul(3); // Up to 3 s for TZ RSA + MSS auth/reset retries
+        for retry_idx in 0..65_536usize {
             LAST_PIL_SMC_FID.store(cur_fid, Ordering::Release);
             let ret0: i64;
             let ret1: u64;
@@ -4206,6 +4586,9 @@ fn smc_call_raw(fid: u64, arginfo: u64, a0: u64, a1: u64, a2: u64) -> Result<u64
                 return Ok(ret1);
             }
             if ret0 == 1 {
+                if (retry_idx & 0x3F) == 0 {
+                    crate::hal::platform::qcom_watchdog::pet();
+                }
                 if max_wait_ticks > 0 {
                     let now_c: u64;
                     core::arch::asm!("mrs {}, cntpct_el0", out(reg) now_c, options(nomem, nostack));
@@ -5712,5 +6095,253 @@ mod tests {
         qrtr.ingest_packet(&mk(0x200B, QRTR_UIM_CLIENT_PORT, &raw_uim), &mut ipc).unwrap();
         assert!(qrtr.modem_qmi.uim_ok);
         assert_eq!(qrtr.modem_qmi.sim_slots_present, 1);
+    }
+
+    #[test]
+    fn glink_skips_pre_open_non_ipcrtr_channels_and_isolates_intents() {
+        let mut bus = MockSmemBus::new_with_modem_part(0x4000, 0x2_0000);
+        let mut pipe = GlinkSmemPipePair::attach_or_alloc(&mut bus, 0x4000, 0x2_0000, 1024).unwrap();
+        let rx_span = alloc_private_smem_item(&mut bus, 0x4000, 0x2_0000, SMEM_ITEM_GLINK_RX_FIFO, 1024).unwrap();
+        pipe.resolve_rx_fifo(&bus).unwrap();
+
+        let write_rx = |b: &mut MockSmemBus, off: usize, bytes: &[u8]| {
+            b.write_bytes(rx_span.offset + off, bytes).unwrap();
+            let aligned = align8(bytes.len());
+            off + aligned
+        };
+
+        // 1. Modem opens DIAG (cid=7), sends 2 RX intents for cid=7, sends TX_DATA on cid=7 BEFORE IPCRTR opens
+        let mut pos = 0usize;
+        let mut f = [0u8; 24];
+        f[0..2].copy_from_slice(&GLINK_CMD_OPEN.to_le_bytes());
+        f[2..4].copy_from_slice(&7u16.to_le_bytes());
+        f[4..8].copy_from_slice(&5u32.to_le_bytes());
+        f[8..13].copy_from_slice(b"DIAG\0");
+        pos = write_rx(&mut bus, pos, &f[..16]);
+
+        f.fill(0);
+        f[0..2].copy_from_slice(&GLINK_CMD_RX_INTENT.to_le_bytes());
+        f[2..4].copy_from_slice(&7u16.to_le_bytes());
+        f[4..8].copy_from_slice(&1u32.to_le_bytes());
+        f[8..12].copy_from_slice(&512u32.to_le_bytes());
+        f[12..16].copy_from_slice(&701u32.to_le_bytes());
+        pos = write_rx(&mut bus, pos, &f[..16]);
+
+        f.fill(0);
+        f[0..2].copy_from_slice(&GLINK_CMD_TX_DATA.to_le_bytes());
+        f[2..4].copy_from_slice(&7u16.to_le_bytes());
+        f[4..8].copy_from_slice(&1u32.to_le_bytes());
+        f[8..12].copy_from_slice(&4u32.to_le_bytes());
+        f[16..20].copy_from_slice(b"DIAG");
+        pos = write_rx(&mut bus, pos, &f[..20]);
+
+        // 2. Modem opens IPCRTR (cid=9) and advertises intent iid=901 (size=2048)
+        f.fill(0);
+        f[0..2].copy_from_slice(&GLINK_CMD_OPEN.to_le_bytes());
+        f[2..4].copy_from_slice(&9u16.to_le_bytes());
+        f[4..8].copy_from_slice(&7u32.to_le_bytes());
+        f[8..15].copy_from_slice(b"IPCRTR\0");
+        pos = write_rx(&mut bus, pos, &f[..16]);
+
+        f.fill(0);
+        f[0..2].copy_from_slice(&GLINK_CMD_RX_INTENT.to_le_bytes());
+        f[2..4].copy_from_slice(&9u16.to_le_bytes());
+        f[4..8].copy_from_slice(&1u32.to_le_bytes());
+        f[8..12].copy_from_slice(&2048u32.to_le_bytes());
+        f[12..16].copy_from_slice(&901u32.to_le_bytes());
+        pos = write_rx(&mut bus, pos, &f[..16]);
+
+        bus.write_u32(pipe.desc_off + 8, 0).unwrap();
+        bus.write_u32(pipe.desc_off + 12, pos as u32).unwrap();
+
+        let mut glink = GlinkNativeClient::new();
+        glink.version_negotiated = true;
+        glink.local_open = true;
+        glink.local_open_ack = true;
+        let frames = glink.poll_rx(&mut bus, &mut pipe, 16, |_| {}).expect("non-blocking multi-channel rx");
+        assert!(frames >= 4);
+        assert!(glink.is_channel_open());
+        assert_eq!(glink.rcid, 9);
+        // Taking TX intent must select IPCRTR iid=901, NOT pre-open DIAG iid=701!
+        assert_eq!(glink.take_remote_intent(64), Some((901, 2048)));
+    }
+
+    #[test]
+    fn qmi_loc_position_report_decodes_ieee754_coordinates_pure_integer() {
+        let lat_bits = 12.9716f64.to_bits();
+        let lon_bits = (-77.5946f64).to_bits();
+        let unc_bits = 12.0f32.to_bits();
+        let alt_bits = 920.5f32.to_bits();
+
+        let mut w = QmiTlvWriter::new();
+        w.push_u32(0x01, 0).unwrap(); // SUCCESS
+        w.push_u8(0x02, 1).unwrap();
+        w.push_tlv(0x03, &lat_bits.to_le_bytes()).unwrap();
+        w.push_tlv(0x04, &lon_bits.to_le_bytes()).unwrap();
+        w.push_tlv(0x05, &unc_bits.to_le_bytes()).unwrap();
+        w.push_tlv(0x07, &alt_bits.to_le_bytes()).unwrap();
+        w.push_u64(0x16, 1_700_000_123_000).unwrap();
+        let pkt = w.finish(QMI_FLAG_INDICATION, 1, QMI_LOC_EVENT_POSITION_REPORT_IND_V02);
+
+        let mut cli = ModemTelemetryQmiClient::new();
+        cli.handle_qmi_rx(QRTR_LOC_CLIENT_PORT, pkt).unwrap();
+        assert!(cli.loc_fix.valid);
+        assert!((cli.loc_fix.lat_e6 - 12_971_600).abs() <= 2);
+        assert!((cli.loc_fix.lon_e6 - (-77_594_600)).abs() <= 2);
+        assert_eq!(cli.loc_fix.hor_unc_m, 12);
+        assert_eq!(cli.loc_fix.alt_m_tenths, 9205);
+        assert_eq!(cli.loc_fix.timestamp_sec, 1_700_000_123);
+    }
+
+    #[test]
+    fn qmi_nas_voice_and_wms_responses_decode_cleanly() {
+        let mut cli = ModemTelemetryQmiClient::new();
+
+        let mut w_nas = QmiTlvWriter::new();
+        w_nas.push_u32(0x02, 0).unwrap();
+        w_nas.push_tlv(0x01, &[1, 1, 1, 1, 0]).unwrap(); // Registered
+        cli.handle_qmi_rx(QRTR_NAS_CLIENT_PORT, w_nas.finish(QMI_FLAG_RESPONSE, 2, QMI_NAS_GET_SERVING_SYSTEM_REQ_V01)).unwrap();
+        assert!(cli.nas_ok);
+        assert_eq!(cli.nas_reg_state, 1);
+
+        let mut w_sig = QmiTlvWriter::new();
+        w_sig.push_u32(0x02, 0).unwrap();
+        w_sig.push_tlv(0x14, &[(-73i8) as u8, 0, 0, 0, 0, 0]).unwrap();
+        cli.handle_qmi_rx(QRTR_NAS_CLIENT_PORT, w_sig.finish(QMI_FLAG_RESPONSE, 3, QMI_NAS_GET_SIGNAL_INFO_REQ_V01)).unwrap();
+        assert_eq!(cli.nas_rssi_dbm, Some(-73));
+
+        let mut w_v = QmiTlvWriter::new();
+        w_v.push_u32(0x02, 0).unwrap();
+        w_v.push_u8(0x10, 4).unwrap();
+        cli.handle_qmi_rx(QRTR_VOICE_CLIENT_PORT, w_v.finish(QMI_FLAG_RESPONSE, 4, QMI_VOICE_DIAL_CALL_REQ_V02)).unwrap();
+        assert_eq!(cli.voice_last_call_id, 4);
+
+        let mut w_wms = QmiTlvWriter::new();
+        w_wms.push_u32(0x02, 0).unwrap();
+        w_wms.push_tlv(0x01, &42u16.to_le_bytes()).unwrap();
+        cli.handle_qmi_rx(QRTR_WMS_CLIENT_PORT, w_wms.finish(QMI_FLAG_RESPONSE, 5, QMI_WMS_RAW_SEND_REQ_V01)).unwrap();
+        assert_eq!(cli.wms_last_msg_id, 42);
+    }
+
+    #[test]
+    fn qrtr_qmi_loc_voice_and_wms_tx_packets_verify_layout() {
+        let mut bus = MockSmemBus::new_with_modem_part(0x4000, 0x2_0000);
+        let mut pipe = GlinkSmemPipePair::attach_or_alloc(&mut bus, 0x4000, 0x2_0000, 4096).unwrap();
+        let rx_span = alloc_private_smem_item(&mut bus, 0x4000, 0x2_0000, SMEM_ITEM_GLINK_RX_FIFO, 4096).unwrap();
+        pipe.resolve_rx_fifo(&bus).unwrap();
+
+        let desc_off = pipe.desc_off;
+        let rx_off = rx_span.offset;
+        let mut glink = GlinkNativeClient::new();
+        glink.version_negotiated = true;
+        glink.local_open = true;
+        glink.local_open_ack = true;
+        glink.rcid = 9;
+
+        // Provide open + RX intents on IPCRTR cid=9
+        let mut pos = 0usize;
+        let mut open = [0u8; 16];
+        open[0..2].copy_from_slice(&GLINK_CMD_OPEN.to_le_bytes());
+        open[2..4].copy_from_slice(&9u16.to_le_bytes());
+        open[4..8].copy_from_slice(&7u32.to_le_bytes());
+        open[8..15].copy_from_slice(b"IPCRTR\0");
+        bus.write_bytes(rx_off + pos, &open).unwrap();
+        pos += 16;
+
+        let mut intents = [0u8; 8 + 4 * 8];
+        intents[0..2].copy_from_slice(&GLINK_CMD_RX_INTENT.to_le_bytes());
+        intents[2..4].copy_from_slice(&9u16.to_le_bytes());
+        intents[4..8].copy_from_slice(&4u32.to_le_bytes());
+        for i in 0..4 {
+            let o = 8 + i * 8;
+            intents[o..o + 4].copy_from_slice(&512u32.to_le_bytes());
+            intents[o + 4..o + 8].copy_from_slice(&((100 + i) as u32).to_le_bytes());
+        }
+        bus.write_bytes(rx_off + pos, &intents).unwrap();
+        pos += intents.len();
+        bus.write_u32(desc_off + 12, pos as u32).unwrap();
+
+        glink.poll_rx(&mut bus, &mut pipe, 8, |_| {}).unwrap();
+        assert!(glink.is_channel_open());
+
+        let mut qrtr = QrtrRouterClient::new(0x9750_0000, 0x0018_0000);
+        let mut ipc = ModemWlanIpcState::unprobed();
+
+        // Fail closed when LOC/VOICE/WMS QRTR servers are not registered
+        assert_eq!(qrtr.send_loc_start_session(&mut bus, &mut glink, &mut pipe), Err(IpcError::QrtrServiceOffline));
+        assert_eq!(qrtr.send_voice_dial_call(&mut bus, &mut glink, &mut pipe, "+919876543210"), Err(IpcError::QrtrServiceOffline));
+        assert_eq!(qrtr.send_wms_raw_sms(&mut bus, &mut glink, &mut pipe, &[0x00, 0x11, 0x00]), Err(IpcError::QrtrServiceOffline));
+
+        // Advertise LOC (0x10), VOICE (0x09), and WMS (0x05) via QRTR_TYPE_NEW_SERVER
+        for &(svc_id, port) in &[
+            (QMI_LOC_SERVICE_ID, 0x2010u32),
+            (QMI_VOICE_SERVICE_ID, 0x2009u32),
+            (QMI_WMS_SERVICE_ID, 0x2005u32),
+        ] {
+            let mut ns = [0u8; 52];
+            QrtrPacketHeader {
+                version: 1,
+                pkt_type: QRTR_TYPE_NEW_SERVER as u8,
+                src_node: QRTR_MODEM_NODE_ID,
+                src_port: QRTR_PORT_CTRL,
+                size: 20,
+                dst_node: QRTR_LOCAL_NODE_ID,
+                dst_port: QRTR_PORT_CTRL,
+            }
+            .encode(&mut ns)
+            .unwrap();
+            ns[32..36].copy_from_slice(&QRTR_TYPE_NEW_SERVER.to_le_bytes());
+            ns[36..40].copy_from_slice(&svc_id.to_le_bytes());
+            ns[40..44].copy_from_slice(&1u32.to_le_bytes());
+            ns[44..48].copy_from_slice(&QRTR_MODEM_NODE_ID.to_le_bytes());
+            ns[48..52].copy_from_slice(&port.to_le_bytes());
+            qrtr.ingest_packet(&ns, &mut ipc).unwrap();
+        }
+
+        let tx_fifo_off = pipe.tx_fifo_off;
+        let read_last_tx_frame = |b: &MockSmemBus, before_head: u32| -> Vec<u8> {
+            let after_head = b.read_u32(desc_off + 4).unwrap();
+            assert!(after_head > before_head);
+            let mut raw = vec![0u8; (after_head - before_head) as usize];
+            b.read_bytes(tx_fifo_off + before_head as usize, &mut raw).unwrap();
+            raw
+        };
+
+        // 1. QMI_LOC_START_REQ_V02 (0x0022)
+        let h0 = bus.read_u32(desc_off + 4).unwrap();
+        qrtr.send_loc_start_session(&mut bus, &mut glink, &mut pipe).unwrap();
+        let f_loc = read_last_tx_frame(&bus, h0);
+        let qmi_loc = &f_loc[16 + 32..];
+        assert_eq!(u16::from_le_bytes([f_loc[0], f_loc[1]]), GLINK_CMD_TX_DATA);
+        assert_eq!(u16::from_le_bytes([qmi_loc[3], qmi_loc[4]]), QMI_LOC_START_REQ_V02);
+        assert!(qrtr.modem_qmi.loc_start_sent);
+
+        // 2. QMI_VOICE_DIAL_CALL_REQ_V02 (0x0020)
+        let h1 = bus.read_u32(desc_off + 4).unwrap();
+        qrtr.send_voice_dial_call(&mut bus, &mut glink, &mut pipe, "+919876543210").unwrap();
+        let f_dial = read_last_tx_frame(&bus, h1);
+        let qmi_dial = &f_dial[16 + 32..];
+        assert_eq!(u16::from_le_bytes([qmi_dial[3], qmi_dial[4]]), QMI_VOICE_DIAL_CALL_REQ_V02);
+        assert!(qmi_dial[7..].windows(13).any(|w| w == b"+919876543210"));
+
+        // 3. QMI_VOICE_END_CALL_REQ_V02 (0x0021)
+        let h2 = bus.read_u32(desc_off + 4).unwrap();
+        qrtr.send_voice_end_call(&mut bus, &mut glink, &mut pipe, 7).unwrap();
+        let f_end = read_last_tx_frame(&bus, h2);
+        let qmi_end = &f_end[16 + 32..];
+        assert_eq!(u16::from_le_bytes([qmi_end[3], qmi_end[4]]), QMI_VOICE_END_CALL_REQ_V02);
+        assert_eq!(&qmi_end[7..11], &[0x01, 1, 0, 7]);
+
+        // 4. QMI_WMS_RAW_SEND_REQ_V01 (0x0020) with GW_PP (0x06) + PDU len + bytes
+        let h3 = bus.read_u32(desc_off + 4).unwrap();
+        let sample_pdu = [0x00u8, 0x11, 0x00, 0x0A, 0x81, 0x98, 0x76, 0x54, 0x32, 0x10];
+        qrtr.send_wms_raw_sms(&mut bus, &mut glink, &mut pipe, &sample_pdu).unwrap();
+        let f_wms = read_last_tx_frame(&bus, h3);
+        let qmi_wms = &f_wms[16 + 32..];
+        assert_eq!(u16::from_le_bytes([qmi_wms[3], qmi_wms[4]]), QMI_WMS_RAW_SEND_REQ_V01);
+        assert_eq!(qmi_wms[7], 0x01); // raw_message_data TLV
+        assert_eq!(qmi_wms[10], 0x06); // WMS_MESSAGE_FORMAT_GW_PP
+        assert_eq!(u16::from_le_bytes([qmi_wms[11], qmi_wms[12]]) as usize, sample_pdu.len());
+        assert_eq!(&qmi_wms[13..13 + sample_pdu.len()], &sample_pdu);
     }
 }

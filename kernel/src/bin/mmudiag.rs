@@ -61,6 +61,9 @@ pub mod sync;
 pub mod syscall;
 #[path = "../task/mod.rs"]
 pub mod task;
+#[forbid(unsafe_code)]
+#[path = "../services/mod.rs"]
+pub mod services;
 #[path = "../telemetry/mod.rs"]
 pub mod telemetry;
 #[path = "../time.rs"]

@@ -107,9 +107,19 @@ pub const REVID_TYPE: u8 = 0x04;
 pub const REVID_SUBTYPE: u8 = 0x05;
 
 /// `rtc-pm8xxx.c` / `qpnp-rtc.c` peripheral register offsets.
+pub const QPNP_RTC_ALARM_DATA_REG: u8 = 0x40;
 pub const QPNP_RTC_CTRL_REG: u8 = 0x46;
 pub const QPNP_RTC_CTRL_ENABLE_BIT: u8 = 1 << 7;
+pub const QPNP_RTC_ALARM_CTRL1_REG: u8 = 0x46;
+pub const QPNP_RTC_ALARM_ENABLE_BIT: u8 = 1 << 7;
 pub const QPNP_RTC_READ_REG: u8 = 0x48;
+
+/// Encodes 32-bit QPNP RTC alarm counter (`0x40..0x43`) and `ALARM_EN_CTL (0x46)`.
+pub const fn encode_rtc_alarm_data_and_ctl(alarm_secs: u32, enable: bool) -> ([u8; 4], u8) {
+    let data = alarm_secs.to_le_bytes();
+    let ctl = if enable { QPNP_RTC_ALARM_ENABLE_BIT } else { 0 };
+    (data, ctl)
+}
 
 // ─── Core Types & Helpers ─────────────────────────────────────────────────────
 
@@ -293,7 +303,8 @@ impl SpmiWriteCapability {
             (5, PID_QPNP_WLED_CTRL | PID_QPNP_WLED_SINK | PID_QPNP_LCDB) => true,
             // PM6150 Vibrator LDO (`0x153`)
             (1, PID_QPNP_VIB_LDO) => true,
-            // PM6150 QG / VADC (`0x048`/`0x248`/`0x031`/`0x231`) & SMB5 (`0x210..=0x217`)
+            // PM6150 QG / VADC (`0x048`/`0x248`/`0x031`/`0x231`), QPNP RTC ALARM (`0x061`) & SMB5 (`0x210..=0x217`)
+            (0, PID_QPNP_RTC_ALARM) => true,
             (0 | 2, PID_QPNP_QG | PID_QPNP_VADC) => true,
             (2, 0x10..=0x17) => true,
             // PM6150L VADC (`0x431`)
@@ -1099,5 +1110,11 @@ mod tests {
         assert!(SpmiWriteCapability::acquire_for_peripheral(5, PID_QPNP_WLED_CTRL).is_ok());
         assert!(SpmiWriteCapability::acquire_for_peripheral(5, PID_QPNP_WLED_SINK).is_ok());
         assert!(SpmiWriteCapability::acquire_for_peripheral(1, PID_QPNP_VIB_LDO).is_ok());
+        assert!(SpmiWriteCapability::acquire_for_peripheral(0, PID_QPNP_RTC_ALARM).is_ok());
+        assert_eq!(
+            encode_rtc_alarm_data_and_ctl(0x1122_3344, true),
+            ([0x44, 0x33, 0x22, 0x11], QPNP_RTC_ALARM_ENABLE_BIT)
+        );
+        assert_eq!(encode_rtc_alarm_data_and_ctl(0, false), ([0, 0, 0, 0], 0));
     }
 }

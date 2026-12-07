@@ -1046,7 +1046,7 @@ impl UfsHanoipBlockDevice {
             return Err(UfsError::UnmappedMmio);
         }
 
-        super::hanoip_display::boot_trace_step(5, "05: UFS -> PROBE RESIL", 140);
+        super::qcom_watchdog::pet();
         let mut rep = probe_ufs_and_resilience();
         if !rep.sp74_passed {
             self.ownership_verdict = rep.ownership_verdict;
@@ -1057,7 +1057,7 @@ impl UfsHanoipBlockDevice {
             return Err(UfsError::ClockGated);
         }
 
-        super::hanoip_display::boot_trace_step(6, "06: UFS -> ALLOC DMA", 140);
+        super::qcom_watchdog::pet();
         let dma_frame = crate::mm::FRAME_ALLOCATOR
             .lock()
             .alloc_frame()
@@ -1165,7 +1165,7 @@ impl UfsHanoipBlockDevice {
         self.ctrl_dma_phys = dma_phys;
         self.ownership_verdict = verdict;
         *self.ctrl.lock() = Some(ctrl);
-        super::hanoip_display::boot_trace_step(7, "07: UFS -> CTRL NOP OK", 140);
+        super::qcom_watchdog::pet();
         rep.ownership_verdict = verdict;
         rep.queue_ownership = UfsQueueOwnership::IndOsOwnedActive;
         rep.reg_utrlba = (dma_phys & 0xFFFF_FFFF) as u32;
@@ -1240,7 +1240,7 @@ impl UfsHanoipBlockDevice {
         let verdict = ctrl.ownership_verdict();
         let dma_phys = self.ctrl_dma_phys;
         drop(guard_ctrl);
-        super::hanoip_display::boot_trace_step(8, "08: UFS -> GPT RW ARMED", 140);
+        super::qcom_watchdog::pet();
 
         self.lun = target_lun;
         self.capacity = Some(cap_info);

@@ -31,6 +31,7 @@ pub mod smp;
 pub mod sync;
 pub mod syscall;
 pub mod task;
+pub mod services;
 pub mod telemetry;
 pub mod time;
 #[forbid(unsafe_code)]
@@ -160,6 +161,18 @@ pub extern "C" fn kernel_main_higher_half(kernel_root: usize) -> ! {
     let _ = time::init_wall_clock();
     // Re-verify watchdog disarm in higher-half direct map
     if PLATFORM == "hanoip" {
+        let plan = mm::HARDWARE_INVENTORY.lock().memory_plan;
+        let active_fb = hal::platform::display_panel::detect_active_scanout_fb();
+        let rsnap = hal::platform::ramoops::init_hanoip(plan.fb_start, plan.fb_end, active_fb);
+        logger::register_ramoops_sink(hal::platform::ramoops::record_line);
+        hal::platform::ramoops::record_line(
+            "BOOT",
+            if rsnap.prev_panic {
+                "warm reboot after panic (last_kmsg preserved)"
+            } else {
+                "hanoip higher-half boot"
+            },
+        );
         hal::platform::qcom_watchdog::disable();
         // SP-71B: Strictly read-only GICv3 CPU preflight and GICD/GICR hardware identification.
         drivers::gicv3::run_readonly_identification();

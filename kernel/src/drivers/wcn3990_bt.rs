@@ -54,6 +54,7 @@ pub const HCI_VS_EDL_PATCH_CMD: u16 = 0xFC00;
 pub const EDL_PATCH_GETVER_REQ: u8 = 0x19;
 pub const EDL_PATCH_TLV_REQ: u8 = 0x1E;
 pub const EDL_GET_BUILD_INFO_REQ: u8 = 0x20;
+pub const EDL_PATCH_CONFIG_CMD: u8 = 0x28;
 pub const EDL_CMD_REQ_RES_EVT: u8 = 0x00;
 pub const EDL_PATCH_VER_RES_EVT: u8 = 0x02;
 pub const MAX_SIZE_PER_TLV_SEGMENT: usize = 243;
@@ -472,7 +473,7 @@ impl<'a> BtUartTransport for GeniSe3BtTransport<'a> {
     }
 
     fn enable_cts_if_clear(&mut self) {
-        if self.uart.is_cts_clear() {
+        if self.uart.wait_cts_clear_ms(10) {
             self.uart.set_cts_flow_control(true);
         }
     }
@@ -526,7 +527,7 @@ impl BtUartTransport for OwnedGeniSe3BtTransport {
     }
 
     fn enable_cts_if_clear(&mut self) {
-        if self.uart.is_cts_clear() {
+        if self.uart.wait_cts_clear_ms(10) {
             self.uart.set_cts_flow_control(true);
         }
     }
@@ -1045,16 +1046,43 @@ impl<T: BtUartTransport> Wcn3990BtController<T> {
         Ok(Some(self.edl_soc_id))
     }
 
+    pub fn start_edl_patch_config_nb(&mut self) -> Result<(), BtHwError> {
+        self.clear_rx_stream();
+        self.send_hci_cmd_no_wait(HCI_VS_EDL_PATCH_CMD, &[EDL_PATCH_CONFIG_CMD, 0x01, 0x00, 0x00, 0x00])
+    }
+
+    pub fn poll_edl_patch_config_rsp_nb(&mut self) -> Result<Option<bool>, BtHwError> {
+        let mut evt = [0u8; 260];
+        match self.poll_cmd_response_nb(HCI_VS_EDL_PATCH_CMD, true, &mut evt) {
+            Ok(Some(_)) => {
+                self.last_error = None;
+                self.last_err_sub = 0;
+                self.last_evt_hdr = 0;
+                Ok(Some(true))
+            }
+            Ok(None) => Ok(None),
+            Err(BtHwError::HciCommandFailed(code)) if matches!(code, 0x01 | 0x0C | 0x11 | 0x12) => {
+                self.last_error = None;
+                self.last_err_sub = 0;
+                self.last_evt_hdr = 0;
+                Ok(Some(false))
+            }
+            Err(e) => Err(e),
+        }
+    }
+
     pub fn start_switch_baud_3mbps_nb(&mut self) -> Result<bool, BtHwError> {
         self.clear_rx_stream();
         self.transport.set_cts_flow_control(false);
         self.transport.set_manual_rfr(true);
         self.send_hci_cmd_no_wait(HCI_VS_SET_BAUDRATE, &[QCA_BAUDRATE_3000000])?;
         #[cfg(all(not(test), target_arch = "aarch64"))]
-        bt_delay_ms(2);
+        bt_delay_ms(5);
         let ok = self.transport.set_baud_rate_hz(3_000_000);
         self.transport.set_manual_rfr(false);
-        self.transport.enable_cts_if_clear();
+        if ok {
+            self.transport.enable_cts_if_clear();
+        }
         Ok(ok)
     }
 
@@ -1071,9 +1099,22 @@ impl<T: BtUartTransport> Wcn3990BtController<T> {
                         continue;
                     }
                     if n >= 7 && evt[1] == HCI_EVT_COMMAND_COMPLETE {
-                        return Ok(Some(evt[6] == 0));
+                        let ok = evt[6] == 0;
+                        if ok {
+                            self.transport.enable_cts_if_clear();
+                        }
+                        return Ok(Some(ok));
                     }
                     if n >= 4 && evt[1] == HCI_EVT_VENDOR {
+                        // Drain optional companion CC for 0xFC48 if controller emits both VSE and CC.
+                        self.drain_rx_nb();
+                        if self.rx_len >= 7 && self.rx_buf[0] == H4_EVT && self.rx_buf[1] == HCI_EVT_COMMAND_COMPLETE {
+                            let cc_len = 3 + self.rx_buf[2] as usize;
+                            if cc_len <= self.rx_len && u16::from_le_bytes([self.rx_buf[4], self.rx_buf[5]]) == HCI_VS_SET_BAUDRATE {
+                                self.shift_rx_prefix(cc_len);
+                            }
+                        }
+                        self.transport.enable_cts_if_clear();
                         return Ok(Some(true));
                     }
                 }
@@ -1769,6 +1810,77 @@ impl<T: BtUartTransport> Wcn3990BtController<T> {
         self.finish_nvm_and_hci_init(nvm_bin, seeded_bd_addr, oper_baud_code, switched_3mbps, extended_hci_init)
     }
 
+    fn inspect_buffered_edl_errors(&mut self) -> Result<(), BtHwError> {
+        let mut pos = 0usize;
+        while pos + 3 <= self.rx_len {
+            if self.rx_buf[pos] != H4_EVT {
+                break;
+            }
+            let total = 3 + self.rx_buf[pos + 2] as usize;
+            if pos + total > self.rx_len {
+                break;
+            }
+            let ev_type = self.rx_buf[pos + 1];
+            if ev_type == HCI_EVT_HARDWARE_ERROR && self.rx_buf[pos + 2] >= 1 {
+                let hw_err = self.rx_buf[pos + 3];
+                let mut frame = [0u8; 16];
+                let cp = total.min(frame.len());
+                frame[..cp].copy_from_slice(&self.rx_buf[pos..pos + cp]);
+                self.shift_rx_prefix(pos + total);
+                self.record_evt_err(hw_err, &frame[..cp]);
+                self.handle_remote_restart();
+                self.last_error = Some(BtHwError::HciCommandFailed(hw_err));
+                return Err(BtHwError::HciCommandFailed(hw_err));
+            }
+            if ev_type == HCI_EVT_VENDOR {
+                if let Some(err) = Self::edl_exec_error_status(&self.rx_buf[pos..pos + total]) {
+                    let mut frame = [0u8; 32];
+                    let cp = total.min(frame.len());
+                    frame[..cp].copy_from_slice(&self.rx_buf[pos..pos + cp]);
+                    self.shift_rx_prefix(pos + total);
+                    self.record_evt_err(err, &frame[..cp]);
+                    self.last_error = Some(BtHwError::HciCommandFailed(err));
+                    return Err(BtHwError::HciCommandFailed(err));
+                }
+            } else if ev_type == HCI_EVT_COMMAND_COMPLETE && total >= 7 && self.rx_buf[pos + 6] != 0 {
+                let err = self.rx_buf[pos + 6];
+                let mut frame = [0u8; 16];
+                let cp = total.min(frame.len());
+                frame[..cp].copy_from_slice(&self.rx_buf[pos..pos + cp]);
+                self.shift_rx_prefix(pos + total);
+                self.record_evt_err(err, &frame[..cp]);
+                self.last_error = Some(BtHwError::HciCommandFailed(err));
+                return Err(BtHwError::HciCommandFailed(err));
+            } else if ev_type == HCI_EVT_COMMAND_STATUS && total >= 7 && self.rx_buf[pos + 3] != 0 {
+                let err = self.rx_buf[pos + 3];
+                let mut frame = [0u8; 16];
+                let cp = total.min(frame.len());
+                frame[..cp].copy_from_slice(&self.rx_buf[pos..pos + cp]);
+                self.shift_rx_prefix(pos + total);
+                self.record_evt_err(err, &frame[..cp]);
+                self.last_error = Some(BtHwError::HciCommandFailed(err));
+                return Err(BtHwError::HciCommandFailed(err));
+            }
+            pos += total;
+        }
+        // Prevent buffer overflow while keeping valid queued tail events intact.
+        if self.rx_len > 180 {
+            let mut drop_n = 0usize;
+            while drop_n + 3 <= self.rx_len && self.rx_buf[drop_n] == H4_EVT {
+                let total = 3 + self.rx_buf[drop_n + 2] as usize;
+                if drop_n + total > self.rx_len {
+                    break;
+                }
+                drop_n += total;
+                if self.rx_len - drop_n <= 128 {
+                    break;
+                }
+            }
+            self.shift_rx_prefix(drop_n);
+        }
+        Ok(())
+    }
+
     /// Streams up to `max_chunks` WCN3990 TLV segments (`0xFC00`, sub `0x1E`), advancing `offset` incrementally.
     /// Returns `Ok(true)` when the entire `tlv_blob` is uploaded, or `Ok(false)` if more chunks remain.
     pub fn upload_tlv_batch(
@@ -1794,17 +1906,22 @@ impl<T: BtUartTransport> Wcn3990BtController<T> {
             let is_last = *offset + chunk_len >= tlv_blob.len();
             if is_last || chunk_len < MAX_SIZE_PER_TLV_SEGMENT || self.tlv_dnld_mode == 0 || self.tlv_dnld_mode == 2 {
                 // `QCA_SKIP_EVT_NONE` (0), `QCA_SKIP_EVT_CC` (2), and final/short chunks require VSE ack.
-                self.send_hci_cmd_and_wait_opts(HCI_VS_EDL_PATCH_CMD, &params[..2 + chunk_len], &mut evt, true)?;
+                // Final TLV commit triggers patch verification/RAM jump on WCN3990; allow up to 800 ms.
+                let polls = if is_last { 8000 } else { 4000 };
+                self.send_hci_cmd_and_wait_polls(HCI_VS_EDL_PATCH_CMD, &params[..2 + chunk_len], &mut evt, true, polls)?;
             } else if self.tlv_dnld_mode == 1 {
                 // `QCA_SKIP_EVT_VSE` (1): skips trailing VSE; consume CC/CS per segment.
-                self.send_hci_cmd_and_wait_opts(HCI_VS_EDL_PATCH_CMD, &params[..2 + chunk_len], &mut evt, false)?;
+                self.send_hci_cmd_and_wait_polls(HCI_VS_EDL_PATCH_CMD, &params[..2 + chunk_len], &mut evt, false, 4000)?;
             } else {
                 // `QCA_SKIP_EVT_VSE_CC` (3): skips both CC/CS and VSE until final chunk.
                 self.drain_rx_nb();
+                self.inspect_buffered_edl_errors()?;
+                self.transport.enable_cts_if_clear();
                 self.send_hci_cmd_no_wait(HCI_VS_EDL_PATCH_CMD, &params[..2 + chunk_len])?;
                 #[cfg(not(test))]
-                bt_delay_us(200);
+                bt_delay_us(350);
                 self.drain_rx_nb();
+                self.inspect_buffered_edl_errors()?;
             }
             *offset += chunk_len;
             chunks += 1;
@@ -2800,6 +2917,40 @@ mod tests {
         assert_eq!(n2, 7);
         assert_eq!(evt[1], HCI_EVT_DISCONN_COMPLETE);
         assert_eq!(bt.acl_rx_discarded, 2);
+    }
+
+    #[test]
+    fn wcn3990_patch_config_and_mode3_intermediate_error_detection() {
+        let mut bt = Wcn3990BtController::new(MockBtUart::new(true));
+        // 1. Patch config CommandComplete(0x0E) -> Ok(Some(true))
+        bt.start_edl_patch_config_nb().unwrap();
+        bt.transport.push(&[H4_EVT, HCI_EVT_COMMAND_COMPLETE, 4, 1, 0x00, 0xFC, 0x00]);
+        assert_eq!(bt.poll_edl_patch_config_rsp_nb(), Ok(Some(true)));
+
+        // 2. Patch config CommandStatus + VSE(cresp=0x00, rtype=0x28) -> Ok(Some(true))
+        bt.start_edl_patch_config_nb().unwrap();
+        bt.transport.push(&[H4_EVT, HCI_EVT_COMMAND_STATUS, 4, 0x00, 1, 0x00, 0xFC]);
+        bt.transport.push(&[H4_EVT, HCI_EVT_VENDOR, 2, EDL_CMD_REQ_RES_EVT, EDL_PATCH_CONFIG_CMD]);
+        assert_eq!(bt.poll_edl_patch_config_rsp_nb(), Ok(Some(true)));
+
+        // 3. Patch config unsupported (status=0x01) -> Ok(Some(false)) cleanly
+        bt.start_edl_patch_config_nb().unwrap();
+        bt.transport.push(&[H4_EVT, HCI_EVT_COMMAND_COMPLETE, 4, 1, 0x00, 0xFC, 0x01]);
+        assert_eq!(bt.poll_edl_patch_config_rsp_nb(), Ok(Some(false)));
+
+        // 4. Intermediate error VSE during QCA_SKIP_EVT_VSE_CC (mode 3) detected on first chunk
+        let mut uart2 = MockBtUart::new(true);
+        uart2.push(&[H4_EVT, HCI_EVT_VENDOR, 3, EDL_CMD_REQ_RES_EVT, 0x04, 0x03]);
+        let mut tlv = [0xAAu8; 300];
+        let tl = ((296u32) << 8) | 0x01;
+        tlv[0..4].copy_from_slice(&tl.to_le_bytes());
+        tlv[14] = 3;
+        let mut bt2 = Wcn3990BtController::new(uart2);
+        let mut off = 0usize;
+        assert_eq!(
+            bt2.upload_tlv_batch(&tlv, &mut off, 1),
+            Err(BtHwError::HciCommandFailed(0x03))
+        );
     }
 }
 

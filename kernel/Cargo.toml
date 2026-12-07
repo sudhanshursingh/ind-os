@@ -20,3 +20,4 @@ path = "src/bin/mmudiag.rs"
 [features]
 default = []
 hardware_touch_upload = []
+hanoip_hw = []

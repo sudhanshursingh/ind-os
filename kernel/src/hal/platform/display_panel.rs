@@ -32,6 +32,7 @@ const MDSS_REG_HW_VERSION: usize = 0x0000;
 const MDP_REG_DISP_INTF_SEL: usize = 0x0004;
 #[cfg(not(test))]
 const DSI_REG_HW_VERSION: usize = 0x0000;
+#[cfg(not(test))]
 const DSI_REG_CTRL: usize = 0x0004;
 #[cfg(not(test))]
 const DSI_REG_STATUS: usize = 0x0008;
@@ -97,11 +98,51 @@ const WLED5_SINK_MOD_B_SYNC_BIT: u8 = 1 << 1;
 #[cfg(not(test))]
 const WLED4_SINK_SYNC_REG: u8 = 0x47;
 
-// SM7150 MDSS DPU SSPP source-address registers (inside `0x0AE0_0000..0x0AE8_8000`)
+// SM7150 MDSS DPU SDE v5 (`hanoip.dts`: vig=0x5000/0x7000, dma=0x25000/0x27000, lm=0x45000, intf1=0x6b800)
 #[cfg(not(test))]
-const MDP_SSPP_VIG0_SRC0_ADDR: usize = 0x0AE0_5014;
+const MDP_SSPP_VIG0_BASE: usize = 0x0AE0_5000;
 #[cfg(not(test))]
-const MDP_SSPP_DMA0_SRC0_ADDR: usize = 0x0AE2_5014;
+const MDP_SSPP_VIG1_BASE: usize = 0x0AE0_7000;
+#[cfg(not(test))]
+const MDP_SSPP_DMA0_BASE: usize = 0x0AE2_5000;
+#[cfg(not(test))]
+const MDP_SSPP_DMA1_BASE: usize = 0x0AE2_7000;
+#[cfg(not(test))]
+const MDP_LM0_BASE: usize = 0x0AE4_5000;
+#[cfg(not(test))]
+const MDP_INTF1_BASE: usize = 0x0AE6_B800;
+
+#[cfg(not(test))]
+const SSPP_SRC_SIZE_OFF: usize = 0x00;
+#[cfg(not(test))]
+const SSPP_IMG_SIZE_OFF: usize = 0x04;
+#[cfg(not(test))]
+const SSPP_SRC_XY_OFF: usize = 0x08;
+#[cfg(not(test))]
+const SSPP_OUT_SIZE_OFF: usize = 0x0C;
+#[cfg(not(test))]
+const SSPP_OUT_XY_OFF: usize = 0x10;
+#[cfg(not(test))]
+const SSPP_SRC0_ADDR_OFF: usize = 0x14;
+#[cfg(not(test))]
+const SSPP_SRC_YSTRIDE0_OFF: usize = 0x24;
+#[cfg(not(test))]
+const SSPP_SRC_FORMAT_OFF: usize = 0x30;
+#[cfg(not(test))]
+const LM_OUT_SIZE_OFF: usize = 0x04;
+#[cfg(not(test))]
+const INTF_DISPLAY_V_START_OFF: usize = 0x1C;
+#[cfg(not(test))]
+const INTF_DISPLAY_V_END_OFF: usize = 0x20;
+#[cfg(not(test))]
+const INTF_DISPLAY_HCTL_OFF: usize = 0x28;
+#[cfg(not(test))]
+const INTF_ACTIVE_HCTL_OFF: usize = 0x2C;
+
+#[cfg(not(test))]
+const MDP_SSPP_VIG0_SRC0_ADDR: usize = MDP_SSPP_VIG0_BASE + SSPP_SRC0_ADDR_OFF;
+#[cfg(not(test))]
+const MDP_SSPP_DMA0_SRC0_ADDR: usize = MDP_SSPP_DMA0_BASE + SSPP_SRC0_ADDR_OFF;
 
 /// Disambiguated panel backlight electrical/protocol control path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -396,6 +437,80 @@ pub static mut DISPLAY_PANEL_REPORT: DisplayPanelReport = DisplayPanelReport::em
 static DSI0_CMD_DMA_PADDR: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
 #[cfg(not(test))]
+/// Read-only SM7150 MDSS SDE v5 scanout pipe / Layer Mixer / INTF geometry telemetry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MdssScanoutGeometry {
+    pub probed: bool,
+    pub vig0_addr: u32,
+    pub vig0_src_size: u32,
+    pub vig0_img_size: u32,
+    pub vig0_src_xy: u32,
+    pub vig0_out_size: u32,
+    pub vig0_out_xy: u32,
+    pub vig0_ystride0: u32,
+    pub vig0_format: u32,
+    pub dma0_addr: u32,
+    pub dma0_src_size: u32,
+    pub dma0_img_size: u32,
+    pub dma0_src_xy: u32,
+    pub dma0_out_size: u32,
+    pub dma0_out_xy: u32,
+    pub dma0_ystride0: u32,
+    pub dma0_format: u32,
+    pub lm0_out_size: u32,
+    pub intf1_display_hctl: u32,
+    pub intf1_active_hctl: u32,
+    pub intf1_display_v_start: u32,
+    pub intf1_display_v_end: u32,
+    pub active_scanout_fb: usize,
+    pub shadow_fb_active: bool,
+    pub active_pipe_w: u16,
+    pub active_pipe_h: u16,
+    pub active_stride_bytes: u16,
+    pub active_src_format: u32,
+}
+
+impl MdssScanoutGeometry {
+    pub const fn empty() -> Self {
+        Self {
+            probed: false,
+            vig0_addr: 0,
+            vig0_src_size: 0,
+            vig0_img_size: 0,
+            vig0_src_xy: 0,
+            vig0_out_size: 0,
+            vig0_out_xy: 0,
+            vig0_ystride0: 0,
+            vig0_format: 0,
+            dma0_addr: 0,
+            dma0_src_size: 0,
+            dma0_img_size: 0,
+            dma0_src_xy: 0,
+            dma0_out_size: 0,
+            dma0_out_xy: 0,
+            dma0_ystride0: 0,
+            dma0_format: 0,
+            lm0_out_size: 0,
+            intf1_display_hctl: 0,
+            intf1_active_hctl: 0,
+            intf1_display_v_start: 0,
+            intf1_display_v_end: 0,
+            active_scanout_fb: 0x9c00_0000,
+            shadow_fb_active: false,
+            active_pipe_w: 1080,
+            active_pipe_h: 2460,
+            active_stride_bytes: 4320,
+            active_src_format: 0,
+        }
+    }
+}
+
+static mut MDSS_SCANOUT_GEOMETRY: MdssScanoutGeometry = MdssScanoutGeometry::empty();
+
+pub fn mdss_scanout_geometry() -> MdssScanoutGeometry {
+    unsafe { MDSS_SCANOUT_GEOMETRY }
+}
+
 pub fn display_panel_report() -> DisplayPanelReport {
     unsafe { DISPLAY_PANEL_REPORT }
 }
@@ -412,30 +527,101 @@ unsafe fn mmio_write(phys: usize, val: u32) {
     core::ptr::write_volatile((crate::mm::PHYS_DIRECT_MAP + phys) as *mut u32, val);
 }
 
+#[cfg(not(test))]
+pub fn probe_mdss_scanout_geometry() -> MdssScanoutGeometry {
+    if !super::hanoip_resources::is_mdss_full_mapped() {
+        return mdss_scanout_geometry();
+    }
+    // SAFETY: `is_mdss_full_mapped()` confirms `0x0AE0_0000..0x0AE8_8000` is mapped DEVICE_MMIO
+    // and we check GCC_DISP_HF_AXI_CBCR active bit before reading MDP registers.
+    unsafe {
+        let hf_axi = mmio_read(GCC_DISP_HF_AXI_CBCR);
+        if hf_axi == 0xFFFF_FFFF || (hf_axi & 0x8000_0000) != 0 {
+            return MDSS_SCANOUT_GEOMETRY;
+        }
+        let mut g = MDSS_SCANOUT_GEOMETRY;
+        g.probed = true;
+        g.vig0_src_size = mmio_read(MDP_SSPP_VIG0_BASE + SSPP_SRC_SIZE_OFF);
+        g.vig0_img_size = mmio_read(MDP_SSPP_VIG0_BASE + SSPP_IMG_SIZE_OFF);
+        g.vig0_src_xy = mmio_read(MDP_SSPP_VIG0_BASE + SSPP_SRC_XY_OFF);
+        g.vig0_out_size = mmio_read(MDP_SSPP_VIG0_BASE + SSPP_OUT_SIZE_OFF);
+        g.vig0_out_xy = mmio_read(MDP_SSPP_VIG0_BASE + SSPP_OUT_XY_OFF);
+        g.vig0_addr = mmio_read(MDP_SSPP_VIG0_BASE + SSPP_SRC0_ADDR_OFF);
+        g.vig0_ystride0 = mmio_read(MDP_SSPP_VIG0_BASE + SSPP_SRC_YSTRIDE0_OFF);
+        g.vig0_format = mmio_read(MDP_SSPP_VIG0_BASE + SSPP_SRC_FORMAT_OFF);
+
+        g.dma0_src_size = mmio_read(MDP_SSPP_DMA0_BASE + SSPP_SRC_SIZE_OFF);
+        g.dma0_img_size = mmio_read(MDP_SSPP_DMA0_BASE + SSPP_IMG_SIZE_OFF);
+        g.dma0_src_xy = mmio_read(MDP_SSPP_DMA0_BASE + SSPP_SRC_XY_OFF);
+        g.dma0_out_size = mmio_read(MDP_SSPP_DMA0_BASE + SSPP_OUT_SIZE_OFF);
+        g.dma0_out_xy = mmio_read(MDP_SSPP_DMA0_BASE + SSPP_OUT_XY_OFF);
+        g.dma0_addr = mmio_read(MDP_SSPP_DMA0_BASE + SSPP_SRC0_ADDR_OFF);
+        g.dma0_ystride0 = mmio_read(MDP_SSPP_DMA0_BASE + SSPP_SRC_YSTRIDE0_OFF);
+        g.dma0_format = mmio_read(MDP_SSPP_DMA0_BASE + SSPP_SRC_FORMAT_OFF);
+
+        g.lm0_out_size = mmio_read(MDP_LM0_BASE + LM_OUT_SIZE_OFF);
+        g.intf1_display_hctl = mmio_read(MDP_INTF1_BASE + INTF_DISPLAY_HCTL_OFF);
+        g.intf1_active_hctl = mmio_read(MDP_INTF1_BASE + INTF_ACTIVE_HCTL_OFF);
+        g.intf1_display_v_start = mmio_read(MDP_INTF1_BASE + INTF_DISPLAY_V_START_OFF);
+        g.intf1_display_v_end = mmio_read(MDP_INTF1_BASE + INTF_DISPLAY_V_END_OFF);
+
+        let is_fb = |a: u32| (0x9c00_0000..0x9e00_0000).contains(&a);
+        if g.vig0_out_size != 0 && is_fb(g.vig0_addr) {
+            g.active_pipe_w = (g.vig0_out_size & 0xFFFF) as u16;
+            g.active_pipe_h = (g.vig0_out_size >> 16) as u16;
+            g.active_stride_bytes = (g.vig0_ystride0 & 0xFFFF) as u16;
+            g.active_src_format = g.vig0_format;
+        } else if g.dma0_out_size != 0 && is_fb(g.dma0_addr) {
+            g.active_pipe_w = (g.dma0_out_size & 0xFFFF) as u16;
+            g.active_pipe_h = (g.dma0_out_size >> 16) as u16;
+            g.active_stride_bytes = (g.dma0_ystride0 & 0xFFFF) as u16;
+            g.active_src_format = g.dma0_format;
+        }
+        MDSS_SCANOUT_GEOMETRY = g;
+        g
+    }
+}
+
 /// Detect which physical splash framebuffer (`0x9c00_0000` vs `0x9d00_0000`) DPU SSPP scans.
 #[cfg(not(test))]
 pub fn detect_active_scanout_fb() -> usize {
     if !super::hanoip_resources::is_mdss_full_mapped() {
         return 0x9c00_0000;
     }
+    let g = probe_mdss_scanout_geometry();
     // SAFETY: `is_mdss_full_mapped()` verifies `0x0AE0_0000..0x0AE8_8000` is mapped DEVICE_MMIO.
+    let (vig1, dma1) = unsafe {
+        (
+            mmio_read(MDP_SSPP_VIG1_BASE + SSPP_SRC0_ADDR_OFF) as usize,
+            mmio_read(MDP_SSPP_DMA1_BASE + SSPP_SRC0_ADDR_OFF) as usize,
+        )
+    };
+    let vig0 = g.vig0_addr as usize;
+    let dma0 = g.dma0_addr as usize;
+    let detected = if vig0 == 0x9d00_0000 || dma0 == 0x9d00_0000 || vig1 == 0x9d00_0000 || dma1 == 0x9d00_0000 {
+        0x9d00_0000
+    } else if (0x9c00_0000..0x9d00_0000).contains(&dma0) && g.dma0_out_size != 0 {
+        dma0
+    } else if (0x9c00_0000..0x9d00_0000).contains(&vig0) && g.vig0_out_size != 0 {
+        vig0
+    } else {
+        0x9c00_0000
+    };
     unsafe {
-        let vig0 = mmio_read(MDP_SSPP_VIG0_SRC0_ADDR) as usize;
-        let dma0 = mmio_read(MDP_SSPP_DMA0_SRC0_ADDR) as usize;
-        if vig0 == 0x9d00_0000 || dma0 == 0x9d00_0000 {
-            0x9d00_0000
-        } else {
-            0x9c00_0000
-        }
+        MDSS_SCANOUT_GEOMETRY.active_scanout_fb = detected;
     }
+    detected
 }
 
 #[cfg(not(test))]
 pub fn set_shadow_buffer_active(active: bool, scanout_fb: usize) {
+    let _ = probe_mdss_scanout_geometry();
     // SAFETY: Updated from display core task.
     unsafe {
         DISPLAY_PANEL_REPORT.shadow_fb_active = active;
         DISPLAY_PANEL_REPORT.active_scanout_fb = scanout_fb;
+        MDSS_SCANOUT_GEOMETRY.shadow_fb_active = active;
+        MDSS_SCANOUT_GEOMETRY.active_scanout_fb = scanout_fb;
     }
 }
 

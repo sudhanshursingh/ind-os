@@ -3071,6 +3071,9 @@ pub fn run_verification_stages(kernel_root: usize) {
 
     // Stage 160: P0 Persistent IndOS Storage (VirtIO-MMIO + Fsck + IndFS WAL across Shutdown/Restart)
     run_persistent_os_storage_stage();
+
+    // Stage 161: ILE-01 Living Interface 2026 Live QEMU Runtime & Touch Validation
+    run_ile01_live_living_interface_verification();
 }
 
 struct BandPixelSurface<'a> {
@@ -3086,6 +3089,15 @@ impl<'a> crate::ui::PixelSurface for BandPixelSurface<'a> {
 
     fn height(&self) -> usize {
         crate::ui::HANOIP_HEIGHT
+    }
+
+    #[inline]
+    fn read_pixel(&self, x: usize, y: usize) -> Option<u32> {
+        if x < crate::ui::HANOIP_WIDTH && y >= self.y_offset && y < self.y_offset + self.band_h {
+            Some(0xFF00_0000 | self.buf[(y - self.y_offset) * crate::ui::HANOIP_WIDTH + x])
+        } else {
+            None
+        }
     }
 
     fn fill_rect(&mut self, x: usize, y: usize, w: usize, h: usize, color: u32) {
@@ -3749,5 +3761,335 @@ fn run_persistent_os_storage_stage() {
     stage_marker!(
         "160_PERSISTENT_OS_BOOT",
         "Durable VirtIO-BLK + IndFS WAL storage initialized and synced cleanly"
+    );
+}
+
+fn ile01_verify_and_tap(
+    ui: &mut crate::ui::IndosShellState,
+    action: crate::ui::UiAction,
+    snap: &crate::ui::shell::SystemSnapshot,
+) -> (u32, u32) {
+    use crate::ui::shell::{
+        evaluate_shell_refresh, handle_pointer_input, hit_test_targets, layout_targets,
+        PointerInputKind,
+    };
+
+    let targets = layout_targets(ui);
+    let sl = targets.slice();
+    let idx = sl
+        .iter()
+        .position(|t| t.action == action && t.role != crate::ui::shell::UiRole::StatusBarPull)
+        .or_else(|| sl.iter().position(|t| t.action == action))
+        .expect("ILE-01 expected interactive target missing from layout_targets");
+    let tgt = sl[idx];
+    let (cx, cy) = tgt.center();
+    let hit = hit_test_targets(sl, cx, cy).expect("ILE-01 center must hit target");
+    assert_eq!(sl[hit].action, action, "ILE-01 target shadowed at ({}, {})", cx, cy);
+
+    let mut noop = || {};
+    handle_pointer_input(ui, cx, cy, PointerInputKind::Down, true, false, &mut noop);
+    handle_pointer_input(ui, cx, cy, PointerInputKind::Up, true, false, &mut noop);
+    ui.last_mono_ms = ui.last_mono_ms.saturating_add(300);
+    let _ = evaluate_shell_refresh(ui, false, false, false, false);
+    let _ = snap;
+    (cx, cy)
+}
+
+fn ile01_assert_screen_targets(ui: &crate::ui::IndosShellState) -> usize {
+    use crate::ui::shell::{hit_test_targets, layout_targets, ShellScreen, UiRole};
+
+    let targets = layout_targets(ui);
+    assert!(!targets.has_overflow(), "UiTarget overflow on screen {:?}", ui.screen);
+    let sl = targets.slice();
+    for (idx, t) in sl.iter().enumerate() {
+        assert!(t.w > 0 && t.h > 0, "Zero-size target {} on {:?}", t.label, ui.screen);
+        assert!(
+            t.x + t.w <= crate::ui::HANOIP_WIDTH as u32
+                && t.y + t.h <= crate::ui::HANOIP_HEIGHT as u32,
+            "Out-of-bounds target {} on {:?}: ({}, {}, {}, {})",
+            t.label,
+            ui.screen,
+            t.x,
+            t.y,
+            t.w,
+            t.h
+        );
+        if ui.active_modal.is_none()
+            && ui.screen != ShellScreen::LockScreen
+            && !matches!(
+                t.role,
+                UiRole::StatusBarPull | UiRole::NavBackBtn | UiRole::NavHomeBtn | UiRole::NavAppsBtn
+            )
+        {
+            assert!(
+                t.y >= crate::ui::tokens::MAIN_CANVAS_Y as u32,
+                "Target {} intrudes into punch-hole status bar on {:?}",
+                t.label,
+                ui.screen
+            );
+            assert!(
+                t.y + t.h <= crate::ui::tokens::NAV_BAR_Y as u32,
+                "Target {} intrudes into bottom navigation bar on {:?}",
+                t.label,
+                ui.screen
+            );
+        }
+        let (cx, cy) = t.center();
+        let hit = hit_test_targets(sl, cx, cy).expect("Dead target (missed hit_test_targets)");
+        if ui.active_modal.is_none() && ui.screen != ShellScreen::QuickSettings {
+            assert_eq!(
+                hit, idx,
+                "Overlapping target {} vs {} on {:?}",
+                sl[hit].label, t.label, ui.screen
+            );
+        }
+    }
+    sl.len()
+}
+
+fn run_ile01_live_living_interface_verification() {
+    use crate::ui::app_runtime::AppSlot;
+    use crate::ui::audio_service::compute_pcm_spectrum_bands;
+    use crate::ui::calculator::CalcKey;
+    use crate::ui::companion::CompanionIntent;
+    use crate::ui::notifications::{AisSafetyMode, NotifPriority, CAP_NOTIFY_POST};
+    use crate::ui::phone::PhoneTab;
+    use crate::ui::settings_store::SettingsCategory;
+    use crate::ui::shell::{
+        evaluate_shell_refresh, execute_ui_action, IndosShellState, ShellRefreshKind, ShellScreen,
+        SystemSnapshot, UiAction,
+    };
+    use crate::ui::store::StoreTab;
+
+    let t = crate::time::snapshot_now();
+    let mut snap = SystemSnapshot::empty();
+    snap.timer_live = true;
+    snap.uptime_sec = (t.monotonic_ms / 1000) as u32;
+    snap.cntfrq_hz = t.cntfrq_hz;
+    snap.wall_epoch_sec = t.utc_epoch_sec;
+    snap.wall_subsec_ms = t.subsec_ms;
+    snap.wall_source = t.source;
+    snap.monotonic_ms = t.monotonic_ms;
+    snap.pm6150_rtc_status = t.pm6150_rtc_status;
+
+    let mut ui = alloc::boxed::Box::new(IndosShellState::with_security_hooks(
+        crate::consent::KERNEL_UI_SECURITY_HOOKS,
+    ));
+    ui.sync_security_baseline();
+    ui.sync_time_tick(&snap);
+
+    let dump_fb = crate::time::dtb_bootargs_contains("ile01_fb_dump");
+    let mut band_buf = if dump_fb {
+        alloc::vec![0u32; crate::ui::HANOIP_WIDTH * 82]
+    } else {
+        Vec::new()
+    };
+
+    let mut noop = || {};
+    let mut checked_screens = 0usize;
+    let mut verified_targets = 0usize;
+
+    // 1. Home & Refresh idle discipline
+    assert_eq!(ui.screen, ShellScreen::Home);
+    assert!(!ui.learner.enabled, "Learner must default to opt-in disabled");
+    verified_targets += ile01_assert_screen_targets(&ui);
+    checked_screens += 1;
+
+    let _ = evaluate_shell_refresh(&mut ui, true, false, false, false);
+    assert_eq!(evaluate_shell_refresh(&mut ui, false, false, false, false), ShellRefreshKind::None);
+    if dump_fb {
+        dump_live_frame_rle("ILE01_FB", "home", &ui, &snap, &mut band_buf);
+    }
+
+    // 2. Search-First App Launcher via real Home capsule tap
+    let _ = ile01_verify_and_tap(&mut ui, UiAction::OpenScreen(ShellScreen::AppLauncher), &snap);
+    assert_eq!(ui.screen, ShellScreen::AppLauncher);
+    assert!(ui.launcher_search_open, "Launcher must open search-first");
+    verified_targets += ile01_assert_screen_targets(&ui);
+    checked_screens += 1;
+    if dump_fb {
+        dump_live_frame_rle("ILE01_FB", "launcher", &ui, &snap, &mut band_buf);
+    }
+
+    // 3. Companion via Quick Controls tile + Local Learner opt-in/clear + AIS Kill Switch
+    ui.navigate_to(ShellScreen::Home);
+    let _ = ile01_verify_and_tap(&mut ui, UiAction::OpenScreen(ShellScreen::QuickSettings), &snap);
+    let _ = ile01_verify_and_tap(&mut ui, UiAction::OpenCompanion, &snap);
+    assert_eq!(ui.screen, ShellScreen::Companion);
+    assert!(!ui.companion.local_model_loaded);
+    verified_targets += ile01_assert_screen_targets(&ui);
+    checked_screens += 1;
+
+    let _ = ile01_verify_and_tap(&mut ui, UiAction::LearnerToggleEnable, &snap);
+    assert!(ui.learner.enabled);
+    execute_ui_action(&mut ui, UiAction::LearnerClearAll, true, &mut noop);
+    assert_eq!(ui.learner.total_events, 0);
+    // Opt back in for authentic interactive capture after opening real apps
+    ui.learner.set_enabled(true);
+
+    execute_ui_action(&mut ui, UiAction::CompanionPreset(3), true, &mut noop); // 5m Timer
+    assert!(ui.clock_app.timer.running);
+    assert_eq!(ui.companion.last_intent, CompanionIntent::StartTimer5m);
+
+    // AIS Kill Switch pauses Companion execution immediately
+    execute_ui_action(&mut ui, UiAction::ToggleAisKillSwitch, true, &mut noop);
+    assert_eq!(ui.notifications.ais_mode, AisSafetyMode::Killed);
+    execute_ui_action(&mut ui, UiAction::CompanionSubmit, true, &mut noop);
+    assert!(ui.companion.response_title.contains("Paused") || ui.companion.response_title.contains("Kill Switch"));
+    execute_ui_action(&mut ui, UiAction::ToggleAisKillSwitch, true, &mut noop);
+    assert_eq!(ui.notifications.ais_mode, AisSafetyMode::Active);
+    execute_ui_action(&mut ui, UiAction::CompanionPreset(0), true, &mut noop); // Battery check
+    if dump_fb {
+        dump_live_frame_rle("ILE01_FB", "companion", &ui, &snap, &mut band_buf);
+    }
+
+    // 4. Quick Settings (Compact + Expanded) via Home tap -> Expand toggle tap
+    ui.navigate_to(ShellScreen::Home);
+    let _ = ile01_verify_and_tap(&mut ui, UiAction::OpenScreen(ShellScreen::QuickSettings), &snap);
+    assert_eq!(ui.screen, ShellScreen::QuickSettings);
+    assert!(!ui.shade_expanded);
+    verified_targets += ile01_assert_screen_targets(&ui);
+    checked_screens += 1;
+    if dump_fb {
+        dump_live_frame_rle("ILE01_FB", "quick_settings", &ui, &snap, &mut band_buf);
+    }
+    let _ = ile01_verify_and_tap(&mut ui, UiAction::SetShadeExpanded(true), &snap);
+    assert!(ui.shade_expanded);
+    verified_targets += ile01_assert_screen_targets(&ui);
+    if dump_fb {
+        dump_live_frame_rle("ILE01_FB", "quick_settings_expanded", &ui, &snap, &mut band_buf);
+    }
+
+    // 5. Notifications (with live posted alerts)
+    let _ = ui.notifications.post(
+        CAP_NOTIFY_POST,
+        "ind.clock",
+        "Clock",
+        NotifPriority::High,
+        snap.wall_epoch_sec as u32,
+        "5-Minute Timer Active",
+        "Triggered via Companion intent engine on local hardware.",
+        Some("Local Companion started timer"),
+    );
+    ui.navigate_to(ShellScreen::Home);
+    let _ = ile01_verify_and_tap(&mut ui, UiAction::OpenScreen(ShellScreen::AppLauncher), &snap);
+    let _ = ile01_verify_and_tap(&mut ui, UiAction::OpenScreen(ShellScreen::Notifications), &snap);
+    assert_eq!(ui.screen, ShellScreen::Notifications);
+    verified_targets += ile01_assert_screen_targets(&ui);
+    checked_screens += 1;
+    if dump_fb {
+        dump_live_frame_rle("ILE01_FB", "notifications", &ui, &snap, &mut band_buf);
+    }
+
+    // 6. Settings (Privacy category showing Kill Switch + Local Learning controls)
+    ui.navigate_to(ShellScreen::Home);
+    let _ = ile01_verify_and_tap(&mut ui, UiAction::OpenScreen(ShellScreen::Settings), &snap);
+    let _ = ile01_verify_and_tap(&mut ui, UiAction::SetSettingsCategory(SettingsCategory::Privacy), &snap);
+    verified_targets += ile01_assert_screen_targets(&ui);
+    checked_screens += 1;
+    if dump_fb {
+        dump_live_frame_rle("ILE01_FB", "settings_privacy", &ui, &snap, &mut band_buf);
+    }
+
+    // 7. Ind Store (Catalog + Detail view via App Launcher tap)
+    ui.navigate_to(ShellScreen::Home);
+    let _ = ile01_verify_and_tap(&mut ui, UiAction::OpenScreen(ShellScreen::AppLauncher), &snap);
+    let _ = ile01_verify_and_tap(&mut ui, UiAction::OpenApp(AppSlot::IndStore), &snap);
+    assert_eq!(ui.screen, ShellScreen::StoreApp);
+    verified_targets += ile01_assert_screen_targets(&ui);
+    checked_screens += 1;
+    if dump_fb {
+        dump_live_frame_rle("ILE01_FB", "store", &ui, &snap, &mut band_buf);
+    }
+    let _ = ile01_verify_and_tap(&mut ui, UiAction::StoreOpenDetail(0), &snap);
+    assert_eq!(ui.store.tab, StoreTab::Detail);
+    verified_targets += ile01_assert_screen_targets(&ui);
+    if dump_fb {
+        dump_live_frame_rle("ILE01_FB", "store_detail", &ui, &snap, &mut band_buf);
+    }
+
+    // 8. Phone Dialer via touch taps `9`, `8`, `7`
+    ui.navigate_to(ShellScreen::Home);
+    let _ = ile01_verify_and_tap(&mut ui, UiAction::OpenApp(AppSlot::Phone), &snap);
+    assert_eq!(ui.phone.tab, PhoneTab::Keypad);
+    verified_targets += ile01_assert_screen_targets(&ui);
+    checked_screens += 1;
+    let _ = ile01_verify_and_tap(&mut ui, UiAction::PhoneDialDigit(b'9'), &snap);
+    let _ = ile01_verify_and_tap(&mut ui, UiAction::PhoneDialDigit(b'8'), &snap);
+    let _ = ile01_verify_and_tap(&mut ui, UiAction::PhoneDialDigit(b'7'), &snap);
+    assert_eq!(ui.phone.dial_str(), "987");
+    if dump_fb {
+        dump_live_frame_rle("ILE01_FB", "phone", &ui, &snap, &mut band_buf);
+    }
+
+    // 9. Camera App (honest sensor probe status + Grid toggle)
+    ui.navigate_to(ShellScreen::Home);
+    let _ = ile01_verify_and_tap(&mut ui, UiAction::OpenApp(AppSlot::Camera), &snap);
+    let _ = ile01_verify_and_tap(&mut ui, UiAction::CameraToggleGrid, &snap);
+    assert!(!snap.camera_hw.sensor_streaming);
+    verified_targets += ile01_assert_screen_targets(&ui);
+    checked_screens += 1;
+    if dump_fb {
+        dump_live_frame_rle("ILE01_FB", "camera", &ui, &snap, &mut band_buf);
+    }
+
+    // 10. Calculator via App Launcher + touch taps `7 * 6 = 42`
+    ui.navigate_to(ShellScreen::Home);
+    let _ = ile01_verify_and_tap(&mut ui, UiAction::OpenScreen(ShellScreen::AppLauncher), &snap);
+    let _ = ile01_verify_and_tap(&mut ui, UiAction::OpenApp(AppSlot::Calculator), &snap);
+    verified_targets += ile01_assert_screen_targets(&ui);
+    checked_screens += 1;
+    let _ = ile01_verify_and_tap(&mut ui, UiAction::CalcPress(CalcKey::Digit(7)), &snap);
+    let _ = ile01_verify_and_tap(&mut ui, UiAction::CalcPress(CalcKey::Mul), &snap);
+    let _ = ile01_verify_and_tap(&mut ui, UiAction::CalcPress(CalcKey::Digit(6)), &snap);
+    let _ = ile01_verify_and_tap(&mut ui, UiAction::CalcPress(CalcKey::Equals), &snap);
+    assert_eq!(ui.calculator.preview_str(), "42");
+    if dump_fb {
+        dump_live_frame_rle("ILE01_FB", "calculator", &ui, &snap, &mut band_buf);
+    }
+
+    // 11. Music Player + honest zero stopped waveform (via App Launcher)
+    ui.navigate_to(ShellScreen::Home);
+    let _ = ile01_verify_and_tap(&mut ui, UiAction::OpenScreen(ShellScreen::AppLauncher), &snap);
+    let _ = ile01_verify_and_tap(&mut ui, UiAction::OpenApp(AppSlot::Music), &snap);
+    assert_eq!(compute_pcm_spectrum_bands(&[]), [0u8; 8]);
+    verified_targets += ile01_assert_screen_targets(&ui);
+    checked_screens += 1;
+    if dump_fb {
+        dump_live_frame_rle("ILE01_FB", "music", &ui, &snap, &mut band_buf);
+    }
+
+    // 12. Messages App
+    ui.navigate_to(ShellScreen::Home);
+    let _ = ile01_verify_and_tap(&mut ui, UiAction::OpenApp(AppSlot::Messages), &snap);
+    verified_targets += ile01_assert_screen_targets(&ui);
+    checked_screens += 1;
+    if dump_fb {
+        dump_live_frame_rle("ILE01_FB", "messages", &ui, &snap, &mut band_buf);
+    }
+
+    // 13. Lock Screen (explicit lock state, advance motion clock so lock transition settles)
+    execute_ui_action(&mut ui, UiAction::LockDevice, true, &mut noop);
+    ui.last_mono_ms = ui.last_mono_ms.saturating_add(350);
+    let _ = evaluate_shell_refresh(&mut ui, false, false, false, false);
+    assert_eq!(ui.screen, ShellScreen::LockScreen);
+    verified_targets += ile01_assert_screen_targets(&ui);
+    checked_screens += 1;
+    if dump_fb {
+        dump_live_frame_rle("ILE01_FB", "lock_screen", &ui, &snap, &mut band_buf);
+    }
+
+    println!(
+        " [ILE01-LIVE] screens={} targets={} phone_dial={} calc=7*6={} learner_events={} local_model={}",
+        checked_screens,
+        verified_targets,
+        ui.phone.dial_str(),
+        ui.calculator.preview_str(),
+        ui.learner.total_events,
+        ui.companion.local_model_loaded
+    );
+    stage_marker!(
+        "161_ILE01_LIVING_INTERFACE_LIVE",
+        "ILE-01 Living Interface 2026 live QEMU screens, touch targets & Companion verified"
     );
 }

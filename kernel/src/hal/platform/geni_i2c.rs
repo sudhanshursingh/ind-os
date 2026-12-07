@@ -595,6 +595,47 @@ pub fn i2c_write_read(
 }
 
 #[cfg(not(test))]
+pub fn i2c_write(bus: I2cBusId, addr_7bit: u8, tx: &[u8]) -> Result<(), GeniI2cError> {
+    if tx.is_empty() || tx.len() > 32 {
+        return Err(GeniI2cError::InvalidLength);
+    }
+    let se = bus.spec().base_phys;
+    // SAFETY: `se` is a validated QUPv3 Serial Engine MMIO base from `I2cBusId::spec()`.
+    unsafe {
+        if (mmio_read(se + SE_GENI_STATUS) & M_CMD_ACTIVE) != 0 {
+            abort_active_cmd(se);
+        }
+        mmio_write(se + SE_GENI_M_IRQ_CLEAR, 0xFFFF_FFFF);
+        mmio_write(se + SE_I2C_TX_TRANS_LEN, tx.len() as u32);
+        mmio_write(se + SE_GENI_M_CMD0, encode_i2c_m_cmd0(I2C_OPCODE_WRITE, addr_7bit, false));
+        for chunk in tx.chunks(4) {
+            let mut w = 0u32;
+            for (i, &b) in chunk.iter().enumerate() {
+                w |= (b as u32) << (i * 8);
+            }
+            mmio_write(se + SE_GENI_TX_FIFO0, w);
+        }
+        let _ = mmio_read(se + SE_GENI_TX_FIFO_STATUS) & TX_FIFO_WC_MASK;
+    }
+    if let Err(e) = wait_cmd_completion(se) {
+        abort_active_cmd(se);
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// Pure helper packing up to 4 I2C TX bytes into a little-endian GENI TX FIFO word.
+pub const fn pack_i2c_tx_word(bytes: &[u8]) -> u32 {
+    let mut w = 0u32;
+    let mut i = 0usize;
+    while i < bytes.len() && i < 4 {
+        w |= (bytes[i] as u32) << (i * 8);
+        i += 1;
+    }
+    w
+}
+
+#[cfg(not(test))]
 pub fn probe_all_buses() -> HanoipI2cProbeReport {
     let mut rep = HanoipI2cProbeReport::empty();
     rep.executed = true;
@@ -700,7 +741,8 @@ pub fn probe_all_buses() -> HanoipI2cProbeReport {
         | (first_err & 0xFF);
     record_device_state(DeviceId::GeniI2c, state, detail);
     if let Some(cid) = rep.aw882xx_chip_id {
-        record_device_state(DeviceId::AudioLpass, DeviceLifecycle::Operational, cid as u32);
+        // I2C codec discovery proves SmartPA reachability only; ADSP APR/PCM remains pending.
+        record_device_state(DeviceId::AudioLpass, DeviceLifecycle::Initializing, cid as u32);
     }
 
     *I2C_REPORT.lock() = rep;
@@ -727,6 +769,9 @@ mod tests {
         assert_eq!(encode_i2c_m_cmd0(I2C_OPCODE_READ, 0x43, false), (2 << 27) | (0x43 << 9));
         assert_eq!(decode_i2c_irq_error(M_GP_IRQ_1_NACK | M_CMD_DONE), Some(GeniI2cError::Nack));
         assert_eq!(decode_i2c_irq_error(M_CMD_DONE), None);
+        assert_eq!(pack_i2c_tx_word(&[0x04, 0x10]), 0x0000_1004);
+        assert_eq!(pack_i2c_tx_word(&[0x06, 0x03, 0x4A, 0xFF]), 0xFF4A_0306);
+        assert_eq!(encode_i2c_m_cmd0(I2C_OPCODE_WRITE, 0x34, false), (1 << 27) | (0x34 << 9));
     }
 
     #[test]

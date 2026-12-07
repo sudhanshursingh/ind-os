@@ -333,6 +333,9 @@ pub enum UsbHostCommand {
     I2cStat,
     SubsysStat,
     WirelessStat,
+    Perf,
+    Kmsg,
+    TouchDbg,
     SetBrightness(u8),
     VibratorPulseMs(u16),
     RebootBootloader,
@@ -356,6 +359,12 @@ pub fn parse_host_command(line: &str) -> UsbHostCommand {
         UsbHostCommand::SubsysStat
     } else if trimmed.eq_ignore_ascii_case("WSTAT") {
         UsbHostCommand::WirelessStat
+    } else if trimmed.eq_ignore_ascii_case("PERF") {
+        UsbHostCommand::Perf
+    } else if trimmed.eq_ignore_ascii_case("KMSG") {
+        UsbHostCommand::Kmsg
+    } else if trimmed.eq_ignore_ascii_case("TOUCH_DBG") {
+        UsbHostCommand::TouchDbg
     } else if trimmed.eq_ignore_ascii_case("REBOOT_BOOTLOADER")
         || trimmed.eq_ignore_ascii_case("FASTBOOT")
     {
@@ -1084,6 +1093,67 @@ impl UsbDwc3Runtime {
                     self.push_tx_str(ws.wlfw_stage_label);
                     self.push_tx_str("\r\n");
                 }
+                UsbHostCommand::Perf => {
+                    let c = &crate::hal::platform::ramoops::PROC_COUNTERS;
+                    let mut num_buf = [0u8; 16];
+                    self.push_tx_str("PERF: F=");
+                    self.push_tx_str(fmt_u32(c.frame_count.load(core::sync::atomic::Ordering::Relaxed) as u32, &mut num_buf));
+                    self.push_tx_str(" FULL=");
+                    self.push_tx_str(fmt_u32(c.full_frames.load(core::sync::atomic::Ordering::Relaxed) as u32, &mut num_buf));
+                    self.push_tx_str(" REG=");
+                    self.push_tx_str(fmt_u32(c.region_frames.load(core::sync::atomic::Ordering::Relaxed) as u32, &mut num_buf));
+                    self.push_tx_str(" US=");
+                    self.push_tx_str(fmt_u32(c.last_frame_us.load(core::sync::atomic::Ordering::Relaxed), &mut num_buf));
+                    self.push_tx_str("/");
+                    self.push_tx_str(fmt_u32(c.max_frame_us.load(core::sync::atomic::Ordering::Relaxed), &mut num_buf));
+                    self.push_tx_str(" DIRTY=");
+                    self.push_tx_str(fmt_u32(c.last_dirty_pct.load(core::sync::atomic::Ordering::Relaxed), &mut num_buf));
+                    self.push_tx_str("% AVG=");
+                    self.push_tx_str(fmt_u32(c.avg_dirty_pct(), &mut num_buf));
+                    self.push_tx_str("% VSYNC=");
+                    self.push_tx_str(if c.vsync_locked.load(core::sync::atomic::Ordering::Relaxed) { "ON(" } else { "WAIT(" });
+                    self.push_tx_str(fmt_u32(c.vsync_wait_us.load(core::sync::atomic::Ordering::Relaxed), &mut num_buf));
+                    self.push_tx_str("us,to=");
+                    self.push_tx_str(fmt_u32(c.vsync_timeouts.load(core::sync::atomic::Ordering::Relaxed), &mut num_buf));
+                    self.push_tx_str(") DB=");
+                    self.push_tx_str(if c.double_buffered.load(core::sync::atomic::Ordering::Relaxed) { "1" } else { "0" });
+                    self.push_tx_str(" TP_HZ=");
+                    self.push_tx_str(fmt_u32(c.touch_rate_hz.load(core::sync::atomic::Ordering::Relaxed), &mut num_buf));
+                    self.push_tx_str(" EDGE_DROP=");
+                    self.push_tx_str(fmt_u32(c.touch_edge_dropped.load(core::sync::atomic::Ordering::Relaxed), &mut num_buf));
+                    self.push_tx_str(" BL_US=");
+                    self.push_tx_str(fmt_u32(c.last_bl_write_us.load(core::sync::atomic::Ordering::Relaxed), &mut num_buf));
+                    self.push_tx_str(" HW_FLAG=");
+                    self.push_tx_str(if crate::hal::platform::hanoip::hanoip_hw_enabled() { "1" } else { "0" });
+                    self.push_tx_str("\r\n");
+                }
+                UsbHostCommand::Kmsg => {
+                    let rs = crate::hal::platform::ramoops::status();
+                    let mut num_buf = [0u8; 16];
+                    self.push_tx_str("KMSG: BOOT=");
+                    self.push_tx_str(fmt_u32(rs.boot_seq, &mut num_buf));
+                    self.push_tx_str(" PREV=");
+                    self.push_tx_str(fmt_u32(rs.prev_boot_seq, &mut num_buf));
+                    self.push_tx_str(" PREV_PANIC=");
+                    self.push_tx_str(if rs.prev_panic { "1" } else { "0" });
+                    self.push_tx_str("\r\n");
+                    let mut buf = [0u8; 768];
+                    let (_, n) = crate::hal::platform::ramoops::copy_last_kmsg(&mut buf);
+                    if let Ok(s) = core::str::from_utf8(&buf[..n]) {
+                        self.push_tx_str(s);
+                        self.push_tx_str("\r\n");
+                    }
+                }
+                UsbHostCommand::TouchDbg => {
+                    let cur = crate::hal::platform::ramoops::PROC_COUNTERS
+                        .touch_debug_overlay
+                        .load(core::sync::atomic::Ordering::Relaxed);
+                    let next = !cur;
+                    crate::hal::platform::ramoops::PROC_COUNTERS
+                        .touch_debug_overlay
+                        .store(next, core::sync::atomic::Ordering::Relaxed);
+                    self.push_tx_str(if next { "OK TOUCH_DBG=ON\r\n" } else { "OK TOUCH_DBG=OFF\r\n" });
+                }
                 UsbHostCommand::SetBrightness(pct) => {
                     let st = crate::hal::platform::display_panel::apply_display_brightness(pct);
                     self.pending_brightness = Some(pct);
@@ -1578,6 +1648,16 @@ pub fn take_pending_reboot() -> Option<bool> {
     } else {
         None
     }
+}
+
+#[cfg(not(test))]
+pub fn mark_deferred(reason: &'static str) -> UsbDwc3Report {
+    let mut st = USB_DWC3_STATE.lock();
+    st.report.initialized = false;
+    st.report.configured = false;
+    st.report.last_error = reason;
+    record_device_state(DeviceId::UsbDwc3, DeviceLifecycle::Unavailable, 0);
+    st.report
 }
 
 #[cfg(not(test))]

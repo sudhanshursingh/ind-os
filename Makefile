@@ -23,7 +23,7 @@ kernel: el0-userspace
 
 kernel-hanoip:
 	@echo "Building IndK ARM64 microkernel for Qualcomm SM7150 (Moto G60)..."
-	@cd kernel && INDK_PLATFORM=hanoip RUSTFLAGS="-C link-arg=-L. -C link-arg=-Lkernel -C link-arg=-Tlinker_hanoip.ld -C link-arg=-nostdlib -C link-arg=-z -C link-arg=max-page-size=16384" cargo build --target aarch64-unknown-none --target-dir target_hanoip
+	@cd kernel && INDK_PLATFORM=hanoip RUSTFLAGS="-C link-arg=-L. -C link-arg=-Lkernel -C link-arg=-Tlinker_hanoip.ld -C link-arg=-nostdlib -C link-arg=-z -C link-arg=max-page-size=16384" cargo build --features hanoip_hw --target aarch64-unknown-none --target-dir target_hanoip
 	@mkdir -p target
 	@if [ -n "$(LLVM_OBJCOPY)" ]; then \
 		$(LLVM_OBJCOPY) -O binary kernel/target_hanoip/aarch64-unknown-none/debug/indk target/indk-hanoip.bin; \
@@ -49,6 +49,7 @@ verify-dual-granule-qemu:
 check:
 	@echo "Running Ind OS kernel & userspace compilation checks..."
 	@cd kernel && cargo check --target aarch64-unknown-none
+	@cd kernel && INDK_PLATFORM=hanoip cargo check --features hanoip_hw --target aarch64-unknown-none --target-dir target_hanoip_check
 	@cd userspace/devmgr && cargo check --target aarch64-unknown-none
 	@cd userspace/testsuite && cargo check --target aarch64-unknown-none
 	@echo "All targets checked clean."

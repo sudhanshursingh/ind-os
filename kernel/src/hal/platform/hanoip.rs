@@ -63,6 +63,77 @@ mod traits_shim {
         fn capabilities(&self) -> u32;
     }
 }
+#[cfg(not(test))]
+use super::hanoip_resources as res;
+#[cfg(test)]
+mod res {
+    use core::sync::atomic::{AtomicU64, Ordering};
+    use super::{HalError, PowerState};
+
+    #[repr(u32)]
+    pub enum ClockId {
+        Wrap0Se3Uart = 1,
+        Usb30PrimMaster = 2,
+    }
+
+    static NEXT_TEST_DMA: AtomicU64 = AtomicU64::new(0x8800_0000);
+
+    pub fn alloc_coherent_dma(size_bytes: usize, alignment: usize) -> Result<(u64, usize), HalError> {
+        if size_bytes == 0 || alignment == 0 || !alignment.is_power_of_two() {
+            return Err(HalError::DmaAlignmentError);
+        }
+        let aligned = (size_bytes + 4095) & !4095;
+        let addr = NEXT_TEST_DMA.fetch_add(aligned as u64, Ordering::Relaxed);
+        Ok((addr, aligned))
+    }
+
+    pub fn free_coherent_dma(_paddr: u64, _size_bytes: usize) -> Result<(), HalError> {
+        Ok(())
+    }
+
+    pub fn clean_dcache_phys_range(_paddr: u64, _size_bytes: usize) -> Result<(), HalError> {
+        Ok(())
+    }
+
+    pub fn flush_inv_dcache_phys_range(_paddr: u64, _size_bytes: usize) -> Result<(), HalError> {
+        Ok(())
+    }
+
+    pub fn enable_managed_clock(_clock_id: u32) -> Result<(), HalError> {
+        Ok(())
+    }
+
+    pub fn disable_managed_clock(_clock_id: u32) -> Result<(), HalError> {
+        Ok(())
+    }
+
+    pub fn reset_managed_block(_reset_id: u32, _assert: bool) -> Result<(), HalError> {
+        Ok(())
+    }
+
+    pub fn get_managed_clock_rate_hz(clock_id: u32) -> Result<u64, HalError> {
+        if clock_id == ClockId::Wrap0Se3Uart as u32 {
+            Ok(19_200_000)
+        } else {
+            Ok(100_000_000)
+        }
+    }
+
+    pub fn set_managed_power_domain(_domain_id: u32, _state: PowerState) -> Result<(), HalError> {
+        Ok(())
+    }
+
+    pub fn get_managed_power_domain(_domain_id: u32) -> Result<PowerState, HalError> {
+        Ok(PowerState::Active)
+    }
+
+    pub fn deassert_ps_hold() {}
+    pub fn arm_imem_reboot_bootloader() -> Result<(), HalError> {
+        Ok(())
+    }
+    pub fn clear_imem_restart_reason() {}
+}
+
 #[cfg(test)]
 use traits_shim::{
     ClockResetController, DmaAllocator, HalDevice, HalError, IrqController,
@@ -496,19 +567,19 @@ pub struct HanoipDmaAllocator;
 
 impl DmaAllocator for HanoipDmaAllocator {
     fn allocate_coherent(&mut self, size_bytes: usize, alignment: usize) -> Result<(u64, usize), HalError> {
-        super::hanoip_resources::alloc_coherent_dma(size_bytes, alignment)
+        res::alloc_coherent_dma(size_bytes, alignment)
     }
 
     fn free_coherent(&mut self, paddr: u64, size_bytes: usize) -> Result<(), HalError> {
-        super::hanoip_resources::free_coherent_dma(paddr, size_bytes)
+        res::free_coherent_dma(paddr, size_bytes)
     }
 
     fn flush_cache(&self, paddr: u64, size_bytes: usize) -> Result<(), HalError> {
-        super::hanoip_resources::clean_dcache_phys_range(paddr, size_bytes)
+        res::clean_dcache_phys_range(paddr, size_bytes)
     }
 
     fn invalidate_cache(&self, paddr: u64, size_bytes: usize) -> Result<(), HalError> {
-        super::hanoip_resources::flush_inv_dcache_phys_range(paddr, size_bytes)
+        res::flush_inv_dcache_phys_range(paddr, size_bytes)
     }
 }
 
@@ -518,23 +589,23 @@ pub struct HanoipClockReset;
 
 impl ClockResetController for HanoipClockReset {
     fn enable_clock(&mut self, clock_id: u32) -> Result<(), HalError> {
-        super::hanoip_resources::enable_managed_clock(clock_id)
+        res::enable_managed_clock(clock_id)
     }
 
     fn disable_clock(&mut self, clock_id: u32) -> Result<(), HalError> {
-        super::hanoip_resources::disable_managed_clock(clock_id)
+        res::disable_managed_clock(clock_id)
     }
 
     fn assert_reset(&mut self, reset_id: u32) -> Result<(), HalError> {
-        super::hanoip_resources::reset_managed_block(reset_id, true)
+        res::reset_managed_block(reset_id, true)
     }
 
     fn deassert_reset(&mut self, reset_id: u32) -> Result<(), HalError> {
-        super::hanoip_resources::reset_managed_block(reset_id, false)
+        res::reset_managed_block(reset_id, false)
     }
 
     fn get_frequency_hz(&self, clock_id: u32) -> Result<u64, HalError> {
-        super::hanoip_resources::get_managed_clock_rate_hz(clock_id)
+        res::get_managed_clock_rate_hz(clock_id)
     }
 }
 
@@ -544,11 +615,11 @@ pub struct HanoipPower;
 
 impl PowerController for HanoipPower {
     fn set_domain_power(&mut self, domain_id: u32, state: PowerState) -> Result<(), HalError> {
-        super::hanoip_resources::set_managed_power_domain(domain_id, state)
+        res::set_managed_power_domain(domain_id, state)
     }
 
     fn get_domain_power(&self, domain_id: u32) -> Result<PowerState, HalError> {
-        super::hanoip_resources::get_managed_power_domain(domain_id)
+        res::get_managed_power_domain(domain_id)
     }
 }
 
@@ -613,7 +684,7 @@ pub fn psci_system_reset() -> ! {
         for _ in 0..200_000 {
             core::hint::spin_loop();
         }
-        super::hanoip_resources::deassert_ps_hold();
+        res::deassert_ps_hold();
     }
     loop {
         #[cfg(all(not(test), target_arch = "aarch64"))]
@@ -630,9 +701,55 @@ pub fn psci_system_reset() -> ! {
 pub fn psci_reboot_bootloader() -> ! {
     #[cfg(not(test))]
     {
-        let _ = super::hanoip_resources::arm_imem_reboot_bootloader();
+        let _ = res::arm_imem_reboot_bootloader();
     }
     psci_system_reset()
+}
+
+/// Compile-time + runtime `hanoip_hw` bring-up capability flags.
+/// Physical device drivers gate hardware MMIO paths behind this so host tests & QEMU never break.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HanoipHwFlags {
+    pub hw_enabled: bool,
+    pub vsync_double_buf: bool,
+    pub touch_precision: bool,
+    pub touch_debug_overlay: bool,
+    pub realtime_statusbar: bool,
+    pub pmic_fuel_gauge: bool,
+    pub instant_backlight: bool,
+    pub wcn3990_wifi_bt: bool,
+    pub qmi_modem_poll: bool,
+    pub adsp_audio: bool,
+    pub camera_staged: bool,
+    pub ramoops_pstore: bool,
+}
+
+impl HanoipHwFlags {
+    pub const fn compile_default() -> Self {
+        let on = cfg!(all(not(test), feature = "hanoip_hw"));
+        Self {
+            hw_enabled: on,
+            vsync_double_buf: on,
+            touch_precision: on,
+            touch_debug_overlay: false,
+            realtime_statusbar: true,
+            pmic_fuel_gauge: on,
+            instant_backlight: on,
+            wcn3990_wifi_bt: on,
+            qmi_modem_poll: on,
+            adsp_audio: on,
+            camera_staged: on,
+            ramoops_pstore: on,
+        }
+    }
+}
+
+pub const fn hanoip_hw_enabled() -> bool {
+    cfg!(all(not(test), feature = "hanoip_hw"))
+}
+
+pub const fn hanoip_hw_flags() -> HanoipHwFlags {
+    HanoipHwFlags::compile_default()
 }
 
 /// Triggers an ARM PSCI v1.0 `SYSTEM_OFF` (`0x8400_0008`) clean shutdown via SM7150 EL3 `smc #0`,
@@ -640,7 +757,7 @@ pub fn psci_reboot_bootloader() -> ! {
 pub fn psci_system_off() -> ! {
     #[cfg(not(test))]
     {
-        super::hanoip_resources::clear_imem_restart_reason();
+        res::clear_imem_restart_reason();
     }
     #[cfg(all(not(test), target_arch = "aarch64"))]
     unsafe {
@@ -659,7 +776,7 @@ pub fn psci_system_off() -> ! {
         for _ in 0..200_000 {
             core::hint::spin_loop();
         }
-        super::hanoip_resources::deassert_ps_hold();
+        res::deassert_ps_hold();
     }
     loop {
         #[cfg(all(not(test), target_arch = "aarch64"))]
@@ -708,8 +825,8 @@ mod tests {
         assert!(dma.free_coherent(a2, sz2).is_ok());
 
         let mut clk = HanoipClockReset;
-        assert_eq!(clk.get_frequency_hz(super::hanoip_resources::ClockId::Wrap0Se3Uart as u32), Ok(19_200_000));
-        assert!(clk.enable_clock(super::hanoip_resources::ClockId::Usb30PrimMaster as u32).is_ok());
-        assert!(clk.disable_clock(super::hanoip_resources::ClockId::Usb30PrimMaster as u32).is_ok());
+        assert_eq!(clk.get_frequency_hz(res::ClockId::Wrap0Se3Uart as u32), Ok(19_200_000));
+        assert!(clk.enable_clock(res::ClockId::Usb30PrimMaster as u32).is_ok());
+        assert!(clk.disable_clock(res::ClockId::Usb30PrimMaster as u32).is_ok());
     }
 }

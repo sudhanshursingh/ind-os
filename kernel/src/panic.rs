@@ -329,6 +329,12 @@ fn panic(info: &PanicInfo) -> ! {
         let m1 = &mb[..mb.len().min(54)];
         let m2 = if mb.len() > 54 { &mb[54..mb.len().min(108)] } else { &[] };
         let m3 = if mb.len() > 108 { &mb[108..mb.len().min(162)] } else { &[] };
+        if let (Ok(ls), Ok(ms)) = (
+            core::str::from_utf8(loc_buf.as_bytes()),
+            core::str::from_utf8(msg_buf.as_bytes()),
+        ) {
+            crate::hal::platform::ramoops::record_panic(ls, ms);
+        }
 
         unsafe {
             for &fb_phys in &[FB_PRIMARY, FB_SECONDARY] {

@@ -14,6 +14,12 @@ pub enum LogLevel {
 }
 
 static CURRENT_LOG_LEVEL: AtomicU8 = AtomicU8::new(LogLevel::Debug as u8);
+static RAMOOPS_STAGE_HOOK: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// Registers an optional persistent ramoops sink `fn(&str, &str)` without coupling standalone bins.
+pub fn register_ramoops_sink(sink: fn(&str, &str)) {
+    RAMOOPS_STAGE_HOOK.store(sink as usize, Ordering::Release);
+}
 
 /// Set the runtime maximum log level
 #[allow(dead_code)]
@@ -36,6 +42,12 @@ pub fn get_log_level() -> LogLevel {
 /// Emit a boot-stage transition marker per Bible §8.7 standard
 pub fn emit_stage(stage_id: &str, description: &str) {
     crate::println!("[STAGE:{}] {}", stage_id, description);
+    let raw = RAMOOPS_STAGE_HOOK.load(Ordering::Acquire);
+    if raw != 0 {
+        // SAFETY: `register_ramoops_sink` only stores valid `fn(&str, &str)` pointers.
+        let f: fn(&str, &str) = unsafe { core::mem::transmute(raw) };
+        f(stage_id, description);
+    }
 }
 
 /// Dispatcher for leveled logging

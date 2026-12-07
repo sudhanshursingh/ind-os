@@ -684,6 +684,11 @@ impl<B: GeniUartBus> GeniSeUart<B> {
             0u32,
             if baud_hz >= 2_000_000 { 1 } else { (7_372_800 / target_ser_hz).clamp(1, 4095) },
         );
+        if !clk_ok {
+            self.bus.write32(SE_UART_MANUAL_RFR, 0);
+            self.bus.fence();
+            return false;
+        }
         self.bus.write32(SE_GENI_CLK_SEL, clk_sel);
         self.bus.fence();
         self.set_baud_divider(clk_div);
@@ -708,6 +713,37 @@ impl<B: GeniUartBus> GeniSeUart<B> {
         (self.bus.read32(SE_GENI_IOS) & (1 << 1)) == 0
     }
 
+    /// Waits up to `max_ms` for peer RTS/CTS (`SE_GENI_IOS` bit 1) to assert clear (low).
+    pub fn wait_cts_clear_ms(&self, max_ms: u32) -> bool {
+        if self.is_cts_clear() {
+            return true;
+        }
+        #[cfg(all(not(test), target_arch = "aarch64"))]
+        if max_ms > 0 {
+            let freq: u64;
+            let start: u64;
+            // SAFETY: Read-only timer query on AArch64.
+            unsafe {
+                core::arch::asm!("mrs {}, cntfrq_el0", out(reg) freq, options(nomem, nostack));
+                core::arch::asm!("mrs {}, cntpct_el0", out(reg) start, options(nomem, nostack));
+            }
+            let budget = freq.saturating_mul(max_ms as u64) / 1000;
+            for _ in 0..100_000 {
+                if self.is_cts_clear() {
+                    return true;
+                }
+                let now: u64;
+                unsafe { core::arch::asm!("mrs {}, cntpct_el0", out(reg) now, options(nomem, nostack)) };
+                if now.wrapping_sub(start) >= budget {
+                    break;
+                }
+                core::hint::spin_loop();
+            }
+        }
+        let _ = max_ms;
+        self.is_cts_clear()
+    }
+
     #[inline]
     fn tx_wait_budget_start() -> (u64, u64) {
         #[cfg(all(not(test), target_arch = "aarch64"))]
@@ -716,7 +752,7 @@ impl<B: GeniUartBus> GeniSeUart<B> {
             let start: u64;
             core::arch::asm!("mrs {}, cntfrq_el0", out(reg) freq, options(nomem, nostack));
             core::arch::asm!("mrs {}, cntpct_el0", out(reg) start, options(nomem, nostack));
-            let ticks = if freq >= 1_000 { freq / 20 } else { 0 }; // 50 ms
+            let ticks = if freq >= 1_000 { (freq * 3) / 20 } else { 0 }; // 150 ms for HW CTS pacing
             return (start, ticks);
         }
         #[cfg(any(test, not(target_arch = "aarch64")))]

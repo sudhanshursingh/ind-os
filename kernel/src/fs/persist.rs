@@ -14,16 +14,26 @@ use crate::fs::block::{BlockDevice, BLOCK_SIZE};
 use crate::fs::fsck::{Fsck, FsckReport};
 use crate::fs::indfs::{IndFs, Superblock, SUPERBLOCK_BLOCK_NUM};
 use crate::sync::Spinlock;
+use crate::ui::alarm::ALARMS_BLOCK_BYTES;
 use crate::ui::app_runtime::{seal_ui_block, verify_ui_block, UI_BLOCK_HDR_LEN};
 use crate::ui::calendar::CAL_BLOCK_BYTES;
+use crate::ui::camera::CAM_BLOCK_BYTES;
 use crate::ui::connectivity::{deserialize_netcfg_block, serialize_netcfg_block, NETCFG_BLOCK_BYTES};
 use crate::ui::contacts::CONTACTS_BLOCK_BYTES;
+use crate::ui::location::LOC_BLOCK_BYTES;
+use crate::ui::messages::MSGS_BLOCK_BYTES;
+use crate::ui::music::MUSIC_BLOCK_BYTES;
 use crate::ui::notifications::AisSafetyMode;
+use crate::ui::phone::CALLS_BLOCK_BYTES;
+use crate::ui::screenshot::SHOTS_BLOCK_BYTES;
 use crate::ui::settings_store::{ConsentScope, PersistencePosture, SETTINGS_BLOCK_BYTES};
 use crate::ui::shell::{
-    IndosShellState, PERSIST_DIRTY_ALL, PERSIST_DIRTY_CALENDAR, PERSIST_DIRTY_CLOCK,
-    PERSIST_DIRTY_CONTACTS, PERSIST_DIRTY_NETCFG, PERSIST_DIRTY_NOTES, PERSIST_DIRTY_SETTINGS,
+    IndosShellState, PERSIST_DIRTY_ALARMS, PERSIST_DIRTY_ALL, PERSIST_DIRTY_CALENDAR,
+    PERSIST_DIRTY_CALLS, PERSIST_DIRTY_CAMERA, PERSIST_DIRTY_CLOCK, PERSIST_DIRTY_CONTACTS,
+    PERSIST_DIRTY_LOCATION, PERSIST_DIRTY_MSGS, PERSIST_DIRTY_MUSIC, PERSIST_DIRTY_NETCFG,
+    PERSIST_DIRTY_NOTES, PERSIST_DIRTY_SCREENSHOTS, PERSIST_DIRTY_SETTINGS, PERSIST_DIRTY_STORE,
 };
+use crate::ui::store::STORE_BLOCK_BYTES;
 
 pub const FILE_BOOTMETA: &str = "bootmeta.db";
 pub const FILE_SETTINGS: &str = "settings.db";
@@ -31,6 +41,14 @@ pub const FILE_CALENDAR: &str = "calendar.db";
 pub const FILE_NOTES: &str = "notes.db";
 pub const FILE_CONTACTS: &str = "contacts.db";
 pub const FILE_NETCFG: &str = "netcfg.db";
+pub const FILE_ALARMS: &str = "alarms.db";
+pub const FILE_SHOTS: &str = "shots.db";
+pub const FILE_LOC: &str = "loc.db";
+pub const FILE_MUSIC: &str = "music.db";
+pub const FILE_CALLS: &str = "calls.db";
+pub const FILE_MSGS: &str = "msgs.db";
+pub const FILE_STORE: &str = "store.db";
+pub const FILE_CAMERA: &str = "camera.db";
 
 const BOOTMETA_MAGIC: [u8; 4] = *b"IBMT";
 const BOOTMETA_VERSION: u32 = 1;
@@ -123,6 +141,9 @@ pub struct PersistentBootReport {
     pub loaded_contacts: usize,
     pub loaded_wifi_profiles: usize,
     pub loaded_bt_devices: usize,
+    pub loaded_alarms: usize,
+    pub loaded_screenshots: usize,
+    pub loaded_location: bool,
     pub loaded_manual_clock: bool,
 }
 
@@ -142,6 +163,9 @@ impl PersistentBootReport {
             loaded_contacts: 0,
             loaded_wifi_profiles: 0,
             loaded_bt_devices: 0,
+            loaded_alarms: 0,
+            loaded_screenshots: 0,
+            loaded_location: false,
             loaded_manual_clock: false,
         }
     }
@@ -154,6 +178,9 @@ pub struct PersistentFlushReport {
     pub wrote_notes: bool,
     pub wrote_contacts: bool,
     pub wrote_netcfg: bool,
+    pub wrote_alarms: bool,
+    pub wrote_screenshots: bool,
+    pub wrote_location: bool,
     pub wrote_bootmeta: bool,
     pub boot_count: u64,
     pub calendar_crc: u32,
@@ -209,10 +236,6 @@ pub fn boot_init_and_load_on<D: BlockDevice + ?Sized>(
         report.formatted_fresh = true;
         Box::new(IndFs::format(dev)?)
     };
-    #[cfg(not(test))]
-    if uses_hanoip_ufs_persist() {
-        crate::hal::platform::hanoip_display::boot_trace_step(10, "10: INDFS FSCK+MOUNT OK", 140);
-    }
 
     let mut blk = Box::new([0u8; BLOCK_SIZE]);
     let mut meta = if read_named_block(&indfs, dev, FILE_BOOTMETA, &mut blk)? {
@@ -267,6 +290,48 @@ pub fn boot_init_and_load_on<D: BlockDevice + ?Sized>(
         }
     }
 
+    if read_named_block(&indfs, dev, FILE_ALARMS, &mut blk)? {
+        let alm_blk: &[u8; ALARMS_BLOCK_BYTES] = &*blk;
+        if let Ok(a_cnt) = ui.alarms.deserialize_block(alm_blk) {
+            report.loaded_alarms = a_cnt;
+        }
+    }
+
+    if read_named_block(&indfs, dev, FILE_SHOTS, &mut blk)? {
+        let sh_blk: &[u8; SHOTS_BLOCK_BYTES] = &*blk;
+        if let Ok(s_cnt) = ui.screenshots.deserialize_block(sh_blk) {
+            report.loaded_screenshots = s_cnt;
+        }
+    }
+
+    if read_named_block(&indfs, dev, FILE_LOC, &mut blk)? {
+        let loc_blk: &[u8; LOC_BLOCK_BYTES] = &*blk;
+        if ui.location.deserialize_block(loc_blk).is_ok() {
+            report.loaded_location = true;
+        }
+    }
+
+    if read_named_block(&indfs, dev, FILE_MUSIC, &mut blk)? {
+        let m_blk: &[u8; MUSIC_BLOCK_BYTES] = &*blk;
+        let _ = ui.music.deserialize_block(m_blk);
+    }
+    if read_named_block(&indfs, dev, FILE_CALLS, &mut blk)? {
+        let c_blk: &[u8; CALLS_BLOCK_BYTES] = &*blk;
+        let _ = ui.phone.deserialize_block(c_blk);
+    }
+    if read_named_block(&indfs, dev, FILE_MSGS, &mut blk)? {
+        let ms_blk: &[u8; MSGS_BLOCK_BYTES] = &*blk;
+        let _ = ui.messages.deserialize_block(ms_blk);
+    }
+    if read_named_block(&indfs, dev, FILE_STORE, &mut blk)? {
+        let st_blk: &[u8; STORE_BLOCK_BYTES] = &*blk;
+        let _ = ui.store.deserialize_block(st_blk);
+    }
+    if read_named_block(&indfs, dev, FILE_CAMERA, &mut blk)? {
+        let cam_blk: &[u8; CAM_BLOCK_BYTES] = &*blk;
+        let _ = ui.camera.deserialize_block(cam_blk);
+    }
+
     if meta.has_manual_clock {
         ui.manual_epoch_override = Some((meta.manual_epoch_sec, now_mono_ms));
         report.loaded_manual_clock = true;
@@ -293,6 +358,22 @@ pub fn boot_init_and_load_on<D: BlockDevice + ?Sized>(
         serialize_netcfg_block(&mut ui.wifi, &mut ui.bluetooth, &mut *blk);
         indfs.write_named_block(dev, FILE_NETCFG, &*blk)?;
         meta.netcfg_crc = ui.wifi.saved_crc32c;
+        ui.alarms.serialize_block(&mut *blk);
+        indfs.write_named_block(dev, FILE_ALARMS, &*blk)?;
+        ui.screenshots.serialize_block(&mut *blk);
+        indfs.write_named_block(dev, FILE_SHOTS, &*blk)?;
+        ui.location.serialize_block(&mut *blk);
+        indfs.write_named_block(dev, FILE_LOC, &*blk)?;
+        ui.music.serialize_block(&mut *blk);
+        indfs.write_named_block(dev, FILE_MUSIC, &*blk)?;
+        ui.phone.serialize_block(&mut *blk);
+        indfs.write_named_block(dev, FILE_CALLS, &*blk)?;
+        ui.messages.serialize_block(&mut *blk);
+        indfs.write_named_block(dev, FILE_MSGS, &*blk)?;
+        ui.store.serialize_block(&mut *blk);
+        indfs.write_named_block(dev, FILE_STORE, &*blk)?;
+        ui.camera.serialize_block(&mut *blk);
+        indfs.write_named_block(dev, FILE_CAMERA, &*blk)?;
     }
 
     meta.serialize_block(&mut *blk);
@@ -323,6 +404,9 @@ pub fn flush_state_on<D: BlockDevice + ?Sized>(
         wrote_notes: false,
         wrote_contacts: false,
         wrote_netcfg: false,
+        wrote_alarms: false,
+        wrote_screenshots: false,
+        wrote_location: false,
         wrote_bootmeta: false,
         boot_count: meta.boot_count,
         calendar_crc: meta.calendar_crc,
@@ -368,6 +452,44 @@ pub fn flush_state_on<D: BlockDevice + ?Sized>(
         meta.netcfg_crc = ui.wifi.saved_crc32c;
         rep.netcfg_crc = meta.netcfg_crc;
         rep.wrote_netcfg = true;
+    }
+
+    if (flags & PERSIST_DIRTY_ALARMS) != 0 {
+        ui.alarms.serialize_block(&mut *blk);
+        indfs.write_named_block(dev, FILE_ALARMS, &*blk)?;
+        rep.wrote_alarms = true;
+    }
+
+    if (flags & PERSIST_DIRTY_SCREENSHOTS) != 0 {
+        ui.screenshots.serialize_block(&mut *blk);
+        indfs.write_named_block(dev, FILE_SHOTS, &*blk)?;
+        rep.wrote_screenshots = true;
+    }
+
+    if (flags & PERSIST_DIRTY_LOCATION) != 0 {
+        ui.location.serialize_block(&mut *blk);
+        indfs.write_named_block(dev, FILE_LOC, &*blk)?;
+        rep.wrote_location = true;
+    }
+    if (flags & PERSIST_DIRTY_MUSIC) != 0 {
+        ui.music.serialize_block(&mut *blk);
+        indfs.write_named_block(dev, FILE_MUSIC, &*blk)?;
+    }
+    if (flags & PERSIST_DIRTY_CALLS) != 0 {
+        ui.phone.serialize_block(&mut *blk);
+        indfs.write_named_block(dev, FILE_CALLS, &*blk)?;
+    }
+    if (flags & PERSIST_DIRTY_MSGS) != 0 {
+        ui.messages.serialize_block(&mut *blk);
+        indfs.write_named_block(dev, FILE_MSGS, &*blk)?;
+    }
+    if (flags & PERSIST_DIRTY_STORE) != 0 {
+        ui.store.serialize_block(&mut *blk);
+        indfs.write_named_block(dev, FILE_STORE, &*blk)?;
+    }
+    if (flags & PERSIST_DIRTY_CAMERA) != 0 {
+        ui.camera.serialize_block(&mut *blk);
+        indfs.write_named_block(dev, FILE_CAMERA, &*blk)?;
     }
 
     if (flags & PERSIST_DIRTY_CLOCK) != 0 {
@@ -416,7 +538,6 @@ pub fn mount_and_restore(
                 ui.persisted_boot_count = 0;
                 return PersistentBootReport::unavailable();
             }
-            crate::hal::platform::hanoip_display::boot_trace_step(9, "09: INDFS -> LOAD BLOBS", 140);
             boot_init_and_load_on(&mut *ufs_dev, ui, now_utc_sec, now_mono_ms)
         }
         #[cfg(test)]
@@ -435,10 +556,6 @@ pub fn mount_and_restore(
 
     match res {
         Ok((indfs, meta, rep)) => {
-            #[cfg(not(test))]
-            if uses_hanoip_ufs_persist() {
-                crate::hal::platform::hanoip_display::boot_trace_step(11, "11: INDFS -> SYNC CONSENT", 140);
-            }
             *PERSIST_MOUNT.lock() = Some(PersistMountState {
                 indfs,
                 meta,
@@ -508,6 +625,9 @@ pub fn flush_if_persistent(
             wrote_notes: false,
             wrote_contacts: false,
             wrote_netcfg: false,
+            wrote_alarms: false,
+            wrote_screenshots: false,
+            wrote_location: false,
             wrote_bootmeta: false,
             boot_count: meta.boot_count,
             calendar_crc: meta.calendar_crc,
@@ -517,6 +637,14 @@ pub fn flush_if_persistent(
         });
     }
 
+    with_active_mount_dev(|state, dev| {
+        flush_state_on(&mut state.indfs, dev, &mut state.meta, ui, force_all)
+    })
+}
+
+fn with_active_mount_dev<T>(
+    f: impl FnOnce(&mut PersistMountState, &mut dyn BlockDevice) -> Result<T, &'static str>,
+) -> Result<T, &'static str> {
     let mut state = PERSIST_MOUNT
         .lock()
         .take()
@@ -526,7 +654,7 @@ pub fn flush_if_persistent(
         #[cfg(not(test))]
         {
             let mut ufs_dev = crate::hal::platform::ufs_hanoip::UFS_HANOIP_PERSIST_DEVICE.lock();
-            flush_state_on(&mut state.indfs, &mut *ufs_dev, &mut state.meta, ui, force_all)
+            f(&mut state, &mut *ufs_dev)
         }
         #[cfg(test)]
         {
@@ -534,11 +662,47 @@ pub fn flush_if_persistent(
         }
     } else {
         let mut dev = crate::drivers::virtio_blk::VIRTIO_BLK_DEVICE.lock();
-        flush_state_on(&mut state.indfs, &mut *dev, &mut state.meta, ui, force_all)
+        f(&mut state, &mut *dev)
     };
 
     *PERSIST_MOUNT.lock() = Some(state);
     res
+}
+
+/// Atomically persists an arbitrary named multi-block blob (e.g. screenshot QOI/BMP, media asset) to IndFS.
+pub fn save_named_blob(name: &str, data: &[u8]) -> Result<u32, &'static str> {
+    with_active_mount_dev(|state, dev| {
+        let ino = state.indfs.write_blob_extent(dev, name, data)?;
+        state.indfs.sync_clean(dev)?;
+        Ok(ino)
+    })
+}
+
+/// Reads an existing multi-block blob into `out`, verifying every block's CRC32C checksum.
+pub fn read_named_blob_into(name: &str, out: &mut [u8]) -> Result<usize, &'static str> {
+    with_active_mount_dev(|state, dev| state.indfs.read_blob_into(dev, name, out))
+}
+
+/// Deletes a named blob cleanly and syncs IndFS metadata.
+pub fn delete_named_blob(name: &str) -> Result<bool, &'static str> {
+    with_active_mount_dev(|state, dev| {
+        let deleted = state.indfs.delete_file(dev, name)?;
+        if deleted {
+            state.indfs.sync_clean(dev)?;
+        }
+        Ok(deleted)
+    })
+}
+
+pub fn named_blob_size(name: &str) -> Option<usize> {
+    PERSIST_MOUNT.lock().as_ref().and_then(|m| m.indfs.file_size(name))
+}
+
+pub fn free_data_blocks_estimate() -> u64 {
+    PERSIST_MOUNT
+        .lock()
+        .as_ref()
+        .map_or(0, |m| m.indfs.free_data_blocks_estimate())
 }
 
 pub fn is_persistent_active() -> bool {
