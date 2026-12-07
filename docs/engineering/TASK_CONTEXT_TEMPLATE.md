@@ -17,13 +17,14 @@
 
 Before implementing any change:
 
-1. **Classify via Level 1:** Check [INDEX.md](file:///Users/dhan/IndOS/docs/engineering/INDEX.md), [SYSTEM_OVERVIEW.md](file:///Users/dhan/IndOS/docs/engineering/knowledge-map/SYSTEM_OVERVIEW.md), and [CURRENT_DIRECTION.md](file:///Users/dhan/IndOS/docs/engineering/bible/CURRENT_DIRECTION.md) to classify the affected layer(s) and check active governance/hardware boundaries (e.g., `DEBT-01` EL0 vs EL1 UI, `PEN-004` CPU SW display, `Rule N-01/04/05/06`).
-2. **Locate Modules:** Search [MODULE_REGISTRY.md](file:///Users/dhan/IndOS/docs/engineering/knowledge-map/MODULE_REGISTRY.md) for the owning crate/file and key symbols.
-3. **Inspect Architecture & Blast Radius:** Read *only* the matching subsystem section in [ARCHITECTURE_MAP.md](file:///Users/dhan/IndOS/docs/engineering/knowledge-map/ARCHITECTURE_MAP.md) and its direct edges in [DEPENDENCY_MAP.md](file:///Users/dhan/IndOS/docs/engineering/knowledge-map/DEPENDENCY_MAP.md) (plus lock ordering / MMU / security boundary if crossed).
-4. **Check Hardware Truthfulness *(if HW/platform-adjacent)*:** Read the relevant row in [HARDWARE_MAP.md](file:///Users/dhan/IndOS/docs/engineering/knowledge-map/HARDWARE_MAP.md) and linked physical acceptance/spec docs so initialized vs unverified registers are never confused.
+0. **Route Deterministically:** Run `python3 tools/engineering/context_router.py <subsystem-or-file>` to collect the exact Level 1–3 context packet, dependencies, reverse consumers, tests, and hardware constraints.
+1. **Classify via Level 1:** Check [INDEX.md](INDEX.md), [SYSTEM_OVERVIEW.md](knowledge-map/SYSTEM_OVERVIEW.md), [ACTIVE_WORK.md](ACTIVE_WORK.md), and [CURRENT_DIRECTION.md](bible/CURRENT_DIRECTION.md) to classify the affected layer(s) and check active governance/hardware boundaries (e.g., `DEBT-01` EL0 vs EL1 UI, `PEN-004` CPU SW display, `Rule N-01/04/05/06`).
+2. **Locate Modules & Subsystem Guide:** Read the single relevant guide in `docs/engineering/subsystems/*.md` and look up owning files/symbols in [MODULE_REGISTRY.md](knowledge-map/MODULE_REGISTRY.md).
+3. **Inspect Architecture & Blast Radius:** Read *only* the matching subsystem section in [ARCHITECTURE_MAP.md](knowledge-map/ARCHITECTURE_MAP.md) and its direct edges/consumers in [DEPENDENCY_MAP.md](knowledge-map/DEPENDENCY_MAP.md) (or `python3 tools/engineering/architecture_inventory.py --module <name>`).
+4. **Check Hardware Truthfulness *(if HW/platform-adjacent)*:** Read the relevant row in [HARDWARE_MAP.md](knowledge-map/HARDWARE_MAP.md) and linked physical acceptance/spec docs so initialized vs unverified registers are never confused.
 5. **Inspect Targeted Source Files (Level 3):** Open only the identified primary files around the relevant symbols. **Expand further only if** an interface is unclear, a cross-subsystem regression risk appears, a lock edge / capability invariant is affected, or a failing test points elsewhere.
-6. **Plan Verification First:** Select exact unit, host, CI, QEMU, and/or physical device checks from [TEST_REGISTRY.md](file:///Users/dhan/IndOS/docs/engineering/knowledge-map/TEST_REGISTRY.md).
-7. **Execute & Maintain Incrementally:** Implement the fix, run verification, and update only affected rows in `knowledge-map/` / `bible/` per `INDEX.md §3`.
+6. **Plan Verification First:** Select exact Tier 1–4 checks from [VERIFICATION_TIERS.md](VERIFICATION_TIERS.md) and [TEST_REGISTRY.md](knowledge-map/TEST_REGISTRY.md).
+7. **Execute & Maintain Incrementally:** Implement the fix, run verification, update only affected rows in `knowledge-map/` / `subsystems/` / `ACTIVE_WORK.md`, and run `python3 tools/engineering/validate_doc_links.py`.
 
 ---
 

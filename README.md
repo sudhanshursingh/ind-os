@@ -13,7 +13,8 @@ A sovereign, pure-Rust microkernel operating system built from scratch (`IndK` A
 
 ## Authoritative Documents
 
-- **Constitution & Requirements:** [Ind_OS_Development_Bible_v1.0.0.0.md](file:///Users/dhan/IndOS/Ind_OS_Development_Bible_v1.0.0.0.md)
+- **Engineering Knowledge Entry Point (`EAO-02`):** [AGENTS.md](AGENTS.md) -> [docs/engineering/INDEX.md](docs/engineering/INDEX.md) -> [docs/engineering/ACTIVE_WORK.md](docs/engineering/ACTIVE_WORK.md)
+- **Constitution & Requirements:** [Ind_OS_Development_Bible_v1.0.0.0.md](file:///Users/dhan/IndOS/Ind_OS_Development_Bible_v1.0.0.0.md) (reconciled via [docs/engineering/bible/CURRENT_DIRECTION.md](docs/engineering/bible/CURRENT_DIRECTION.md))
 - **Master Phase, Gate & Sprint Ledger (`SP-00..SP-184`):** [docs/audits/UPDATED_SPRINT_STATUS.md](file:///Users/dhan/IndOS/docs/audits/UPDATED_SPRINT_STATUS.md)
 - **Authorizations & Priority Reset:** [docs/audits/UPDATED_SPRINT_AUTHORIZATION_STATUS.md](file:///Users/dhan/IndOS/docs/audits/UPDATED_SPRINT_AUTHORIZATION_STATUS.md)
 - **Debt & Improvement Action Register:** [docs/audits/IMPROVEMENT_AND_DEBT_REGISTER.md](file:///Users/dhan/IndOS/docs/audits/IMPROVEMENT_AND_DEBT_REGISTER.md)

@@ -3,7 +3,7 @@
 **Target Hardware:** Motorola Moto G60 4G (`hanoip` / Qualcomm SM7150 / Snapdragon 732G)  
 **Repository:** `/Users/dhan/IndOS`  
 **Boot Mode:** RAM-only temporary boot (`fastboot boot target/indos-hanoip-boot.img`)  
-**Preserved Verified Snapshot:** [target/indos-hanoip-boot-sp71cd-pass.img](file:///Users/dhan/IndOS/target/indos-hanoip-boot-sp71cd-pass.img) (`900K`), [target/indk-hanoip-sp71cd-pass.bin](file:///Users/dhan/IndOS/target/indk-hanoip-sp71cd-pass.bin) (`560K`)
+**Preserved Verified Snapshot (archived binary paths):** `target/indos-hanoip-boot-sp71cd-pass.img` (`900K`), `target/indk-hanoip-sp71cd-pass.bin` (`560K`)
 
 ---
 

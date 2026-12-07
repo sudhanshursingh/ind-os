@@ -25,7 +25,7 @@
 |---|---|---|
 | **Panel & DDIC** | Tianma 6.78" `ILI7807S` TDDI IPS LCD, `mdss_dsi_ctrl0 @ 0x0AE9_4000` (DSI Video Mode) | [display_panel.rs](file:///Users/dhan/IndOS/kernel/src/hal/platform/display_panel.rs#L1-L18), [MOTO_G60_BACKLIGHT_SPEC.md](file:///Users/dhan/IndOS/docs/architecture/MOTO_G60_BACKLIGHT_SPEC.md#L10-L14) |
 | **Resolution & Orientation** | `1080 × 2460` Portrait (`width = 1080`, `height = 2460`) | [hanoip_display.rs](file:///Users/dhan/IndOS/kernel/src/hal/platform/hanoip_display.rs#L9-L10) |
-| **Pixel Format** | `32 bpp` `0xAARRGGBB` `u32` (little-endian `[B, G, R, A]`) | [hanoip_display.rs](file:///Users/dhan/IndOS/kernel/src/hal/platform/hanoip_display.rs#L13-L21), [shell.rs](file:///Users/dhan/IndOS/kernel/src/ui/shell.rs#L10140-L10143) |
+| **Pixel Format** | `32 bpp` `0xAARRGGBB` `u32` (little-endian `[B, G, R, A]`) | [hanoip_display.rs](file:///Users/dhan/IndOS/kernel/src/hal/platform/hanoip_display.rs#L13-L21), [components.rs](file:///Users/dhan/IndOS/kernel/src/ui/components.rs#L35-L44) |
 | **Stride & Frame Size** | `1080` pixels = `4,320` bytes/row; `10,627,200` bytes (`0x00A2_2800`, `~10.135 MiB`) per buffer | [syscall/mod.rs](file:///Users/dhan/IndOS/kernel/src/syscall/mod.rs#L613-L623) |
 | **Primary FB Address** | `0x9C00_0000` (`HANOIP_SPLASH_FB_PRIMARY`) | [hanoip_display.rs](file:///Users/dhan/IndOS/kernel/src/hal/platform/hanoip_display.rs#L7), [hanoip.dts](file:///Users/dhan/IndOS/tools/hanoip_assets/hanoip.dts#L13651-L13654) |
 | **Secondary FB Address** | `0x9D00_0000` (`HANOIP_SPLASH_FB_SECONDARY`) | [hanoip_display.rs](file:///Users/dhan/IndOS/kernel/src/hal/platform/hanoip_display.rs#L8) |

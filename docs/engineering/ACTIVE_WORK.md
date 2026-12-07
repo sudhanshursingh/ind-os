@@ -1,0 +1,39 @@
+# Ind OS Active Work & Task Handoff Ledger
+
+- **Current Programme:** `EAO-02` — Engineering Architecture 2.0 (Repository Intelligence, Structural Refactoring & AI Development Optimization)
+- **Current Task:** Completed repository mapping, doc consolidation, `tools/engineering/*.py` automation, `AGENTS.md` 5-level workflow, pre-existing UI compile/dirty-rect restoration, and cohesive modularization of `qcom_ipc`, `hanoip_display`, `hanoip_wireless`, `shell/actions`, `shell/layout`, `shell/render_system`, and `shell/render_apps`.
+- **Current Subsystem:** Repository-wide Engineering Infrastructure + `drivers/qcom_ipc/*` + `hal/platform/{hanoip_display,hanoip_wireless}/*` + `ui/shell/{actions_*,layout_*,render_diagnostics,render_calendar_contacts}`
+- **Current Branch & Commit:** `main` *(EAO-02 closeout commit series layered above `f22ec9cf4c1c`; recoverable snapshots at `refs/backups/eao02-baseline-20261207` -> `01576c6` and `refs/backups/eao02-pre-stabilization-20261207` -> `7b763a0`)*
+- **Files Modified / Created:**
+  - `AGENTS.md`, `.gitignore`, `README.md`, `INDOS_EXPERIENCE_ARCHITECTURE.md`, `ci/check_perf_budget.py`
+  - `docs/engineering/knowledge-map/{REPOSITORY_STRUCTURE,REPOSITORY_MIND_MAP,MODULE_REGISTRY,DEPENDENCY_MAP}.md`
+  - `docs/engineering/{INDEX,DOCUMENT_ARCHIVE_INDEX,ACTIVE_WORK,VERIFICATION_TIERS,TASK_CONTEXT_TEMPLATE}.md`
+  - `docs/engineering/subsystems/*.md` (`9` subsystem guides)
+  - `tools/engineering/{generate_repo_map,detect_large_modules,validate_doc_links,architecture_inventory,context_router}.py`
+  - Modularized source trees:
+    - `kernel/src/drivers/qcom_ipc.rs` (`6,347` -> `223` L facade + `8` submodules in `qcom_ipc/`)
+    - `kernel/src/hal/platform/hanoip_display.rs` (`4,382` -> `275` L facade + `6` submodules in `hanoip_display/`)
+    - `kernel/src/hal/platform/hanoip_wireless.rs` (`3,516` -> `240` L facade + `6` submodules in `hanoip_wireless/`)
+    - `kernel/src/ui/shell/actions.rs` (`3,631` -> `43` L router + `6` `actions_*.rs` domain handlers)
+    - `kernel/src/ui/shell/layout.rs` (`2,702` -> `298` L router + `layout_{settings,system,apps,comms}.rs`)
+    - `kernel/src/ui/shell/render_system.rs` (`2,247` -> `1,150` L + `render_diagnostics.rs` `1,129` L)
+    - `kernel/src/ui/shell/render_apps.rs` (`1,911` -> `1,004` L + `render_calendar_contacts.rs` `948` L)
+- **Important Interfaces:**
+  - `tools/engineering/context_router.py` (Level 2/3 deterministic task routing)
+  - `tools/engineering/validate_doc_links.py` (doc link & stale anchor validator)
+  - `PixelSurface::{read_pixel, is_clipped}` & `IndosShellState::{settings_scroll_y, drag_scroll_start_y, launcher_search_open}` + deterministic pre-card `capture_and_blur_quarter_backdrop`
+- **Decisions Made:**
+  - Preserved all frozen historical records (`Ind_OS_Development_Bible_v1.0.0.0.md`, `INDOS_TOUCHSCREEN_MILESTONE_ACCEPTANCE.md`, `SP-70B..79` reports, `docs/DECISIONS/*`).
+  - Retained cohesive data tables (`logo_data.rs`, `font_data.rs`), single-controller HW drivers (`dtb.rs`, `ufshci.rs`, `wcn3990_wifi.rs`, `wcn3990_bt.rs`), and test fixtures (`emulator_ui_test.rs`, `tools/quarantine/test_firmware.rs`) intact (`DEPENDENCY_MAP.md §4`).
+  - Kept `#![forbid(unsafe_code)]` and `0 B` heap allocations across all `ui/shell/` modules (`RENDER_FAST_PATH_FILES` updated in `ci/check_perf_budget.py`).
+- **Tests Executed & Verified Results *(post-stabilization)*:**
+  - `validate_doc_links.py --strict-lines`: `Files checked: 50 | Broken links: 0 | Stale line anchors: 0`.
+  - Static & CI gates: `make check`, `make test-harness`, `make perf-check`, `ci/check_zero_ambient_authority.py` (`0` bypasses), `ci/check_unsafe_budget.py` passed.
+  - Platform builds: `make kernel`, `make kernel-hanoip` (`target/indos-hanoip-boot.img`), `make kernel-hanoip-mmudiag` (`target/indos-hanoip-mmudiag.img`) succeeded.
+  - Host suites & userspace: `11` userspace crates (`153/153`), `qcom_ipc` (`17/17`), `verify_g10_models` (`4/4`), `services_host_test --test-threads=1` (`86/86`), `security_spine_ui_test --test-threads=1` (`60/60`), `emulator_ui_test` w/ `-O --test-threads=1` (`144/144`), `display_panel` standalone (`2/2`), `8` leaf driver suites (`86/86`).
+  - QEMU runtime: `make verify-dual-granule-qemu` (`10/10` `DEF-MMU-002` markers, 2-core SMP, `mmudiag`, `Stage 161`); `python3 ci/verify_persistent_qemu.py` (`10/10` cross-reboot VirtIO/IndFS persistence + Boot 2 PNG captures).
+- **Known Defects / Pending Hardware Work:**
+  - `hanoip_subsystems.rs` (`MATRIX-HW-001`) remains stale vs `HARDWARE_MAP.md` (out of EAO-02 scope).
+  - Physical Moto G60 hardware tests for Dec 2026 UI changes (`MidnightZero`, Settings scroll, `hanoip_display`/`hanoip_wireless`/`qcom_ipc` refactors) and physical Wi-Fi/BT bring-up require flashing via `fastboot boot` when device is attached (`Rule N-02`).
+- **Exact Next Action:**
+  - Start any new feature/bugfix via `python3 tools/engineering/context_router.py <subsystem-or-keyword>` following the 5-level workflow in `AGENTS.md`.
