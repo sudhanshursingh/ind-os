@@ -38,6 +38,16 @@ pub trait PixelSurface {
     fn fill_rect(&mut self, x: usize, y: usize, w: usize, h: usize, color: u32);
     fn draw_char(&mut self, x: usize, y: usize, c: u8, color: u32, scale: usize);
 
+    /// Optional readback for cached backdrop blur sampling (`None` for write-only scanout surfaces).
+    fn read_pixel(&self, _x: usize, _y: usize) -> Option<u32> {
+        None
+    }
+
+    /// Returns `true` when rendering into a bounded dirty clip rectangle.
+    fn is_clipped(&self) -> bool {
+        false
+    }
+
     /// Contiguous horizontal span blit (`0xAARRGGBB` words).
     /// Implementations targeting uncached scanout memory should override this for write-combining throughput.
     fn blit_row(&mut self, x: usize, y: usize, row: &[u32]) {

@@ -167,6 +167,15 @@ pub(super) fn render_settings<S: PixelSurface + ?Sized>(
         draw_pill_badge(surf, int_x, 118, 48, int_lbl, int_bg, int_fg, 2);
     }
 
+    let phase = ((ui.last_mono_ms.max(snap.monotonic_ms) / 24) % 1000) as u32;
+    crate::ui::surfaces::capture_and_blur_quarter_backdrop(
+        surf,
+        pal,
+        ui.current_local_hour(),
+        phase,
+        &[(0, crate::ui::surfaces::BACKDROP_H)],
+    );
+
     match cat {
         SettingsCategory::Root => {
             let root_bg = draw_glass_card(surf, ui, SCREEN_MARGIN_X, 256, CONTENT_W, 1144, RADIUS_L, 0, false, false, pal);

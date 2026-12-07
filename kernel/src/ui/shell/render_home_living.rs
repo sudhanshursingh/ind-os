@@ -99,6 +99,13 @@ pub(super) fn render_home_screen<S: PixelSurface + ?Sized>(
     fill_gradient_v(surf, 0, MAIN_CANVAS_Y, HANOIP_WIDTH, 438, sky_top, sky_bot);
     fill_gradient_v(surf, 0, 542, HANOIP_WIDTH, 160, sky_bot, pal.base0);
     draw_ambient_orb(surf, 880, 228, 148, orb_col, sky_top, 16);
+    crate::ui::surfaces::capture_and_blur_quarter_backdrop(
+        surf,
+        pal,
+        local_hour,
+        phase,
+        &[(0, crate::ui::surfaces::BACKDROP_H)],
+    );
 
     // 2. Hero Editorial Clock, Day-Part Greeting & Subtle Device Whisper (`stagger 0`)
     let (clk_sy, _) = ui.motion.stagger_child(0);
@@ -421,6 +428,13 @@ pub(super) fn render_app_launcher<S: PixelSurface + ?Sized>(
     fill_gradient_v(surf, 0, MAIN_CANVAS_Y, HANOIP_WIDTH, 218, sky_top, sky_bot);
     fill_gradient_v(surf, 0, 322, HANOIP_WIDTH, 160, sky_bot, pal.base0);
     draw_ambient_orb(surf, 880, 164, 128, orb_col, sky_top, 14);
+    crate::ui::surfaces::capture_and_blur_quarter_backdrop(
+        surf,
+        pal,
+        local_hour,
+        0,
+        &[(0, crate::ui::surfaces::BACKDROP_H)],
+    );
 
     render_screen_title(
         surf,

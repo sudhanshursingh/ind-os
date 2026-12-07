@@ -19,6 +19,12 @@ use crate::ui::tokens::{
 };
 
 mod actions;
+mod actions_apps;
+mod actions_comms;
+mod actions_connectivity;
+mod actions_guards;
+mod actions_media;
+mod actions_system;
 mod input;
 mod layout;
 mod render_apps;
@@ -35,31 +41,37 @@ pub use input::{
     evaluate_shell_refresh, handle_k58_activate, handle_k58_step, handle_pointer_input,
     tick_active_gesture,
 };
-pub use layout::{hit_test_targets, layout_targets, screen_layout_targets};
+pub use layout::{
+    hit_test_targets, layout_targets, layout_targets_unscrolled, screen_layout_targets,
+};
 pub use state::*;
 pub use types::*;
 
 use input::gesture_feedback_visible;
-use render_apps::{
-    render_calculator_app, render_calendar_app, render_clock_app, render_contacts_app,
-    render_screenshots,
-};
+use render_apps::{render_calculator_app, render_clock_app, render_screenshots};
 use render_apps_media::{
     render_camera_app, render_messages_app, render_music_app, render_phone_app, render_store_app,
 };
+mod render_calendar_contacts;
+use render_calendar_contacts::{render_calendar_app, render_contacts_app};
 use render_home::{render_notes_app, render_recents, render_why_explorer};
+mod layout_apps;
 mod layout_apps_media;
+mod layout_comms;
 mod layout_core;
+mod layout_settings;
+mod layout_system;
 mod render_companion;
+mod render_diagnostics;
 mod render_home_living;
 use render_companion::render_companion_screen;
+use render_diagnostics::render_diagnostics;
 use render_home_living::{
     render_app_launcher, render_home_screen, render_notifications_screen, render_quick_settings,
 };
 use render_settings::render_settings;
 use render_system::{
-    render_about, render_diagnostics, render_display_test, render_lock_screen,
-    render_power_options, render_touch_test,
+    render_about, render_display_test, render_lock_screen, render_power_options, render_touch_test,
 };
 use widgets::{find_target_by_action, find_target_by_action_and_label};
 
@@ -151,6 +163,9 @@ impl<'a, S: PixelSurface + ?Sized> TransitionSurface<'a, S> {
             scale_permille = 1000;
             off_x = 0;
             off_y = 0;
+        }
+        if ui.screen == ShellScreen::Settings && ui.settings_scroll_y != 0 {
+            off_y = off_y.saturating_sub(ui.settings_scroll_y);
         }
         let is_identity =
             scale_permille == 1000 && off_x == 0 && off_y == 0 && alpha_permille >= 995;
@@ -256,6 +271,14 @@ impl<'a, S: PixelSurface + ?Sized> PixelSurface for TransitionSurface<'a, S> {
             }
         }
     }
+
+    fn read_pixel(&self, x: usize, y: usize) -> Option<u32> {
+        self.inner.read_pixel(x, y)
+    }
+
+    fn is_clipped(&self) -> bool {
+        self.inner.is_clipped()
+    }
 }
 
 /// Renders active Ind OS Shell screen via pure `PixelSurface` (`zero unsafe`).
@@ -270,15 +293,35 @@ pub fn render_shell_frame<S: PixelSurface + ?Sized>(
     render_status_only(surf, ui, snap);
     let targets = layout_targets(ui);
     let t_slice = targets.slice();
+    let body_targets = if ui.screen == ShellScreen::Settings && ui.settings_scroll_y != 0 {
+        Some(layout_targets_unscrolled(ui))
+    } else {
+        None
+    };
+    let bt_slice = body_targets.as_ref().map_or(t_slice, |b| b.slice());
+
+    if !matches!(
+        ui.screen,
+        ShellScreen::Home | ShellScreen::AppLauncher | ShellScreen::Settings
+    ) {
+        let phase = ((ui.last_mono_ms.max(snap.monotonic_ms) / 24) % 1000) as u32;
+        crate::ui::surfaces::capture_and_blur_quarter_backdrop(
+            surf,
+            &pal,
+            ui.current_local_hour(),
+            phase,
+            &[(0, crate::ui::surfaces::BACKDROP_H)],
+        );
+    }
 
     {
         let mut csurf = TransitionSurface::new(surf, ui, pal.base0);
         match ui.screen {
-            ShellScreen::Home => render_home_screen(&mut csurf, ui, snap, t_slice, &pal),
-            ShellScreen::AppLauncher => render_app_launcher(&mut csurf, ui, t_slice, &pal),
-            ShellScreen::QuickSettings => render_quick_settings(&mut csurf, ui, snap, t_slice, &pal),
-            ShellScreen::Notifications => render_notifications_screen(&mut csurf, ui, t_slice, &pal),
-            ShellScreen::Settings => render_settings(&mut csurf, ui, snap, t_slice, &pal),
+            ShellScreen::Home => render_home_screen(&mut csurf, ui, snap, bt_slice, &pal),
+            ShellScreen::AppLauncher => render_app_launcher(&mut csurf, ui, bt_slice, &pal),
+            ShellScreen::QuickSettings => render_quick_settings(&mut csurf, ui, snap, bt_slice, &pal),
+            ShellScreen::Notifications => render_notifications_screen(&mut csurf, ui, bt_slice, &pal),
+            ShellScreen::Settings => render_settings(&mut csurf, ui, snap, bt_slice, &pal),
             ShellScreen::Recents => render_recents(&mut csurf, ui, t_slice, &pal),
             ShellScreen::NotesApp => render_notes_app(&mut csurf, ui, t_slice, &pal),
             ShellScreen::WhyExplorer => render_why_explorer(&mut csurf, ui, t_slice, &pal),

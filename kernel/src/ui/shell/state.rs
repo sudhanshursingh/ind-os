@@ -153,6 +153,8 @@ pub struct IndosShellState {
     pub drag_prev_ms: u64,
     pub drag_vel_x: i32,
     pub drag_vel_y: i32,
+    pub settings_scroll_y: i32,
+    pub drag_scroll_start_y: i32,
 }
 
 impl IndosShellState {
@@ -309,6 +311,8 @@ impl IndosShellState {
             drag_prev_ms: 0,
             drag_vel_x: 0,
             drag_vel_y: 0,
+            settings_scroll_y: 0,
+            drag_scroll_start_y: 0,
         }
     }
 
@@ -341,6 +345,8 @@ impl IndosShellState {
         self.motion.on_lock_transition(self.last_mono_ms, self.settings.reduced_motion());
         self.runtime.move_foreground_to_background();
         self.focus_idx = 0;
+        self.settings_scroll_y = 0;
+        self.drag_scroll_start_y = 0;
         self.captured_target_idx = None;
         self.status_banner = "Device locked";
         self.full_dirty = true;
@@ -357,6 +363,8 @@ impl IndosShellState {
         };
         self.sync_runtime_screen();
         self.focus_idx = 0;
+        self.settings_scroll_y = 0;
+        self.drag_scroll_start_y = 0;
         self.captured_target_idx = None;
         self.transition_frames = if self.settings.reduced_motion() { 0 } else { 1 };
         self.motion.on_lock_transition(self.last_mono_ms, self.settings.reduced_motion());
@@ -368,6 +376,8 @@ impl IndosShellState {
         self.reset_active_gesture();
         self.active_modal = Some(kind);
         self.focus_idx = 0;
+        self.settings_scroll_y = 0;
+        self.drag_scroll_start_y = 0;
         self.captured_target_idx = None;
         self.status_banner = kind.badge();
         self.full_dirty = true;
@@ -376,6 +386,8 @@ impl IndosShellState {
     pub fn dismiss_confirm_modal(&mut self) {
         self.active_modal = None;
         self.focus_idx = 0;
+        self.settings_scroll_y = 0;
+        self.drag_scroll_start_y = 0;
         self.captured_target_idx = None;
         self.status_banner = "Cancelled";
         self.full_dirty = true;
@@ -800,9 +812,7 @@ impl IndosShellState {
         if next == ShellScreen::QuickSettings {
             self.shade_expanded = false;
         }
-        if next != ShellScreen::AppLauncher {
-            self.launcher_search_open = false;
-        }
+        self.launcher_search_open = next == ShellScreen::AppLauncher;
         if self.nav_depth < NAV_STACK_DEPTH {
             self.nav_stack[self.nav_depth] = self.screen;
             self.nav_depth += 1;
@@ -821,6 +831,8 @@ impl IndosShellState {
         self.motion.on_screen_push(self.last_mono_ms, self.settings.reduced_motion());
         self.sync_runtime_screen();
         self.focus_idx = 0;
+        self.settings_scroll_y = 0;
+        self.drag_scroll_start_y = 0;
         self.captured_target_idx = None;
         self.transition_frames = if self.settings.reduced_motion() { 0 } else { 1 };
         self.full_dirty = true;
@@ -982,6 +994,8 @@ impl IndosShellState {
         }
         self.sync_runtime_screen();
         self.focus_idx = 0;
+        self.settings_scroll_y = 0;
+        self.drag_scroll_start_y = 0;
         self.captured_target_idx = None;
         self.transition_frames = if self.settings.reduced_motion() { 0 } else { 1 };
         self.motion.on_screen_pop(self.last_mono_ms, self.settings.reduced_motion());
@@ -1002,11 +1016,15 @@ impl IndosShellState {
         self.prev_screen = self.screen;
         self.screen = ShellScreen::Home;
         self.settings_category = SettingsCategory::Root;
+        self.settings_scroll_y = 0;
+        self.drag_scroll_start_y = 0;
         self.launcher_search_open = false;
         self.shade_expanded = false;
         self.sync_runtime_screen();
         self.nav_depth = 0;
         self.focus_idx = 0;
+        self.settings_scroll_y = 0;
+        self.drag_scroll_start_y = 0;
         self.captured_target_idx = None;
         if self.prev_screen != ShellScreen::Home {
             self.transition_frames = if self.settings.reduced_motion() { 0 } else { 1 };
