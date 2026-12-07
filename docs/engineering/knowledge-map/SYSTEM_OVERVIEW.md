@@ -25,7 +25,7 @@ Ind OS is an **independent, privacy-first, security-focused, ad-free, offline-fi
 ```
 +-------------------------------------------------------------------------------+
 | LAYER 6: HOST SIMULATOR, TOOLING & CI GATES (Host x86_64/ARM64 macOS/Linux)   |
-|  tools/{emulator_ui_test(59), security_spine_ui_test(5), verify_g10_models}   |
+|  tools/{emulator_ui_test(121), services_host_test(78), security_spine_ui_test(53)}  |
 |  tools/{package_boot_image.py, build_el0_userspace.py, flash_moto_g60.sh}     |
 |  ci/{verify_g2..g10*.py, verify_persistent_qemu.py, check_*_budget.py}        |
 |  simulator/ (561-stage Moto G60 Web Twin, 1080x2460)                          |
@@ -39,10 +39,12 @@ Ind OS is an **independent, privacy-first, security-focused, ad-free, offline-fi
 |  (A) True EL0 Crates (`Cargo.toml` workspace): `indus-ux` (39 files), `edit`    |
 |  (B) Kernel-Hosted Interactive Surface (`kernel/src/ui/` + `hanoip_display`): |
 |      MidnightZero + CR-UX-002 Boot Identity ("From Zero to Infinity")         |
-|      Shell (`ui/shell/` 10 submodules) + Settings + Diagnostics (`probe_hs`)  |
-|      Active Native Apps: Clock (`SP-119`), Calculator (`SP-143`),             |
-|      Calendar (`SP-158`), Contacts (`SP-139`), Connectivity (`SP-86/87/91`)   |
-|      + Notes scratchpad + AppRuntime (`Recents` / `WhyExplorer`)              |
+|      Shell (`ui/shell/` 11 submodules) + Settings + Diagnostics (`probe_hs`)  |
+|      Shared Services (`kernel/src/services/`): `battery`, `audio`, `alarm`,   |
+|        `screenshot`, `location`, `net`, `telephony`, `messaging`, `music`,      |
+|        `pkgmgr`, `camera`                                                      |
+|      Active Native Apps: Clock (`SP-119`+Alarms), Calculator, Calendar,     |
+|        Contacts, Music, Phone, Messages, Ind Store, Camera, Screenshots, Notes |
 +-------------------------------------------------------------------------------+
                                        |
         Capabilities & Proposals       | Isolated `PlaneId::HardwareIsolated`

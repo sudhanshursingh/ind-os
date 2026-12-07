@@ -12,6 +12,16 @@
 
 ---
 
+## 0. IND OS DEVELOPMENT EXECUTION AUTHORIZATION (`CR-EXEC-001`, 2026-12-06)
+
+Effective immediately, **Ind OS Development Execution Authorization** supersedes administrative phase-gate lockstep and single-track freezes (`Rule N-07`, `G0`–`G12` sequential gating, pre-G10 formal/external audit prerequisites, `Rule N-14` multi-signer pause, and obsolete `PEN-*` stalls) so engineering can advance continuously across independent hardware and native-application tracks on the physical Moto G60 (`hanoip`):
+
+- **Waived Procedural Blockers:** `G9`/`G9.5`/`G10` ratification gates do not block `Phase 9` drivers or `Phase 11` apps; unratified external dependencies (`SP-68` human trial, external security audit, Coq/Lean proofs, `PEN-007` HSM, `PEN-008` LLM weights, `DEC-004` `rustls` linkage) do not halt independent hardware/UI work. See the complete Classes A–D inventory in [BIBLE_RECONCILIATION.md §4](file:///Users/dhan/IndOS/docs/engineering/bible/BIBLE_RECONCILIATION.md).
+- **Retained Engineering Safeguards (Non-Negotiable):** Memory safety & `0 unsafe` UI/services, `INV-COMP-002` zero-heap rendering, `Rule N-04` (`INV-SEC-001` zero ambient authority & `AIS–ENF`), `Rule N-05` (`ConsentBroker`), `Rule N-06` (`ILI7807S` frozen touch files, Slot B recovery, GPT partition-scoped UFS writes `INV-UFS-JRN-003`), IndFS WAL + CRC32C storage integrity, protected OS paths & `.ipk` SHA-256+HMAC verification, clean HAL/service boundaries, and `Rule N-02`/`N-13` honest evidence labels.
+- **Definition of Success:** Real, full-viewport (`1080×2460`) working features validated cleanly on host, QEMU, and non-destructive `fastboot boot` on Moto G60 `ZD2225QGHM` — never UI mockups or artificial completion labels.
+
+---
+
 ## 1. Established & Non-Negotiable Foundation
 
 Ind OS's ideological and architectural constitution remains completely unchanged:
@@ -44,7 +54,9 @@ Ind OS's ideological and architectural constitution remains completely unchanged
 ### C. Dual Execution Model & Native UX / Apps
 - **QEMU `virt`:** Executes genuine `EL0` multi-daemon userspace (`initd`, `devmgr`, `logd`, `uxd`, `testsuite`) via frozen syscalls `0..15` (`Stages 152..155`).
 - **Moto G60 `hanoip`:** Runs interactive `EL1h` loop (`hanoip_display.rs`) rendering `kernel/src/ui/`.
-- **UI & Native Apps:** Official visual direction evolved under **`CR-UX-002`** *(uncommitted Dec 5)* to **MidnightZero** theme + Five-Act *"From Zero to Infinity"* sparse-RLE boot identity, modularized 10-file `ui/shell/`, and working native apps (**Clock `SP-119`, Calculator `SP-143`, Calendar `SP-158`, Contacts `SP-139`, Connectivity UI, Notes**). Meanwhile, `userspace/ux/` holds EL0 `uxd` plus `7` unlinked Phone/Messages draft modules.
+- **Active Native Apps & System Services (NAE Programme, Sprints A–D):**
+  - Core system services (`kernel/src/services/`): `battery` (`PM6150` SPMI VADC/SMB5 telemetry & alert hysteresis), `audio` (shared 48 kHz PCM ring, focus coordination, WAV/FLAC decoders, routing), `alarm` (`PM6150` RTC wake probes, Snooze/Dismiss, Lock Screen alert, persistence), `screenshot` (synchronized framebuffer QOI/BMP24 IndFS extents + Gallery + non-conflicting shortcuts), `location` (`QMI LOC 0x0010` + per-app opt-in permissions), `net` (Wi-Fi IPv4/DHCP + BT HCI readiness), `telephony` (`QMI Voice/NAS/UIM/DMS`), `messaging` (`QMI WMS 0x0005` + 3GPP TS 23.040 GSM-7 PDU), `music`, `pkgmgr` (`.ipk` SHA-256 + keyed HMAC-SHA256 + protected OS path enforcement), and `camera` (`CAM_CC` / `TITAN_TOP_GDSC` / `CCI0` HAL + Location geotag + QOI IndFS gallery).
+  - Native UI applications (`kernel/src/ui/` + `ui/shell/`): **Clock (Alarms/Stopwatch/Timer)**, **Calculator**, **Calendar**, **Contacts (.vcf)**, **Notes**, **Screenshots Gallery**, **Music Player**, **Phone/Dialer**, **Messages**, **Ind Store**, and **Camera** — all keeping `#![forbid(unsafe_code)]`, zero heap allocation, and honest hardware availability boundaries (`Rule N-02`). Meanwhile, `userspace/ux/` holds EL0 `uxd` plus `7` unlinked Phone/Messages draft modules.
 
 ---
 
@@ -59,7 +71,7 @@ Ind OS's ideological and architectural constitution remains completely unchanged
 3. **Middleware, Apps & Hardening:**
    - Integrate genuine external audited `rustls` into `userspace/net/` (`DEC-004`).
    - Resolve `PEN-008` open-weights model integration for `userspace/ais/`.
-   - Build real LPASS audio / Camera / Modem telephony paths before enabling `phone_*` / `messages_*` drafts and remaining Tier 1/2 apps (`Browser` per `PEN-APP-008`, `Gallery`, `Camera`, `Music`, `Weather`, `Recorder`).
+   - Complete physical silicon validation on `hanoip` for NAE Sprints A–D (`PM6150` fuel gauge/charger/RTC wake, `WCN3990` Wi-Fi DHCP & BT audio, `MPSS` QMI Voice/WMS/LOC with active SIM/RF, `LPASS/ADSP` PCM DMA, and `CAMERA_ICP.elf` / MIPI CSI sensor bring-up) and remaining Tier 2 apps (`Browser` per `PEN-APP-008`, `Weather`, `Recorder`).
    - Prepare external TCB audit & formal proofs for true Gate `G10` closure (`SP-119..126`).
 
 ---

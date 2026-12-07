@@ -3,35 +3,35 @@
   "title": "Native Calendar Application",
   "qemu_log": "evidence/SP158/qemu_sp158_live.log",
   "qemu_meta": "evidence/SP158/qemu_sp158_live.meta.json",
-  "sp158_cal_line": "[SP158-CAL] events=2 midnight_span=ok indfs_wal=ok crc=0xa8fe9f19 reminder_notified=1",
+  "sp158_cal_line": "[SP158-CAL] events=2 midnight_span=ok indfs_wal=ok crc=0x4523aa19 reminder_notified=1",
   "frames": {
     "cal_month": {
       "file": "evidence/SP158/qemu_cal_month.png",
       "width": 540,
       "height": 1230,
-      "png_bytes": 17433,
-      "rgb_crc32": "0xfee16bbf"
+      "png_bytes": 30578,
+      "rgb_crc32": "0xf694aa2b"
     },
     "cal_week": {
       "file": "evidence/SP158/qemu_cal_week.png",
       "width": 540,
       "height": 1230,
-      "png_bytes": 14947,
-      "rgb_crc32": "0x0f52e77b"
+      "png_bytes": 26724,
+      "rgb_crc32": "0xf682f37a"
     },
     "cal_day": {
       "file": "evidence/SP158/qemu_cal_day.png",
       "width": 540,
       "height": 1230,
-      "png_bytes": 13224,
-      "rgb_crc32": "0xf061612c"
+      "png_bytes": 22707,
+      "rgb_crc32": "0x3d5e831a"
     },
     "cal_agenda": {
       "file": "evidence/SP158/qemu_cal_agenda.png",
       "width": 540,
       "height": 1230,
-      "png_bytes": 14366,
-      "rgb_crc32": "0xb4d85ec6"
+      "png_bytes": 26665,
+      "rgb_crc32": "0xc5ecee5c"
     }
   },
   "checks_passed": 12,
