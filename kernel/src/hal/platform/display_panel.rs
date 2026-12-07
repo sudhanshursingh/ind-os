@@ -430,13 +430,11 @@ impl DisplayPanelReport {
     }
 }
 
-#[cfg(not(test))]
 pub static mut DISPLAY_PANEL_REPORT: DisplayPanelReport = DisplayPanelReport::empty();
 
 #[cfg(not(test))]
 static DSI0_CMD_DMA_PADDR: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
-#[cfg(not(test))]
 /// Read-only SM7150 MDSS SDE v5 scanout pipe / Layer Mixer / INTF geometry telemetry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MdssScanoutGeometry {

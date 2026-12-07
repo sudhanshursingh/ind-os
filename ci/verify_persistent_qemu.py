@@ -114,7 +114,7 @@ def main() -> int:
     print("============================================================")
 
     print("\n[1] Host Serialization & UI Persistence Suite")
-    rc1, o1 = run("rustc --edition 2021 --test tools/emulator_ui_test.rs -o /tmp/p0_emu_ui 2>&1")
+    rc1, o1 = run("rustc -O --edition 2021 --test tools/emulator_ui_test.rs -o /tmp/p0_emu_ui 2>&1")
     if rc1 == 0:
         rc2, o2 = run("/tmp/p0_emu_ui --test-threads=1 2>&1")
         m = re.search(r"(\d+) passed;\s*(\d+) failed", o2)

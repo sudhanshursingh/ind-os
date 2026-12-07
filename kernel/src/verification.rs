@@ -3762,6 +3762,15 @@ fn run_persistent_os_storage_stage() {
         "160_PERSISTENT_OS_BOOT",
         "Durable VirtIO-BLK + IndFS WAL storage initialized and synced cleanly"
     );
+
+    // Stage 160's `persist_seed`/`persist_verify` tests intentionally revoke AIS Kill Switch and
+    // verify/dump it above; restore `AisAdvisory` via the genuine audited ConsentBroker hooks
+    // (without flushing to disk) so Stage 161 begins with standard OS policy intact.
+    if (seed_mode || verify_mode) && ui.notifications.ais_mode == AisSafetyMode::Killed {
+        let mut noop = || {};
+        execute_ui_action(&mut ui, UiAction::ToggleConsent(ConsentScope::AisAdvisory), true, &mut noop);
+        assert_eq!(ui.notifications.ais_mode, AisSafetyMode::Active);
+    }
 }
 
 fn ile01_verify_and_tap(
