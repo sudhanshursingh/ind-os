@@ -16,8 +16,8 @@ pub use table::{
 };
 pub use tests::{run_capability_tests, run_sp18_delegation_tests};
 
-use crate::sync::Spinlock;
+use crate::sync::{LockRank, Spinlock};
 
 /// Global registry of per-process Capability Namespaces
 pub static NAMESPACE_REGISTRY: Spinlock<NamespaceRegistry> =
-    Spinlock::new(NamespaceRegistry::new());
+    Spinlock::new_ranked(NamespaceRegistry::new(), LockRank::NamespaceRegistry, true);

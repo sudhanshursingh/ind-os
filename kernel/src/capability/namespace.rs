@@ -5,16 +5,19 @@
 //! - INV-CAP-003: Object-Table Reference Coherence
 //! - INV-CAP-004: Strict Namespace Isolation (Handles are process-local indices)
 
+extern crate alloc;
+use alloc::vec;
+use alloc::vec::Vec;
 use crate::capability::rights::CapRights;
 use crate::capability::table::{
-    cap_handle_generation, cap_handle_index, CapHandle, CapTable, CapType, Capability,
-    MAX_CAPABILITIES,
+    cap_handle_generation, cap_handle_index, make_cap_handle, CapHandle, CapTable, CapType,
+    Capability, MAX_CAPABILITIES,
 };
 use crate::object::{KObjectId, KObjectTable};
-use crate::syscall::{EBADF, EEXIST, EINVAL, ENOMEM, EPERM};
+use crate::syscall::{EBADF, EEXIST, EINVAL, EPERM};
 use crate::task::ProcessId;
 
-pub const MAX_NAMESPACES: usize = 16;
+pub const MAX_NAMESPACES: usize = 64;
 
 /// A per-process Capability Namespace (CSpace)
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -160,15 +163,15 @@ impl CapNamespace {
     }
 }
 
-/// Global registry of per-process Capability Namespaces
+/// Global registry of per-process Capability Namespaces (dynamically scalable via `Vec`)
 pub struct NamespaceRegistry {
-    pub namespaces: [CapNamespace; MAX_NAMESPACES],
+    pub namespaces: Vec<CapNamespace>,
 }
 
 impl NamespaceRegistry {
     pub const fn new() -> Self {
         Self {
-            namespaces: [CapNamespace::empty(); MAX_NAMESPACES],
+            namespaces: Vec::new(),
         }
     }
 
@@ -184,7 +187,6 @@ impl NamespaceRegistry {
 
     /// Creates or assigns a capability namespace for a process
     pub fn create_namespace(&mut self, pid: ProcessId, badge_mask: u64) -> Result<(), i64> {
-        // Reject if namespace already exists for pid
         for ns in self.namespaces.iter() {
             if ns.is_allocated && ns.process_id == pid {
                 return Err(EEXIST);
@@ -196,7 +198,8 @@ impl NamespaceRegistry {
                 return Ok(());
             }
         }
-        Err(ENOMEM)
+        self.namespaces.push(CapNamespace::new(pid, badge_mask));
+        Ok(())
     }
 
     /// Retrieves an immutable reference to a process namespace (INV-CAP-004)
@@ -278,21 +281,22 @@ impl NamespaceRegistry {
         let root_ns_idx = self.find_namespace_idx(root_pid).ok_or(EBADF)?;
         let r_idx = cap_handle_index(root_handle);
         let r_gen = cap_handle_generation(root_handle);
-        if r_idx >= MAX_CAPABILITIES || !self.namespaces[root_ns_idx].table.slots[r_idx].is_valid {
-            return Err(EBADF);
-        }
-        if r_gen != 0 && self.namespaces[root_ns_idx].table.generations[r_idx] != r_gen {
+        if r_idx >= MAX_CAPABILITIES
+            || !self.namespaces[root_ns_idx].table.slots[r_idx].is_valid
+            || r_gen == 0
+            || self.namespaces[root_ns_idx].table.generations[r_idx] != r_gen
+        {
             return Err(EBADF);
         }
 
-        // Bounded stack bitmask: 16 namespaces x 64 bits = 128 bytes total
-        let mut to_revoke = [0u64; MAX_NAMESPACES];
+        let ns_count = self.namespaces.len();
+        let mut to_revoke = vec![0u64; ns_count];
         to_revoke[root_ns_idx] |= 1u64 << r_idx;
 
         let mut cascade = true;
         while cascade {
             cascade = false;
-            for ns_idx in 0..MAX_NAMESPACES {
+            for ns_idx in 0..ns_count {
                 if !self.namespaces[ns_idx].is_allocated {
                     continue;
                 }
@@ -332,7 +336,7 @@ impl NamespaceRegistry {
         }
 
         let mut total_revoked = 0;
-        for ns_idx in 0..MAX_NAMESPACES {
+        for ns_idx in 0..ns_count {
             if !self.namespaces[ns_idx].is_allocated {
                 continue;
             }
@@ -439,7 +443,8 @@ impl NamespaceRegistry {
         let mut total_revoked = 0;
         for h in 0..MAX_CAPABILITIES {
             if self.namespaces[ns_idx].table.slots[h].is_valid {
-                if let Ok(rev) = self.revoke(pid, h as CapHandle, obj_table.as_deref_mut()) {
+                let handle = make_cap_handle(h, self.namespaces[ns_idx].table.generations[h]);
+                if let Ok(rev) = self.revoke(pid, handle, obj_table.as_deref_mut()) {
                     total_revoked += rev;
                 }
             }

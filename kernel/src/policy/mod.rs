@@ -10,7 +10,8 @@ pub use engine::{PolicyEngine, MAX_POLICY_RULES};
 pub use rule::{PolicyAction, PolicyDecision, PolicyRule, Resource, Subject};
 pub use tests::run_policy_tests;
 
-use crate::sync::Spinlock;
+use crate::sync::{LockRank, Spinlock};
 
 /// Global singleton instance of the ENF Policy Engine
-pub static POLICY_ENGINE: Spinlock<PolicyEngine> = Spinlock::new(PolicyEngine::new());
+pub static POLICY_ENGINE: Spinlock<PolicyEngine> =
+    Spinlock::new_ranked(PolicyEngine::new(), LockRank::PolicyEngine, true);

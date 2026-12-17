@@ -13,7 +13,6 @@ use core::arch::asm;
 use crate::arch::aarch64::cpu::CpuFeatures;
 #[cfg(not(test))]
 use crate::mm::address_space::PHYS_DIRECT_MAP;
-#[cfg(not(test))]
 use crate::mm::frame::MemoryError;
 #[cfg(not(test))]
 use crate::mm::layout::{
@@ -21,17 +20,13 @@ use crate::mm::layout::{
 };
 #[cfg(not(test))]
 use crate::mm::slab::SLAB_ALLOCATOR;
+use crate::mm::FRAME_ALLOCATOR;
 #[cfg(not(test))]
-use crate::mm::{FRAME_ALLOCATOR, HARDWARE_INVENTORY};
+use crate::mm::HARDWARE_INVENTORY;
 
-#[cfg(test)]
-#[path = "frame.rs"]
-mod test_frame;
 #[cfg(test)]
 #[path = "layout.rs"]
 mod test_layout;
-#[cfg(test)]
-use test_frame::{MemoryError, PageFrameAllocator};
 #[cfg(test)]
 use test_layout::{align_down_16k, align_up_16k, BLOCK_SIZE_2M, KernelMemoryPlan};
 #[cfg(test)]
@@ -39,7 +34,11 @@ const PHYS_DIRECT_MAP: usize = 0xFFFF_8000_0000_0000;
 
 #[cfg(test)]
 mod host_test_alloc {
-    use std::alloc::{alloc_zeroed, Layout};
+    use std::alloc::{alloc_zeroed, dealloc, Layout};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    pub static LIVE_16K_TABLES: AtomicUsize = AtomicUsize::new(0);
+    pub static LIVE_4K_TABLES: AtomicUsize = AtomicUsize::new(0);
 
     pub fn alloc_16k_frame() -> Result<usize, super::MemoryError> {
         let layout = Layout::from_size_align(16384, 16384).unwrap();
@@ -47,7 +46,16 @@ mod host_test_alloc {
         if ptr.is_null() {
             Err(super::MemoryError::OutOfMemory)
         } else {
+            LIVE_16K_TABLES.fetch_add(1, Ordering::Relaxed);
             Ok(ptr as usize)
+        }
+    }
+
+    pub fn free_16k_frame(phys: usize) {
+        if phys != 0 && (phys % 16384) == 0 {
+            LIVE_16K_TABLES.fetch_sub(1, Ordering::Relaxed);
+            let layout = Layout::from_size_align(16384, 16384).unwrap();
+            unsafe { dealloc(phys as *mut u8, layout) };
         }
     }
 
@@ -57,9 +65,28 @@ mod host_test_alloc {
         if ptr.is_null() {
             Err(super::MemoryError::OutOfMemory)
         } else {
+            LIVE_4K_TABLES.fetch_add(1, Ordering::Relaxed);
             Ok(ptr as usize)
         }
     }
+
+    pub fn free_4k_frame(phys: usize) {
+        if phys != 0 && (phys % 4096) == 0 {
+            LIVE_4K_TABLES.fetch_sub(1, Ordering::Relaxed);
+            let layout = Layout::from_size_align(4096, 4096).unwrap();
+            unsafe { dealloc(phys as *mut u8, layout) };
+        }
+    }
+}
+
+#[cfg(test)]
+pub fn host_live_16k_tables() -> usize {
+    host_test_alloc::LIVE_16K_TABLES.load(core::sync::atomic::Ordering::Acquire)
+}
+
+#[cfg(test)]
+pub fn host_live_4k_tables() -> usize {
+    host_test_alloc::LIVE_4K_TABLES.load(core::sync::atomic::Ordering::Acquire)
 }
 
 /// Check if the AArch64 hardware MMU is enabled in SCTLR_EL1
@@ -170,6 +197,15 @@ impl PageTableFlags {
     pub fn is_user(&self) -> bool {
         (self.0 & (0b01 << 6)) != 0
     }
+}
+
+/// Resolution result for `PageTableManager4K::handle_cow_fault_4k_asid`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CowResolution {
+    /// Page had a sole remaining owner (`refcount == 1`): promoted RW in place with zero copy.
+    UpgradedInPlace { phys: usize },
+    /// Page was shared (or unmanaged): private 4 KiB subframe allocated, copied, and mapped RW.
+    Copied { old_phys: usize, new_phys: usize },
 }
 
 /// AArch64 Page Table Entry
@@ -291,35 +327,129 @@ pub enum MmioMapError {
 /// Kernel 16KB Page Table Manager (governing TTBR1_EL1)
 pub struct PageTableManager16K {
     root_phys: usize,
+    permanent_static: bool,
 }
 
 impl PageTableManager16K {
     pub const fn from_root(root_phys: usize) -> Self {
-        Self { root_phys }
+        Self {
+            root_phys,
+            permanent_static: true,
+        }
     }
 
     /// Allocates a new 16KB L0 root page table
     pub fn create_new() -> Result<Self, MemoryError> {
         let phys = Self::alloc_16k_frame_phys()?;
 
-        // SAFETY: The allocated frame is dedicated to the new page table and zeroed.
+        // SAFETY: The allocated frame is dedicated to the new page table and zeroed in place.
         unsafe {
             let ptr = phys_to_kernel_ptr::<PageTable16K>(phys);
-            ptr.write(PageTable16K::new());
+            core::ptr::write_bytes(ptr as *mut u8, 0, PAGE_SIZE_16K);
         }
 
-        Ok(Self { root_phys: phys })
+        Ok(Self {
+            root_phys: phys,
+            permanent_static: false,
+        })
+    }
+
+    /// Marks whether this manager's tables are permanent active kernel bootstrap tables so `teardown()` refuses to destroy them.
+    pub fn mark_permanent_static(&mut self) {
+        self.permanent_static = true;
+    }
+
+    pub fn set_permanent_static(&mut self, val: bool) {
+        self.permanent_static = val;
+    }
+
+    pub fn is_permanent_static(&self) -> bool {
+        self.permanent_static
     }
 
     #[cfg(not(test))]
     fn alloc_16k_frame_phys() -> Result<usize, MemoryError> {
-        let mut allocator = FRAME_ALLOCATOR.lock();
-        Ok(allocator.alloc_frame()?.addr())
+        let mut allocator = FRAME_ALLOCATOR.lock_irqsave();
+        Ok(allocator
+            .alloc_frame_owned(crate::mm::frame::FrameOwner::PageTable)?
+            .addr())
     }
 
     #[cfg(test)]
     fn alloc_16k_frame_phys() -> Result<usize, MemoryError> {
         host_test_alloc::alloc_16k_frame()
+    }
+
+    #[cfg(not(test))]
+    fn free_16k_frame_phys(phys: usize) {
+        let mut allocator = FRAME_ALLOCATOR.lock_irqsave();
+        let _ = allocator.try_free_frame(crate::mm::frame::PhysFrame(phys));
+    }
+
+    #[cfg(test)]
+    fn free_16k_frame_phys(phys: usize) {
+        host_test_alloc::free_16k_frame(phys);
+    }
+
+    /// Safely tears down a non-permanent 16 KiB translation table tree, handling L2 32 MiB blocks
+    /// vs L3 child tables and freeing L3 -> L2 -> L1 -> L0 without touching backing data frames.
+    pub fn teardown(&mut self) -> Result<usize, MemoryError> {
+        if self.permanent_static {
+            return Err(MemoryError::PermissionDenied);
+        }
+        if self.root_phys == 0 {
+            return Ok(0);
+        }
+        let mut freed = 0usize;
+        let l0 = Self::get_table_mut(self.root_phys);
+        for l0_entry in l0.entries.iter_mut() {
+            if l0_entry.is_valid() && l0_entry.is_table() {
+                let l1_phys = l0_entry.phys_addr_16k();
+                let l1 = Self::get_table_mut(l1_phys);
+                for l1_entry in l1.entries.iter_mut() {
+                    if l1_entry.is_block() {
+                        l1_entry.clear();
+                        continue;
+                    }
+                    if l1_entry.is_valid() && l1_entry.is_table() {
+                        let l2_phys = l1_entry.phys_addr_16k();
+                        let l2 = Self::get_table_mut(l2_phys);
+                        for l2_entry in l2.entries.iter_mut() {
+                            if !l2_entry.is_valid() {
+                                continue;
+                            }
+                            if l2_entry.is_block() {
+                                // 32 MiB block leaf: clear directly without treating as an L3 table!
+                                l2_entry.clear();
+                            } else if l2_entry.is_table() {
+                                let l3_phys = l2_entry.phys_addr_16k();
+                                let l3 = Self::get_table_mut(l3_phys);
+                                for l3_entry in l3.entries.iter_mut() {
+                                    if l3_entry.is_valid() {
+                                        l3_entry.clear();
+                                    }
+                                }
+                                l2_entry.clear();
+                                Self::free_16k_frame_phys(l3_phys);
+                                freed += 1;
+                            }
+                        }
+                        l1_entry.clear();
+                        Self::free_16k_frame_phys(l2_phys);
+                        freed += 1;
+                    }
+                }
+                l0_entry.clear();
+                Self::free_16k_frame_phys(l1_phys);
+                freed += 1;
+            }
+        }
+        let root = self.root_phys;
+        self.root_phys = 0;
+        Self::free_16k_frame_phys(root);
+        freed += 1;
+        crate::mm::tlb::invalidate_all();
+        Ok(freed)
     }
 
     pub fn root_address(&self) -> usize {
@@ -510,27 +640,36 @@ impl PageTableManager16K {
         //    - Otherwise splits cleanly to 16 KiB L3 pages and omits any `no-map` / FB pages.
         let wx_start = text_start;
         let wx_end = rodata_end;
-        let mut cursor = plan.direct_map_dram_base;
-        let dram_end = plan.direct_map_dram_end;
-        while cursor < dram_end {
-            if (cursor % BLOCK_SIZE_32M) == 0 && plan.can_use_block_32m(cursor, wx_start, wx_end) {
-                self.map_block_32m(
-                    PHYS_DIRECT_MAP + cursor,
-                    cursor,
-                    PageTableFlags::KERNEL_BLOCK_32M,
-                )?;
-                cursor += BLOCK_SIZE_32M;
-                continue;
-            }
-            let blk_base = cursor & !(BLOCK_SIZE_32M - 1);
-            let next_blk = blk_base.checked_add(BLOCK_SIZE_32M).unwrap_or(dram_end);
-            let chunk_end = core::cmp::min(dram_end, next_blk);
-            while cursor < chunk_end {
-                if plan.should_direct_map_dram_page_16k(cursor) {
-                    self.map_page(PHYS_DIRECT_MAP + cursor, cursor, get_flags(cursor))?;
+        let zone_cnt = plan.zone_count;
+        let mut z_i = 0usize;
+        while z_i < if zone_cnt > 0 { zone_cnt } else { 1 } {
+            let (z_base, z_end) = if zone_cnt > 0 {
+                (plan.zones[z_i].base, plan.zones[z_i].end())
+            } else {
+                (plan.direct_map_dram_base, plan.direct_map_dram_end)
+            };
+            let mut cursor = z_base;
+            while cursor < z_end {
+                if (cursor % BLOCK_SIZE_32M) == 0 && plan.can_use_block_32m(cursor, wx_start, wx_end) {
+                    self.map_block_32m(
+                        PHYS_DIRECT_MAP + cursor,
+                        cursor,
+                        PageTableFlags::KERNEL_BLOCK_32M,
+                    )?;
+                    cursor += BLOCK_SIZE_32M;
+                    continue;
                 }
-                cursor += PAGE_SIZE_16K;
+                let blk_base = cursor & !(BLOCK_SIZE_32M - 1);
+                let next_blk = blk_base.checked_add(BLOCK_SIZE_32M).unwrap_or(z_end);
+                let chunk_end = core::cmp::min(z_end, next_blk);
+                while cursor < chunk_end {
+                    if plan.should_direct_map_dram_page_16k(cursor) {
+                        self.map_page(PHYS_DIRECT_MAP + cursor, cursor, get_flags(cursor))?;
+                    }
+                    cursor += PAGE_SIZE_16K;
+                }
             }
+            z_i += 1;
         }
 
         // 2. If the active DTB resides outside `direct_map_dram` and is safe from `no-map` / FB, map it RO/RW data.
@@ -589,6 +728,7 @@ impl PageTableManager16K {
             }
         }
 
+        self.permanent_static = true;
         Ok(())
     }
 
@@ -709,6 +849,61 @@ impl PageTableManager16K {
         Ok(mapped_pages)
     }
 
+    /// Map a 16KB-aligned physical MMIO span idempotently page-by-page, checking the memory
+    /// plan and DRAM bounds once for the entire range instead of per page.
+    pub fn map_mmio_range_idempotent(
+        &mut self,
+        phys_base: usize,
+        size: usize,
+    ) -> Result<(usize, usize), MmioMapError> {
+        if phys_base == 0 || size == 0 {
+            return Err(MmioMapError::EmptyOrZeroRange);
+        }
+        if phys_base % PAGE_SIZE_16K != 0 || size % PAGE_SIZE_16K != 0 {
+            return Err(MmioMapError::Unaligned16K);
+        }
+        let phys_end = phys_base.checked_add(size).ok_or(MmioMapError::AddressOverflow)?;
+        if phys_end > PHYS_DIRECT_MAP {
+            return Err(MmioMapError::AddressOverflow);
+        }
+        if phys_base < 0xA000_0000 && phys_end > 0x8000_0000 {
+            return Err(MmioMapError::DisallowedDramAlias);
+        }
+        if phys_base < 0x4820_0000 && phys_end > 0x4000_0000 {
+            return Err(MmioMapError::DisallowedDramAlias);
+        }
+        let plan_opt = Self::current_plan_opt();
+        if let Some(ref plan) = plan_opt {
+            let s64 = phys_base as u64;
+            let e64 = phys_end as u64;
+            if plan.overlaps_dram_window(s64, e64)
+                || plan.overlaps_no_map(s64, e64)
+                || plan.overlaps_framebuffer(s64, e64)
+            {
+                return Err(MmioMapError::DisallowedDramAlias);
+            }
+        }
+        let mut newly = 0usize;
+        let mut already = 0usize;
+        let mut cur = phys_base;
+        while cur < phys_end {
+            let va = PHYS_DIRECT_MAP.checked_add(cur).ok_or(MmioMapError::AddressOverflow)?;
+            if let Some((pa, _flags)) = self.translate(va) {
+                if pa == cur {
+                    already += 1;
+                    cur += PAGE_SIZE_16K;
+                    continue;
+                }
+                return Err(MmioMapError::MappingConflict);
+            }
+            self.map_page(va, cur, PageTableFlags::DEVICE_MMIO)
+                .map_err(MmioMapError::AllocationError)?;
+            newly += 1;
+            cur += PAGE_SIZE_16K;
+        }
+        Ok((newly, already))
+    }
+
     /// Map a DTB-declared `no-map` shared carveout (e.g., SMEM `@0x8600_0000` or CMD-DB/AOP shared memory)
     /// into TTBR1_EL1 under dedicated `NOMAP_SHMEM_VA_BASE` (`0xFFFF_A000_...`) as Normal Non-Cacheable,
     /// PXN=1, UXN=1, Kernel RW without aliasing active kernel DRAM or colliding with `PHYS_DIRECT_MAP`.
@@ -823,9 +1018,10 @@ impl PageTableManager16K {
         } else {
             let phys = Self::alloc_16k_frame_phys()?;
 
+            // SAFETY: Dedicated 16 KiB frame allocated for this child page table; zero in place.
             unsafe {
                 let ptr = phys_to_kernel_ptr::<PageTable16K>(phys);
-                ptr.write(PageTable16K::new());
+                core::ptr::write_bytes(ptr as *mut u8, 0, PAGE_SIZE_16K);
             }
 
             entry.set_table_16k(phys);
@@ -843,25 +1039,10 @@ impl PageTableManager16K {
         unsafe { &mut *(phys_to_kernel_ptr::<PageTable16K>(phys)) }
     }
 
-    #[cfg(not(test))]
     #[inline(always)]
     fn invalidate_tlb_page(&self, virt: usize) {
-        let va = virt >> 12;
-        unsafe {
-            asm!(
-                "dsb ishst",
-                "tlbi vaae1is, {}",
-                "dsb ish",
-                "isb",
-                in(reg) va,
-                options(nostack)
-            );
-        }
+        crate::mm::tlb::invalidate_page_va_all_asids(virt);
     }
-
-    #[cfg(test)]
-    #[inline(always)]
-    fn invalidate_tlb_page(&self, _virt: usize) {}
 }
 
 // =============================================================================
@@ -912,7 +1093,7 @@ impl PageTableManager4K {
 
     #[cfg(not(test))]
     fn alloc_4k_table_phys() -> Result<usize, MemoryError> {
-        let mut slab = SLAB_ALLOCATOR.lock();
+        let mut slab = SLAB_ALLOCATOR.lock_irqsave();
         slab.alloc_4k_table()
     }
 
@@ -923,53 +1104,133 @@ impl PageTableManager4K {
 
     #[cfg(not(test))]
     fn free_4k_table_phys(phys: usize) {
-        let mut slab = SLAB_ALLOCATOR.lock();
+        let mut slab = SLAB_ALLOCATOR.lock_irqsave();
         let _ = slab.free_4k_table(phys);
     }
 
     #[cfg(test)]
-    fn free_4k_table_phys(_phys: usize) {}
+    fn free_4k_table_phys(phys: usize) {
+        host_test_alloc::free_4k_frame(phys);
+    }
 
     pub fn root_address(&self) -> usize {
         self.root_phys
     }
 
-    /// Recursively tears down all allocated page table nodes (L0 root, L1, L2, L3)
-    /// and reclaims their 4KB frames back to the sub-page slab allocator exactly once.
+    /// Recursively tears down all allocated 4 KiB page-table nodes (L0, L1, L2, L3),
+    /// handling 1 GiB / 2 MiB block leaves vs child tables and 4 KiB leaf descriptors cleanly.
     pub fn teardown(&mut self) -> Result<(), MemoryError> {
+        self.teardown_counting().map(|_| ())
+    }
+
+    /// Same complete teardown as `teardown()`, returning exact number of 4 KiB table frames reclaimed.
+    pub fn teardown_counting(&mut self) -> Result<usize, MemoryError> {
         if self.root_phys == 0 {
-            return Ok(());
+            return Ok(0);
         }
 
+        let mut freed_tables = 0usize;
         let l0 = Self::get_table_mut(self.root_phys);
         for l0_entry in l0.entries.iter_mut() {
-            if l0_entry.is_valid() && l0_entry.is_table() {
-                let l1_phys = l0_entry.phys_addr_4k();
-                let l1 = Self::get_table_mut(l1_phys);
-                for l1_entry in l1.entries.iter_mut() {
-                    if l1_entry.is_valid() && l1_entry.is_table() {
-                        let l2_phys = l1_entry.phys_addr_4k();
-                        let l2 = Self::get_table_mut(l2_phys);
-                        for l2_entry in l2.entries.iter_mut() {
-                            if l2_entry.is_valid() && l2_entry.is_table() {
-                                let l3_phys = l2_entry.phys_addr_4k();
-                                l2_entry.clear();
-                                Self::free_4k_table_phys(l3_phys);
-                            }
-                        }
-                        l1_entry.clear();
-                        Self::free_4k_table_phys(l2_phys);
-                    }
-                }
-                l0_entry.clear();
-                Self::free_4k_table_phys(l1_phys);
+            if !l0_entry.is_valid() {
+                continue;
             }
+            if !l0_entry.is_table() {
+                l0_entry.clear();
+                continue;
+            }
+            let l1_phys = l0_entry.phys_addr_4k();
+            let l1 = Self::get_table_mut(l1_phys);
+            for l1_entry in l1.entries.iter_mut() {
+                if !l1_entry.is_valid() {
+                    continue;
+                }
+                if l1_entry.is_block() {
+                    // 1 GiB block leaf: clear directly without dereferencing as L2 table
+                    l1_entry.clear();
+                    continue;
+                }
+                if l1_entry.is_table() {
+                    let l2_phys = l1_entry.phys_addr_4k();
+                    let l2 = Self::get_table_mut(l2_phys);
+                    for l2_entry in l2.entries.iter_mut() {
+                        if !l2_entry.is_valid() {
+                            continue;
+                        }
+                        if l2_entry.is_block() {
+                            // 2 MiB block leaf: clear directly without treating as L3 child table!
+                            l2_entry.clear();
+                        } else if l2_entry.is_table() {
+                            let l3_phys = l2_entry.phys_addr_4k();
+                            let l3 = Self::get_table_mut(l3_phys);
+                            for l3_entry in l3.entries.iter_mut() {
+                                if l3_entry.is_valid() {
+                                    l3_entry.clear();
+                                }
+                            }
+                            l2_entry.clear();
+                            Self::free_4k_table_phys(l3_phys);
+                            freed_tables += 1;
+                        }
+                    }
+                    l1_entry.clear();
+                    Self::free_4k_table_phys(l2_phys);
+                    freed_tables += 1;
+                }
+            }
+            l0_entry.clear();
+            Self::free_4k_table_phys(l1_phys);
+            freed_tables += 1;
         }
 
         let root_to_free = self.root_phys;
         self.root_phys = 0;
         Self::free_4k_table_phys(root_to_free);
-        Ok(())
+        freed_tables += 1;
+        Ok(freed_tables)
+    }
+
+    /// Reclaims any now-empty intermediate L3 -> L2 -> L1 table frames along `virt`.
+    pub fn prune_empty_tables(&mut self, virt: usize) -> usize {
+        if self.root_phys == 0 {
+            return 0;
+        }
+        let l0_idx = (virt >> 39) & 0x1FF;
+        let l1_idx = (virt >> 30) & 0x1FF;
+        let l2_idx = (virt >> 21) & 0x1FF;
+        let mut freed = 0usize;
+
+        let l0_table = Self::get_table_mut(self.root_phys);
+        if !l0_table.entries[l0_idx].is_valid() || !l0_table.entries[l0_idx].is_table() {
+            return 0;
+        }
+        let l1_phys = l0_table.entries[l0_idx].phys_addr_4k();
+        let l1_table = Self::get_table_mut(l1_phys);
+        if !l1_table.entries[l1_idx].is_valid() || !l1_table.entries[l1_idx].is_table() {
+            return 0;
+        }
+        let l2_phys = l1_table.entries[l1_idx].phys_addr_4k();
+        let l2_table = Self::get_table_mut(l2_phys);
+        if l2_table.entries[l2_idx].is_valid() && l2_table.entries[l2_idx].is_table() {
+            let l3_phys = l2_table.entries[l2_idx].phys_addr_4k();
+            let l3_table = Self::get_table(l3_phys);
+            if l3_table.entries.iter().all(|e| !e.is_valid()) {
+                l2_table.entries[l2_idx].clear();
+                Self::free_4k_table_phys(l3_phys);
+                freed += 1;
+            }
+        }
+        if l2_table.entries.iter().all(|e| !e.is_valid()) {
+            l1_table.entries[l1_idx].clear();
+            Self::free_4k_table_phys(l2_phys);
+            freed += 1;
+        }
+        if l1_table.entries.iter().all(|e| !e.is_valid()) {
+            l0_table.entries[l0_idx].clear();
+            Self::free_4k_table_phys(l1_phys);
+            freed += 1;
+        }
+        freed
     }
 
     /// Map a 2MB L2 Block directly in userspace/bootstrap translation regime
@@ -1012,7 +1273,7 @@ impl PageTableManager4K {
     pub fn map_bootstrap_identity_with_plan(&mut self, plan: &KernelMemoryPlan) -> Result<(), MemoryError> {
         // 1. Managed DRAM identity map (`TTBR0_EL1` early transition window)
         let mut cursor = plan.direct_map_dram_base;
-        let dram_end = plan.direct_map_dram_end;
+        let dram_end = plan.bootstrap_dram_end();
         while cursor < dram_end {
             if (cursor % BLOCK_SIZE_2M) == 0 && plan.can_use_bootstrap_block_2m(cursor) {
                 self.map_block_2m(cursor, cursor, PageTableFlags::KERNEL_BOOT)?;
@@ -1172,36 +1433,14 @@ impl PageTableManager4K {
 
         let phys = l3_table.entries[l3_idx].phys_addr_4k();
 
-        // Canonical Break-Before-Make: write invalid descriptor
+        // Canonical Break-Before-Make: write invalid descriptor & centralized ASID-masked TLBI
         l3_table.entries[l3_idx].clear();
-
-        // Architectural barrier and TLB invalidation
-        #[cfg(not(test))]
-        {
-            if asid != 0 {
-                let asid_va = ((asid as u64) << 48) | ((virt as u64 >> 12) & 0x0000_0FFF_FFFF_FFFF);
-                unsafe {
-                    asm!(
-                        "dsb ishst",
-                        "tlbi vae1is, {}",
-                        "dsb ish",
-                        "isb",
-                        in(reg) asid_va,
-                        options(nostack)
-                    );
-                }
-            } else {
-                self.invalidate_tlb_page(virt);
-            }
-        }
-        #[cfg(test)]
-        let _ = asid;
+        crate::mm::tlb::invalidate_page_asid(asid, virt);
 
         Ok(phys)
     }
 
     /// Remaps a 4KB virtual page to a new physical frame using Break-Before-Make (BBM)
-    #[cfg(not(test))]
     pub fn remap_page_4k(&mut self, virt: usize, new_phys: usize, new_flags: PageTableFlags, asid: u16) -> Result<(), MemoryError> {
         assert!(virt % PAGE_SIZE_4K == 0, "Virtual address must be 4KB aligned");
         assert!(new_phys % PAGE_SIZE_4K == 0, "Physical address must be 4KB aligned");
@@ -1219,48 +1458,18 @@ impl PageTableManager4K {
         let l3_phys = Self::get_or_create_next_level_4k(&mut l2_table.entries[l2_idx])?;
         let l3_table = Self::get_table_mut(l3_phys);
 
-        // Break-Before-Make Sequence:
-        // 1. Write invalid descriptor
-        l3_table.entries[l3_idx].clear();
-        // 2. Barrier
-        unsafe { asm!("dsb ish", options(nostack)); }
-        // 3. TLBI
-        if asid != 0 {
-            let asid_va = ((asid as u64) << 48) | ((virt as u64 >> 12) & 0x0000_0FFF_FFFF_FFFF);
-            unsafe { asm!("tlbi vae1is, {}", in(reg) asid_va, options(nostack)); }
-        } else {
-            let va = (virt as u64) >> 12;
-            unsafe { asm!("tlbi vaae1is, {}", in(reg) va, options(nostack)); }
+        // Break-Before-Make via centralized TLB + M1-E errata sequence
+        // SAFETY: `l3_table.entries[l3_idx]` is a valid writable 8-byte PTE slot inside L3 table.
+        unsafe {
+            let pte_ptr = &mut l3_table.entries[l3_idx].0 as *mut u64;
+            let new_raw = (new_phys as u64) | new_flags.0;
+            crate::mm::tlb::bbm_replace_pte(pte_ptr, virt, asid, Some(new_raw));
         }
-
-        // Erratum 2441007 (A55/Kryo Silver) and 1286807 (A76/Kryo Gold) workaround: repeat TLBI during BBM break step on affected cores
-        let features = crate::arch::aarch64::CpuFeatures::probe();
-        crate::arch::aarch64::errata::apply_bbm_tlbi_workaround_if_needed(
-            features.erratum_a55_2441007,
-            features.erratum_a76_1286807,
-            || unsafe {
-                if asid != 0 {
-                    let asid_va = ((asid as u64) << 48) | ((virt as u64 >> 12) & 0x0000_0FFF_FFFF_FFFF);
-                    asm!("tlbi vae1is, {}", in(reg) asid_va, options(nostack));
-                } else {
-                    let va = (virt as u64) >> 12;
-                    asm!("tlbi vaae1is, {}", in(reg) va, options(nostack));
-                }
-            }
-        );
-
-        // 4. Barrier
-        unsafe { asm!("dsb ish", options(nostack)); }
-        // 5. Write new valid descriptor
-        l3_table.entries[l3_idx].set_page_4k(new_phys, new_flags);
-        // 6. Final Barrier
-        unsafe { asm!("dsb ish", "isb", options(nostack)); }
 
         Ok(())
     }
 
     /// Changes permissions of an existing 4KB page using Break-Before-Make (BBM)
-    #[cfg(not(test))]
     pub fn change_permission_4k(&mut self, virt: usize, new_flags: PageTableFlags, asid: u16) -> Result<(), MemoryError> {
         assert!(virt % PAGE_SIZE_4K == 0, "Virtual address must be 4KB aligned");
 
@@ -1291,42 +1500,12 @@ impl PageTableManager4K {
 
         let phys = l3_table.entries[l3_idx].phys_addr_4k();
 
-        // Break-Before-Make Sequence:
-        // 1. Write invalid descriptor
-        l3_table.entries[l3_idx].clear();
-        // 2. Barrier
-        unsafe { asm!("dsb ish", options(nostack)); }
-        // 3. TLBI
-        if asid != 0 {
-            let asid_va = ((asid as u64) << 48) | ((virt as u64 >> 12) & 0x0000_0FFF_FFFF_FFFF);
-            unsafe { asm!("tlbi vae1is, {}", in(reg) asid_va, options(nostack)); }
-        } else {
-            let va = (virt as u64) >> 12;
-            unsafe { asm!("tlbi vaae1is, {}", in(reg) va, options(nostack)); }
+        // Break-Before-Make via centralized TLB + M1-E errata sequence
+        unsafe {
+            let pte_ptr = &mut l3_table.entries[l3_idx].0 as *mut u64;
+            let new_raw = (phys as u64) | new_flags.0;
+            crate::mm::tlb::bbm_replace_pte(pte_ptr, virt, asid, Some(new_raw));
         }
-
-        // Erratum 2441007 (A55/Kryo Silver) and 1286807 (A76/Kryo Gold) workaround: repeat TLBI during BBM break step on affected cores
-        let features = crate::arch::aarch64::CpuFeatures::probe();
-        crate::arch::aarch64::errata::apply_bbm_tlbi_workaround_if_needed(
-            features.erratum_a55_2441007,
-            features.erratum_a76_1286807,
-            || unsafe {
-                if asid != 0 {
-                    let asid_va = ((asid as u64) << 48) | ((virt as u64 >> 12) & 0x0000_0FFF_FFFF_FFFF);
-                    asm!("tlbi vae1is, {}", in(reg) asid_va, options(nostack));
-                } else {
-                    let va = (virt as u64) >> 12;
-                    asm!("tlbi vaae1is, {}", in(reg) va, options(nostack));
-                }
-            }
-        );
-
-        // 4. Barrier
-        unsafe { asm!("dsb ish", options(nostack)); }
-        // 5. Write new valid descriptor
-        l3_table.entries[l3_idx].set_page_4k(phys, new_flags);
-        // 6. Final Barrier
-        unsafe { asm!("dsb ish", "isb", options(nostack)); }
 
         Ok(())
     }
@@ -1370,9 +1549,10 @@ impl PageTableManager4K {
         Some((entry.phys_addr_4k() + offset, entry.flags()))
     }
 
-    /// Handles Copy-on-Write for a 4KB user page
-    #[cfg(not(test))]
-    pub fn handle_cow_fault_4k(&mut self, virt: usize) -> Result<(), MemoryError> {
+    /// Outcome of resolving a Copy-on-Write write fault on a 4 KiB user page.
+    /// When `ref_cnt == 1`, ownership upgrades in place with zero copy;
+    /// when shared (`ref_cnt > 1` or unmanaged legacy frame), a private copy is allocated and mapped.
+    pub fn handle_cow_fault_4k_asid(&mut self, virt: usize, asid: u16) -> Result<CowResolution, MemoryError> {
         let page_virt = virt & !(PAGE_SIZE_4K - 1);
         let (old_phys, flags) = self.translate_4k(page_virt).ok_or(MemoryError::PageNotMapped)?;
 
@@ -1380,28 +1560,51 @@ impl PageTableManager4K {
             return Err(MemoryError::PermissionDenied);
         }
 
-        // Allocate a new 4KB physical slot via slab allocator
-        let mut slab = SLAB_ALLOCATOR.lock();
-        let new_phys = slab.allocate(PAGE_SIZE_4K)?;
-        drop(slab);
+        let aligned_old_phys = old_phys & !(PAGE_SIZE_4K - 1);
+        let new_flags = PageTableFlags(
+            (flags.0 & !PTE_COW & !(0b11 << 6)) | PTE_AP_RW_USER,
+        );
 
-        // Copy 4KB page content
+        let ref_cnt = FRAME_ALLOCATOR.lock_irqsave().refcount_4k(aligned_old_phys);
+        if ref_cnt == 1 {
+            // Sole remaining owner: upgrade mapping RW in-place (0 B copied) with BBM + ASID TLBI.
+            self.change_permission_4k(page_virt, new_flags, asid)?;
+            return Ok(CowResolution::UpgradedInPlace { phys: aligned_old_phys });
+        }
+
+        // Shared frame (`ref_cnt > 1`) or external test frame (`ref_cnt == 0`):
+        // allocate private 4 KiB subframe, copy contents, remap BBM, then release shared ref if managed.
+        let new_phys = FRAME_ALLOCATOR
+            .lock_irqsave()
+            .alloc_4k_subframe(crate::mm::frame::FrameOwner::User4K)?;
+
+        // SAFETY: Both `aligned_old_phys` and `new_phys` are valid 4 KiB-aligned page frames.
         unsafe {
-            let src = phys_to_kernel_ptr::<u8>(old_phys & !(PAGE_SIZE_4K - 1));
+            let src = phys_to_kernel_ptr::<u8>(aligned_old_phys);
             let dst = phys_to_kernel_ptr::<u8>(new_phys);
             core::ptr::copy_nonoverlapping(src, dst, PAGE_SIZE_4K);
         }
 
-        // Remap virtual page with Read/Write permissions and clear COW bit
-        let new_flags = PageTableFlags(
-            (flags.0 & !PTE_COW & !(0b10 << 6)) | PTE_AP_RW_USER
-        );
-        self.map_page_4k(page_virt, new_phys, new_flags)?;
+        if let Err(e) = self.remap_page_4k(page_virt, new_phys, new_flags, asid) {
+            let _ = FRAME_ALLOCATOR.lock_irqsave().release_4k(new_phys);
+            return Err(e);
+        }
 
-        Ok(())
+        if ref_cnt > 1 {
+            let _ = FRAME_ALLOCATOR.lock_irqsave().release_4k(aligned_old_phys);
+        }
+
+        Ok(CowResolution::Copied {
+            old_phys: aligned_old_phys,
+            new_phys,
+        })
     }
 
-    #[cfg(not(test))]
+    /// Handles Copy-on-Write for a 4KB user page
+    pub fn handle_cow_fault_4k(&mut self, virt: usize) -> Result<(), MemoryError> {
+        self.handle_cow_fault_4k_asid(virt, 0).map(|_| ())
+    }
+
     #[inline(always)]
     pub fn handle_cow_fault(&mut self, virt: usize) -> Result<(), MemoryError> {
         self.handle_cow_fault_4k(virt)
@@ -1436,25 +1639,10 @@ impl PageTableManager4K {
         unsafe { &mut *(phys_to_kernel_ptr::<PageTable4K>(phys)) }
     }
 
-    #[cfg(not(test))]
     #[inline(always)]
     fn invalidate_tlb_page(&self, virt: usize) {
-        let va = virt >> 12;
-        unsafe {
-            asm!(
-                "dsb ishst",
-                "tlbi vaae1is, {}",
-                "dsb ish",
-                "isb",
-                in(reg) va,
-                options(nostack)
-            );
-        }
+        crate::mm::tlb::invalidate_page_va_all_asids(virt);
     }
-
-    #[cfg(test)]
-    #[inline(always)]
-    fn invalidate_tlb_page(&self, _virt: usize) {}
 }
 
 // Backward compatibility alias for existing code
@@ -1538,7 +1726,7 @@ pub fn teardown_cross_granule_shared(
     }
 
     // 3. Reclaim physical 16KB buffer frame exactly once
-    let mut allocator = FRAME_ALLOCATOR.lock();
+    let mut allocator = FRAME_ALLOCATOR.lock_irqsave();
     allocator.free_frame(crate::mm::PhysFrame::from_addr(phys_frame))?;
 
     Ok(())
@@ -1658,6 +1846,7 @@ pub fn enable_mmu() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mm::frame::PageFrameAllocator;
     use test_layout::test_dtb::{DtbParser, DtbRamBank, RamDiscoveryStatus};
     use test_layout::{
         build_conservative_fallback_plan, try_build_dtb_memory_plan, MemoryPlanSource,
@@ -1666,28 +1855,46 @@ mod tests {
 
     fn allocator_from_plan(plan: &KernelMemoryPlan) -> PageFrameAllocator {
         let mut alloc = PageFrameAllocator::new();
-        alloc.init(plan.allocator_window.base, plan.allocator_window.size);
+        let mut specs = [(0usize, 0usize, false); 16];
+        let mut z_cnt = 0usize;
+        if plan.zone_count > 0 {
+            while z_cnt < plan.zone_count && z_cnt < 16 {
+                let z = plan.zones[z_cnt];
+                specs[z_cnt] = (z.base, z.size, z.contains_kernel);
+                z_cnt += 1;
+            }
+        } else {
+            specs[0] = (plan.allocator_window.base, plan.allocator_window.size, true);
+            z_cnt = 1;
+        }
+        let mut ex = [(0usize, 0usize); 70];
+        let mut ex_cnt = 0usize;
+        let mut add_ex = |b: usize, s: usize| {
+            if s > 0 && ex_cnt < ex.len() {
+                ex[ex_cnt] = (b, s);
+                ex_cnt += 1;
+            }
+        };
         if plan.allocator_window.base < plan.kernel_start {
-            alloc.mark_reserved(
-                plan.allocator_window.base,
-                plan.kernel_start - plan.allocator_window.base,
-            );
+            add_ex(plan.allocator_window.base, plan.kernel_start - plan.allocator_window.base);
         }
         if plan.kernel_end > plan.kernel_start {
-            alloc.mark_reserved(plan.kernel_start, plan.kernel_end - plan.kernel_start);
+            add_ex(plan.kernel_start, plan.kernel_end - plan.kernel_start);
         }
         if plan.dtb_end > plan.dtb_start {
-            alloc.mark_reserved(plan.dtb_start, plan.dtb_end - plan.dtb_start);
+            add_ex(plan.dtb_start, plan.dtb_end - plan.dtb_start);
         }
         if plan.fb_end > plan.fb_start {
-            alloc.mark_reserved(plan.fb_start, plan.fb_end - plan.fb_start);
+            add_ex(plan.fb_start, plan.fb_end - plan.fb_start);
         }
         for i in 0..plan.all_reserved_count {
             let r = plan.all_reserved_ranges[i];
             if r.size > 0 && r.base <= usize::MAX as u64 {
-                alloc.mark_reserved(r.base as usize, r.size as usize);
+                add_ex(r.base as usize, r.size as usize);
             }
         }
+        let boot_cap = plan.bootstrap_dram_end().saturating_sub(plan.direct_map_dram_base);
+        alloc.init_zones(&specs[..z_cnt], &ex[..ex_cnt], boot_cap);
         alloc
     }
 

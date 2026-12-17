@@ -50,15 +50,13 @@ const PLATFORM: &str = env!("INDK_PLATFORM");
 fn platform_early_init() {
     if PLATFORM == "hanoip" {
         console::set_console_base(0); // Safely disable QEMU PL011 MMIO access
-        drivers::gicv2::GIC.lock().set_bases(0, 0); // Safely disable QEMU GIC MMIO access
+        drivers::gicv2::GIC.lock_irqsave().set_bases(0, 0); // Safely disable QEMU GIC MMIO access
         // Immediately disarm and kick Qualcomm APCS hardware watchdog (0x17C1_0000)
         unsafe {
             hal::platform::qcom_watchdog::early_disable_physical();
         }
-        // Immediate hardware boot heartbeat: replace bootloader logo with Ind OS visual state
-        unsafe {
-            hal::platform::hanoip_display::paint_indos_hardware_splash();
-        }
+        // Defer full-screen framebuffer ownership until immediately after MMU + D-cache
+        // enablement so we never stall on 20.28 MiB of uncached Strongly-Ordered writes.
     } else {
         console::init_console();
     }
@@ -111,7 +109,7 @@ fn transition_to_higher_half(kernel_root: usize) -> ! {
     // Update Console & GIC drivers to Higher-Half Direct Map (TTBR1_EL1)
     if PLATFORM != "hanoip" {
         console::set_console_base(mm::PHYS_DIRECT_MAP + drivers::pl011::DEFAULT_PL011_BASE);
-        drivers::gicv2::GIC.lock().set_bases(
+        drivers::gicv2::GIC.lock_irqsave().set_bases(
             mm::PHYS_DIRECT_MAP + drivers::gicv2::GICD_BASE,
             mm::PHYS_DIRECT_MAP + drivers::gicv2::GICC_BASE,
         );
@@ -164,6 +162,21 @@ pub extern "C" fn kernel_main_higher_half(kernel_root: usize) -> ! {
         let plan = mm::HARDWARE_INVENTORY.lock().memory_plan;
         let active_fb = hal::platform::display_panel::detect_active_scanout_fb();
         let rsnap = hal::platform::ramoops::init_hanoip(plan.fb_start, plan.fb_end, active_fb);
+        // SAFETY: `INDK_ENTRY_CNTPCT_EL0` is written once at `_start` in `boot.s`.
+        let entry_tick = unsafe { arch::aarch64::INDK_ENTRY_CNTPCT_EL0 };
+        let now_tick = {
+            let c: u64;
+            // SAFETY: `cntpct_el0` is unprivileged readable timer counter at EL1.
+            unsafe {
+                core::arch::asm!("mrs {}, cntpct_el0", out(reg) c, options(nomem, nostack));
+            }
+            c
+        };
+        let m1_ms = hal::platform::ramoops::ticks_to_ms(
+            now_tick.wrapping_sub(entry_tick),
+            drivers::timer::read_frequency(),
+        );
+        hal::platform::ramoops::PROC_COUNTERS.record_boot_milestone(1, m1_ms);
         logger::register_ramoops_sink(hal::platform::ramoops::record_line);
         hal::platform::ramoops::record_line(
             "BOOT",
@@ -176,6 +189,9 @@ pub extern "C" fn kernel_main_higher_half(kernel_root: usize) -> ! {
         hal::platform::qcom_watchdog::disable();
         // SP-71B: Strictly read-only GICv3 CPU preflight and GICD/GICR hardware identification.
         drivers::gicv3::run_readonly_identification();
+        let mut gicv3_live_ok = false;
+        let mut resolved_ppi = 0u32;
+        let mut tick_delta = 0u32;
         // SP-71C: Activate Non-secure Group 1 GICv3 distributor, GICR_WAKER, and ICC_*_EL1 (DAIF.I still masked).
         if drivers::activate_gicv3_ns_group1().is_ok() {
             // Derive NS EL1 physical timer PPI hint from /soc/timer tuple 1 when available.
@@ -195,15 +211,58 @@ pub extern "C" fn kernel_main_higher_half(kernel_root: usize) -> ! {
             };
             // SP-71D: Empirically identify wired timer PPI bit in GICR_ISPENDR0 via before/after delta, then unmask & verify ticks.
             if let Some(timer_ppi) = drivers::probe_timer_ppi_via_ispendr0(dt_ns_phys_ppi) {
-                let _ = drivers::arm_verified_timer_and_unmask(timer_ppi);
+                resolved_ppi = timer_ppi;
+                let ticks_before = interrupts::get_ticks();
+                gicv3_live_ok = drivers::arm_verified_timer_and_unmask(timer_ppi);
+                let ticks_after = interrupts::get_ticks();
+                tick_delta = ticks_after.saturating_sub(ticks_before) as u32;
+                if !gicv3_live_ok || tick_delta < 2 {
+                    hal::platform::ramoops::record_line(
+                        "M5-GIC",
+                        "WARN: GICv3 timer PPI probe did not observe >=2 IRQ ticks",
+                    );
+                } else {
+                    hal::platform::ramoops::record_line(
+                        "M5-GIC",
+                        "PASS: GICv3 NS Grp1 + 100Hz timer IRQ delivery active",
+                    );
+                }
+            } else {
+                hal::platform::ramoops::record_line(
+                    "M5-GIC",
+                    "FAIL: probe_timer_ppi_via_ispendr0 found no active PPI",
+                );
             }
+        } else {
+            hal::platform::ramoops::record_line(
+                "M5-GIC",
+                "FAIL: activate_gicv3_ns_group1 failed on Core 0",
+            );
         }
-        // Enter SP-76/77/78/79 physical multi-screen compositor & input loop while petting APCS watchdog.
-        hal::platform::hanoip_display::run_interactive_display_loop();
+
+        // M5: Validate Core-0 dual-granule MMU, M3 multi-zone DRAM, ASID, and dynamic CoW
+        // before launching the integrated Hanoip display + EL0 OS runtime.
+        let core0_preflight_ok = verification::run_hanoip_core0_parity_preflight(kernel_root);
+        hal::platform::ramoops::PROC_COUNTERS.record_m5_core0_preflight(
+            core0_preflight_ok,
+            gicv3_live_ok,
+            resolved_ppi,
+            tick_delta,
+        );
+        let smp_summary = smp::initialize_hardware_smp(kernel_root);
+        verification::record_hardware_smp_ramoops(&smp_summary);
+        enter_runtime();
     }
 
     // Execute all post-MMU verification and subsystem bring-up stages (Stages 16C through 151)
     verification::run_verification_stages(kernel_root);
+
+    // M6: Initialize real DTB CPU topology, PSCI secondary CPUs, hardware SGI IPIs & parallel EL0 runtime
+    let smp_summary = smp::initialize_hardware_smp(kernel_root);
+    verification::run_hardware_smp_verification(kernel_root, &smp_summary);
+
+    // M7: Verify EL0 VFS storage syscalls (#28..#37), capability guards, and process isolation
+    verification::run_m7_storage_verification();
 
     println!();
     println!("==================================================");
@@ -218,8 +277,10 @@ pub extern "C" fn kernel_main_higher_half(kernel_root: usize) -> ! {
 }
 
 /// Dispatches runtime execution:
-/// - On Moto G60 (hanoip): executes physical display & touch event loop on top of the initialized kernel.
-/// - On QEMU virt / headless: enters architecture-appropriate low-power wait-for-event idle loop.
+/// - On Moto G60 (hanoip): enters integrated display/touch coexistence loop, which launches the full
+///   M4 autonomous EL0 runtime after initial framebuffer/touch/UFS readiness and continues coexisting
+///   with live EL0 execution cycles under Core-0 GICv3 interrupts.
+/// - On QEMU virt / headless: launches autonomous EL0 runtime and rests in `wfe`.
 fn enter_runtime() -> ! {
     if PLATFORM == "hanoip" {
         hal::platform::hanoip_display::run_interactive_display_loop();

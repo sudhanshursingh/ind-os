@@ -5,12 +5,13 @@ use core::arch::global_asm;
 
 pub mod cpu;
 pub mod errata;
+pub mod percpu;
+pub mod psci;
 pub use cpu::{CpuFeatures, GranuleSupport, PhysicalAddressRange, CpuImplementer, CpuPart};
 pub use errata::{
-    check_cortex_a55_2441007, check_cortex_a76_1286807,
-    apply_bbm_tlbi_workaround_if_needed,
-    apply_bbm_tlbi_workaround_broadcast,
-    apply_bbm_tlbi_workaround_local,
+    check_cortex_a55_2441007, check_cortex_a76_1286807, classify_cortex_a55_2441007,
+    classify_cortex_a76_1286807, apply_bbm_tlbi_workaround_if_needed,
+    apply_bbm_tlbi_workaround_broadcast, apply_bbm_tlbi_workaround_local, ErratumStatus,
 };
 
 // Embed boot entry, exception vectors, and user mode traps
@@ -33,6 +34,20 @@ pub struct ExceptionContext {
     pub _reserved: u64,       // 16-byte alignment padding
 }
 
+const _: () = {
+    assert!(core::mem::size_of::<ExceptionContext>() == 304);
+    assert!(core::mem::size_of::<ExceptionContext>() % 16 == 0);
+    assert!(core::mem::offset_of!(ExceptionContext, regs) == 0);
+    assert!(core::mem::offset_of!(ExceptionContext, lr) == 240);
+    assert!(core::mem::offset_of!(ExceptionContext, sp) == 248);
+    assert!(core::mem::offset_of!(ExceptionContext, elr_el1) == 256);
+    assert!(core::mem::offset_of!(ExceptionContext, spsr_el1) == 264);
+    assert!(core::mem::offset_of!(ExceptionContext, esr_el1) == 272);
+    assert!(core::mem::offset_of!(ExceptionContext, far_el1) == 280);
+    assert!(core::mem::offset_of!(ExceptionContext, exception_id) == 288);
+    assert!(core::mem::offset_of!(ExceptionContext, _reserved) == 296);
+};
+
 const PLATFORM: &str = env!("INDK_PLATFORM");
 
 /// Bootloader entry `CurrentEL` raw value recorded before EL drop in `boot.s`.
@@ -43,9 +58,13 @@ pub static mut INDK_ENTRY_CURRENT_EL: u64 = 0;
 #[no_mangle]
 pub static mut INDK_ENTRY_CNTPCT_EL0: u64 = 0;
 
-/// Read-only `ICC_SRE_EL2` sampled in `boot.s` only if kernel entered at EL2.
+/// Pre-write `ICC_SRE_EL2` sampled in `boot.s` only if kernel entered at EL2.
 #[no_mangle]
 pub static mut INDK_ENTRY_ICC_SRE_EL2: u64 = 0;
+
+/// Post-write readback `ICC_SRE_EL2` after attempting `SRE | Enable` (`0x9`) at EL2.
+#[no_mangle]
+pub static mut INDK_ENTRY_ICC_SRE_EL2_POST: u64 = 0;
 
 /// Non-zero when `INDK_ENTRY_ICC_SRE_EL2` was sampled at EL2 entry.
 #[no_mangle]
@@ -78,8 +97,38 @@ pub extern "C" fn handle_lower_el_sync(ctx: &mut crate::task::UserContext) {
             core::arch::asm!("mrs {}, far_el1", out(reg) far, options(nomem, nostack));
         }
 
-        let pid = crate::task::SCHEDULER.lock().current_process().map(|p| p.pid).unwrap_or(0);
-        let name = crate::task::SCHEDULER.lock().current_process().map(|p| p.name).unwrap_or("unknown");
+        // Dispatch Copy-on-Write resolution on EL0 write permission fault
+        // (`EC = 0x24`, `WnR = 1`, `DFSC[5:2] = 0b0011` L0..L3 permission fault).
+        if ec == 0x24 {
+            let wnr = ((ctx.esr_el1 >> 6) & 1) != 0;
+            let dfsc = ctx.esr_el1 & 0x3F;
+            if wnr && (dfsc & 0x3C) == 0x0C {
+                let mut cow_resolved = false;
+                {
+                    let mut sched = crate::task::SCHEDULER.lock_irqsave();
+                    if let Some(proc) = sched.current_process_mut() {
+                        cow_resolved = proc.address_space.handle_cow_fault(far as usize).is_ok();
+                    }
+                }
+                if !cow_resolved {
+                    let mut cur = crate::task::CURRENT_PROCESS.lock_irqsave();
+                    if let Some(ref mut proc) = *cur {
+                        cow_resolved = proc.address_space.handle_cow_fault(far as usize).is_ok();
+                    }
+                }
+                if cow_resolved {
+                    return;
+                }
+            }
+        }
+
+        let (pid, name) = {
+            let sched = crate::task::SCHEDULER.lock_irqsave();
+            match sched.current_process() {
+                Some(p) => (p.pid, p.name),
+                None => (0, "unknown"),
+            }
+        };
 
         crate::log_warn!(
             "fault",
@@ -102,11 +151,14 @@ pub extern "C" fn handle_lower_el_sync(ctx: &mut crate::task::UserContext) {
 pub extern "C" fn handle_lower_el_irq(ctx: &mut crate::task::UserContext) {
     let is_timer = crate::interrupts::handle_irq_dispatch();
     if is_timer {
-        let reschedule = crate::task::scheduler::SCHEDULER.lock().on_timer_tick();
-        if reschedule {
-            let pid = crate::task::scheduler::SCHEDULER.lock().current_process().map(|p| p.pid).unwrap_or(0);
+        let now_ticks = crate::interrupts::get_ticks();
+        let mut sched = crate::task::scheduler::SCHEDULER.lock_irqsave();
+        let _ = sched.expire_timeouts(now_ticks);
+        if sched.on_timer_tick() {
+            let pid = sched.current_process().map(|p| p.pid).unwrap_or(0);
+            let _ = sched.schedule_next(ctx);
+            drop(sched);
             crate::log_info!("sched", "Time quantum expired for PID {}: preemptive context switch triggered", pid);
-            crate::task::scheduler::SCHEDULER.lock().schedule_next(ctx);
         }
     }
 }

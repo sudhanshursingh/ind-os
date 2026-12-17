@@ -1,12 +1,13 @@
-//! Synchronous IPC Endpoints and Rendezvous Transfer for IndK
+//! Synchronous IPC Endpoints, Multi-Waiter FIFO Queues & Rendezvous Transfer (`M4`)
 //! Compliant with Bible §8.8 / §10 and Machine Invariant INV-IPC-001 (Bounded Latency Synchronous IPC).
 
-use crate::capability::{CapHandle, CapRights, Capability, CapTable};
-use crate::syscall::{EBADF, EBUSY, ENOMEM, EPERM, ETIMEDOUT};
+use alloc::vec::Vec;
+use crate::capability::{CapHandle, CapRights, CapTable, Capability};
+use crate::syscall::{EBADF, ENOMEM, EPERM, ETIMEDOUT};
 use crate::task::ProcessId;
 
 pub type EndpointId = u32;
-pub const MAX_ENDPOINTS: usize = 32;
+pub const MAX_ENDPOINTS: usize = 64;
 
 pub const IPC_TIMEOUT_INFINITE: u64 = u64::MAX;
 pub const IPC_TIMEOUT_NONBLOCK: u64 = 0;
@@ -54,14 +55,12 @@ impl CapFastCache {
         Ok(self.cached_badge)
     }
 
-    /// Explicitly invalidates the cached capability entry
     pub fn invalidate(&mut self) {
         self.cached_handle = CapHandle::MAX;
         self.cached_rights = CapRights::from_bits(0);
         self.cached_badge = 0;
     }
 
-    /// Invalidates the cache entry if it matches the specified handle (e.g. upon revocation)
     pub fn invalidate_handle(&mut self, handle: CapHandle) {
         if self.cached_handle == handle {
             self.invalidate();
@@ -98,7 +97,7 @@ impl IpcMessage {
     }
 }
 
-/// Endpoint Rendezvous State
+/// Legacy single-slot summary (kept for `object::EndpointObject` compatibility)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EndpointState {
     Idle,
@@ -112,19 +111,36 @@ pub enum EndpointState {
     },
 }
 
-/// Synchronous IPC Endpoint
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WaitingSender {
+    pub sender_pid: ProcessId,
+    pub msg: IpcMessage,
+    pub transferred_cap: Option<Capability>,
+    pub ipc_seq: u64,
+    pub is_call: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WaitingReceiver {
+    pub receiver_pid: ProcessId,
+    pub ipc_seq: u64,
+}
+
+/// Synchronous IPC Endpoint with FIFO multi-waiter queues (`M4`)
 pub struct IpcEndpoint {
     pub id: EndpointId,
-    pub state: EndpointState,
     pub is_allocated: bool,
+    pub sender_queue: Vec<WaitingSender>,
+    pub receiver_queue: Vec<WaitingReceiver>,
 }
 
 impl IpcEndpoint {
     pub const fn empty(id: EndpointId) -> Self {
         Self {
             id,
-            state: EndpointState::Idle,
             is_allocated: false,
+            sender_queue: Vec::new(),
+            receiver_queue: Vec::new(),
         }
     }
 }
@@ -136,7 +152,7 @@ pub enum IpcSendResult {
     SenderQueued,
 }
 
-/// Result of an IPC Recv operation
+/// Result of an IPC Recv operation (simple)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IpcRecvResult {
     RendezvousReceived {
@@ -145,6 +161,24 @@ pub enum IpcRecvResult {
         transferred_cap: Option<Capability>,
     },
     ReceiverQueued,
+}
+
+/// Extended IPC Recv result carrying optional CALL reply sequence for `ReplyAuthority`
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IpcRecvExResult {
+    RendezvousReceived {
+        sender_pid: ProcessId,
+        msg: IpcMessage,
+        transferred_cap: Option<Capability>,
+        call_seq: Option<u64>,
+    },
+    ReceiverQueued,
+}
+
+/// Drained endpoint waiter metadata returned when an endpoint closes
+pub struct ClosedEndpointWaiters {
+    pub senders: Vec<WaitingSender>,
+    pub receivers: Vec<WaitingReceiver>,
 }
 
 /// Global registry of IPC Endpoints
@@ -176,25 +210,124 @@ impl EndpointRegistry {
         for i in 0..MAX_ENDPOINTS {
             if !self.endpoints[i].is_allocated {
                 self.endpoints[i].is_allocated = true;
-                self.endpoints[i].state = EndpointState::Idle;
+                self.endpoints[i].sender_queue.clear();
+                self.endpoints[i].receiver_queue.clear();
                 return Ok(i as EndpointId);
             }
         }
         Err(ENOMEM)
     }
 
-    /// Releases an allocated endpoint
-    pub fn destroy_endpoint(&mut self, ep_id: EndpointId) -> Result<(), i64> {
+    /// Destroys an endpoint, draining any waiting senders and receivers so callers can wake them with `ECONNREFUSED`.
+    pub fn destroy_endpoint_drain(&mut self, ep_id: EndpointId) -> Result<ClosedEndpointWaiters, i64> {
         let idx = ep_id as usize;
         if idx >= MAX_ENDPOINTS || !self.endpoints[idx].is_allocated {
             return Err(EBADF);
         }
         self.endpoints[idx].is_allocated = false;
-        self.endpoints[idx].state = EndpointState::Idle;
+        let senders = core::mem::take(&mut self.endpoints[idx].sender_queue);
+        let receivers = core::mem::take(&mut self.endpoints[idx].receiver_queue);
+        Ok(ClosedEndpointWaiters { senders, receivers })
+    }
+
+    /// Releases an allocated endpoint
+    pub fn destroy_endpoint(&mut self, ep_id: EndpointId) -> Result<(), i64> {
+        let _ = self.destroy_endpoint_drain(ep_id)?;
         Ok(())
     }
 
-    /// Performs synchronous send on the specified endpoint
+    /// Removes a specific PID from all endpoint wait queues (on timeout or process exit).
+    /// Returns any unsent transferred capabilities owned by removed waiting senders.
+    pub fn cancel_pid(&mut self, pid: ProcessId) -> Vec<Option<Capability>> {
+        let mut orphaned_caps = Vec::new();
+        for ep in &mut self.endpoints {
+            if !ep.is_allocated {
+                continue;
+            }
+            let mut si = 0;
+            while si < ep.sender_queue.len() {
+                if ep.sender_queue[si].sender_pid == pid {
+                    let removed = ep.sender_queue.remove(si);
+                    orphaned_caps.push(removed.transferred_cap);
+                } else {
+                    si += 1;
+                }
+            }
+            ep.receiver_queue.retain(|r| r.receiver_pid != pid);
+        }
+        orphaned_caps
+    }
+
+    pub fn send_ex(
+        &mut self,
+        sender_pid: ProcessId,
+        ep_id: EndpointId,
+        msg: IpcMessage,
+        transferred_cap: Option<Capability>,
+        ipc_seq: u64,
+        is_call: bool,
+        nonblocking: bool,
+    ) -> Result<IpcSendResult, i64> {
+        let idx = ep_id as usize;
+        if idx >= MAX_ENDPOINTS || !self.endpoints[idx].is_allocated {
+            return Err(EBADF);
+        }
+
+        if !self.endpoints[idx].receiver_queue.is_empty() {
+            let receiver = self.endpoints[idx].receiver_queue.remove(0);
+            self.total_messages_transferred += 1;
+            self.total_rendezvous_events += 1;
+            Ok(IpcSendResult::RendezvousDelivered {
+                receiver_pid: receiver.receiver_pid,
+            })
+        } else if nonblocking {
+            Err(ETIMEDOUT)
+        } else {
+            self.endpoints[idx].sender_queue.push(WaitingSender {
+                sender_pid,
+                msg,
+                transferred_cap,
+                ipc_seq,
+                is_call,
+            });
+            Ok(IpcSendResult::SenderQueued)
+        }
+    }
+
+    pub fn recv_ex(
+        &mut self,
+        receiver_pid: ProcessId,
+        ep_id: EndpointId,
+        ipc_seq: u64,
+        nonblocking: bool,
+    ) -> Result<IpcRecvExResult, i64> {
+        let idx = ep_id as usize;
+        if idx >= MAX_ENDPOINTS || !self.endpoints[idx].is_allocated {
+            return Err(EBADF);
+        }
+
+        if !self.endpoints[idx].sender_queue.is_empty() {
+            let sender = self.endpoints[idx].sender_queue.remove(0);
+            self.total_messages_transferred += 1;
+            self.total_rendezvous_events += 1;
+            Ok(IpcRecvExResult::RendezvousReceived {
+                sender_pid: sender.sender_pid,
+                msg: sender.msg,
+                transferred_cap: sender.transferred_cap,
+                call_seq: if sender.is_call { Some(sender.ipc_seq) } else { None },
+            })
+        } else if nonblocking {
+            Err(ETIMEDOUT)
+        } else {
+            self.endpoints[idx].receiver_queue.push(WaitingReceiver {
+                receiver_pid,
+                ipc_seq,
+            });
+            Ok(IpcRecvExResult::ReceiverQueued)
+        }
+    }
+
+    /// Performs synchronous send on the specified endpoint (multi-waiter FIFO)
     pub fn send(
         &mut self,
         sender_pid: ProcessId,
@@ -202,61 +335,27 @@ impl EndpointRegistry {
         msg: IpcMessage,
         transferred_cap: Option<Capability>,
     ) -> Result<IpcSendResult, i64> {
-        let idx = ep_id as usize;
-        if idx >= MAX_ENDPOINTS || !self.endpoints[idx].is_allocated {
-            return Err(EBADF);
-        }
-
-        match self.endpoints[idx].state {
-            EndpointState::ReceiverWaiting { receiver_pid } => {
-                // Synchronous rendezvous achieved (INV-IPC-001)
-                self.endpoints[idx].state = EndpointState::Idle;
-                self.total_messages_transferred += 1;
-                self.total_rendezvous_events += 1;
-                Ok(IpcSendResult::RendezvousDelivered { receiver_pid })
-            }
-            EndpointState::Idle => {
-                // Queue sender and block
-                self.endpoints[idx].state = EndpointState::SenderWaiting {
-                    sender_pid,
-                    msg,
-                    transferred_cap,
-                };
-                Ok(IpcSendResult::SenderQueued)
-            }
-            EndpointState::SenderWaiting { .. } => Err(EBUSY),
-        }
+        self.send_ex(sender_pid, ep_id, msg, transferred_cap, 0, false, false)
     }
 
-    /// Performs synchronous receive on the specified endpoint
+    /// Performs synchronous receive on the specified endpoint (multi-waiter FIFO)
     pub fn recv(
         &mut self,
         receiver_pid: ProcessId,
         ep_id: EndpointId,
     ) -> Result<IpcRecvResult, i64> {
-        let idx = ep_id as usize;
-        if idx >= MAX_ENDPOINTS || !self.endpoints[idx].is_allocated {
-            return Err(EBADF);
-        }
-
-        match self.endpoints[idx].state {
-            EndpointState::SenderWaiting { sender_pid, msg, transferred_cap } => {
-                // Synchronous rendezvous achieved (INV-IPC-001)
-                self.endpoints[idx].state = EndpointState::Idle;
-                self.total_messages_transferred += 1;
-                self.total_rendezvous_events += 1;
-                Ok(IpcRecvResult::RendezvousReceived {
-                    sender_pid,
-                    msg,
-                    transferred_cap,
-                })
-            }
-            EndpointState::Idle => {
-                // Queue receiver and block
-                self.endpoints[idx].state = EndpointState::ReceiverWaiting { receiver_pid };
-                Ok(IpcRecvResult::ReceiverQueued)
-            }
-            EndpointState::ReceiverWaiting { .. } => Err(EBUSY),
+        match self.recv_ex(receiver_pid, ep_id, 0, false)? {
+            IpcRecvExResult::RendezvousReceived {
+                sender_pid,
+                msg,
+                transferred_cap,
+                ..
+            } => Ok(IpcRecvResult::RendezvousReceived {
+                sender_pid,
+                msg,
+                transferred_cap,
+            }),
+            IpcRecvExResult::ReceiverQueued => Ok(IpcRecvResult::ReceiverQueued),
         }
     }
 
@@ -269,34 +368,15 @@ impl EndpointRegistry {
         transferred_cap: Option<Capability>,
         timeout_ticks: u64,
     ) -> Result<IpcSendResult, i64> {
-        let idx = ep_id as usize;
-        if idx >= MAX_ENDPOINTS || !self.endpoints[idx].is_allocated {
-            return Err(EBADF);
-        }
-
-        match self.endpoints[idx].state {
-            EndpointState::ReceiverWaiting { receiver_pid } => {
-                // Synchronous rendezvous achieved (INV-IPC-001)
-                self.endpoints[idx].state = EndpointState::Idle;
-                self.total_messages_transferred += 1;
-                self.total_rendezvous_events += 1;
-                Ok(IpcSendResult::RendezvousDelivered { receiver_pid })
-            }
-            EndpointState::Idle => {
-                if timeout_ticks == IPC_TIMEOUT_NONBLOCK {
-                    // Non-blocking send returns immediately with ETIMEDOUT if no receiver
-                    Err(ETIMEDOUT)
-                } else {
-                    self.endpoints[idx].state = EndpointState::SenderWaiting {
-                        sender_pid,
-                        msg,
-                        transferred_cap,
-                    };
-                    Ok(IpcSendResult::SenderQueued)
-                }
-            }
-            EndpointState::SenderWaiting { .. } => Err(EBUSY),
-        }
+        self.send_ex(
+            sender_pid,
+            ep_id,
+            msg,
+            transferred_cap,
+            0,
+            false,
+            timeout_ticks == IPC_TIMEOUT_NONBLOCK,
+        )
     }
 
     /// Performs timed synchronous receive on the specified endpoint (INV-IPC-004)
@@ -306,38 +386,30 @@ impl EndpointRegistry {
         ep_id: EndpointId,
         timeout_ticks: u64,
     ) -> Result<IpcRecvResult, i64> {
-        let idx = ep_id as usize;
-        if idx >= MAX_ENDPOINTS || !self.endpoints[idx].is_allocated {
-            return Err(EBADF);
-        }
-
-        match self.endpoints[idx].state {
-            EndpointState::SenderWaiting { sender_pid, msg, transferred_cap } => {
-                // Synchronous rendezvous achieved (INV-IPC-001)
-                self.endpoints[idx].state = EndpointState::Idle;
-                self.total_messages_transferred += 1;
-                self.total_rendezvous_events += 1;
-                Ok(IpcRecvResult::RendezvousReceived {
-                    sender_pid,
-                    msg,
-                    transferred_cap,
-                })
-            }
-            EndpointState::Idle => {
-                if timeout_ticks == IPC_TIMEOUT_NONBLOCK {
-                    // Non-blocking receive returns immediately with ETIMEDOUT if no sender
-                    Err(ETIMEDOUT)
-                } else {
-                    self.endpoints[idx].state = EndpointState::ReceiverWaiting { receiver_pid };
-                    Ok(IpcRecvResult::ReceiverQueued)
-                }
-            }
-            EndpointState::ReceiverWaiting { .. } => Err(EBUSY),
+        match self.recv_ex(receiver_pid, ep_id, 0, timeout_ticks == IPC_TIMEOUT_NONBLOCK)? {
+            IpcRecvExResult::RendezvousReceived {
+                sender_pid,
+                msg,
+                transferred_cap,
+                ..
+            } => Ok(IpcRecvResult::RendezvousReceived {
+                sender_pid,
+                msg,
+                transferred_cap,
+            }),
+            IpcRecvExResult::ReceiverQueued => Ok(IpcRecvResult::ReceiverQueued),
         }
     }
 
-    /// Direct cross-process synchronous transfer test helper with monotonic rights attenuation (INV-CAP-001)
-    /// Validates INV-IPC-001 zero-copy register payload transfer and capability delegation
+    pub fn waiter_counts(&self, ep_id: EndpointId) -> Option<(usize, usize)> {
+        let ep = self.endpoints.get(ep_id as usize)?;
+        if !ep.is_allocated {
+            return None;
+        }
+        Some((ep.sender_queue.len(), ep.receiver_queue.len()))
+    }
+
+    /// Direct cross-process synchronous transfer helper with monotonic rights attenuation (INV-CAP-001)
     pub fn rendezvous_transfer_attenuated(
         &mut self,
         sender_pid: ProcessId,
@@ -353,7 +425,6 @@ impl EndpointRegistry {
             return Err(EBADF);
         }
 
-        // Verify capability transfer authority if specified
         let mut received_cap_handle = None;
         let transferred_cap = if let Some(cap_slot) = msg.cap_transfer {
             let cap = sender_table.get(cap_slot)?;
@@ -377,7 +448,6 @@ impl EndpointRegistry {
             None
         };
 
-        // If a capability is being transferred, insert into receiver's CapTable with monotonic attenuation
         if let Some(cap) = transferred_cap {
             let new_handle = receiver_table.insert(cap)?;
             received_cap_handle = Some(new_handle);
@@ -389,8 +459,6 @@ impl EndpointRegistry {
         Ok((msg, received_cap_handle))
     }
 
-    /// Direct cross-process synchronous transfer test helper
-    /// Validates INV-IPC-001 zero-copy register payload transfer and capability delegation
     pub fn rendezvous_transfer(
         &mut self,
         sender_pid: ProcessId,

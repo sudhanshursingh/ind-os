@@ -33,6 +33,7 @@ pub enum CapType {
     Notification(u32), // Asynchronous notification ID
     Process(ProcessId),
     MemoryRegion { base: usize, size: usize },
+    Shm(u32),          // Kernel-managed refcounted shared memory object (`ShmId`)
     SyscallBitmap(u64),
     File(u64),         // Capability-mediated VFS node ID (REQ-KRN-106)
     Device(u32),       // Capability-governed device binding (REQ-KRN-107, INV-DRV-001)
@@ -127,14 +128,11 @@ impl CapTable {
         Ok(make_cap_handle(slot_idx, gen))
     }
 
-    /// Looks up a capability by handle, verifying slot bounds and generation match (anti-forgery & anti-ABA)
+    /// Looks up a capability by handle, verifying slot bounds and non-zero generation match (anti-forgery & anti-ABA)
     pub fn get(&self, handle: CapHandle) -> Result<&Capability, i64> {
         let idx = cap_handle_index(handle);
         let gen = cap_handle_generation(handle);
-        if idx >= MAX_CAPABILITIES {
-            return Err(EBADF);
-        }
-        if gen != 0 && self.generations[idx] != gen {
+        if idx >= MAX_CAPABILITIES || gen == 0 || self.generations[idx] != gen {
             return Err(EBADF);
         }
         let cap = &self.slots[idx];
@@ -144,14 +142,11 @@ impl CapTable {
         Ok(cap)
     }
 
-    /// Looks up a capability by handle mutably, verifying slot bounds and generation match
+    /// Looks up a capability by handle mutably, verifying slot bounds and non-zero generation match
     pub fn get_mut(&mut self, handle: CapHandle) -> Result<&mut Capability, i64> {
         let idx = cap_handle_index(handle);
         let gen = cap_handle_generation(handle);
-        if idx >= MAX_CAPABILITIES {
-            return Err(EBADF);
-        }
-        if gen != 0 && self.generations[idx] != gen {
+        if idx >= MAX_CAPABILITIES || gen == 0 || self.generations[idx] != gen {
             return Err(EBADF);
         }
         let cap = &mut self.slots[idx];
@@ -185,6 +180,7 @@ impl CapTable {
 
         let mut derived_cap = Capability::new(cap_type, target_rights, badge);
         derived_cap.parent_slot = Some(cap_handle_index(src_handle) as u32);
+        derived_cap.parent_handle = Some(src_handle);
 
         self.insert(derived_cap)
     }
@@ -231,10 +227,7 @@ impl CapTable {
     pub fn revoke(&mut self, handle: CapHandle) -> Result<usize, i64> {
         let idx = cap_handle_index(handle);
         let gen = cap_handle_generation(handle);
-        if idx >= MAX_CAPABILITIES || !self.slots[idx].is_valid {
-            return Err(EBADF);
-        }
-        if gen != 0 && self.generations[idx] != gen {
+        if idx >= MAX_CAPABILITIES || !self.slots[idx].is_valid || gen == 0 || self.generations[idx] != gen {
             return Err(EBADF);
         }
 
@@ -306,6 +299,22 @@ impl CapTable {
         count
     }
 
+    /// Drops a single capability slot cleanly without cascading parent/sibling authorities.
+    pub fn drop_slot(&mut self, handle: CapHandle) -> Result<Capability, i64> {
+        let idx = cap_handle_index(handle);
+        let gen = cap_handle_generation(handle);
+        if idx >= MAX_CAPABILITIES || !self.slots[idx].is_valid || gen == 0 || self.generations[idx] != gen {
+            return Err(EBADF);
+        }
+        let prev = self.slots[idx];
+        self.slots[idx] = Capability::empty();
+        self.generations[idx] = self.generations[idx].wrapping_add(1);
+        if self.generations[idx] == 0 {
+            self.generations[idx] = 1;
+        }
+        Ok(prev)
+    }
+
     /// Revokes a capability and recursively invalidates all derived child capabilities (INV-CAP-002),
     /// releasing KObject references in KObjectTable (INV-CAP-003).
     /// Returns the total number of capability slots invalidated.
@@ -316,10 +325,7 @@ impl CapTable {
     ) -> Result<usize, i64> {
         let idx = cap_handle_index(handle);
         let gen = cap_handle_generation(handle);
-        if idx >= MAX_CAPABILITIES || !self.slots[idx].is_valid {
-            return Err(EBADF);
-        }
-        if gen != 0 && self.generations[idx] != gen {
+        if idx >= MAX_CAPABILITIES || !self.slots[idx].is_valid || gen == 0 || self.generations[idx] != gen {
             return Err(EBADF);
         }
 

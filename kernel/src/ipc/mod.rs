@@ -7,20 +7,22 @@ pub mod notification;
 pub mod tests;
 
 pub use endpoint::{
-    CapFastCache, EndpointId, EndpointRegistry, EndpointState, IpcEndpoint, IpcMessage,
-    IpcRecvResult, IpcSendResult, IPC_TIMEOUT_INFINITE, IPC_TIMEOUT_NONBLOCK, MAX_ENDPOINTS,
+    CapFastCache, ClosedEndpointWaiters, EndpointId, EndpointRegistry, EndpointState,
+    IpcEndpoint, IpcMessage, IpcRecvExResult, IpcRecvResult, IpcSendResult, WaitingReceiver,
+    WaitingSender, IPC_TIMEOUT_INFINITE, IPC_TIMEOUT_NONBLOCK, MAX_ENDPOINTS,
 };
 pub use notification::{
-    NotificationId, NotificationObject, NotificationRegistry, NotificationState,
-    MAX_NOTIFICATIONS,
+    NotificationId, NotificationObject, NotificationRegistry, NotificationState, NotificationWaiter,
+    NotifyWaitResult, MAX_NOTIFICATIONS,
 };
 pub use tests::run_ipc_core_tests;
 
-use crate::sync::Spinlock;
+use crate::sync::{LockRank, Spinlock};
 
-/// Global Endpoint Registry protected by spinlock
-pub static ENDPOINT_REGISTRY: Spinlock<EndpointRegistry> = Spinlock::new(EndpointRegistry::new());
+/// Global Endpoint Registry protected by ranked IRQ-safe spinlock
+pub static ENDPOINT_REGISTRY: Spinlock<EndpointRegistry> =
+    Spinlock::new_ranked(EndpointRegistry::new(), LockRank::EndpointRegistry, true);
 
-/// Global Asynchronous Notification Registry protected by spinlock
+/// Global Asynchronous Notification Registry protected by ranked IRQ-safe spinlock
 pub static NOTIFICATION_REGISTRY: Spinlock<NotificationRegistry> =
-    Spinlock::new(NotificationRegistry::new());
+    Spinlock::new_ranked(NotificationRegistry::new(), LockRank::NotificationRegistry, true);

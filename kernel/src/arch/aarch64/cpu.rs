@@ -4,7 +4,10 @@
 //! Supports both standard ARM (0x41) and Qualcomm Kryo (0x51) MIDR representations.
 
 use core::arch::asm;
-use super::errata::{check_cortex_a55_2441007, check_cortex_a76_1286807};
+use super::errata::{
+    check_cortex_a55_2441007, check_cortex_a76_1286807, classify_cortex_a55_2441007,
+    classify_cortex_a76_1286807, ErratumStatus,
+};
 
 /// Decoded MMU Granule Support Status
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,6 +121,11 @@ impl CpuPart {
 #[derive(Debug, Clone, Copy)]
 pub struct CpuFeatures {
     pub midr_raw: u64,
+    pub revidr_raw: u64,
+    pub mpidr_raw: u64,
+    pub mpidr_aff0: u8,
+    pub mpidr_aff1: u8,
+    pub mpidr_mt: bool,
     pub implementer: u8,
     pub variant: u8,
     pub part_number: u16,
@@ -135,12 +143,19 @@ pub struct CpuFeatures {
 
     pub erratum_a76_1286807: bool,
     pub erratum_a55_2441007: bool,
+    pub erratum_a76_1286807_status: ErratumStatus,
+    pub erratum_a55_2441007_status: ErratumStatus,
 }
 
 impl CpuFeatures {
     pub const fn empty() -> Self {
         Self {
             midr_raw: 0,
+            revidr_raw: 0,
+            mpidr_raw: 0,
+            mpidr_aff0: 0,
+            mpidr_aff1: 0,
+            mpidr_mt: false,
             implementer: 0,
             variant: 0,
             part_number: 0,
@@ -155,30 +170,43 @@ impl CpuFeatures {
             tgran64: GranuleSupport::Unsupported,
             erratum_a76_1286807: false,
             erratum_a55_2441007: false,
+            erratum_a76_1286807_status: ErratumStatus::Unaffected,
+            erratum_a55_2441007_status: ErratumStatus::Unaffected,
         }
     }
 
-    /// Probe the current CPU core's hardware capabilities
+    /// Probe the current CPU core's hardware capabilities (MIDR_EL1, REVIDR_EL1, MPIDR_EL1, MMFR0_EL1)
     pub fn probe() -> Self {
         let mut midr: u64;
+        let mut revidr: u64;
+        let mut mpidr: u64;
         let mut mmfr0: u64;
 
         // SAFETY: Reading architectural read-only feature registers at EL1 is always valid.
         unsafe {
             asm!("mrs {}, midr_el1", out(reg) midr, options(nomem, nostack));
+            asm!("mrs {}, revidr_el1", out(reg) revidr, options(nomem, nostack));
+            asm!("mrs {}, mpidr_el1", out(reg) mpidr, options(nomem, nostack));
             asm!("mrs {}, id_aa64mmfr0_el1", out(reg) mmfr0, options(nomem, nostack));
         }
 
-        Self::from_regs(midr, mmfr0)
+        Self::from_full_regs(midr, revidr, mpidr, mmfr0)
     }
 
-    /// Decodes CPU features and errata independently from given register values.
-    /// Handles both standard ARM (0x41) and Qualcomm (0x51) MIDR formats independently.
+    /// Decodes CPU features and errata independently from MIDR_EL1 and ID_AA64MMFR0_EL1.
     pub fn from_regs(midr: u64, mmfr0: u64) -> Self {
+        Self::from_full_regs(midr, 0, 0, mmfr0)
+    }
+
+    /// Decodes CPU features, topology affinity, revision ID, and errata from full system registers.
+    pub fn from_full_regs(midr: u64, revidr: u64, mpidr: u64, mmfr0: u64) -> Self {
         let implementer = ((midr >> 24) & 0xFF) as u8;
         let variant = ((midr >> 20) & 0x0F) as u8;
         let part_number = ((midr >> 4) & 0x0FFF) as u16;
         let revision = (midr & 0x0F) as u8;
+        let mpidr_aff0 = (mpidr & 0xFF) as u8;
+        let mpidr_aff1 = ((mpidr >> 8) & 0xFF) as u8;
+        let mpidr_mt = ((mpidr >> 24) & 1) != 0;
 
         let decoded_implementer = CpuImplementer::from_raw(implementer);
         let decoded_part = CpuPart::from_raw(implementer, part_number);
@@ -227,13 +255,24 @@ impl CpuFeatures {
 
         // Hardware Errata detection (isolated via errata module):
         // Cortex-A76 / Kryo 470 Gold erratum 1286807
-        let erratum_a76_1286807 = check_cortex_a76_1286807(implementer, part_number, variant, revision);
+        let erratum_a76_1286807_status =
+            classify_cortex_a76_1286807(implementer, part_number, variant, revision, revidr);
+        let erratum_a76_1286807 =
+            check_cortex_a76_1286807(implementer, part_number, variant, revision);
 
         // Cortex-A55 / Kryo 470 Silver erratum 2441007
-        let erratum_a55_2441007 = check_cortex_a55_2441007(implementer, part_number, variant, revision);
+        let erratum_a55_2441007_status =
+            classify_cortex_a55_2441007(implementer, part_number, variant, revision, revidr);
+        let erratum_a55_2441007 =
+            check_cortex_a55_2441007(implementer, part_number, variant, revision);
 
         Self {
             midr_raw: midr,
+            revidr_raw: revidr,
+            mpidr_raw: mpidr,
+            mpidr_aff0,
+            mpidr_aff1,
+            mpidr_mt,
             implementer,
             variant,
             part_number,
@@ -248,6 +287,8 @@ impl CpuFeatures {
             tgran64,
             erratum_a76_1286807,
             erratum_a55_2441007,
+            erratum_a76_1286807_status,
+            erratum_a55_2441007_status,
         }
     }
 
@@ -292,22 +333,28 @@ impl CpuFeatures {
 /// Executes local non-shareable TLB invalidation by ASID on the current core
 #[inline(always)]
 pub fn local_tlbi_asid(asid: u16) {
-    let asid_val = (asid as u64) << 48;
-    unsafe {
-        core::arch::asm!(
-            "dsb nshst",
-            "tlbi aside1, {}",
-            "dsb nsh",
-            "isb",
-            in(reg) asid_val,
-            options(nostack)
-        );
+    #[cfg(all(not(test), target_os = "none"))]
+    {
+        let asid_val = (asid as u64) << 48;
+        unsafe {
+            core::arch::asm!(
+                "dsb nshst",
+                "tlbi aside1, {}",
+                "dsb nsh",
+                "isb",
+                in(reg) asid_val,
+                options(nostack)
+            );
+        }
     }
+    #[cfg(not(all(not(test), target_os = "none")))]
+    let _ = asid;
 }
 
 /// Executes local non-shareable complete TLB invalidation on the current core
 #[inline(always)]
 pub fn local_tlbi_all() {
+    #[cfg(all(not(test), target_os = "none"))]
     unsafe {
         core::arch::asm!(
             "dsb nshst",

@@ -47,6 +47,8 @@ pub struct MemoryPressureManager {
     reclaimers: [Option<ReclaimFn>; MAX_RECLAIMERS],
     reclaimer_count: usize,
     total_reclaimed_frames: usize,
+    reclaim_passes: usize,
+    transitions: usize,
 }
 
 impl MemoryPressureManager {
@@ -56,6 +58,8 @@ impl MemoryPressureManager {
             reclaimers: [None; MAX_RECLAIMERS],
             reclaimer_count: 0,
             total_reclaimed_frames: 0,
+            reclaim_passes: 0,
+            transitions: 0,
         }
     }
 
@@ -80,8 +84,16 @@ impl MemoryPressureManager {
         }
     }
 
-    /// Registers a cache reclamation callback
+    /// Registers a cache reclamation callback (idempotent for identical function pointers)
     pub fn register_reclaimer(&mut self, cb: ReclaimFn) -> Result<(), &'static str> {
+        let cb_addr = cb as usize;
+        for i in 0..self.reclaimer_count {
+            if let Some(existing) = self.reclaimers[i] {
+                if (existing as usize) == cb_addr {
+                    return Ok(());
+                }
+            }
+        }
         if self.reclaimer_count >= MAX_RECLAIMERS {
             return Err("Reclaimer table exhausted");
         }
@@ -90,22 +102,47 @@ impl MemoryPressureManager {
         Ok(())
     }
 
-    /// Triggers registered reclaimer callbacks based on memory pressure tier
-    pub fn trigger_reclamation(&mut self, level: MemoryPressureLevel) -> usize {
-        let reclaim_type = match level {
-            MemoryPressureLevel::Normal => return 0,
+    /// Snapshots registered reclaimer callbacks so callers can drop `PRESSURE_MANAGER`
+    /// BEFORE invoking callbacks (prevents nested lock inversion with allocators/slabs).
+    pub fn snapshot_reclaimers(
+        &self,
+        level: MemoryPressureLevel,
+    ) -> (Option<ReclamationType>, [Option<ReclaimFn>; MAX_RECLAIMERS], usize) {
+        let rtype = match level {
+            MemoryPressureLevel::Normal => return (None, [None; MAX_RECLAIMERS], 0),
             MemoryPressureLevel::Warning => ReclamationType::Voluntary,
             MemoryPressureLevel::Critical | MemoryPressureLevel::Oom => ReclamationType::Involuntary,
         };
+        (Some(rtype), self.reclaimers, self.reclaimer_count)
+    }
+
+    /// Records the observed pressure level and frames reclaimed from an unlocked reclamation pass.
+    pub fn record_pass(&mut self, level: MemoryPressureLevel, frames_freed: usize) {
+        if level != self.current_level {
+            self.current_level = level;
+            self.transitions += 1;
+        }
+        if frames_freed > 0 {
+            self.total_reclaimed_frames += frames_freed;
+        }
+        self.reclaim_passes += 1;
+    }
+
+    /// Triggers registered reclaimer callbacks based on memory pressure tier.
+    pub fn trigger_reclamation(&mut self, level: MemoryPressureLevel) -> usize {
+        let (Some(reclaim_type), cbs, count) = self.snapshot_reclaimers(level) else {
+            return 0;
+        };
 
         let mut frames_freed = 0;
-        for i in 0..self.reclaimer_count {
-            if let Some(cb) = self.reclaimers[i] {
+        for i in 0..count {
+            if let Some(cb) = cbs[i] {
                 frames_freed += cb(reclaim_type);
             }
         }
 
         self.total_reclaimed_frames += frames_freed;
+        self.reclaim_passes += 1;
         frames_freed
     }
 
@@ -124,6 +161,7 @@ impl MemoryPressureManager {
                 total_frames
             );
             self.current_level = new_level;
+            self.transitions += 1;
         }
 
         if new_level >= MemoryPressureLevel::Warning {
@@ -143,5 +181,13 @@ impl MemoryPressureManager {
 
     pub fn reclaimer_count(&self) -> usize {
         self.reclaimer_count
+    }
+
+    pub fn reclaim_passes(&self) -> usize {
+        self.reclaim_passes
+    }
+
+    pub fn transitions(&self) -> usize {
+        self.transitions
     }
 }

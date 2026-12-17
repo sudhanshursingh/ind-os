@@ -29,10 +29,15 @@ pub fn are_interrupts_enabled() -> bool {
     (daif & (1 << 7)) == 0
 }
 
+#[inline]
+fn use_gicv3_dispatch() -> bool {
+    PLATFORM == "hanoip" || gicv3::is_gicv3_dtb_mode()
+}
+
 /// Unmasks IRQ interrupts on current core (msr daifclr, #2)
 #[inline]
 pub fn enable_interrupts() {
-    if PLATFORM == "hanoip" && !gicv3::is_irq_dispatch_ready() {
+    if use_gicv3_dispatch() && !gicv3::is_irq_dispatch_ready() {
         return;
     }
     // SAFETY: Modifying DAIF to clear IRQ mask enables hardware interrupt delivery.
@@ -54,10 +59,15 @@ pub fn disable_interrupts() {
 #[inline]
 pub fn disable_interrupts_save() -> u64 {
     let daif: u64;
-    // SAFETY: Reading and setting DAIF atomically disables IRQs and preserves state.
+    // SAFETY: Reading DAIF and setting IRQ mask bit (#2) in one asm block prevents reordering.
     unsafe {
-        asm!("mrs {}, daif", out(reg) daif, options(nomem, nostack));
-        asm!("msr daifset, #2", "isb", options(nomem, nostack));
+        asm!(
+            "mrs {}, daif",
+            "msr daifset, #2",
+            "isb",
+            out(reg) daif,
+            options(nomem, nostack)
+        );
     }
     daif
 }
@@ -65,7 +75,7 @@ pub fn disable_interrupts_save() -> u64 {
 /// Restores interrupts to the previous state specified by `daif`
 #[inline]
 pub fn restore_interrupts(prev_daif: u64) {
-    if PLATFORM == "hanoip" && !gicv3::is_irq_dispatch_ready() {
+    if use_gicv3_dispatch() && !gicv3::is_irq_dispatch_ready() {
         return;
     }
     // If the IRQ mask bit (bit 7) was 0 previously, re-enable interrupts
@@ -99,17 +109,18 @@ where
     result
 }
 
-/// Initializes GICv2 on QEMU virt; on hanoip defers to post-MMU SP-71C/D GICv3 activation.
+/// Initializes GICv2 on QEMU virt; on hanoip / DTB GICv3 defers to post-MMU GICv3 activation.
 pub fn init_interrupts() {
-    if PLATFORM == "hanoip" {
+    if use_gicv3_dispatch() {
         return;
     }
 
-    // Initialize GICv2 distributor and CPU interface
-    GIC.lock().init();
-
-    // Enable timer PPI line (IRQ 30) in GICv2
-    GIC.lock().enable_irq(TIMER_IRQ);
+    // Initialize GICv2 distributor and CPU interface cleanly with IRQs masked.
+    {
+        let mut gic = GIC.lock_irqsave();
+        gic.init();
+        gic.enable_irq(TIMER_IRQ);
+    }
 
     // Configure Generic Timer for 100 Hz ticks
     timer::init_timer(DEFAULT_TICK_HZ);
@@ -144,7 +155,7 @@ pub extern "C" fn handle_irq_dispatch() -> bool {
     }
     assert!(sp % 16 == 0, "INV-INT-004 Violation: Interrupt stack unaligned");
 
-    if PLATFORM == "hanoip" {
+    if use_gicv3_dispatch() {
         if !gicv3::is_irq_dispatch_ready() {
             SPURIOUS_INTERRUPTS.fetch_add(1, Ordering::Relaxed);
             return false;
@@ -154,9 +165,18 @@ pub extern "C" fn handle_irq_dispatch() -> bool {
             SPURIOUS_INTERRUPTS.fetch_add(1, Ordering::Relaxed);
             return false;
         }
+        let cpu_id = crate::arch::aarch64::percpu::current_cpu_id();
+        if irq < 16 {
+            let _ = crate::smp::ipi::handle_hw_sgi_irq(cpu_id, irq);
+            gicv3::end_of_interrupt_ns(irq);
+            return false;
+        }
         if irq == gicv3::active_timer_irq() {
             timer::reload_timer();
-            SYSTEM_TICKS.fetch_add(1, Ordering::Relaxed);
+            crate::arch::aarch64::percpu::record_local_tick(cpu_id);
+            if cpu_id == 0 {
+                SYSTEM_TICKS.fetch_add(1, Ordering::Relaxed);
+            }
             gicv3::end_of_interrupt_ns(irq);
             return true;
         }
@@ -172,29 +192,44 @@ pub extern "C" fn handle_irq_dispatch() -> bool {
         return false;
     }
 
-    // Acknowledge interrupt at GICv2 CPU Interface (QEMU virt)
-    let irq = GIC.lock().acknowledge_irq();
+    // Lock-free acknowledge via banked GICv2 CPU interface (`GICC_IAR` is per-CPU hardware banked).
+    let irq = crate::drivers::gicv2::acknowledge_irq_lockfree();
 
-    // Machine Invariant INV-INT-001: Handle spurious interrupt ID 1023
-    if irq == SPURIOUS_IRQ {
+    // Machine Invariant INV-INT-001: Handle spurious interrupt IDs (1020..=1023)
+    if irq >= 1020 || irq == SPURIOUS_IRQ {
         SPURIOUS_INTERRUPTS.fetch_add(1, Ordering::Relaxed);
         return false;
     }
 
-    // Handle timer interrupt
+    let cpu_id = crate::arch::aarch64::percpu::current_cpu_id();
+
+    // Hardware SGI inter-processor interrupts (0..15)
+    if irq < 16 {
+        let _ = crate::smp::ipi::handle_hw_sgi_irq(cpu_id, irq);
+        crate::drivers::gicv2::end_of_interrupt_lockfree(irq);
+        return false;
+    }
+
+    // Handle per-CPU timer interrupt (Global monotonic SYSTEM_TICKS only on Core 0)
     if irq == TIMER_IRQ {
         // Reload countdown timer to de-assert interrupt line
         timer::reload_timer();
+        crate::arch::aarch64::percpu::record_local_tick(cpu_id);
+        if cpu_id == 0 {
+            SYSTEM_TICKS.fetch_add(1, Ordering::Relaxed);
+        }
 
-        // Increment monotonic tick counter
-        SYSTEM_TICKS.fetch_add(1, Ordering::Relaxed);
-
-        // Signal End of Interrupt (EOI) to GIC (INV-INT-003)
-        GIC.lock().end_of_interrupt(irq);
+        // Signal End of Interrupt (EOI) to banked GICv2 CPU interface (INV-INT-003)
+        crate::drivers::gicv2::end_of_interrupt_lockfree(irq);
         return true;
     }
 
-    // Peripheral or other IRQ: signal EOI
-    GIC.lock().end_of_interrupt(irq);
+    // Quiesce unexpected peripheral IRQ line before EOI to prevent level-triggered storms.
+    UNEXPECTED_INTERRUPTS.fetch_add(1, Ordering::Relaxed);
+    {
+        let gic = GIC.lock_irqsave();
+        gic.disable_irq(irq);
+    }
+    crate::drivers::gicv2::end_of_interrupt_lockfree(irq);
     false
 }

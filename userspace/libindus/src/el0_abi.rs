@@ -16,11 +16,50 @@ pub const SYS_CAP_MINT: u64 = 5;
 pub const SYS_CAP_REVOKE: u64 = 6;
 pub const SYS_IPC_SEND: u64 = 7;
 pub const SYS_IPC_RECV: u64 = 8;
+pub const SYS_IPC_CALL: u64 = 9;
 pub const SYS_WAITPID: u64 = 10;
+pub const SYS_SPAWN: u64 = 11;
 pub const SYS_FB_INFO: u64 = 12;
 pub const SYS_TOUCH_POLL: u64 = 13;
 pub const SYS_SHM_MAP: u64 = 14;
 pub const SYS_TIME_GET: u64 = 15;
+pub const SYS_IPC_REPLY: u64 = 16;
+pub const SYS_NOTIFY_CREATE: u64 = 17;
+pub const SYS_NOTIFY_SIGNAL: u64 = 18;
+pub const SYS_NOTIFY_WAIT: u64 = 19;
+pub const SYS_SHM_UNMAP: u64 = 20;
+pub const SYS_MMAP: u64 = 21;
+pub const SYS_MUNMAP: u64 = 22;
+pub const SYS_CAP_DROP: u64 = 23;
+pub const SYS_SHM_CREATE: u64 = 24;
+pub const SYS_FORK: u64 = 25;
+pub const SYS_ENDPOINT_CREATE: u64 = 26;
+pub const SYS_GETCPU: u64 = 27;
+pub const SYS_FS_OPEN: u64 = 28;
+pub const SYS_FS_READ: u64 = 29;
+pub const SYS_FS_WRITE: u64 = 30;
+pub const SYS_FS_CLOSE: u64 = 31;
+pub const SYS_FS_STAT: u64 = 32;
+pub const SYS_FS_MKDIR: u64 = 33;
+pub const SYS_FS_UNLINK: u64 = 34;
+pub const SYS_FS_RENAME: u64 = 35;
+pub const SYS_FS_READDIR: u64 = 36;
+pub const SYS_FS_SYNC: u64 = 37;
+
+pub const O_RDONLY: u64 = 1;
+pub const O_WRONLY: u64 = 2;
+pub const O_RDWR: u64 = 3;
+pub const O_CREAT: u64 = 4;
+pub const O_APPEND: u64 = 8;
+pub const O_TRUNC: u64 = 16;
+
+pub const PROT_NONE: u64 = 0;
+pub const PROT_READ: u64 = 1 << 0;
+pub const PROT_WRITE: u64 = 1 << 1;
+pub const PROT_EXEC: u64 = 1 << 2;
+
+pub const IPC_FLAG_NONBLOCK: u64 = 1 << 63;
+pub const SYS_WAIT_WNOHANG: u64 = 1;
 
 pub const KERNEL_CAP_READ: u64 = 1 << 0;
 pub const KERNEL_CAP_WRITE: u64 = 1 << 1;
@@ -29,9 +68,14 @@ pub const KERNEL_CAP_CALL: u64 = 1 << 3;
 
 /// Negative errno constants returned by IndK syscalls.
 pub const EPERM: i64 = -1;
+pub const ENOENT: i64 = -2;
 pub const EBADF: i64 = -9;
+pub const ENOMEM: i64 = -12;
+pub const EACCES: i64 = -13;
 pub const EFAULT: i64 = -14;
 pub const EINVAL: i64 = -22;
+pub const ETIMEDOUT: i64 = -110;
+pub const ECONNREFUSED: i64 = -111;
 
 /// IPC labels for EL0 multi-daemon coordination (`DEF-001` / `DEBT-05`).
 pub const IPC_LBL_HANDOUT_LOG_EP: u64 = 0x4841_0001;

@@ -1,20 +1,16 @@
-//! Generic Process Lifecycle and Process Manager for IndK (SP-42)
+//! Generic Process Lifecycle and Process Manager for IndK (`M4` Complete)
 //!
-//! Provides the primary operational abstraction for creating, tracking,
-//! scheduling, and reaping native userspace processes.
-//!
-//! Compliant with:
-//! - Bible §8.8 (Processes, Scheduling & Syscalls)
-//! - Bible §8.9 & §14 (Capability Namespaces & Isolation)
-//! - Rule N-01: Zero external crates
-//! - Rule N-04: Zero unsafe code in new modules
+//! Provides process creation, COW fork, parent-child exit tracking,
+//! orphaned child cleanup, and capability namespace setup.
 
 use alloc::vec::Vec;
 use crate::capability::{CapRights, CapType, Capability, NAMESPACE_REGISTRY};
 use crate::loader::{self, LoaderError};
 use crate::mm::address_space::AddressSpace;
-use crate::sync::Spinlock;
-use crate::task::process::{Process, ProcessId, ProcessState, UserContext, DEFAULT_SYSCALL_MASK};
+use crate::sync::{LockRank, Spinlock};
+use crate::task::process::{
+    IpcBlockState, Process, ProcessId, ProcessState, UserContext, DEFAULT_SYSCALL_MASK,
+};
 use crate::task::scheduler::{Priority, SCHEDULER};
 use crate::log_info;
 
@@ -34,7 +30,7 @@ impl From<LoaderError> for ProcessError {
     }
 }
 
-/// Record of an exited process awaiting reaping by its parent
+/// Record of an exited process awaiting reaping by its parent (or `reap_any` for `parent_pid == None`)
 pub struct TerminatedProcess {
     pub pid: ProcessId,
     pub parent_pid: Option<ProcessId>,
@@ -60,24 +56,23 @@ impl ProcessManager {
         }
     }
 
-    /// Allocates the next unique ProcessId
     pub fn allocate_pid(&mut self) -> ProcessId {
         let pid = self.next_pid;
         self.next_pid = self.next_pid.checked_add(1).unwrap_or(1);
+        if self.next_pid == 0 {
+            self.next_pid = 1;
+        }
         pid
     }
 
-    /// Peeks at the next ProcessId to be allocated
     pub fn next_pid(&self) -> ProcessId {
         self.next_pid
     }
 
-    /// Sets the next ProcessId counter
     pub fn set_next_pid(&mut self, next: ProcessId) {
-        self.next_pid = next;
+        self.next_pid = next.max(1);
     }
 
-    /// Resets the ProcessManager state for a clean test/runtime cycle
     pub fn reset(&mut self) {
         self.next_pid = 1;
         self.terminated_records.clear();
@@ -85,8 +80,23 @@ impl ProcessManager {
         self.total_reaped = 0;
     }
 
-    /// Records the termination of a process for subsequent reaping by its parent
-    pub fn record_exit(&mut self, pid: ProcessId, parent_pid: Option<ProcessId>, exit_code: i32, process: Process) {
+    /// Records termination of a process.
+    /// If the process was marked orphaned (`parent_pid == Some(0)`), reclaims it immediately.
+    pub fn record_exit(
+        &mut self,
+        pid: ProcessId,
+        parent_pid: Option<ProcessId>,
+        exit_code: i32,
+        mut process: Process,
+    ) {
+        if parent_pid == Some(0) {
+            process.address_space.destroy();
+            let mut reg = crate::capability::NAMESPACE_REGISTRY.lock_irqsave();
+            let mut objs = crate::object::OBJECT_TABLE.lock_irqsave();
+            let _ = reg.destroy_namespace(pid, Some(&mut objs));
+            self.total_reaped += 1;
+            return;
+        }
         self.terminated_records.push(TerminatedProcess {
             pid,
             parent_pid,
@@ -110,15 +120,7 @@ impl ProcessManager {
         target_child_pid: ProcessId,
     ) -> Option<(ProcessId, i32)> {
         let idx = self.terminated_records.iter().position(|r| {
-            if r.parent_pid == Some(parent_pid) {
-                if target_child_pid == 0 || r.pid == target_child_pid {
-                    true
-                } else {
-                    false
-                }
-            } else {
-                false
-            }
+            r.parent_pid == Some(parent_pid) && (target_child_pid == 0 || r.pid == target_child_pid)
         })?;
 
         let mut rec = self.terminated_records.remove(idx);
@@ -126,14 +128,12 @@ impl ProcessManager {
         let pid = rec.pid;
         let exit_code = rec.exit_code;
 
-        // Clean up process address space and physical frames
         if let Some(mut proc) = rec.process.take() {
             proc.address_space.destroy();
         }
 
-        // Destroy capability namespace in NAMESPACE_REGISTRY
-        let mut reg = crate::capability::NAMESPACE_REGISTRY.lock();
-        let mut objs = crate::object::OBJECT_TABLE.lock();
+        let mut reg = crate::capability::NAMESPACE_REGISTRY.lock_irqsave();
+        let mut objs = crate::object::OBJECT_TABLE.lock_irqsave();
         let _ = reg.destroy_namespace(pid, Some(&mut objs));
 
         log_info!(
@@ -146,7 +146,48 @@ impl ProcessManager {
         Some((pid, exit_code))
     }
 
-    /// Reaps any terminated process by PID regardless of parentage (used for cleanup audits)
+    /// Reaps any exited zombie children whose parent (`dead_parent_pid`) just exited.
+    pub fn reap_orphaned_zombies(&mut self, dead_parent_pid: ProcessId) -> usize {
+        let mut reaped = 0usize;
+        let mut i = 0usize;
+        while i < self.terminated_records.len() {
+            if self.terminated_records[i].parent_pid == Some(dead_parent_pid) {
+                let mut rec = self.terminated_records.remove(i);
+                self.total_reaped += 1;
+                reaped += 1;
+                let child_pid = rec.pid;
+                if let Some(mut proc) = rec.process.take() {
+                    proc.address_space.destroy();
+                }
+                let mut reg = crate::capability::NAMESPACE_REGISTRY.lock_irqsave();
+                let mut objs = crate::object::OBJECT_TABLE.lock_irqsave();
+                let _ = reg.destroy_namespace(child_pid, Some(&mut objs));
+            } else {
+                i += 1;
+            }
+        }
+        reaped
+    }
+
+    /// Records an OOM kill tombstone (`process: None`, `exit_code: -9`) after immediate RAM reclamation.
+    pub fn record_oom_kill(&mut self, pid: ProcessId, parent_pid: Option<ProcessId>, exit_code: i32) {
+        self.total_reaped += 1;
+        if let Some(ppid) = parent_pid {
+            if ppid != 0 {
+                self.terminated_records.push(TerminatedProcess {
+                    pid,
+                    parent_pid: Some(ppid),
+                    exit_code,
+                    process: None,
+                });
+            }
+        }
+        let mut reg = crate::capability::NAMESPACE_REGISTRY.lock_irqsave();
+        let mut objs = crate::object::OBJECT_TABLE.lock_irqsave();
+        let _ = reg.destroy_namespace(pid, Some(&mut objs));
+    }
+
+    /// Reaps any terminated process by PID regardless of parentage
     pub fn reap_any(&mut self, pid: ProcessId) -> Option<i32> {
         let idx = self.terminated_records.iter().position(|r| r.pid == pid)?;
         let mut rec = self.terminated_records.remove(idx);
@@ -157,33 +198,41 @@ impl ProcessManager {
             proc.address_space.destroy();
         }
 
-        let mut reg = crate::capability::NAMESPACE_REGISTRY.lock();
-        let mut objs = crate::object::OBJECT_TABLE.lock();
+        let mut reg = crate::capability::NAMESPACE_REGISTRY.lock_irqsave();
+        let mut objs = crate::object::OBJECT_TABLE.lock_irqsave();
         let _ = reg.destroy_namespace(pid, Some(&mut objs));
 
         Some(exit_code)
     }
 
-    /// Returns total number of spawned processes
+    pub fn has_zombie_for_parent(&self, parent_pid: ProcessId, target_child_pid: ProcessId) -> bool {
+        self.terminated_records.iter().any(|r| {
+            r.parent_pid == Some(parent_pid)
+                && (target_child_pid == 0 || r.pid == target_child_pid)
+        })
+    }
+
     pub fn total_spawned(&self) -> u64 {
         self.total_spawned
     }
 
-    /// Returns total number of reaped processes
+    pub fn record_spawn(&mut self) {
+        self.total_spawned += 1;
+    }
+
     pub fn total_reaped(&self) -> u64 {
         self.total_reaped
     }
 
-    /// Returns number of pending unreaped zombie processes
     pub fn pending_reap_count(&self) -> usize {
         self.terminated_records.len()
     }
 }
 
-pub static PROCESS_MANAGER: Spinlock<ProcessManager> = Spinlock::new(ProcessManager::new());
+pub static PROCESS_MANAGER: Spinlock<ProcessManager> =
+    Spinlock::new_ranked(ProcessManager::new(), LockRank::ProcessManager, true);
 
-/// Generic, reusable kernel function to spawn a native supervisor or kernel service process.
-/// Internal to kernel crate (pub(crate)) to ensure untrusted callers must use manifest-gated APIs.
+/// Generic kernel function to spawn a native supervisor or service process.
 pub(crate) fn spawn_process(
     name: &'static str,
     indbin_image: &[u8],
@@ -193,8 +242,7 @@ pub(crate) fn spawn_process(
     spawn_process_configured(name, indbin_image, priority, parent_pid, |_| {})
 }
 
-/// Spawns an EL0 INDBIN process and applies least-privilege initial capabilities & boot args
-/// prior to enqueueing it on `SCHEDULER`.
+/// Spawns an EL0 INDBIN process and applies initial capabilities & boot args prior to scheduling.
 pub(crate) fn spawn_process_configured<F>(
     name: &'static str,
     indbin_image: &[u8],
@@ -205,31 +253,32 @@ pub(crate) fn spawn_process_configured<F>(
 where
     F: FnOnce(&mut Process),
 {
-    let pid = PROCESS_MANAGER.lock().allocate_pid();
-    let asid = pid as u16;
+    let pid = PROCESS_MANAGER.lock_irqsave().allocate_pid();
 
-    // 1. Create per-process address space (4KB granule, hardware ASID)
-    let mut address_space = AddressSpace::new(asid).map_err(|_| ProcessError::OutOfMemory)?;
+    let mut address_space = AddressSpace::new_alloc_asid().map_err(|_| ProcessError::OutOfMemory)?;
+    let asid = address_space.asid();
 
-    // 2. Load INDBIN image into user address space
-    let (entry_point, stack_top) = loader::load_indbin(&mut address_space, indbin_image)?;
+    let (entry_point, stack_top) = match loader::load_indbin(&mut address_space, indbin_image) {
+        Ok(res) => res,
+        Err(e) => {
+            address_space.destroy();
+            return Err(e.into());
+        }
+    };
 
-    // 3. Initialize EL0 user execution context
     let mut context = UserContext::empty();
     context.elr_el1 = entry_point as u64;
     context.sp_el0 = stack_top as u64;
-    context.spsr_el1 = 0x0000_0000; // EL0t with unmasked interrupts
+    context.spsr_el1 = 0x0000_0000;
 
-    // 4. Create capability namespace in NAMESPACE_REGISTRY
     {
-        let mut reg = NAMESPACE_REGISTRY.lock();
+        let mut reg = NAMESPACE_REGISTRY.lock_irqsave();
         if reg.find_namespace_idx(pid).is_none() {
             let badge_mask = 0x00FF_FFFF_0000_0000 | (pid as u64);
             let _ = reg.create_namespace(pid, badge_mask);
         }
     }
 
-    // 5. Build process control block (PCB)
     let mut proc = Process {
         pid,
         parent_pid,
@@ -242,24 +291,28 @@ where
         cap_table: crate::capability::CapTable::new(),
         syscall_mask: DEFAULT_SYSCALL_MASK,
         is_sandboxed: false,
+        ipc_seq: 0,
+        ipc_block_state: IpcBlockState::None,
+        ipc_deadline_tick: None,
+        reply_target: None,
+        cpu_affinity: 0xFF,
+        last_cpu: 0,
     };
 
-    // 6. Grant default console capability so user process can use SYS_WRITE
     let console_cap = Capability::new(
         CapType::Device(0),
         CapRights::READ.union(CapRights::WRITE).union(CapRights::CALL),
         (pid as u64) | 0x0001_0000,
     );
     let _ = proc.cap_table.insert(console_cap);
-    if let Ok(ns) = NAMESPACE_REGISTRY.lock().get_mut(pid) {
+    if let Ok(ns) = NAMESPACE_REGISTRY.lock_irqsave().get_mut(pid) {
         let _ = ns.table.insert(console_cap);
     }
 
     configure(&mut proc);
 
-    // 7. Enqueue into scheduler
-    SCHEDULER.lock().add_process(proc, priority);
-    PROCESS_MANAGER.lock().total_spawned += 1;
+    SCHEDULER.lock_irqsave().add_process(proc, priority);
+    PROCESS_MANAGER.lock_irqsave().total_spawned += 1;
 
     log_info!(
         "proc",
@@ -272,4 +325,101 @@ where
     );
 
     Ok(pid)
+}
+
+/// Clones non-`Process` capability slots from `parent` to `child` preserving exact slot indices & generations,
+/// linking CDT lineage (`parent_pid`, `parent_handle`) and retaining underlying `ShmObject`/`KObject` refcounts.
+pub(crate) fn clone_fork_capabilities(parent: &Process, child: &mut Process) {
+    let mut shm_to_retain = Vec::new();
+    let mut obj_to_retain = Vec::new();
+    for slot_idx in 0..crate::capability::MAX_CAPABILITIES {
+        let slot = parent.cap_table.slots[slot_idx];
+        if !slot.is_valid {
+            continue;
+        }
+        let gen = parent.cap_table.generations[slot_idx];
+        let parent_handle = crate::capability::make_cap_handle(slot_idx, gen);
+        let mut cloned = slot;
+        match cloned.cap_type {
+            CapType::Empty | CapType::Process(_) => continue,
+            CapType::Shm(shm_id) => shm_to_retain.push(shm_id),
+            CapType::Object(kobj_id) => obj_to_retain.push(kobj_id),
+            _ => {}
+        }
+        cloned.parent_slot = None;
+        cloned.parent_pid = Some(parent.pid);
+        cloned.parent_handle = Some(parent_handle);
+        child.cap_table.generations[slot_idx] = gen;
+        child.cap_table.slots[slot_idx] = cloned;
+    }
+
+    if !shm_to_retain.is_empty() {
+        let mut shm = crate::mm::SHM_REGISTRY.lock_irqsave();
+        for shm_id in shm_to_retain {
+            let _ = shm.retain_cap(shm_id);
+        }
+    }
+    if !obj_to_retain.is_empty() {
+        let mut objs = crate::object::OBJECT_TABLE.lock_irqsave();
+        for kobj_id in obj_to_retain {
+            let _ = objs.retain(kobj_id);
+        }
+    }
+}
+
+/// Forks an existing runnable/scheduled parent process into a Copy-on-Write child process (`M3`/`M4`).
+/// Returns newly allocated child PID on success, cleanly rolling back on OOM without leaking frames or ASIDs.
+pub fn fork_process_cow(
+    parent_pid: ProcessId,
+    child_name: &'static str,
+) -> Result<ProcessId, ProcessError> {
+    let child_pid = PROCESS_MANAGER.lock_irqsave().allocate_pid();
+
+    let child = {
+        let mut sched = SCHEDULER.lock_irqsave();
+        let parent = if let Some(cur) = sched.current_process_mut() {
+            if cur.pid == parent_pid {
+                Some(cur)
+            } else {
+                sched.find_process_mut(parent_pid)
+            }
+        } else {
+            sched.find_process_mut(parent_pid)
+        };
+        let Some(p) = parent else {
+            return Err(ProcessError::ProcessNotFound);
+        };
+        let mut cloned = p
+            .fork_cow(child_pid, child_name)
+            .map_err(|_| ProcessError::OutOfMemory)?;
+        clone_fork_capabilities(p, &mut cloned);
+        cloned
+    };
+
+    {
+        let mut reg = NAMESPACE_REGISTRY.lock_irqsave();
+        if reg.find_namespace_idx(child_pid).is_none() {
+            let badge_mask = 0x00FF_FFFF_0000_0000 | (child_pid as u64);
+            let _ = reg.create_namespace(child_pid, badge_mask);
+        }
+        if let Ok(ns) = reg.get_mut(child_pid) {
+            ns.table = child.cap_table;
+        }
+    }
+
+    let prio = child.priority;
+    let asid = child.address_space.asid();
+    SCHEDULER.lock_irqsave().add_process(child, prio);
+    PROCESS_MANAGER.lock_irqsave().total_spawned += 1;
+
+    log_info!(
+        "proc",
+        "fork_process_cow: forked child PID {} ('{}') from parent PID {} (ASID: {})",
+        child_pid,
+        child_name,
+        parent_pid,
+        asid
+    );
+
+    Ok(child_pid)
 }

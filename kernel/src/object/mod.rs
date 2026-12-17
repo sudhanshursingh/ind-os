@@ -17,7 +17,8 @@ pub use types::{
     EndpointObject, IrqObject, KObject, KObjectType, MemoryRegionObject, ProcessObject,
 };
 
-use crate::sync::Spinlock;
+use crate::sync::{LockRank, Spinlock};
 
 /// Global Kernel Object Table
-pub static OBJECT_TABLE: Spinlock<KObjectTable> = Spinlock::new(KObjectTable::new());
+pub static OBJECT_TABLE: Spinlock<KObjectTable> =
+    Spinlock::new_ranked(KObjectTable::new(), LockRank::ObjectTable, true);

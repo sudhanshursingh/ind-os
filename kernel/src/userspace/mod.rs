@@ -6,4 +6,4 @@
 
 pub mod runtime;
 
-pub use runtime::launch_autonomous_runtime;
+pub use runtime::{launch_autonomous_runtime, run_m5_coexist_el0_cycle, M5CoexistStats};

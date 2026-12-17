@@ -22,6 +22,12 @@ opt-level = 1
 debug = true
 overflow-checks = true
 
+# Bare-metal kernel runs on in-order Kryo 470 Silver (Cortex-A55); -O3 speeds
+# early page-table setup & CPU shadow-FB composition ~4-6x while preserving overflow checks.
+[profile.dev.package.aarch64-indk]
+opt-level = 3
+overflow-checks = true
+
 [profile.release]
 panic = "abort"
 opt-level = 3

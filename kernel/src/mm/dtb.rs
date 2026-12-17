@@ -604,6 +604,77 @@ impl DtbSpmiInfo {
     }
 }
 
+/// Per-CPU enable-method decoded from `/cpus/cpu@*` `enable-method`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DtbCpuEnableMethod {
+    Unspecified,
+    Psci,
+    SpinTable,
+    Other,
+}
+
+/// Discovered hardware CPU entry from `/cpus/cpu@*`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DtbCpuInfo {
+    pub mpidr: u64,
+    pub enable_method: DtbCpuEnableMethod,
+    pub status_ok: bool,
+    pub is_device_type_cpu: bool,
+    pub compat: [u8; 32],
+    pub compat_len: u8,
+}
+
+impl DtbCpuInfo {
+    pub const fn empty() -> Self {
+        Self {
+            mpidr: 0,
+            enable_method: DtbCpuEnableMethod::Unspecified,
+            status_ok: true,
+            is_device_type_cpu: false,
+            compat: [0; 32],
+            compat_len: 0,
+        }
+    }
+
+    pub fn compat_str(&self) -> &str {
+        core::str::from_utf8(&self.compat[..self.compat_len as usize]).unwrap_or("")
+    }
+}
+
+/// Firmware PSCI conduit discovered from `/psci`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DtbPsciConduit {
+    Unknown,
+    Smc,
+    Hvc,
+}
+
+/// Discovered PSCI firmware descriptor from `/psci`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DtbPsciInfo {
+    pub found: bool,
+    pub conduit: DtbPsciConduit,
+    pub cpu_on_id: u32,
+    pub cpu_off_id: u32,
+    pub affinity_info_id: u32,
+    pub version_id: u32,
+    pub is_v02_or_10: bool,
+}
+
+impl DtbPsciInfo {
+    pub const fn empty() -> Self {
+        Self {
+            found: false,
+            conduit: DtbPsciConduit::Unknown,
+            cpu_on_id: 0xC400_0003,
+            cpu_off_id: 0x8400_0002,
+            affinity_info_id: 0xC400_0004,
+            version_id: 0x8400_0000,
+            is_v02_or_10: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct DtbInventory {
     pub totalsize: usize,
@@ -628,6 +699,8 @@ pub struct DtbInventory {
     pub timer: DtbTimerInfo,
     pub cpu_mpidrs: [u64; MAX_DTB_CPUS],
     pub cpu_count: usize,
+    pub cpus: [DtbCpuInfo; MAX_DTB_CPUS],
+    pub psci: DtbPsciInfo,
     pub root_interrupt_parent: u32,
     pub ts_active_phandle: u32,
     pub bus_nodes: [DtbBusNode; MAX_DTB_BUS_NODES],
@@ -677,6 +750,8 @@ impl DtbInventory {
             timer: DtbTimerInfo::empty(),
             cpu_mpidrs: [0; MAX_DTB_CPUS],
             cpu_count: 0,
+            cpus: [DtbCpuInfo::empty(); MAX_DTB_CPUS],
+            psci: DtbPsciInfo::empty(),
             root_interrupt_parent: 0,
             ts_active_phandle: 0,
             bus_nodes: [DtbBusNode::empty(); MAX_DTB_BUS_NODES],
@@ -950,6 +1025,13 @@ struct NodeFrame {
     timer_word_count: usize,
     cpu_mpidr: u64,
     has_cpu_mpidr: bool,
+    cpu_enable_method: DtbCpuEnableMethod,
+    is_cpu_device_type: bool,
+    psci_method: DtbPsciConduit,
+    psci_cpu_on: u32,
+    has_psci_cpu_on: bool,
+    psci_cpu_off: u32,
+    has_psci_cpu_off: bool,
     parent_name: [u8; 24],
     parent_name_len: u8,
     parent_bus_base: u64,
@@ -1017,6 +1099,13 @@ impl NodeFrame {
             timer_word_count: 0,
             cpu_mpidr: 0,
             has_cpu_mpidr: false,
+            cpu_enable_method: DtbCpuEnableMethod::Unspecified,
+            is_cpu_device_type: false,
+            psci_method: DtbPsciConduit::Unknown,
+            psci_cpu_on: 0,
+            has_psci_cpu_on: false,
+            psci_cpu_off: 0,
+            has_psci_cpu_off: false,
             parent_name: [0; 24],
             parent_name_len: 0,
             parent_bus_base: 0,
@@ -1423,7 +1512,18 @@ impl<'a> DtbParser<'a> {
                         }
                     } else if frame.is_cpu_node {
                         if frame.has_cpu_mpidr && inv.cpu_count < MAX_DTB_CPUS {
-                            inv.cpu_mpidrs[inv.cpu_count] = frame.cpu_mpidr;
+                            let idx = inv.cpu_count;
+                            inv.cpu_mpidrs[idx] = frame.cpu_mpidr;
+                            let mut cinfo = DtbCpuInfo::empty();
+                            cinfo.mpidr = frame.cpu_mpidr;
+                            cinfo.enable_method = frame.cpu_enable_method;
+                            cinfo.status_ok = frame.status_ok;
+                            cinfo.is_device_type_cpu = frame.is_cpu_device_type;
+                            if frame.has_compat {
+                                let cl = frame.compat_len as usize;
+                                copy_bytes(&mut cinfo.compat, &mut cinfo.compat_len, &frame.compat[..cl]);
+                            }
+                            inv.cpus[idx] = cinfo;
                             inv.cpu_count += 1;
                         }
                     } else if frame.is_soc_or_child {
@@ -1432,6 +1532,24 @@ impl<'a> DtbParser<'a> {
                         }
                         let name_s = core::str::from_utf8(&frame.name[..frame.name_len as usize]).unwrap_or("");
                         let compat_s = core::str::from_utf8(&frame.compat[..frame.compat_len as usize]).unwrap_or("");
+
+                        if !inv.psci.found
+                            && (name_s == "psci"
+                                || compat_s == "arm,psci-1.0"
+                                || compat_s == "arm,psci-0.2"
+                                || compat_s == "arm,psci")
+                        {
+                            inv.psci.found = true;
+                            inv.psci.conduit = frame.psci_method;
+                            inv.psci.is_v02_or_10 =
+                                compat_s == "arm,psci-1.0" || compat_s == "arm,psci-0.2";
+                            if frame.has_psci_cpu_on {
+                                inv.psci.cpu_on_id = frame.psci_cpu_on;
+                            }
+                            if frame.has_psci_cpu_off {
+                                inv.psci.cpu_off_id = frame.psci_cpu_off;
+                            }
+                        }
 
                         if frame.has_compat && compat_s == "arm,gic-v3" && !inv.gic.found {
                             let mut gic = DtbGicInfo::empty();
@@ -1906,11 +2024,38 @@ impl<'a> DtbParser<'a> {
                         inv.wled_cabc_enabled = true;
                     } else if prop_name == "clock-frequency" && prop_len == 4 {
                         cur.timer_freq = read_be32(val, 0)?;
-                    } else if prop_name == "device_type" && cur_idx == 1 {
+                    } else if prop_name == "enable-method" && cur.is_cpu_node && prop_len > 0 {
                         let s_end = val.iter().position(|&b| b == 0).unwrap_or(val.len());
-                        if core::str::from_utf8(&val[..s_end]) == Ok("memory") {
+                        if let Ok(m) = core::str::from_utf8(&val[..s_end]) {
+                            cur.cpu_enable_method = match m {
+                                "psci" => DtbCpuEnableMethod::Psci,
+                                "spin-table" => DtbCpuEnableMethod::SpinTable,
+                                _ => DtbCpuEnableMethod::Other,
+                            };
+                        }
+                    } else if prop_name == "method" && cur.is_soc_or_child && prop_len > 0 {
+                        let s_end = val.iter().position(|&b| b == 0).unwrap_or(val.len());
+                        if let Ok(m) = core::str::from_utf8(&val[..s_end]) {
+                            cur.psci_method = match m {
+                                "smc" => DtbPsciConduit::Smc,
+                                "hvc" => DtbPsciConduit::Hvc,
+                                _ => DtbPsciConduit::Unknown,
+                            };
+                        }
+                    } else if prop_name == "cpu_on" && cur.is_soc_or_child && prop_len == 4 {
+                        cur.psci_cpu_on = read_be32(val, 0)?;
+                        cur.has_psci_cpu_on = true;
+                    } else if prop_name == "cpu_off" && cur.is_soc_or_child && prop_len == 4 {
+                        cur.psci_cpu_off = read_be32(val, 0)?;
+                        cur.has_psci_cpu_off = true;
+                    } else if prop_name == "device_type" {
+                        let s_end = val.iter().position(|&b| b == 0).unwrap_or(val.len());
+                        let dt = core::str::from_utf8(&val[..s_end]);
+                        if cur_idx == 1 && dt == Ok("memory") {
                             cur.is_memory = true;
                             saw_memory_node = true;
+                        } else if cur.is_cpu_node && dt == Ok("cpu") {
+                            cur.is_cpu_device_type = true;
                         }
                     } else if prop_name == "size" && cur.is_reserved_child {
                         if let Some(sz) = parse_cells_u64(val, 0, cur.self_size_cells) {

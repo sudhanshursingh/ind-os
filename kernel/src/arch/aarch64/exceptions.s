@@ -21,21 +21,29 @@ __vector_table:
  * ---------------------------------------------------------------- */
 .align 7
 vec_curr_el_sp0_sync:
+    sub sp, sp, #304
+    stp x0, x1, [sp, #0]
     mov x0, #0x00
     b common_exception_entry
 
 .align 7
 vec_curr_el_sp0_irq:
+    sub sp, sp, #304
+    stp x0, x1, [sp, #0]
     mov x0, #0x01
     b common_exception_entry
 
 .align 7
 vec_curr_el_sp0_fiq:
+    sub sp, sp, #304
+    stp x0, x1, [sp, #0]
     mov x0, #0x02
     b common_exception_entry
 
 .align 7
 vec_curr_el_sp0_serror:
+    sub sp, sp, #304
+    stp x0, x1, [sp, #0]
     mov x0, #0x03
     b common_exception_entry
 
@@ -44,6 +52,8 @@ vec_curr_el_sp0_serror:
  * ---------------------------------------------------------------- */
 .align 7
 vec_curr_el_spx_sync:
+    sub sp, sp, #304
+    stp x0, x1, [sp, #0]
     mov x0, #0x10
     b common_exception_entry
 
@@ -53,11 +63,15 @@ vec_curr_el_spx_irq:
 
 .align 7
 vec_curr_el_spx_fiq:
+    sub sp, sp, #304
+    stp x0, x1, [sp, #0]
     mov x0, #0x12
     b common_exception_entry
 
 .align 7
 vec_curr_el_spx_serror:
+    sub sp, sp, #304
+    stp x0, x1, [sp, #0]
     mov x0, #0x13
     b common_exception_entry
 
@@ -74,11 +88,15 @@ vec_lower_el_a64_irq:
 
 .align 7
 vec_lower_el_a64_fiq:
+    sub sp, sp, #304
+    stp x0, x1, [sp, #0]
     mov x0, #0x22
     b common_exception_entry
 
 .align 7
 vec_lower_el_a64_serror:
+    sub sp, sp, #304
+    stp x0, x1, [sp, #0]
     mov x0, #0x23
     b common_exception_entry
 
@@ -87,40 +105,44 @@ vec_lower_el_a64_serror:
  * ---------------------------------------------------------------- */
 .align 7
 vec_lower_el_a32_sync:
+    sub sp, sp, #304
+    stp x0, x1, [sp, #0]
     mov x0, #0x30
     b common_exception_entry
 
 .align 7
 vec_lower_el_a32_irq:
+    sub sp, sp, #304
+    stp x0, x1, [sp, #0]
     mov x0, #0x31
     b common_exception_entry
 
 .align 7
 vec_lower_el_a32_fiq:
+    sub sp, sp, #304
+    stp x0, x1, [sp, #0]
     mov x0, #0x32
     b common_exception_entry
 
 .align 7
 vec_lower_el_a32_serror:
+    sub sp, sp, #304
+    stp x0, x1, [sp, #0]
     mov x0, #0x33
     b common_exception_entry
 
 /* ----------------------------------------------------------------
  * Common Exception Context Save and Dispatch
- * x0 contains the exception_id
+ * Entry precondition (established by vector stub):
+ * - sp points to pre-allocated 304-byte ExceptionContext (16-byte aligned)
+ * - [sp, #0] holds original interrupted x0
+ * - [sp, #8] holds original interrupted x1
+ * - x0 holds vector exception_id
  * ---------------------------------------------------------------- */
 .section .text, "ax"
 .type common_exception_entry, @function
 common_exception_entry:
-    /* Reserve stack space for ExceptionContext:
-       31 registers (x0..x30) = 248 bytes
-       sp, elr_el1, spsr_el1, esr_el1, far_el1 = 40 bytes
-       exception_id, padding = 16 bytes
-       Total = 304 bytes (16-byte aligned: 304 % 16 == 0)
-    */
-    sub sp, sp, #304
-
-    /* Save general purpose registers x1..x29 (x0 is saved later after preserving exception_id) */
+    /* Save remaining general-purpose registers x2..x29 cleanly */
     stp x2, x3, [sp, #16]
     stp x4, x5, [sp, #32]
     stp x6, x7, [sp, #48]
@@ -136,9 +158,8 @@ common_exception_entry:
     stp x26, x27, [sp, #208]
     stp x28, x29, [sp, #224]
 
-    /* Save x30 (link register) and original sp */
-    mov x1, sp
-    add x1, x1, #304        /* original sp */
+    /* Save x30 (link register) and original pre-trap sp (`sp + 304`) */
+    add x1, sp, #304
     stp x30, x1, [sp, #240]
 
     /* Save exception system registers */
@@ -150,16 +171,11 @@ common_exception_entry:
     mrs x4, far_el1
     stp x3, x4, [sp, #272]
 
-    /* Save exception ID */
+    /* Save exception ID separately from regs[0] and zero 16-byte alignment pad */
     str x0, [sp, #288]
     str xzr, [sp, #296]
 
-    /* For x0 in ExceptionContext, we store original x0 (or exception_id if x0 was clobbered) */
-    str x0, [sp, #0]
-    /* Restore x1 from caller or stack if needed, store at [sp, #8] */
-    str x1, [sp, #8]
-
-    /* Pass pointer to ExceptionContext in x0 */
+    /* Pass pointer to intact ExceptionContext in x0 */
     mov x0, sp
     bl handle_early_exception
 

@@ -1,5 +1,6 @@
 //! Process Abstraction & Control Block (PCB) for IndK
-//! Implements per-process execution state, register contexts, and memory space binding per Bible §8.8 (SP-11).
+//! Implements per-process execution state, register contexts, IPC reply/wait state,
+//! and memory space binding per Bible §8.8 (`M4` Complete).
 
 use crate::capability::CapTable;
 use crate::loader::indbin::{load_indbin, LoaderError};
@@ -17,6 +18,26 @@ pub enum ProcessState {
     Running,
     Blocked,
     Exited(i32),
+}
+
+/// Kernel one-shot reply capability bound to a servicing thread (`SYS_IPC_CALL` / `SYS_IPC_REPLY`)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReplyAuthority {
+    pub client_pid: ProcessId,
+    pub expected_seq: u64,
+    pub ep_id: u32,
+}
+
+/// Explicit kernel-side blocking reason while a process sits in `blocked_queue`
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IpcBlockState {
+    None,
+    EndpointSend { ep_id: u32, seq: u64 },
+    EndpointRecv { ep_id: u32, seq: u64, out_buf: usize },
+    EndpointCall { ep_id: u32, seq: u64, out_buf: usize },
+    WaitingForReply { seq: u64, out_buf: usize },
+    NotifyWait { notif_id: u32, seq: u64, out_buf: usize },
+    WaitPid { target_child_pid: ProcessId, out_status_va: usize },
 }
 
 /// AArch64 User Execution Context (saved across EL0 <-> EL1 transitions)
@@ -78,6 +99,12 @@ pub struct Process {
     pub cap_table: CapTable,
     pub syscall_mask: u64, // Per-process syscall permission bitmap (Bible §8.8 / SP-13)
     pub is_sandboxed: bool, // True for manifest-gated untrusted app sandboxes, False for trusted system runtime
+    pub ipc_seq: u64,
+    pub ipc_block_state: IpcBlockState,
+    pub ipc_deadline_tick: Option<u64>,
+    pub reply_target: Option<ReplyAuthority>,
+    pub cpu_affinity: u8,
+    pub last_cpu: u8,
 }
 
 impl Process {
@@ -87,8 +114,14 @@ impl Process {
         name: &'static str,
         image: &[u8],
     ) -> Result<Self, LoaderError> {
-        let mut address_space = AddressSpace::new(pid as u16)?;
-        let (entry_point, stack_top) = load_indbin(&mut address_space, image)?;
+        let mut address_space = AddressSpace::new_alloc_asid()?;
+        let (entry_point, stack_top) = match load_indbin(&mut address_space, image) {
+            Ok(res) => res,
+            Err(e) => {
+                address_space.destroy();
+                return Err(e);
+            }
+        };
 
         let mut context = UserContext::empty();
         context.elr_el1 = entry_point as u64;
@@ -107,15 +140,51 @@ impl Process {
             cap_table: CapTable::new(),
             syscall_mask: DEFAULT_SYSCALL_MASK,
             is_sandboxed: false,
+            ipc_seq: 0,
+            ipc_block_state: IpcBlockState::None,
+            ipc_deadline_tick: None,
+            reply_target: None,
+            cpu_affinity: 0xFF,
+            last_cpu: 0,
         })
     }
 
-    /// Sets the scheduler priority class of this process
+    /// Forks this process with Copy-on-Write (`PTE_COW`) address-space cloning.
+    /// Child receives `x[0] = 0` return register and clean IPC/wait state.
+    pub fn fork_cow(
+        &mut self,
+        child_pid: ProcessId,
+        name: &'static str,
+    ) -> Result<Self, crate::mm::MemoryError> {
+        let address_space = self.address_space.clone_cow()?;
+        let mut child_ctx = self.context;
+        child_ctx.x[0] = 0;
+
+        Ok(Self {
+            pid: child_pid,
+            parent_pid: Some(self.pid),
+            name,
+            state: ProcessState::Ready,
+            priority: self.priority,
+            address_space,
+            context: child_ctx,
+            exit_code: None,
+            cap_table: CapTable::new(),
+            syscall_mask: self.syscall_mask,
+            is_sandboxed: self.is_sandboxed,
+            ipc_seq: 0,
+            ipc_block_state: IpcBlockState::None,
+            ipc_deadline_tick: None,
+            reply_target: None,
+            cpu_affinity: self.cpu_affinity,
+            last_cpu: self.last_cpu,
+        })
+    }
+
     pub fn set_priority(&mut self, priority: crate::task::scheduler::Priority) {
         self.priority = priority;
     }
 
-    /// Checks if the process has completed execution
     pub fn is_exited(&self) -> bool {
         matches!(self.state, ProcessState::Exited(_))
     }

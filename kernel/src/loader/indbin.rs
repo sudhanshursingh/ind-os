@@ -6,15 +6,20 @@
 //! - Text segment payload
 //! - Data segment payload
 
-use crate::mm::address_space::{is_valid_user_address, AddressSpace, USER_SPACE_END};
+use crate::fs::crc32::{crc32c, crc32c_update};
+use crate::mm::address_space::{
+    is_valid_user_address, AddressSpace, USER_SPACE_END, USER_SPACE_START,
+};
 use crate::mm::frame::MemoryError;
 use crate::mm::page_table::{PageTableFlags, PAGE_SIZE_4K};
 use crate::mm::slab::SLAB_ALLOCATOR;
 
 pub const INDBIN_MAGIC: [u8; 4] = *b"INDB";
 pub const INDBIN_VERSION: u32 = 1;
+pub const INDBIN_HEADER_SIZE: usize = 80;
 pub const USER_STACK_TOP: usize = 0x0000_7FFF_FFFF_0000;
 pub const DEFAULT_USER_STACK_SIZE: usize = 16 * 1024; // 16 KB (4x 4KB user pages)
+pub const MAX_USER_STACK_SIZE: usize = 1024 * 1024; // 1 MiB ceiling for stack allocation
 
 /// 80-Byte Fixed Header for INDBIN executables
 #[repr(C)]
@@ -39,6 +44,11 @@ pub enum LoaderError {
     InvalidMagic,
     UnsupportedVersion,
     InvalidHeader,
+    ChecksumMismatch { expected: u32, actual: u32 },
+    ArithmeticOverflow,
+    MisalignedSegment(usize),
+    InvalidEntryPoint(usize),
+    InvalidStackSize(u64),
     AddressOutOfBounds(usize),
     NullTrapViolation(usize),
     SegmentOverlap,
@@ -52,9 +62,43 @@ impl From<MemoryError> for LoaderError {
     }
 }
 
-/// Validates and parses an INDBIN header from a byte slice
+#[inline]
+fn align_up_4k_checked(val: usize) -> Result<usize, LoaderError> {
+    let rem = val & (PAGE_SIZE_4K - 1);
+    if rem == 0 {
+        Ok(val)
+    } else {
+        val.checked_add(PAGE_SIZE_4K - rem)
+            .ok_or(LoaderError::ArithmeticOverflow)
+    }
+}
+
+#[inline]
+fn check_user_vaddr(vaddr: usize) -> Result<(), LoaderError> {
+    if vaddr < USER_SPACE_START {
+        Err(LoaderError::NullTrapViolation(vaddr))
+    } else if !is_valid_user_address(vaddr) {
+        Err(LoaderError::AddressOutOfBounds(vaddr))
+    } else {
+        Ok(())
+    }
+}
+
+/// Computes the canonical CRC32C checksum over an INDBIN byte image with the checksum slot zeroed.
+pub fn compute_indbin_checksum(image: &[u8]) -> Result<u32, LoaderError> {
+    if image.len() < INDBIN_HEADER_SIZE {
+        return Err(LoaderError::ImageTruncated);
+    }
+    let crc1 = crc32c(&image[..76]);
+    let crc2 = crc32c_update(crc1, &[0u8; 4]);
+    Ok(crc32c_update(crc2, &image[80..]))
+}
+
+/// Validates and parses an INDBIN header from a byte slice.
+/// Enforces magic, version, non-zero CRC32C integrity, checked arithmetic,
+/// page alignment, entry containment, stack/segment non-overlap, and file bounds.
 pub fn parse_header(image: &[u8]) -> Result<IndbinHeader, LoaderError> {
-    if image.len() < core::mem::size_of::<IndbinHeader>() {
+    if image.len() < core::mem::size_of::<IndbinHeader>() || image.len() < INDBIN_HEADER_SIZE {
         return Err(LoaderError::ImageTruncated);
     }
 
@@ -69,42 +113,104 @@ pub fn parse_header(image: &[u8]) -> Result<IndbinHeader, LoaderError> {
         return Err(LoaderError::UnsupportedVersion);
     }
 
+    let actual_checksum = compute_indbin_checksum(image)?;
+    if header.checksum == 0 || actual_checksum != header.checksum {
+        return Err(LoaderError::ChecksumMismatch {
+            expected: header.checksum,
+            actual: actual_checksum,
+        });
+    }
+
+    let entry_point = usize::try_from(header.entry_point).map_err(|_| LoaderError::ArithmeticOverflow)?;
+    let text_vaddr = usize::try_from(header.text_vaddr).map_err(|_| LoaderError::ArithmeticOverflow)?;
+    let text_offset = usize::try_from(header.text_offset).map_err(|_| LoaderError::ArithmeticOverflow)?;
+    let text_size = usize::try_from(header.text_size).map_err(|_| LoaderError::ArithmeticOverflow)?;
+    let data_vaddr = usize::try_from(header.data_vaddr).map_err(|_| LoaderError::ArithmeticOverflow)?;
+    let data_offset = usize::try_from(header.data_offset).map_err(|_| LoaderError::ArithmeticOverflow)?;
+    let data_size = usize::try_from(header.data_size).map_err(|_| LoaderError::ArithmeticOverflow)?;
+    let req_stack_size = usize::try_from(header.stack_size).map_err(|_| LoaderError::InvalidStackSize(header.stack_size))?;
+
+    if text_size == 0 || text_offset < INDBIN_HEADER_SIZE {
+        return Err(LoaderError::InvalidHeader);
+    }
+
     // Validate entry point and text segment bounds
-    if !is_valid_user_address(header.entry_point as usize) {
-        return Err(LoaderError::NullTrapViolation(header.entry_point as usize));
+    check_user_vaddr(entry_point)?;
+    check_user_vaddr(text_vaddr)?;
+
+    if (text_vaddr & (PAGE_SIZE_4K - 1)) != 0 {
+        return Err(LoaderError::MisalignedSegment(text_vaddr));
     }
 
-    if !is_valid_user_address(header.text_vaddr as usize) {
-        return Err(LoaderError::NullTrapViolation(header.text_vaddr as usize));
-    }
-
-    let text_end = (header.text_vaddr + header.text_size) as usize;
+    let text_end = text_vaddr
+        .checked_add(text_size)
+        .ok_or(LoaderError::ArithmeticOverflow)?;
     if text_end > USER_SPACE_END {
         return Err(LoaderError::AddressOutOfBounds(text_end));
     }
 
+    let text_map_end = align_up_4k_checked(text_end)?;
+
     // Check file bounds for text
-    let text_file_end = (header.text_offset + header.text_size) as usize;
+    let text_file_end = text_offset
+        .checked_add(text_size)
+        .ok_or(LoaderError::ArithmeticOverflow)?;
     if text_file_end > image.len() {
         return Err(LoaderError::ImageTruncated);
     }
 
+    // Validate entry point lies within text segment and is 4-byte aligned
+    if entry_point < text_vaddr || entry_point >= text_end || (entry_point & 0x3) != 0 {
+        return Err(LoaderError::InvalidEntryPoint(entry_point));
+    }
+
+    // Validate stack size & address window against text segment
+    if header.stack_size > MAX_USER_STACK_SIZE as u64 {
+        return Err(LoaderError::InvalidStackSize(header.stack_size));
+    }
+    let stack_size = if req_stack_size > 0 {
+        align_up_4k_checked(req_stack_size)?
+    } else {
+        DEFAULT_USER_STACK_SIZE
+    };
+    if stack_size > MAX_USER_STACK_SIZE {
+        return Err(LoaderError::InvalidStackSize(header.stack_size));
+    }
+    let stack_bottom = USER_STACK_TOP
+        .checked_sub(stack_size)
+        .ok_or(LoaderError::ArithmeticOverflow)?;
+    if text_vaddr < USER_STACK_TOP && text_map_end > stack_bottom {
+        return Err(LoaderError::SegmentOverlap);
+    }
+
     // Validate data segment if present
-    if header.data_size > 0 {
-        if !is_valid_user_address(header.data_vaddr as usize) {
-            return Err(LoaderError::NullTrapViolation(header.data_vaddr as usize));
+    if data_size > 0 {
+        if data_offset < INDBIN_HEADER_SIZE {
+            return Err(LoaderError::InvalidHeader);
         }
-        let data_end = (header.data_vaddr + header.data_size) as usize;
+        check_user_vaddr(data_vaddr)?;
+        if (data_vaddr & (PAGE_SIZE_4K - 1)) != 0 {
+            return Err(LoaderError::MisalignedSegment(data_vaddr));
+        }
+        let data_end = data_vaddr
+            .checked_add(data_size)
+            .ok_or(LoaderError::ArithmeticOverflow)?;
         if data_end > USER_SPACE_END {
             return Err(LoaderError::AddressOutOfBounds(data_end));
         }
-        let data_file_end = (header.data_offset + header.data_size) as usize;
+        let data_map_end = align_up_4k_checked(data_end)?;
+        let data_file_end = data_offset
+            .checked_add(data_size)
+            .ok_or(LoaderError::ArithmeticOverflow)?;
         if data_file_end > image.len() {
             return Err(LoaderError::ImageTruncated);
         }
 
-        // Check for segment overlap
-        if (header.text_vaddr as usize) < data_end && text_end > (header.data_vaddr as usize) {
+        // Check page-level overlap between text/data and data/stack
+        if text_vaddr < data_map_end && text_map_end > data_vaddr {
+            return Err(LoaderError::SegmentOverlap);
+        }
+        if data_vaddr < USER_STACK_TOP && data_map_end > stack_bottom {
             return Err(LoaderError::SegmentOverlap);
         }
     }
@@ -113,39 +219,56 @@ pub fn parse_header(image: &[u8]) -> Result<IndbinHeader, LoaderError> {
 }
 
 /// Pre-allocation validation of INDBIN binary image structure and bounds.
-/// Fails closed if the image header, magic, segment bounds, or entry point are invalid.
+/// Fails closed if the image header, magic, checksum, segment bounds, or entry point are invalid.
 pub fn validate_indbin(image: &[u8]) -> Result<(), LoaderError> {
     parse_header(image).map(|_| ())
 }
 
-/// Loads an INDBIN executable image into a per-process address space
+fn rollback_mapped_pages(address_space: &mut AddressSpace, mapped_vaddrs: &mut alloc::vec::Vec<usize>) {
+    while let Some(vaddr) = mapped_vaddrs.pop() {
+        let _ = address_space.unmap_user(vaddr);
+        let _ = address_space.page_table_mut().prune_empty_tables(vaddr);
+    }
+}
+
+/// Loads an INDBIN executable image into a per-process address space.
 /// Allocates physical frames, copies segments, enforces permissions (INV-MEM-002),
-/// and maps the user stack. Returns (entry_point, stack_top).
+/// and maps the user stack. Rolls back all mapped pages, frames, and pruned page
+/// tables atomically if any allocation or mapping fails mid-load.
 pub fn load_indbin(
     address_space: &mut AddressSpace,
     image: &[u8],
 ) -> Result<(usize, usize), LoaderError> {
     let header = parse_header(image)?;
+    let mut mapped_vaddrs: alloc::vec::Vec<usize> = alloc::vec::Vec::new();
 
     // 1. Load Text Segment (USER_CODE permissions: RO, UXN=0, PXN=1)
-    let text_pages = (header.text_size as usize + PAGE_SIZE_4K - 1) / PAGE_SIZE_4K;
-    let mut file_offset = header.text_offset as usize;
+    let text_size = header.text_size as usize;
+    let text_offset = header.text_offset as usize;
+    let text_pages = align_up_4k_checked(text_size)? / PAGE_SIZE_4K;
+    let mut file_offset = text_offset;
+    let text_file_end = text_offset + text_size;
     let mut vaddr = header.text_vaddr as usize;
 
     for _ in 0..text_pages {
-        let mut slab = SLAB_ALLOCATOR.lock();
-        let phys = slab.allocate(PAGE_SIZE_4K)?;
-        drop(slab);
+        let phys = {
+            let mut slab = SLAB_ALLOCATOR.lock_irqsave();
+            match slab.allocate(PAGE_SIZE_4K) {
+                Ok(p) => p,
+                Err(e) => {
+                    drop(slab);
+                    rollback_mapped_pages(address_space, &mut mapped_vaddrs);
+                    return Err(LoaderError::Memory(e));
+                }
+            }
+        };
 
         let frame_ptr = crate::mm::page_table::phys_to_kernel_ptr::<u8>(phys);
 
         // SAFETY: frame_ptr points to a newly allocated 4KB slot.
         unsafe {
             core::ptr::write_bytes(frame_ptr, 0, PAGE_SIZE_4K);
-            let bytes_to_copy = core::cmp::min(
-                PAGE_SIZE_4K,
-                (header.text_offset as usize + header.text_size as usize).saturating_sub(file_offset),
-            );
+            let bytes_to_copy = core::cmp::min(PAGE_SIZE_4K, text_file_end.saturating_sub(file_offset));
             if bytes_to_copy > 0 {
                 core::ptr::copy_nonoverlapping(image.as_ptr().add(file_offset), frame_ptr, bytes_to_copy);
                 file_offset += bytes_to_copy;
@@ -153,23 +276,37 @@ pub fn load_indbin(
         }
 
         if let Err(e) = address_space.map_user(vaddr, phys, PageTableFlags::USER_CODE) {
-            let mut slab = SLAB_ALLOCATOR.lock();
-            let _ = slab.deallocate(phys, PAGE_SIZE_4K);
+            let mut slab = SLAB_ALLOCATOR.lock_irqsave();
+            let _ = slab.deallocate_checked(phys, PAGE_SIZE_4K);
+            drop(slab);
+            rollback_mapped_pages(address_space, &mut mapped_vaddrs);
             return Err(LoaderError::Memory(e));
         }
+        mapped_vaddrs.push(vaddr);
         vaddr += PAGE_SIZE_4K;
     }
 
     // 2. Load Data Segment if present (USER_DATA permissions: RW, UXN=1, PXN=1)
     if header.data_size > 0 {
-        let data_pages = (header.data_size as usize + PAGE_SIZE_4K - 1) / PAGE_SIZE_4K;
-        let mut data_file_offset = header.data_offset as usize;
+        let data_size = header.data_size as usize;
+        let data_offset = header.data_offset as usize;
+        let data_pages = align_up_4k_checked(data_size)? / PAGE_SIZE_4K;
+        let mut data_file_offset = data_offset;
+        let data_file_end = data_offset + data_size;
         let mut data_vaddr = header.data_vaddr as usize;
 
         for _ in 0..data_pages {
-            let mut slab = SLAB_ALLOCATOR.lock();
-            let phys = slab.allocate(PAGE_SIZE_4K)?;
-            drop(slab);
+            let phys = {
+                let mut slab = SLAB_ALLOCATOR.lock_irqsave();
+                match slab.allocate(PAGE_SIZE_4K) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        drop(slab);
+                        rollback_mapped_pages(address_space, &mut mapped_vaddrs);
+                        return Err(LoaderError::Memory(e));
+                    }
+                }
+            };
 
             let frame_ptr = crate::mm::page_table::phys_to_kernel_ptr::<u8>(phys);
 
@@ -178,7 +315,7 @@ pub fn load_indbin(
                 core::ptr::write_bytes(frame_ptr, 0, PAGE_SIZE_4K);
                 let bytes_to_copy = core::cmp::min(
                     PAGE_SIZE_4K,
-                    (header.data_offset as usize + header.data_size as usize).saturating_sub(data_file_offset),
+                    data_file_end.saturating_sub(data_file_offset),
                 );
                 if bytes_to_copy > 0 {
                     core::ptr::copy_nonoverlapping(image.as_ptr().add(data_file_offset), frame_ptr, bytes_to_copy);
@@ -187,17 +324,20 @@ pub fn load_indbin(
             }
 
             if let Err(e) = address_space.map_user(data_vaddr, phys, PageTableFlags::USER_DATA) {
-                let mut slab = SLAB_ALLOCATOR.lock();
-                let _ = slab.deallocate(phys, PAGE_SIZE_4K);
+                let mut slab = SLAB_ALLOCATOR.lock_irqsave();
+                let _ = slab.deallocate_checked(phys, PAGE_SIZE_4K);
+                drop(slab);
+                rollback_mapped_pages(address_space, &mut mapped_vaddrs);
                 return Err(LoaderError::Memory(e));
             }
+            mapped_vaddrs.push(data_vaddr);
             data_vaddr += PAGE_SIZE_4K;
         }
     }
 
     // 3. Allocate and map User Stack (anchored at USER_STACK_TOP, growing downwards)
     let stack_size = if header.stack_size > 0 {
-        (header.stack_size as usize + PAGE_SIZE_4K - 1) / PAGE_SIZE_4K * PAGE_SIZE_4K
+        align_up_4k_checked(header.stack_size as usize)?
     } else {
         DEFAULT_USER_STACK_SIZE
     };
@@ -206,9 +346,17 @@ pub fn load_indbin(
 
     for i in 0..stack_pages {
         let page_vaddr = stack_bottom + (i * PAGE_SIZE_4K);
-        let mut slab = SLAB_ALLOCATOR.lock();
-        let phys = slab.allocate(PAGE_SIZE_4K)?;
-        drop(slab);
+        let phys = {
+            let mut slab = SLAB_ALLOCATOR.lock_irqsave();
+            match slab.allocate(PAGE_SIZE_4K) {
+                Ok(p) => p,
+                Err(e) => {
+                    drop(slab);
+                    rollback_mapped_pages(address_space, &mut mapped_vaddrs);
+                    return Err(LoaderError::Memory(e));
+                }
+            }
+        };
 
         let frame_ptr = crate::mm::page_table::phys_to_kernel_ptr::<u8>(phys);
         // SAFETY: frame_ptr points to a newly allocated 4KB slot.
@@ -217,16 +365,19 @@ pub fn load_indbin(
         }
 
         if let Err(e) = address_space.map_user(page_vaddr, phys, PageTableFlags::USER_DATA) {
-            let mut slab = SLAB_ALLOCATOR.lock();
-            let _ = slab.deallocate(phys, PAGE_SIZE_4K);
+            let mut slab = SLAB_ALLOCATOR.lock_irqsave();
+            let _ = slab.deallocate_checked(phys, PAGE_SIZE_4K);
+            drop(slab);
+            rollback_mapped_pages(address_space, &mut mapped_vaddrs);
             return Err(LoaderError::Memory(e));
         }
+        mapped_vaddrs.push(page_vaddr);
     }
 
     Ok((header.entry_point as usize, USER_STACK_TOP))
 }
 
-/// Helper to build an in-memory INDBIN executable image
+/// Helper to build an in-memory INDBIN executable image with a valid CRC32C checksum.
 pub fn build_indbin_image(
     entry_point: usize,
     text_vaddr: usize,
@@ -264,6 +415,9 @@ pub fn build_indbin_image(
     image.extend_from_slice(header_slice);
     image.extend_from_slice(text_payload);
     image.extend_from_slice(data_payload);
+
+    let checksum = crc32c(&image);
+    image[76..80].copy_from_slice(&checksum.to_le_bytes());
     image
 }
 
@@ -305,6 +459,18 @@ extern "C" {
     static sp42_fault_worker_end: u8;
     static sp42_lifecycle_worker_start: u8;
     static sp42_lifecycle_worker_end: u8;
+    static m3_cow_worker_start: u8;
+    static m3_cow_worker_end: u8;
+    static m4_spawn_child_start: u8;
+    static m4_spawn_child_end: u8;
+    static m4_el0_supervisor_start: u8;
+    static m4_el0_supervisor_end: u8;
+    static m5_el0_coexist_worker_start: u8;
+    static m5_el0_coexist_worker_end: u8;
+    static m6_smp_el0_worker_start: u8;
+    static m6_smp_el0_worker_end: u8;
+    static m7_storage_el0_worker_start: u8;
+    static m7_storage_el0_worker_end: u8;
 }
 
 /// Returns the embedded machine code slice for test user process Alpha
@@ -385,5 +551,59 @@ pub fn get_sp42_lifecycle_worker_code() -> &'static [u8] {
     let end = core::ptr::addr_of!(sp42_lifecycle_worker_end) as usize;
     let len = end.saturating_sub(start);
     // SAFETY: sp42_lifecycle_worker is placed in .rodata by user_trap.s with valid start/end bounds.
+    unsafe { core::slice::from_raw_parts(start as *const u8, len) }
+}
+
+/// Returns the embedded machine code slice for M3 EL0 Copy-on-Write verification worker
+pub fn get_m3_cow_worker_code() -> &'static [u8] {
+    let start = core::ptr::addr_of!(m3_cow_worker_start) as usize;
+    let end = core::ptr::addr_of!(m3_cow_worker_end) as usize;
+    let len = end.saturating_sub(start);
+    // SAFETY: m3_cow_worker is placed in .rodata by user_trap.s with valid start/end bounds.
+    unsafe { core::slice::from_raw_parts(start as *const u8, len) }
+}
+
+/// Returns the embedded machine code slice for M4 EL0 `SYS_SPAWN` child worker.
+pub fn get_m4_spawn_child_code() -> &'static [u8] {
+    let start = core::ptr::addr_of!(m4_spawn_child_start) as usize;
+    let end = core::ptr::addr_of!(m4_spawn_child_end) as usize;
+    let len = end.saturating_sub(start);
+    // SAFETY: m4_spawn_child is placed in .rodata by user_trap.s with valid start/end bounds.
+    unsafe { core::slice::from_raw_parts(start as *const u8, len) }
+}
+
+/// Returns the embedded machine code slice for the M4 EL0 foundation supervisor.
+pub fn get_m4_el0_supervisor_code() -> &'static [u8] {
+    let start = core::ptr::addr_of!(m4_el0_supervisor_start) as usize;
+    let end = core::ptr::addr_of!(m4_el0_supervisor_end) as usize;
+    let len = end.saturating_sub(start);
+    // SAFETY: m4_el0_supervisor is placed in .rodata by user_trap.s with valid start/end bounds.
+    unsafe { core::slice::from_raw_parts(start as *const u8, len) }
+}
+
+/// Returns the embedded machine code slice for M5 display/touch coexisting EL0 worker.
+pub fn get_m5_el0_coexist_worker_code() -> &'static [u8] {
+    let start = core::ptr::addr_of!(m5_el0_coexist_worker_start) as usize;
+    let end = core::ptr::addr_of!(m5_el0_coexist_worker_end) as usize;
+    let len = end.saturating_sub(start);
+    // SAFETY: m5_el0_coexist_worker is placed in .rodata by user_trap.s with valid start/end bounds.
+    unsafe { core::slice::from_raw_parts(start as *const u8, len) }
+}
+
+/// Returns the embedded machine code slice for M6 simultaneous parallel SMP EL0 worker.
+pub fn get_m6_smp_el0_worker_code() -> &'static [u8] {
+    let start = core::ptr::addr_of!(m6_smp_el0_worker_start) as usize;
+    let end = core::ptr::addr_of!(m6_smp_el0_worker_end) as usize;
+    let len = end.saturating_sub(start);
+    // SAFETY: m6_smp_el0_worker is placed in .rodata by user_trap.s with valid start/end bounds.
+    unsafe { core::slice::from_raw_parts(start as *const u8, len) }
+}
+
+/// Returns the embedded machine code slice for M7 EL0 persistent VFS/isolation worker.
+pub fn get_m7_storage_el0_worker_code() -> &'static [u8] {
+    let start = core::ptr::addr_of!(m7_storage_el0_worker_start) as usize;
+    let end = core::ptr::addr_of!(m7_storage_el0_worker_end) as usize;
+    let len = end.saturating_sub(start);
+    // SAFETY: m7_storage_el0_worker is placed in .rodata by user_trap.s with valid start/end bounds.
     unsafe { core::slice::from_raw_parts(start as *const u8, len) }
 }

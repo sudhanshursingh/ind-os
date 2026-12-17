@@ -53,6 +53,8 @@ impl OomCandidate {
 pub struct OomKiller {
     candidates: [Option<OomCandidate>; MAX_OOM_CANDIDATES],
     candidate_count: usize,
+    protected_pids: [u32; 16],
+    protected_count: usize,
     total_kills: usize,
 }
 
@@ -61,17 +63,52 @@ impl OomKiller {
         Self {
             candidates: [None; MAX_OOM_CANDIDATES],
             candidate_count: 0,
+            protected_pids: [0; 16],
+            protected_count: 0,
             total_kills: 0,
         }
     }
 
+    /// Explicitly marks or unmarks a PID (e.g., critical core system services) as OOM-immune.
+    pub fn set_protected_pid(&mut self, pid: u32, immune: bool) {
+        if immune {
+            if !self.is_protected_pid(pid) && self.protected_count < self.protected_pids.len() {
+                self.protected_pids[self.protected_count] = pid;
+                self.protected_count += 1;
+            }
+            for i in 0..self.candidate_count {
+                if let Some(ref mut c) = self.candidates[i] {
+                    if c.pid == pid {
+                        c.is_immune = true;
+                    }
+                }
+            }
+        } else if let Some(idx) = self.protected_pids[..self.protected_count].iter().position(|&p| p == pid) {
+            for j in idx..self.protected_count - 1 {
+                self.protected_pids[j] = self.protected_pids[j + 1];
+            }
+            self.protected_pids[self.protected_count - 1] = 0;
+            self.protected_count -= 1;
+        }
+    }
+
+    #[inline]
+    pub fn is_protected_pid(&self, pid: u32) -> bool {
+        self.protected_pids[..self.protected_count].contains(&pid)
+    }
+
     /// Registers or updates a process candidate for OOM tracking
-    pub fn register_candidate(&mut self, candidate: OomCandidate) -> Result<(), &'static str> {
+    pub fn register_candidate(&mut self, mut candidate: OomCandidate) -> Result<(), &'static str> {
+        if self.is_protected_pid(candidate.pid) {
+            candidate.is_immune = true;
+        }
         // Check if PID already exists
         for i in 0..self.candidate_count {
             if let Some(ref mut existing) = self.candidates[i] {
                 if existing.pid == candidate.pid {
+                    let prev_immune = existing.is_immune;
                     *existing = candidate;
+                    existing.is_immune |= prev_immune;
                     return Ok(());
                 }
             }
@@ -155,6 +192,9 @@ impl OomKiller {
 
         for i in 0..self.candidate_count {
             if let Some(ref candidate) = self.candidates[i] {
+                if self.is_protected_pid(candidate.pid) {
+                    continue;
+                }
                 match Self::compute_badness(candidate, total_frames) {
                     Ok(score) => {
                         let should_replace = match best_candidate {
@@ -196,7 +236,7 @@ impl OomKiller {
 
     /// Deterministically terminates the selected victim and returns its descriptor (INV-OOM-001)
     pub fn kill_victim(&mut self, total_frames: usize) -> Option<OomCandidate> {
-        if let Some((victim, score)) = self.select_victim(total_frames) {
+        if let Some((victim, _score)) = self.select_victim(total_frames) {
             log_info!(
                 "oom",
                 "INV-OOM-001: Deterministic OOM Killer terminating victim PID {} ('{}', priority: {:?}, frames: {}, badness: {})",
@@ -204,7 +244,7 @@ impl OomKiller {
                 victim.name,
                 victim.priority,
                 victim.allocated_frames,
-                score
+                _score
             );
             self.unregister_candidate(victim.pid);
             self.total_kills += 1;

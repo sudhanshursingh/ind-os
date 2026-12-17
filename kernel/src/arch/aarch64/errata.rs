@@ -3,6 +3,67 @@
 //! and Qualcomm Snapdragon 732G (SM7150 / Hanoip) Kryo 470 core specifications.
 //! Ratified under IND OS Dual-Granule Memory Architecture (SP-10 / DEF-MMU-002).
 
+/// Explicit erratum applicability classification for ARM and Qualcomm Kryo cores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErratumStatus {
+    /// Core stepping is unaffected or outside documented erratum range.
+    Unaffected,
+    /// Core stepping is affected and kernel workaround is active.
+    Mitigated,
+    /// Silicon derivative has no public Qualcomm errata proof; workaround left disabled safely.
+    UnresolvedVendorDocRequired,
+}
+
+/// Checks ARM Cortex-A55 erratum 2441007 with explicit applicability status.
+#[inline(always)]
+pub const fn classify_cortex_a55_2441007(
+    implementer: u8,
+    part_number: u16,
+    variant: u8,
+    revision: u8,
+    _revidr_el1: u64,
+) -> ErratumStatus {
+    if implementer == 0x41 && part_number == 0xD05 {
+        // ARM Cortex-A55: r0p0 through r2p0
+        if variant < 2 || (variant == 2 && revision == 0) {
+            ErratumStatus::Mitigated
+        } else {
+            ErratumStatus::Unaffected
+        }
+    } else if implementer == 0x51 && part_number == 0x805 {
+        // Qualcomm Kryo 470 Silver: left disabled pending authoritative Qualcomm silicon errata proof.
+        ErratumStatus::UnresolvedVendorDocRequired
+    } else {
+        ErratumStatus::Unaffected
+    }
+}
+
+/// Checks ARM Cortex-A76 erratum 1286807 with explicit applicability status.
+#[inline(always)]
+pub const fn classify_cortex_a76_1286807(
+    implementer: u8,
+    part_number: u16,
+    variant: u8,
+    _revision: u8,
+    _revidr_el1: u64,
+) -> ErratumStatus {
+    if implementer == 0x41 && part_number == 0xD0B {
+        if variant <= 3 {
+            ErratumStatus::Mitigated
+        } else {
+            ErratumStatus::Unaffected
+        }
+    } else if implementer == 0x51 && part_number == 0x804 {
+        if (variant >= 0x0C && variant <= 0x0F) || variant == 0 {
+            ErratumStatus::Mitigated
+        } else {
+            ErratumStatus::Unaffected
+        }
+    } else {
+        ErratumStatus::Unaffected
+    }
+}
+
 /// Checks ARM Cortex-A55 erratum 2441007:
 ///
 /// Hardware Fault: Under specific execution sequences during Break-Before-Make (BBM),
@@ -18,16 +79,10 @@
 ///   workarounds, this workaround is kept DISABLED to avoid speculative mitigations.
 #[inline(always)]
 pub fn check_cortex_a55_2441007(implementer: u8, part_number: u16, variant: u8, revision: u8) -> bool {
-    if implementer == 0x41 && part_number == 0xD05 {
-        // ARM Cortex-A55: r0p0 through r2p0
-        variant < 2 || (variant == 2 && revision == 0)
-    } else if implementer == 0x51 && part_number == 0x805 {
-        // Qualcomm Kryo 470 Silver: UNRESOLVED - left disabled per governance directive
-        // until authoritative Qualcomm vendor errata evidence is established.
-        false
-    } else {
-        false
-    }
+    matches!(
+        classify_cortex_a55_2441007(implementer, part_number, variant, revision, 0),
+        ErratumStatus::Mitigated
+    )
 }
 
 /// Checks ARM Cortex-A76 erratum 1286807:
@@ -43,20 +98,14 @@ pub fn check_cortex_a55_2441007(implementer: u8, part_number: u16, variant: u8, 
 ///   derived from affected Cortex-A76 stepping ranges (variants 0x0C..0x0F, and initial stepping 0x0).
 #[inline(always)]
 pub fn check_cortex_a76_1286807(implementer: u8, part_number: u16, variant: u8, _revision: u8) -> bool {
-    if implementer == 0x41 && part_number == 0xD0B {
-        // ARM Cortex-A76: r0p0 through r3p0
-        variant <= 3
-    } else if implementer == 0x51 && part_number == 0x804 {
-        // Qualcomm Kryo 470 Gold: documented affected Qualcomm variant range
-        (variant >= 0x0C && variant <= 0x0F) || variant == 0
-    } else {
-        false
-    }
+    matches!(
+        classify_cortex_a76_1286807(implementer, part_number, variant, _revision, 0),
+        ErratumStatus::Mitigated
+    )
 }
 
 /// Applies Break-Before-Make (BBM) TLBI workaround for Inner Shareable (broadcast) invalidations.
-/// Strictly scoped to affected CPU cores during BBM break transitions.
-/// Does not repeat TLBI on non-affected cores or non-BBM operations.
+/// Enforces the documented ARM erratum sequence: prior TLBI -> DSB ISH -> repeat TLBI -> DSB ISH -> ISB.
 #[inline(always)]
 pub fn apply_bbm_tlbi_workaround_broadcast(
     erratum_a55: bool,
@@ -64,7 +113,12 @@ pub fn apply_bbm_tlbi_workaround_broadcast(
     mut broadcast_tlbi_action: impl FnMut(),
 ) {
     if erratum_a55 || erratum_a76 {
+        #[cfg(target_os = "none")]
+        unsafe {
+            core::arch::asm!("dsb ish", options(nostack));
+        }
         broadcast_tlbi_action();
+        #[cfg(target_os = "none")]
         unsafe {
             core::arch::asm!("dsb ish", "isb", options(nostack));
         }
@@ -72,7 +126,7 @@ pub fn apply_bbm_tlbi_workaround_broadcast(
 }
 
 /// Applies Break-Before-Make (BBM) TLBI workaround for Non-Shareable (local) invalidations.
-/// Scoped strictly to the local core without triggering inner-shareable bus traffic.
+/// Enforces prior local TLBI -> DSB NSH -> repeat local TLBI -> DSB NSH -> ISB.
 #[inline(always)]
 pub fn apply_bbm_tlbi_workaround_local(
     erratum_a55: bool,
@@ -80,7 +134,12 @@ pub fn apply_bbm_tlbi_workaround_local(
     mut local_tlbi_action: impl FnMut(),
 ) {
     if erratum_a55 || erratum_a76 {
+        #[cfg(target_os = "none")]
+        unsafe {
+            core::arch::asm!("dsb nsh", options(nostack));
+        }
         local_tlbi_action();
+        #[cfg(target_os = "none")]
         unsafe {
             core::arch::asm!("dsb nsh", "isb", options(nostack));
         }
