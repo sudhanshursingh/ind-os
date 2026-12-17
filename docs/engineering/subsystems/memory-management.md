@@ -9,7 +9,7 @@
 - [mm/mod.rs](../../../kernel/src/mm/mod.rs): `FRAME_ALLOCATOR`, `HEAP`, `HARDWARE_INVENTORY`, `init_memory`, `init_memory_with_bounds`, `init_heap`.
 - [mm/dtb.rs](../../../kernel/src/mm/dtb.rs) (`3,514` L): `parse_dtb`, RAM banks, `/reserved-memory` (`no-map` holes), GICv3 strides, DTBO `vdda-phy/pll-supply`, GENI/touch nodes.
 - [mm/layout.rs](../../../kernel/src/mm/layout.rs): `KernelMemoryPlan`, `MAX_MANAGED_DRAM_WINDOW_BYTES` (`256 MiB`), `HANOIP_FB_PHYS_BASE` (`0x9C00_0000`), `16 KiB` alignment & `no-map` hole splitting.
-- [mm/page_table.rs](../../../kernel/src/mm/page_table.rs) (`1,959` L): `PageTableManager16K`, `PageTableManager4K`, `PHYS_DIRECT_MAP` (`0xFFFF_8000_0000_0000`), `NOMAP_SHMEM_VA_BASE` (`0xFFFF_A000_0000_0000`), `enable_dual_granule_mmu`.
+- [mm/page_table.rs](../../../kernel/src/mm/page_table.rs): `PageTableManager16K`, `PageTableManager4K`, `map_mmio_range_idempotent`, in-place `write_bytes` table zeroing, `PHYS_DIRECT_MAP` (`0xFFFF_8000_0000_0000`), `NOMAP_SHMEM_VA_BASE` (`0xFFFF_A000_0000_0000`), `enable_dual_granule_mmu` (with platform MMIO PTEs populated post-MMU under cached L1).
 - [mm/frame.rs](../../../kernel/src/mm/frame.rs), [heap.rs](../../../kernel/src/mm/heap.rs), [slab.rs](../../../kernel/src/mm/slab.rs): `PageFrameAllocator`, `LockedHeap::shift_to_higher_half`, `SlabCache`.
 - [mm/address_space.rs](../../../kernel/src/mm/address_space.rs), [asid.rs](../../../kernel/src/mm/asid.rs), [pressure.rs](../../../kernel/src/mm/pressure.rs), [oom.rs](../../../kernel/src/mm/oom.rs): `AddressSpace`, `AsidAllocator`, `OomKiller`.
 

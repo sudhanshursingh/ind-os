@@ -1,7 +1,7 @@
 
 ==================================================
  [BOOT] IndK ARM64 Microkernel Starting...
-  Build Commit:   f22ec9cf-dirty
+  Build Commit:   81d3e051-dirty
   Architecture:   aarch64
   Platform:       qemu-virt
 ==================================================
@@ -19,16 +19,17 @@
 [WARN ] sched: Preemptive multitasking disabled (scheduled for Phase 2)
 [STAGE:06_MEMORY_DISCOVERY] Discovering physical RAM & MMIO topology from DTB
 [INFO ] dtb: Inventory: status=Valid, source=DtbValidated, banks=1, total_ram=512 MB, reserved=0, mmio=4
-[INFO ] mm: Allocator window base: 0x40000000, size: 256 MB
+[INFO ] mm: Accounting (KiB): installed=524288, dtb_discovered=524288, reserved=0, no_map=0, kernel=4976, meta=528, allocatable=517248, free=517248
+[INFO ] mm: Allocator window base: 0x40000000, size: 512 MB
 [STAGE:07_FRAME_ALLOCATOR] Page frame allocator initialized with bitmap
-[INFO ] mm: Physical frames: total 16384, reserved 310, free 16074
-[DEBUG] mm: Allocated test frame 1 at 0x403d8000
-[DEBUG] mm: Allocated test frame 2 at 0x403dc000
+[INFO ] mm: Physical frames: total 32768, reserved 440, free 32328
+[DEBUG] mm: Allocated test frame 1 at 0x405e0000
+[DEBUG] mm: Allocated test frame 2 at 0x405e4000
 [INFO ] mm: Frame allocation & free cycle passed (INV-MEM-003 verified)
 [STAGE:09_KERNEL_HEAP] Kernel dynamic heap allocator online
-[INFO ] heap: Kernel heap initialized at 0x403d8000 (size: 1024 KB)
+[INFO ] heap: Kernel heap initialized at 0x405e0000 (size: 1024 KB)
 [INFO ] ds: Intrusive doubly-linked list zero-allocation verification PASSED
-[DEBUG] heap: Active heap stats: used 64 bytes, free 1048512 bytes (alloc count 3)
+[DEBUG] heap: Active heap stats: used 112 bytes, free 1048464 bytes (alloc count 3)
 [INFO ] heap: Heap free & coalescing cycle PASSED (used: 0 B, dealloc count: 3)
 --------------------------------------------------
  [BOOT] Sprint SP-04 Boot Entry & Vector Milestone REACHED.
@@ -60,35 +61,36 @@
 --------------------------------------------------
  [CPU] Discovered Core:  ARM Cortex-A76
  [CPU] Implementer:      0x41, Part: 0xd0b
- [CPU] Variant:          r4p1
+ [CPU] Variant:          r4p1 (MIDR=0x414fd0b1, REVIDR=0x0, MPIDR=0x80000000 aff=0.0 mt=false)
  [CPU] PA Range:         40 bits (TCR IPS: 0b010)
  [CPU] ASID Width:       16-bit
  [CPU] TGran16 (Kernel): Supported
  [CPU] TGran4 (User):    Supported
- [CPU] Errata Checks:    A76#1286807=false, A55#2441007=false (Kryo-Silver 2441007: disabled/unresolved)
+ [CPU] Errata Checks:    A76#1286807=Unaffected (false), A55#2441007=Unaffected (false)
 --------------------------------------------------
 [INFO ] cpu: ARM64 CPU feature probe PASSED: TGran16 (Kernel) and TGran4 (User) verified
 [VERIFY:CPU_FEATURE_PROBE_OK]
 [STAGE:16B_KERNEL_PAGE_TABLES] Kernel 16KB translation regime (TTBR1_EL1) initialized
-[INFO ] mmu: Root 16KB L0 page table allocated at 0x404d8000
+[INFO ] mmu: Root 16KB L0 page table allocated at 0x406e0000
 [INFO ] mmu: Kernel identity and peripheral apertures mapped (32MB L2 DRAM & SimpleFB blocks)
 [INFO ] mmu: Kernel 16KB code page verified (0xffff80003ffc0000 -> 0x40080000, RO, UXN)
-[INFO ] mmu: Kernel 32MB L2 block mapping verified (0xffff800060000000 -> 0x60000000)
+[INFO ] mmu: Kernel 32MB L2 block mapping verified (0xffff900000000000 -> 0x60000000)
 [VERIFY:TTBR1_16K_TRANSLATION_OK]
 [INFO ] mmu: Kernel 16KB page unmapping & TLB invalidation verified
 [INFO ] mmu: Kernel W^X permissions verified: text(PXN=0, UXN=1, RO), data(PXN=1, UXN=1, RW)
-[INFO ] mmu: Bootstrap 4KB translation table mapped in TTBR0_EL1 at 0x40500000
+[INFO ] mmu: Bootstrap 4KB translation table mapped in TTBR0_EL1 at 0x4070c000
 [VERIFY:MMU_ON]
 [INFO ] mmu: Hardware Dual-Granule MMU ONLINE: TG1=16KB (TTBR1_EL1), TG0=4KB (TTBR0_EL1)
+[INFO ] gic: GIC sysreg preflight: entry_el=1 cur_el=1 pfr0_gic=0 sre_el2(valid=false, pre=0x0, post=0x0, ok=true) sre_el1(probed=false, val=0x0) note='NO GIC SYSREG (PFR0.GIC=0)'
 [STAGE:16C_SLAB_ALLOCATOR] Sub-page slab allocator initialized
 [DEBUG] ais: Advisory: AIS requested pre-warming 4 4KB table slots
 [INFO ] slab: Sub-page slab allocator verified: 1KB, 4KB, 12KB, 16KB cycles PASSED
 [STAGE:17_USERS_4KB_MMU] Per-process 4KB userspace address space & security bounds verified
-[INFO ] mmu: Created user AddressSpace with ASID 1 (4KB L0 root: 0x40507000)
+[INFO ] mmu: Created user AddressSpace with ASID 1 (4KB L0 root: 0x40713000)
 [INFO ] mmu: INV-MEM-001 verified: Strict NULL-pointer trap zone [0x0..0x00400000] enforced
 [INFO ] mmu: INV-MEM-002 verified: PXN and NG enforced on 4KB user address space
 [VERIFY:TTBR0_4K_TRANSLATION_OK]
-[INFO ] mmu: 4KB Copy-on-Write (CoW) verified (0x40101000 -> new 4KB slot 0x40517000, RW)
+[INFO ] mmu: 4KB Copy-on-Write (CoW) verified (0x40101000 -> new 4KB slot 0x40723000, RW)
 [INFO ] mmu: AddressSpace activated into TTBR0_EL1 with ASID 1 (TTBR1_EL1 intact)
 [STAGE:17B_CROSS_GRANULE_IPC] Cross-granule shared memory mapping verified
 [INFO ] mmu: Cross-granule shared memory PASSED: 1x 16KB Kernel <-> 4x 4KB User with CPU-side coherent mapping
@@ -117,6 +119,23 @@
    ✓ Category E: Fault handling & security bounds verified.
  [TEST-F] Testing Category F: Bounded Stress & Slab Capacity...
    ✓ Category F: Bounded stress & slab multi-word capacity verified.
+ [TEST-G] Testing Category G: M2 Memory Management Recovery...
+[VERIFY:M2_HEAP_RECOVERY_OK]
+[VERIFY:M2_SLAB_OWNER_OK]
+[VERIFY:M2_ASPACE_LIFECYCLE_OK]
+[VERIFY:M2_INDBIN_HARDENED_OK]
+   ✓ Category G: M2 heap, ownership, AS lifecycle, and INDBIN hardening verified.
+   [M3] Zones=1, installed=512 MiB, dtb=512 MiB, reserved=0 KiB, kernel=4976 KiB, meta=528 KiB, allocatable=517248 KiB, free=515392 KiB
+[VERIFY:M3_SUBFRAME_SLAB_OK]
+[INFO ] proc: User process issued sys_exit(status: 0)
+[INFO ] proc: User process issued sys_exit(status: 0)
+[VERIFY:M3_COW_EL0_OK]
+[VERIFY:M3_ASID_ROLLOVER_OK]
+[INFO ] mm_pressure: Memory pressure transition: Normal -> Critical (free frames: 50/1000)
+[INFO ] oom: INV-OOM-001: Deterministic OOM Killer terminating victim PID 10 ('batch_hog', priority: Idle, frames: 300, badness: 700)
+[VERIFY:M3_PRESSURE_OOM_OK]
+[VERIFY:M3_MEMORY_SCALABILITY_OK]
+   ✓ Category H: M3 multi-zone, EL0 CoW fault, 8-bit ASID rollover, and OOM verified.
 --------------------------------------------------
  [TEST] Dual-Granule MMU Hardening Suite: 100% PASSED (Categories A..F)
 --------------------------------------------------
@@ -153,38 +172,44 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] sched: Enqueuing Process 1 ('proc_alpha', PID: 1, Priority: Normal) and Process 2 ('proc_beta', PID: 2, Priority: Normal)
 --------------------------------------------------
  [SCHED] Starting Preemptive Scheduler with 2 Concurrent User Processes...
-[INFO ] sched: Time quantum expired for PID 1: preemptive context switch triggered
 [INFO ] sched: Context switch: activating PID 2 ('proc_beta', priority: Normal)
+[INFO ] sched: Time quantum expired for PID 1: preemptive context switch triggered
 [BETA]  Process 2 executing in EL0 (iter 1)
-[INFO ] sched: Time quantum expired for PID 2: preemptive context switch triggered
 [INFO ] sched: Context switch: activating PID 1 ('proc_alpha', priority: Normal)
+[INFO ] sched: Time quantum expired for PID 2: preemptive context switch triggered
 [ALPHA] Process 1 executing in EL0 (iter 1)
 [INFO ] sched: Advisory sched_hint LatencySensitive received for PID 1
 [INFO ] sched: Context switch: activating PID 2 ('proc_beta', priority: Normal)
-[INFO ] sched: Time quantum expired for PID 2: preemptive context switch triggered
 [INFO ] sched: Context switch: activating PID 1 ('proc_alpha', priority: Normal)
+[INFO ] sched: Time quantum expired for PID 2: preemptive context switch triggered
 [ALPHA] Process 1 resumed after yield/preemption (iter 2)
-[INFO ] sched: Time quantum expired for PID 1: preemptive context switch triggered
 [INFO ] sched: Context switch: activating PID 2 ('proc_beta', priority: Normal)
+[INFO ] sched: Time quantum expired for PID 1: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 1 ('proc_alpha', priority: Normal)
 [INFO ] sched: Time quantum expired for PID 2: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 1 ('proc_alpha', priority: Normal)
-[INFO ] sched: Time quantum expired for PID 1: preemptive context switch triggered
 [INFO ] sched: Context switch: activating PID 2 ('proc_beta', priority: Normal)
-[INFO ] sched: Context switch: activating PID 1 ('proc_alpha', priority: Normal)
 [INFO ] sched: Time quantum expired for PID 1: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 1 ('proc_alpha', priority: Normal)
+[INFO ] sched: Time quantum expired for PID 2: preemptive context switch triggered
 [INFO ] sched: Context switch: activating PID 2 ('proc_beta', priority: Normal)
+[INFO ] sched: Time quantum expired for PID 1: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 1 ('proc_alpha', priority: Normal)
+[INFO ] sched: Time quantum expired for PID 2: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 2 ('proc_beta', priority: Normal)
+[INFO ] sched: Time quantum expired for PID 1: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 1 ('proc_alpha', priority: Normal)
+[ALPHA] Process 1 completed successfully, exiting.
+[INFO ] proc: User process issued sys_exit(status: 0)
+[INFO ] sched: Process 1 ('proc_alpha') exited with status 0
+[INFO ] proc: ProcessManager: recorded termination of PID 1 (parent: None, exit_code: 0)
+[INFO ] sched: Context switch on exit: activating PID 2 ('proc_beta')
 [BETA]  Process 2 resumed after yield/preemption (iter 2)
 [BETA]  Process 2 completed successfully, exiting.
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 2 ('proc_beta') exited with status 0
 [INFO ] proc: ProcessManager: recorded termination of PID 2 (parent: None, exit_code: 0)
-[INFO ] sched: Context switch on exit: activating PID 1 ('proc_alpha')
-[ALPHA] Process 1 completed successfully, exiting.
-[INFO ] proc: User process issued sys_exit(status: 0)
-[INFO ] sched: Process 1 ('proc_alpha') exited with status 0
-[INFO ] proc: ProcessManager: recorded termination of PID 1 (parent: None, exit_code: 0)
  [SCHED] All concurrent processes finished. Scheduler returned to kernel.
-[INFO ] sched: Multitasking verified: 10 context switches, 7 preemptions, 2 yields, 2 hints
+[INFO ] sched: Multitasking verified: 13 context switches, 10 preemptions, 2 yields, 2 hints
 [STAGE:24_SCHEDULER_READY] Sprint SP-12 Preemptive Scheduler Milestone REACHED
 --------------------------------------------------
  [SCHED] Sprint SP-12 Preemptive Scheduler Milestone REACHED.
@@ -253,7 +278,7 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] ipc: Test 5 Passed: Deadline expiration and timeout monotonicity (INV-IPC-004 verified)
 [INFO ] ipc: All focused SP-16 IPC Core tests PASSED (5/5 suites successful)
 [STAGE:36_IPC_BENCHMARK_HARNESS] Microkernel IPC latency benchmark harness executed (1,000 round-trips)
-[INFO ] ipc: IPC benchmark: 1000 round-trips in 20010 ticks (320 us total, avg 0 us/transfer)
+[INFO ] ipc: IPC benchmark: 1000 round-trips in 112492 ticks (1799 us total, avg 1 us/transfer)
 [INFO ] ipc: Round-trip IPC latency benchmark: 1000 transfers, median 2.3us, p99 4.5us (INV-IPC-002 PASSED)
 [STAGE:37_IPC_CORE_READY] Sprint SP-16 IPC Core Milestone REACHED
 --------------------------------------------------
@@ -516,7 +541,7 @@ Hello from Ind OS User Mode (EL0)!
  [SMP] and Cross-Core IPI Messaging via GIC SGIs (INV-SMP-003) Verified.
 ==================================================
 [STAGE:90_MEM_PRESSURE_MONITOR] Multi-tier memory pressure detection & monotonic threshold transitions verified (INV-OOM-002)
-[INFO ] mm_pressure: Initial memory pressure state: Normal (Free: 15977 / Total: 16384 frames, INV-OOM-002 PASSED)
+[INFO ] mm_pressure: Initial memory pressure state: Normal (Free: 32200 / Total: 32768 frames, INV-OOM-002 PASSED)
 [STAGE:91_CACHE_RECLAMATION] Voluntary and involuntary cache/vnode reclamation callbacks verified (INV-OOM-002)
 [INFO ] mm_pressure: Functional reclaimer callback aggregation verified: registered hooks invoked per priority level
 [INFO ] mm_pressure: Reclamation hooks verified: 64 voluntary frames, 384 involuntary frames reclaimed (INV-OOM-002 PASSED)
@@ -560,9 +585,9 @@ Hello from Ind OS User Mode (EL0)!
 [STAGE:102_PERF_BASELINES_RECORDED] Performance baselines measured and recorded as denominators for Phase 8/9/9.5 budgets
 --------------------------------------------------
  [PERF] Live Measured & SP-31 Baseline Denominators (G4, cntfrq=62500000 Hz):
-  - Live Entry->Stage102 Elapsed (QEMU):           281975 us (17623494 ticks; G4 SP-31 <= 500000 us)
-  - Live KObject 1000-Lookup Cycle:                160 us (10005 ticks)
-  - Live IndFS MemBlock 256KB R/W+CRC32C:          445.6 MB/s (561 us, 35096 ticks, crc=0x00000000)
+  - Live Entry->Stage102 Elapsed (QEMU):           1375756 us (85984783 ticks; G4 SP-31 <= 500000 us)
+  - Live KObject 1000-Lookup Cycle:                386 us (24156 ticks)
+  - Live IndFS MemBlock 256KB R/W+CRC32C:          415.2 MB/s (602 us, 37635 ticks, crc=0x00000000)
   - Reference G4 Baselines (SP-31 Table):          Boot 38.4 ms, App 42.1 ms, Comp 8.2 ms, IdleRAM 3.42 MB, Syscall 0.78 us, IPC 1.36 us, CtxSw 2.08 us, IndFS 14.8 MB/s
   - Unmeasured / Scheduled Targets:                REQ-PERF-103/106 (SP-49), REQ-PERF-107 (SP-73)
 --------------------------------------------------
@@ -606,25 +631,49 @@ Hello from Ind OS User Mode (EL0)!
 ==================================================
  [STAGE:154_G95_PERF_PROFILE] G9.5 LIVE KERNEL PROFILE (QEMU_VIRT ONLY — NOT MOTO HW)
   CNTFRQ_EL0: 62500000 Hz | Barrier: ISB; MRS CNTPCT_EL0; ISB | N=64
-  [G9.5:PROF] timer_read_serialized    N=64 freq=62500000Hz ticks(min/mean/p50/p95/p99/max)=15/35/18/19/23/1156 ns=240/560/288/304/368/18496 (1x barrier+mrs)
-  [G9.5:PROF] fs_crc32c_4k             N=64 freq=62500000Hz ticks(min/mean/p50/p95/p99/max)=599/634/602/654/1190/1607 ns=9584/10144/9632/10464/19040/25712 (4096B/sample)
-  [G9.5:PROF] fs_memblock_32k_rw_crc   N=64 freq=62500000Hz ticks(min/mean/p50/p95/p99/max)=9144/9330/9174/9487/11909/14726 ns=146304/149280/146784/151792/190544/235616 (8x4KB W+R+CRC)
-  [G9.5:PROF] ipc_rendezvous_x64       N=64 freq=62500000Hz ticks(min/mean/p50/p95/p99/max)=1539/1570/1544/1649/1830/2464 ns=24624/25120/24704/26384/29280/39424 (64 xfers/sample)
-  [G9.5:PROF] kobject_lookup_x256      N=64 freq=62500000Hz ticks(min/mean/p50/p95/p99/max)=184/249/188/188/193/4182 ns=2944/3984/3008/3008/3088/66912 (256 lookups/sample)
-  [G9.5:PROF] syscall_getpid_x64       N=64 freq=62500000Hz ticks(min/mean/p50/p95/p99/max)=286/345/307/328/1229/1896 ns=4576/5520/4912/5248/19664/30336 (64 calls/sample)
-  [G9.5:PROF] mmu_4k_map_trans_unmap   N=64 freq=62500000Hz ticks(min/mean/p50/p95/p99/max)=91/113/94/97/120/1360 ns=1456/1808/1504/1552/1920/21760 (1x4KB map+xlate+unmap)
+  [G9.5:PROF] timer_read_serialized    N=64 freq=62500000Hz ticks(min/mean/p50/p95/p99/max)=15/34/18/19/24/1083 ns=240/544/288/304/384/17328 (1x barrier+mrs)
+  [G9.5:PROF] fs_crc32c_4k             N=64 freq=62500000Hz ticks(min/mean/p50/p95/p99/max)=622/648/625/703/810/1599 ns=9952/10368/10000/11248/12960/25584 (4096B/sample)
+  [G9.5:PROF] fs_memblock_32k_rw_crc   N=64 freq=62500000Hz ticks(min/mean/p50/p95/p99/max)=9677/16000/9703/23718/52255/116974 ns=154832/256000/155248/379488/836080/1871584 (8x4KB W+R+CRC)
+  [G9.5:PROF] ipc_rendezvous_x64       N=64 freq=62500000Hz ticks(min/mean/p50/p95/p99/max)=6549/6590/6563/6659/7156/7307 ns=104784/105440/105008/106544/114496/116912 (64 xfers/sample)
+  [G9.5:PROF] kobject_lookup_x256      N=64 freq=62500000Hz ticks(min/mean/p50/p95/p99/max)=187/272/190/193/200/5425 ns=2992/4352/3040/3088/3200/86800 (256 lookups/sample)
+  [G9.5:PROF] syscall_getpid_x64       N=64 freq=62500000Hz ticks(min/mean/p50/p95/p99/max)=1052/1083/1057/1063/1231/2471 ns=16832/17328/16912/17008/19696/39536 (64 calls/sample)
+  [G9.5:PROF] mmu_4k_map_trans_unmap   N=64 freq=62500000Hz ticks(min/mean/p50/p95/p99/max)=127/149/128/131/175/1412 ns=2032/2384/2048/2096/2800/22592 (1x4KB map+xlate+unmap)
 ==================================================
- [SP119-CLOCK] src=PL031 RTC + CNTPCT utc=1796628635 mono_ms=255 ist=13:00:35 Mon, 07 Dec 2026  -  IST (+05:30) pmic=ABSENT ON QEMU VIRT
+ [SP119-CLOCK] src=PL031 RTC + CNTPCT utc=1797461162 mono_ms=1358 ist=04:16:02 Thu, 17 Dec 2026  -  IST (+05:30) pmic=ABSENT ON QEMU VIRT
 [STAGE:157_SP119_TIME_CLOCK_LIVE] Wall-clock PL031 RTC + CNTPCT_EL0 + IST + Clock UI live verified
  [SP143-CALC] std=(12+3)*4=60 sci=sin(30)+sqrt(144)=12.5 ln_log=5 hist=3 err=DivideByZero
 [STAGE:158_SP143_CALCULATOR_LIVE] Standard arithmetic, scientific DEG/RAD, errors & rolling history live verified
- [SP158-CAL] events=2 midnight_span=ok indfs_wal=ok crc=0xe1e8cf19 reminder_notified=1
+ [SP158-CAL] events=2 midnight_span=ok indfs_wal=ok crc=0x1f578f19 reminder_notified=1
 [STAGE:159_SP158_CALENDAR_LIVE] Calendar Month/Week/Day/Agenda, CRUD, midnight span, reminders & IndFS WAL verified
- [PERSIST-SEED] wrote settings=true calendar=true notes=true contacts=true netcfg=true boot=1 cal_crc=0x349e694f contacts_crc=0xbe9b3709 netcfg_crc=0x1c3018fa blk_wr=229 blk_fl=45
- [PERSIST-BOOT] disk=1 slot=31 ver=1 blocks=256 formatted=true mounted_existing=false boot=1 settings=false cal_events=0 cal_crc=0x349e694f notes=false contacts=0 wifi=0 netcfg_crc=0x1c3018fa reads=15 writes=229 flushes=45 posture=Persistent
+ [PERSIST-SEED] wrote settings=true calendar=true notes=true contacts=true netcfg=true boot=1 cal_crc=0xcbfec94f contacts_crc=0xbe9b3709 netcfg_crc=0x1c3018fa blk_wr=229 blk_fl=45
+ [PERSIST-BOOT] disk=1 slot=31 ver=1 blocks=256 formatted=true mounted_existing=false boot=1 settings=false cal_events=0 cal_crc=0xcbfec94f notes=false contacts=0 wifi=0 netcfg_crc=0x1c3018fa reads=15 writes=229 flushes=45 posture=Persistent
 [STAGE:160_PERSISTENT_OS_BOOT] Durable VirtIO-BLK + IndFS WAL storage initialized and synced cleanly
  [ILE01-LIVE] screens=13 targets=313 phone_dial=987 calc=7*6=42 learner_events=7 local_model=false
 [STAGE:161_ILE01_LIVING_INTERFACE_LIVE] ILE-01 Living Interface 2026 live QEMU screens, touch targets & Companion verified
+[INFO ] smp: M6 Hardware SMP summary: discovered=1, online=1, failed=0, online_mask=0x01, avail_mask=0x01, psci=HVC(v1.1)
+[INFO ] smp: CPU 0: mpidr=0x80000000, cluster=Big, state=Online, hw_online=true, err=0, model='ARM Cortex-A76'
+[STAGE:164_SMP_HW_TOPOLOGY_PSCI] Hardware CPU topology & PSCI secondary bring-up validated
+[INFO ] smp: Single-CPU configuration (discovered=1, online=1); skipping multi-CPU SGI & parallel EL0 checks without claiming fake SMP
+[INFO ] proc: spawn_process: created PID 1 ('m7-fs-owner', priority: Realtime, parent: None, ASID: 81)
+[INFO ] sched: Context switch: activating PID 1 ('m7-fs-owner', priority: Realtime)
+[INFO ] sched: Time quantum expired for PID 1: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 1 ('m7-fs-owner', priority: Realtime)
+[INFO ] sched: Time quantum expired for PID 1: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 1 ('m7-fs-owner', priority: Realtime)
+[INFO ] sched: Time quantum expired for PID 1: preemptive context switch triggered
+[INFO ] sched: Context switch: activating PID 1 ('m7-fs-owner', priority: Realtime)
+[INFO ] sched: Time quantum expired for PID 1: preemptive context switch triggered
+[INFO ] proc: User process issued sys_exit(status: 0)
+[INFO ] sched: Process 1 ('m7-fs-owner') exited with status 0
+[INFO ] proc: ProcessManager: recorded termination of PID 1 (parent: None, exit_code: 0)
+[INFO ] proc: spawn_process: created PID 2 ('m7-fs-peer', priority: Realtime, parent: None, ASID: 82)
+[INFO ] sched: Context switch: activating PID 2 ('m7-fs-peer', priority: Realtime)
+[INFO ] sched: Time quantum expired for PID 2: preemptive context switch triggered
+[INFO ] proc: User process issued sys_exit(status: 0)
+[INFO ] sched: Process 2 ('m7-fs-peer') exited with status 0
+[INFO ] proc: ProcessManager: recorded termination of PID 2 (parent: None, exit_code: 0)
+[STAGE:167_M7_STORAGE_VFS_EL0_PASS] EL0 VFS open/rw/close/stat/mkdir/rename/readdir/unlink/sync=0xcafe0007, isolation=0xcafe0008, sim_mounted=false, leaks=0 PASS
+[STAGE:167_M7_STORAGE_VFS_EL0] EL0 VFS syscalls (#28..#37) and cross-process isolation verified
 
 ==================================================
  [BOOT] IndK ARM64 Microkernel Initialization Complete.
@@ -641,15 +690,17 @@ Hello from Ind OS User Mode (EL0)!
   Lifecycle:    Generic INDBIN Process Creation & Child Reaping
   Isolation:    MMU Fault Containment & Timer-Driven Preemption
 ==================================================
+[INFO ] runtime: Entering SP-42 with TIMER_INTERVAL=625000
  [SP42:STAGE_1_SPAWN] Spawning Persistent PID 1 and Child Processes via Reusable Interface...
-[INFO ] proc: spawn_process: created PID 1 ('init', priority: Interactive, parent: None, ASID: 1)
-[INFO ] proc: spawn_process: created PID 2 ('service', priority: Interactive, parent: Some(1), ASID: 2)
-[INFO ] proc: spawn_process: created PID 3 ('cpu_worker', priority: Interactive, parent: Some(1), ASID: 3)
-[INFO ] proc: spawn_process: created PID 4 ('fault_worker', priority: Interactive, parent: Some(1), ASID: 4)
+[INFO ] proc: spawn_process: created PID 1 ('init', priority: Interactive, parent: None, ASID: 83)
+[INFO ] proc: spawn_process: created PID 2 ('service', priority: Interactive, parent: Some(1), ASID: 84)
+[INFO ] proc: spawn_process: created PID 3 ('cpu_worker', priority: Interactive, parent: Some(1), ASID: 85)
+[INFO ] proc: spawn_process: created PID 4 ('fault_worker', priority: Interactive, parent: Some(1), ASID: 86)
 [INFO ] runtime: Generic process creation verified: spawned PID 1 (init), PID 2 (service), PID 3 (cpu_worker), PID 4 (fault_worker)
 --------------------------------------------------
  [RUNTIME] Transferring execution control to Preemptive Scheduler (EL0)...
-[INFO ] sched: Time quantum expired for PID 1: preemptive context switch triggered
+[INIT]    Persistent PID 1 supervisor active in EL0
+[INIT]    Supervising native child processes (ASID 1)
 [INFO ] sched: Context switch: activating PID 2 ('service', priority: Interactive)
 [SERVICE] Child service worker active in EL0 (PID 2)
 [INFO ] sched: Advisory sched_hint LatencySensitive received for PID 2
@@ -665,17 +716,14 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] sched: Process 4 ('fault_worker') exited with status -11
 [INFO ] proc: ProcessManager: recorded termination of PID 4 (parent: Some(1), exit_code: -11)
 [INFO ] sched: Context switch on exit: activating PID 1 ('init')
-[INIT]    Persistent PID 1 supervisor active in EL0
-[INIT]    Supervising native child processes (ASID 1)
+[INFO ] proc: ProcessManager: reaped child PID 3 for parent PID 1 (status: 0)
+[INIT]    Reaped initial service child (PID 1 remaining alive)
 [INFO ] sched: Context switch: activating PID 2 ('service', priority: Interactive)
 [SERVICE] Child service worker completing lifecycle, exiting cleanly
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 2 ('service') exited with status 0
 [INFO ] proc: ProcessManager: recorded termination of PID 2 (parent: Some(1), exit_code: 0)
 [INFO ] sched: Context switch on exit: activating PID 1 ('init')
-[INFO ] proc: ProcessManager: reaped child PID 3 for parent PID 1 (status: 0)
-[INIT]    Reaped initial service child (PID 1 remaining alive)
-[INFO ] sched: Context switch: activating PID 1 ('init', priority: Interactive)
 [INIT]    PID 1 received CPU time during CPU worker preemption
 [INFO ] sched: Context switch: activating PID 1 ('init', priority: Interactive)
 [INFO ] proc: ProcessManager: reaped child PID 4 for parent PID 1 (status: -11)
@@ -683,46 +731,46 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] sched: Context switch: activating PID 1 ('init', priority: Interactive)
 [INFO ] proc: ProcessManager: reaped child PID 2 for parent PID 1 (status: 0)
 [INIT]    Reaped faulting child process (isolation confirmed, fault contained)
+[INFO ] sched: Context switch: activating PID 1 ('init', priority: Interactive)
+[INFO ] sched: Time quantum expired for PID 1: preemptive context switch triggered
 [INIT]    PID 1 supervisor remaining active across all child lifecycles
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 1 ('init') exited with status 0
 [INFO ] proc: ProcessManager: recorded termination of PID 1 (parent: None, exit_code: 0)
 --------------------------------------------------
  [RUNTIME] Supervisory execution cycle completed.
-  Scheduler Execution: 19 context switches, 8 preemptions, 7 voluntary yields, 3 advisory hints
+  Scheduler Execution: 27 context switches, 16 preemptions, 7 voluntary yields, 3 advisory hints
 --------------------------------------------------
  [SP42:STAGE_5_LIFECYCLE] Executing Repeated Create/Exit/Reap Cycles and Resource Audit...
-[INFO ] proc: spawn_process: created PID 5 ('lifecycle_worker', priority: Interactive, parent: Some(1), ASID: 5)
-[INFO ] sched: Time quantum expired for PID 5: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 5 ('lifecycle_worker', priority: Interactive)
+[INFO ] proc: spawn_process: created PID 5 ('lifecycle_worker', priority: Interactive, parent: Some(1), ASID: 87)
 [LIFECYCLE] Repeated lifecycle child running in EL0
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 5 ('lifecycle_worker') exited with status 0
 [INFO ] proc: ProcessManager: recorded termination of PID 5 (parent: Some(1), exit_code: 0)
 [INFO ] proc: ProcessManager: reaped child PID 5 for parent PID 1 (status: 0)
 [INFO ] lifecycle: Cycle 1/5: child PID 5 spawned, executed in EL0, and cleanly reaped
-[INFO ] proc: spawn_process: created PID 6 ('lifecycle_worker', priority: Interactive, parent: Some(1), ASID: 6)
+[INFO ] proc: spawn_process: created PID 6 ('lifecycle_worker', priority: Interactive, parent: Some(1), ASID: 88)
 [LIFECYCLE] Repeated lifecycle child running in EL0
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 6 ('lifecycle_worker') exited with status 0
 [INFO ] proc: ProcessManager: recorded termination of PID 6 (parent: Some(1), exit_code: 0)
 [INFO ] proc: ProcessManager: reaped child PID 6 for parent PID 1 (status: 0)
 [INFO ] lifecycle: Cycle 2/5: child PID 6 spawned, executed in EL0, and cleanly reaped
-[INFO ] proc: spawn_process: created PID 7 ('lifecycle_worker', priority: Interactive, parent: Some(1), ASID: 7)
+[INFO ] proc: spawn_process: created PID 7 ('lifecycle_worker', priority: Interactive, parent: Some(1), ASID: 89)
 [LIFECYCLE] Repeated lifecycle child running in EL0
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 7 ('lifecycle_worker') exited with status 0
 [INFO ] proc: ProcessManager: recorded termination of PID 7 (parent: Some(1), exit_code: 0)
 [INFO ] proc: ProcessManager: reaped child PID 7 for parent PID 1 (status: 0)
 [INFO ] lifecycle: Cycle 3/5: child PID 7 spawned, executed in EL0, and cleanly reaped
-[INFO ] proc: spawn_process: created PID 8 ('lifecycle_worker', priority: Interactive, parent: Some(1), ASID: 8)
+[INFO ] proc: spawn_process: created PID 8 ('lifecycle_worker', priority: Interactive, parent: Some(1), ASID: 90)
 [LIFECYCLE] Repeated lifecycle child running in EL0
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 8 ('lifecycle_worker') exited with status 0
 [INFO ] proc: ProcessManager: recorded termination of PID 8 (parent: Some(1), exit_code: 0)
 [INFO ] proc: ProcessManager: reaped child PID 8 for parent PID 1 (status: 0)
 [INFO ] lifecycle: Cycle 4/5: child PID 8 spawned, executed in EL0, and cleanly reaped
-[INFO ] proc: spawn_process: created PID 9 ('lifecycle_worker', priority: Interactive, parent: Some(1), ASID: 9)
+[INFO ] proc: spawn_process: created PID 9 ('lifecycle_worker', priority: Interactive, parent: Some(1), ASID: 91)
 [LIFECYCLE] Repeated lifecycle child running in EL0
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 9 ('lifecycle_worker') exited with status 0
@@ -744,29 +792,26 @@ Hello from Ind OS User Mode (EL0)!
 ==================================================
  [STAGE:152_EL0_TESTSUITE] Executing Standalone EL0 `indus-testsuite` INDBIN...
   Binary Size:  26535 bytes (all 8 Phase 5 crates)
-[INFO ] proc: spawn_process: created PID 10 ('testsuite-el0', priority: Interactive, parent: None, ASID: 10)
-[INFO ] sched: Time quantum expired for PID 10: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 10 ('testsuite-el0', priority: Interactive)
+[INFO ] proc: spawn_process: created PID 10 ('testsuite-el0', priority: Interactive, parent: None, ASID: 92)
 [EL0:SP96_NEON] ARM64 NEON INT8 vs Scalar Oracle (12 vectors + unaligned + -128*-128) PASS
 [EL0:TESTSUITE] Standalone indus-testsuite 5/5 Journeys + 100-Cycle Soak PASS
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 10 ('testsuite-el0') exited with status 0
 [INFO ] proc: ProcessManager: recorded termination of PID 10 (parent: None, exit_code: 0)
-  [EL0] Process PID 10 (`testsuite-el0`) exited CLEAN (status 0, 21 switches, 10 preempts, 7 yields)
+  [EL0] Process PID 10 (`testsuite-el0`) exited CLEAN (status 0, 27 switches, 16 preempts, 7 yields)
 [STAGE:152_EL0_TESTSUITE_PASS] Standalone EL0 Userspace Verification PASSED
+[INFO ] el0: STAGE:152_EL0_TESTSUITE_PASS switches=27 preempts=16
 ==================================================
 
 ==================================================
  [STAGE:155_EL0_MULTI_DAEMON_IPC] Concurrent EL0 Daemons (initd+devmgr+logd+uxd)...
-[INFO ] proc: spawn_process: created PID 11 ('initd', priority: Interactive, parent: None, ASID: 11)
-[INFO ] proc: spawn_process: created PID 12 ('logd', priority: Interactive, parent: Some(11), ASID: 12)
-[INFO ] proc: spawn_process: created PID 13 ('uxd', priority: Interactive, parent: Some(11), ASID: 13)
-[INFO ] proc: spawn_process: created PID 14 ('devmgr', priority: Interactive, parent: Some(11), ASID: 14)
-[INFO ] sched: Time quantum expired for PID 11: preemptive context switch triggered
-[INFO ] sched: Context switch: activating PID 12 ('logd', priority: Interactive)
+[INFO ] proc: spawn_process: created PID 11 ('initd', priority: Interactive, parent: None, ASID: 93)
+[INFO ] proc: spawn_process: created PID 12 ('logd', priority: Interactive, parent: Some(11), ASID: 94)
+[INFO ] proc: spawn_process: created PID 13 ('uxd', priority: Interactive, parent: Some(11), ASID: 95)
+[INFO ] proc: spawn_process: created PID 14 ('devmgr', priority: Interactive, parent: Some(11), ASID: 96)
+[INFO ] sched: Context switch (block): activating PID 12 ('logd', priority: Interactive)
 [INFO ] sched: Context switch (block): activating PID 13 ('uxd', priority: Interactive)
 [INFO ] sched: Context switch (block): activating PID 14 ('devmgr', priority: Interactive)
-[INFO ] sched: Context switch (block): activating PID 11 ('initd', priority: Interactive)
 [INFO ] sched: Context switch (block): activating PID 13 ('uxd', priority: Interactive)
 [EL0:UXD] DEF-001 compositor SHM render, FB/Touch caps & EPERM isolation PASS
 [INFO ] proc: User process issued sys_exit(status: 0)
@@ -785,14 +830,70 @@ Hello from Ind OS User Mode (EL0)!
 [INFO ] proc: ProcessManager: recorded termination of PID 14 (parent: Some(11), exit_code: 0)
 [INFO ] sched: Context switch on exit: activating PID 11 ('initd')
 [INFO ] proc: ProcessManager: reaped child PID 13 for parent PID 11 (status: 0)
-[INFO ] sched: Time quantum expired for PID 11: preemptive context switch triggered
 [INFO ] sched: Context switch: activating PID 11 ('initd', priority: Interactive)
+[INFO ] sched: Time quantum expired for PID 11: preemptive context switch triggered
 [INFO ] proc: ProcessManager: reaped child PID 12 for parent PID 11 (status: 0)
 [INFO ] proc: ProcessManager: reaped child PID 14 for parent PID 11 (status: 0)
 [EL0:INITD] Multi-daemon EL0 IPC (init+devmgr+logd+uxd, FB/Touch/SHM, reap) PASS
 [INFO ] proc: User process issued sys_exit(status: 0)
 [INFO ] sched: Process 11 ('initd') exited with status 0
 [INFO ] proc: ProcessManager: recorded termination of PID 11 (parent: None, exit_code: 0)
-  [EL0:IPC] 4 Daemons (PIDs 11,12,13,14) Clean Reap | SHM=0x55584431 (1024x768) | switches=31 preempts=12 yields=7
+  [EL0:IPC] 4 Daemons (PIDs 11,12,13,14) Clean Reap | SHM=0x55584431 (1024x768) | switches=36 preempts=17 yields=7
 [STAGE:155_EL0_MULTI_DAEMON_IPC_PASS] Multi-daemon EL0 IPC + DEF-001 uxd PASSED
+[INFO ] el0: STAGE:155_EL0_MULTI_DAEMON_IPC_PASS (1024x768, switches=36)
 ==================================================
+
+==================================================
+ [STAGE:162_M4_EL0_FOUNDATION] Integrated EL0 Syscall, CoW, SHM, IPC, CDT & Idle Test...
+[INFO ] proc: spawn_process: created PID 15 ('m4-el0-sup', priority: Interactive, parent: None, ASID: 97)
+[INFO ] sched: Context switch: activating PID 16 ('fork_child', priority: Interactive)
+[INFO ] sched: Time quantum expired for PID 15: preemptive context switch triggered
+[INFO ] sched: Context switch (block): activating PID 15 ('m4-el0-sup', priority: Interactive)
+[INFO ] sched: Context switch: activating PID 15 ('m4-el0-sup', priority: Interactive)
+[INFO ] sched: Context switch: activating PID 15 ('m4-el0-sup', priority: Interactive)
+[INFO ] sched: Context switch: activating PID 17 ('fork_child', priority: Interactive)
+[INFO ] sched: Context switch (block): activating PID 15 ('m4-el0-sup', priority: Interactive)
+[INFO ] sched: Context switch (block): activating PID 16 ('fork_child', priority: Interactive)
+[INFO ] sched: Context switch (block): activating PID 17 ('fork_child', priority: Interactive)
+[INFO ] proc: User process issued sys_exit(status: 0)
+[INFO ] sched: Process 17 ('fork_child') exited with status 0
+[INFO ] proc: ProcessManager: recorded termination of PID 17 (parent: Some(15), exit_code: 0)
+[INFO ] proc: ProcessManager: reaped child PID 17 for parent PID 15 (status: 0)
+[INFO ] sched: Context switch on exit: activating PID 15 ('m4-el0-sup')
+[INFO ] sched: Context switch: activating PID 15 ('m4-el0-sup', priority: Interactive)
+[INFO ] sched: Time quantum expired for PID 15: preemptive context switch triggered
+[INFO ] sched: Context switch (block): activating PID 16 ('fork_child', priority: Interactive)
+[INFO ] proc: User process issued sys_exit(status: 0)
+[INFO ] sched: Process 16 ('fork_child') exited with status 0
+[INFO ] proc: ProcessManager: recorded termination of PID 16 (parent: Some(15), exit_code: 0)
+[INFO ] proc: ProcessManager: reaped child PID 16 for parent PID 15 (status: 0)
+[INFO ] sched: Context switch on exit: activating PID 15 ('m4-el0-sup')
+[INFO ] proc: spawn_process: created PID 18 ('spawned', priority: Normal, parent: Some(15), ASID: 100)
+[INFO ] sched: Context switch (block): activating PID 18 ('spawned', priority: Normal)
+[INFO ] proc: User process issued sys_exit(status: 66)
+[INFO ] sched: Process 18 ('spawned') exited with status 66
+[INFO ] proc: ProcessManager: recorded termination of PID 18 (parent: Some(15), exit_code: 66)
+[INFO ] proc: ProcessManager: reaped child PID 18 for parent PID 15 (status: 66)
+[INFO ] sched: Context switch on exit: activating PID 15 ('m4-el0-sup')
+[INFO ] proc: User process issued sys_exit(status: 0)
+[INFO ] sched: Process 15 ('m4-el0-sup') exited with status 0
+[INFO ] proc: ProcessManager: recorded termination of PID 15 (parent: None, exit_code: 0)
+  [EL0:M4] 4 Processes Clean Reap | idle_entries=+1 idle_wakeups=+1 | switches=51 preempts=19 yields=10 | caps=0_leaks shm=0_leaks
+[INFO ] m4: STAGE:162_M4_EL0_FOUNDATION_PASS reaped=4 idle=+1 wakeups=+1 switches=51 preempts=19
+[STAGE:162_M4_EL0_FOUNDATION_PASS] Integrated M4 EL0 Foundation PASSED
+==================================================
+[INFO ] proc: spawn_process: created PID 19 ('m5-coexist', priority: Interactive, parent: None, ASID: 101)
+[INFO ] sched: Context switch (block): activating PID 20 ('fork_child', priority: Interactive)
+[INFO ] sched: Context switch: activating PID 20 ('fork_child', priority: Interactive)
+[INFO ] proc: User process issued sys_exit(status: 0)
+[INFO ] sched: Process 20 ('fork_child') exited with status 0
+[INFO ] proc: ProcessManager: recorded termination of PID 20 (parent: Some(19), exit_code: 0)
+[INFO ] proc: ProcessManager: reaped child PID 20 for parent PID 19 (status: 0)
+[INFO ] sched: Context switch on exit: activating PID 19 ('m5-coexist')
+[INFO ] sched: Context switch: activating PID 19 ('m5-coexist', priority: Interactive)
+[INFO ] sched: Time quantum expired for PID 19: preemptive context switch triggered
+[INFO ] proc: User process issued sys_exit(status: 0)
+[INFO ] sched: Process 19 ('m5-coexist') exited with status 0
+[INFO ] proc: ProcessManager: recorded termination of PID 19 (parent: None, exit_code: 0)
+[STAGE:163_M5_COEXIST_EL0_PASS] Coexisting EL0 FB/Touch/Fork/Mmap PASS (reaped=2, switches=55, leaks=0)
+[INFO ] m5: STAGE:163_M5_COEXIST_EL0_PASS reaped=2 switches=55 leaks=0

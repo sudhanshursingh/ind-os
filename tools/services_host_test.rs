@@ -71,6 +71,13 @@ pub mod fs {
     pub use crate::host_fs_journal as journal;
 }
 
+#[path = "../kernel/src/drivers/bt_obex.rs"]
+pub mod host_bt_obex;
+
+pub mod drivers {
+    pub use crate::host_bt_obex as bt_obex;
+}
+
 #[path = "../kernel/src/services/mod.rs"]
 pub mod services;
 

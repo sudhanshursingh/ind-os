@@ -3673,7 +3673,7 @@ mod ux05_accessibility_and_cross_system_quality {
         let set_btn = exp_t.slice().iter().find(|t| t.action == UiAction::OpenScreen(ShellScreen::Settings)).copied().expect("All Settings");
         tap_target(&mut harness, &mut ui, set_btn);
         assert_eq!(ui.screen, ShellScreen::Settings);
-        ui.settings_category = SettingsCategory::Appearance;
+        ui.settings_category = crate::ui::SettingsCategory::Appearance;
         let app_t = layout_targets(&ui);
         let app_bp = app_t.slice().iter().find(|t| t.action == UiAction::StepBrightness(10)).copied().expect("Appearance Bright +");
         let app_bar = app_t.slice().iter().find(|t| t.action == UiAction::ApplyBrightnessBar).copied().expect("Appearance Brightness Slider");
@@ -6683,8 +6683,8 @@ mod liquid_glass {
     use crate::touch_controller_core::SIMULATED_TOUCH_ID;
     use crate::ui::components::mix_rgb;
     use crate::ui::shell::{
-        evaluate_shell_refresh, execute_ui_action, handle_pointer_input, layout_targets,
-        render_shell_frame, PointerInputKind,
+        derive_status_bar_data, evaluate_shell_refresh, execute_ui_action, handle_pointer_input,
+        layout_targets, render_shell_frame, PointerInputKind,
     };
     use crate::ui::surfaces::{
         backdrop_cache_generation, contrast_ratio_x100,
@@ -7011,8 +7011,8 @@ mod phase_d_living_contracts {
     };
     use crate::ui::clock::WallClockSource;
     use crate::ui::shell::{
-        evaluate_shell_refresh, execute_ui_action, handle_pointer_input, render_shell_frame,
-        PointerInputKind,
+        derive_status_bar_data, evaluate_shell_refresh, execute_ui_action, handle_pointer_input,
+        layout_targets, render_shell_frame, PointerInputKind,
     };
     use crate::ui::{AppSlot, IndosShellState, ShellScreen, UiAction};
 
@@ -7171,5 +7171,556 @@ mod phase_d_living_contracts {
                 dump_ppm_if_set(&dir, fname, &fb_a);
             }
         }
+    }
+
+    #[test]
+    fn p0_2_touch_precision_deadband_and_debug_overlay() {
+        let mut ui = IndosShellState::new();
+        let snap = collect_system_snapshot(12, true);
+        let mut reprobes = 0u32;
+
+        // 1. Full edge-to-edge capture (`0..1079 x 0..2459`) with zero curved-edge deadband rejection
+        let tgts_box = layout_targets(&ui);
+        let tgts = tgts_box.slice();
+        if let Some(first_btn) = tgts.first() {
+            let cy = first_btn.y + first_btn.h / 2;
+            handle_pointer_input(&mut ui, 0, cy, PointerInputKind::Down, true, false, &mut || reprobes += 1);
+            assert!(ui.captured_target_idx.is_some(), "left edge tap at x=0 must capture edge-spanning target");
+            assert_eq!(ui.touch_dbg_deadband_rejects, 0);
+            handle_pointer_input(&mut ui, 0, cy, PointerInputKind::Cancel, true, false, &mut || reprobes += 1);
+            handle_pointer_input(&mut ui, 1079, cy, PointerInputKind::Down, true, false, &mut || reprobes += 1);
+            assert!(ui.captured_target_idx.is_some(), "right edge tap at x=1079 must capture edge-spanning target");
+            assert_eq!(ui.touch_dbg_deadband_rejects, 0);
+            handle_pointer_input(&mut ui, 1079, cy, PointerInputKind::Cancel, true, false, &mut || reprobes += 1);
+        }
+
+        // 2. Launcher targets hit accurately at target centers
+        ui.navigate_to(ShellScreen::AppLauncher);
+        let l_box = layout_targets(&ui);
+        let l_tgts = l_box.slice();
+        let before_hits = ui.touch_dbg_hits;
+        for tgt in l_tgts.iter().take(6) {
+            let (cx, cy) = tgt.center();
+            handle_pointer_input(&mut ui, cx, cy, PointerInputKind::Down, true, false, &mut || reprobes += 1);
+            assert!(ui.captured_target_idx.is_some(), "Launcher center tap missed target {}", tgt.label);
+            handle_pointer_input(&mut ui, cx, cy, PointerInputKind::Cancel, true, false, &mut || reprobes += 1);
+        }
+        assert_eq!(ui.touch_dbg_hits, before_hits + 6);
+
+        // 3. TouchTest Debug Overlay toggle & clean rendering
+        ui.navigate_to(ShellScreen::TouchTest);
+        let t_box = layout_targets(&ui);
+        let t_tgts = t_box.slice();
+        let dbg_btn = t_tgts
+            .iter()
+            .find(|t| t.action == UiAction::ToggleTouchDebugOverlay)
+            .expect("TouchTest must expose ToggleTouchDebugOverlay target");
+        let (dx, dy) = dbg_btn.center();
+        handle_pointer_input(&mut ui, dx, dy, PointerInputKind::Down, true, false, &mut || reprobes += 1);
+        handle_pointer_input(&mut ui, dx, dy, PointerInputKind::Up, true, false, &mut || reprobes += 1);
+        assert!(ui.touch_debug_overlay);
+
+        let mut fb = vec![0u32; HANOIP_PANEL_WIDTH * HANOIP_PANEL_HEIGHT];
+        unsafe {
+            let mut p = HardwareScreenPainter::from_host_buffer(&mut fb, HANOIP_PANEL_WIDTH, HANOIP_PANEL_HEIGHT);
+            render_shell_frame(&mut p, &ui, &snap);
+            assert_eq!(p.oob_attempts, 0);
+        }
+    }
+
+    #[test]
+    fn p0_3_realtime_status_bar_and_phone_cleanup() {
+        let mut ui = IndosShellState::new();
+        let mut snap = collect_system_snapshot(42, true);
+        let sb_idle = derive_status_bar_data(&ui, &snap);
+        assert!(!sb_idle.sim_present);
+        assert_eq!(sb_idle.signal_bars, 0);
+        assert_eq!(sb_idle.rat_label, "");
+
+        ui.wifi.desired_enabled = true;
+        ui.wifi.phase = crate::ui::connectivity::WifiRadioPhase::Connected;
+        ui.bluetooth.desired_enabled = true;
+        ui.bluetooth.phase = crate::ui::connectivity::BtRadioPhase::Connected;
+        snap.modem_sim_ready = true;
+        snap.modem_voice_online = true;
+        snap.modem_signal_dbm = Some(-82);
+        snap.battery.telemetry_valid = true;
+        snap.battery.soc_pct = Some(87);
+        snap.battery.charging_state = crate::ui::battery::BatteryChargingState::Charging;
+        let sb_live = derive_status_bar_data(&ui, &snap);
+        assert!(sb_live.wifi_on && sb_live.wifi_connected);
+        assert!(sb_live.bt_on && sb_live.bt_connected);
+        assert!(sb_live.sim_present);
+        assert_eq!(sb_live.signal_bars, 4);
+        assert_eq!(sb_live.rat_label, "4G");
+        assert!(sb_live.charging);
+
+        let mut fb = vec![0u32; HANOIP_PANEL_WIDTH * HANOIP_PANEL_HEIGHT];
+        for scr in [ShellScreen::Home, ShellScreen::PhoneApp, ShellScreen::Settings] {
+            ui.navigate_to(scr);
+            unsafe {
+                let mut p = HardwareScreenPainter::from_host_buffer(&mut fb, HANOIP_PANEL_WIDTH, HANOIP_PANEL_HEIGHT);
+                render_shell_frame(&mut p, &ui, &snap);
+                assert_eq!(p.oob_attempts, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn refresh_rate_120hz_appearance_toggle_and_cadence() {
+        use crate::ui::settings_store::DisplayRefreshRate;
+        use crate::ui::shell::{render_shell_frame, SystemSnapshot};
+
+        let mut ui = IndosShellState::new();
+        let mut snap = SystemSnapshot::empty();
+        snap.display_hw_hz = 120;
+        snap.display_vsync_us = 8_333;
+        snap.display_v_total = 2520;
+        snap.display_dfps_capable = true;
+        assert_eq!(ui.settings.refresh_rate(), DisplayRefreshRate::Hz120);
+        assert_eq!(ui.settings.refresh_rate().frame_interval_ms(snap.display_hw_hz), 8);
+
+        ui.navigate_to(ShellScreen::Settings);
+        ui.settings_category = crate::ui::SettingsCategory::Appearance;
+        let t_box = layout_targets(&ui);
+        let rr_tgt = t_box
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::CycleRefreshRate)
+            .copied()
+            .expect("Appearance Settings must expose CycleRefreshRate row");
+        let (rx, ry) = rr_tgt.center();
+        let mut noop = || {};
+        // Cycle: Hz120 -> Hz90 -> Hz60 -> Auto -> Hz120
+        for expected in [
+            DisplayRefreshRate::Hz90,
+            DisplayRefreshRate::Hz60,
+            DisplayRefreshRate::Auto,
+            DisplayRefreshRate::Hz120,
+        ] {
+            handle_pointer_input(&mut ui, rx, ry, PointerInputKind::Down, false, false, &mut noop);
+            handle_pointer_input(&mut ui, rx, ry, PointerInputKind::Up, false, false, &mut noop);
+            assert_eq!(ui.settings.refresh_rate(), expected);
+        }
+        assert_eq!(DisplayRefreshRate::Hz60.frame_interval_ms(120), 16);
+        assert_eq!(DisplayRefreshRate::Hz90.frame_interval_ms(120), 11);
+        assert_eq!(DisplayRefreshRate::Auto.effective_hz(120), 120);
+
+        let mut fb = vec![0u32; HANOIP_PANEL_WIDTH * HANOIP_PANEL_HEIGHT];
+        unsafe {
+            let mut p = HardwareScreenPainter::from_host_buffer(&mut fb, HANOIP_PANEL_WIDTH, HANOIP_PANEL_HEIGHT);
+            render_shell_frame(&mut p, &ui, &snap);
+            assert_eq!(p.oob_attempts, 0);
+        }
+    }
+
+    #[test]
+    fn fast_boot_touch_decoupling_clip_culling_and_telemetry_card_render() {
+        use crate::ui::shell::{render_shell_frame, SystemSnapshot};
+
+        let mut ui = IndosShellState::new();
+        let mut snap = SystemSnapshot::empty();
+        snap.boot_m1_handoff_ms = 12;
+        snap.boot_m2_disp_ctrl_ms = 24;
+        snap.boot_m3_panel_bl_ms = 98;
+        snap.boot_m4_fb_map_ms = 28;
+        snap.boot_m5_splash_own_ms = 39;
+        snap.boot_m6_first_frame_ms = 134;
+        snap.boot_m7_dbl_buf_ms = 28;
+        snap.boot_m8_scanout_ms = 148;
+        snap.boot_shadow_is_cached = true;
+        snap.boot_bl_pct = 80;
+        snap.perf_panel_hw_hz = 60;
+        snap.perf_target_hz = 120;
+        snap.perf_vsync_period_us = 16_667;
+        snap.perf_render_fps = 60;
+        snap.perf_touch_irq_hz = 120;
+        snap.perf_touch_report_hz = 120;
+        snap.perf_touch_ui_hz = 118;
+        snap.perf_touch_spi_us = 165;
+        snap.perf_touch_max_spi_us = 210;
+        snap.perf_touch_in_to_render_us = 2_100;
+        snap.perf_longest_block_tag = 4;
+        snap.perf_longest_block_us = 1_850;
+
+        // 1. TouchDebugOverlay Down never triggers full_dirty!
+        ui.touch_debug_overlay = true;
+        ui.full_dirty = false;
+        ui.dirty_rect = None;
+        let mut noop = || {};
+        handle_pointer_input(&mut ui, 540, 1200, PointerInputKind::Down, true, false, &mut noop);
+        assert!(!ui.full_dirty, "TouchDebugOverlay must use bounded region dirty rect");
+        assert!(ui.dirty_rect.is_some());
+        handle_pointer_input(&mut ui, 540, 1200, PointerInputKind::Up, true, false, &mut noop);
+        ui.touch_debug_overlay = false;
+
+        // 2. TouchTest Move emits tight dirty rect (< 180 px tall) rather than full 1400 px canvas!
+        ui.navigate_to(ShellScreen::TouchTest);
+        ui.full_dirty = false;
+        ui.dirty_rect = None;
+        handle_pointer_input(&mut ui, 500, 900, PointerInputKind::Down, true, false, &mut noop);
+        ui.dirty_rect = None;
+        ui.full_dirty = false;
+        handle_pointer_input(&mut ui, 535, 925, PointerInputKind::Move, true, false, &mut noop);
+        assert!(!ui.full_dirty);
+        let mv_rect = ui.dirty_rect.expect("TouchTest Move must mark tight canvas rect dirty");
+        assert!(mv_rect.h <= 160 && mv_rect.w <= 160, "expected tight dirty rect, got {:?}", (mv_rect.w, mv_rect.h));
+        handle_pointer_input(&mut ui, 535, 925, PointerInputKind::Up, true, false, &mut noop);
+
+        // 3. Clipped Region render parity against full DisplayTest + telemetry Card 2 render
+        ui.navigate_to(ShellScreen::DisplayTest);
+        ui.display_pattern = 3; // Mode 4/4 checkerboard + Card 2
+        let mut fb_full = vec![0u32; HANOIP_PANEL_WIDTH * HANOIP_PANEL_HEIGHT];
+        let mut fb_clip = vec![0u32; HANOIP_PANEL_WIDTH * HANOIP_PANEL_HEIGHT];
+        unsafe {
+            let mut p_full = HardwareScreenPainter::from_host_buffer(&mut fb_full, HANOIP_PANEL_WIDTH, HANOIP_PANEL_HEIGHT);
+            render_shell_frame(&mut p_full, &ui, &snap);
+            assert_eq!(p_full.oob_attempts, 0);
+
+            fb_clip.copy_from_slice(&fb_full);
+            // Scramble target patch, then re-render ONLY inside clip rect
+            let cx = 200usize;
+            let cy = 1000usize;
+            let cw = 320usize;
+            let ch = 180usize;
+            for y in cy..cy + ch {
+                for x in cx..cx + cw {
+                    fb_clip[y * HANOIP_PANEL_WIDTH + x] = 0xDEAD_BEEF;
+                }
+            }
+            let mut p_clip = HardwareScreenPainter::from_host_buffer(&mut fb_clip, HANOIP_PANEL_WIDTH, HANOIP_PANEL_HEIGHT);
+            p_clip.set_clip(Some((cx, cy, cw, ch)));
+            render_shell_frame(&mut p_clip, &ui, &snap);
+            assert_eq!(p_clip.oob_attempts, 0);
+            for y in cy..cy + ch {
+                let off = y * HANOIP_PANEL_WIDTH;
+                assert_eq!(
+                    &fb_clip[off + cx..off + cx + cw],
+                    &fb_full[off + cx..off + cx + cw],
+                    "clipped render diverged at row {}",
+                    y
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn display_smoothness_kinetic_scroll_and_forgiving_click_regression() {
+        use crate::ui::{SettingsCategory, ShellRefreshKind};
+        let mut ui = IndosShellState::new();
+        let mut noop = || {};
+        ui.last_mono_ms = 1000;
+        let _ = evaluate_shell_refresh(&mut ui, true, false, false, false);
+
+        // 1. Unified kinetic fling scroll across non-Settings scrollable screen (`StoreApp`)
+        execute_ui_action(&mut ui, UiAction::OpenScreen(ShellScreen::StoreApp), true, &mut noop);
+        for t in (1008..=1600).step_by(8) {
+            ui.last_mono_ms = t;
+            let _ = evaluate_shell_refresh(&mut ui, false, false, false, false);
+        }
+        assert!(ui.max_scroll_y() >= 400);
+        handle_pointer_input(&mut ui, 540, 1400, PointerInputKind::Down, true, false, &mut noop);
+        ui.last_mono_ms = 1616;
+        handle_pointer_input(&mut ui, 540, 1280, PointerInputKind::Move, true, false, &mut noop);
+        ui.last_mono_ms = 1632;
+        handle_pointer_input(&mut ui, 540, 1140, PointerInputKind::Move, true, false, &mut noop);
+        ui.last_mono_ms = 1640;
+        handle_pointer_input(&mut ui, 540, 1140, PointerInputKind::Up, true, false, &mut noop);
+        assert!(ui.drag_vel_y.abs() >= 180, "fast swipe must record vertical velocity");
+        assert!(ui.scroll_vel_y_q8 > 0, "upward swipe must launch positive downward kinetic fling");
+        let after_drag_scroll = ui.current_scroll_y();
+        assert!(after_drag_scroll >= 180);
+
+        // Advance at 120 Hz (`8 ms`) slices and verify momentum glides further without FullFrame
+        for t in (1648..=1760).step_by(8) {
+            ui.last_mono_ms = t;
+            let kind = evaluate_shell_refresh(&mut ui, false, false, false, false);
+            assert!(
+                !matches!(kind, ShellRefreshKind::FullFrame),
+                "scroll fling must use bounded body Region, not FullFrame"
+            );
+        }
+        assert!(
+            ui.current_scroll_y() > after_drag_scroll,
+            "kinetic fling must coast smoothly past lift position"
+        );
+
+        // Touching down during active fling stops scroll immediately
+        ui.last_mono_ms = 1768;
+        handle_pointer_input(&mut ui, 540, 900, PointerInputKind::Down, true, false, &mut noop);
+        assert_eq!(ui.scroll_vel_y_q8, 0);
+        handle_pointer_input(&mut ui, 540, 900, PointerInputKind::Up, true, false, &mut noop);
+
+        // Scrolled `StoreApp` targets + translated `TransitionSurface` clip parity hold
+        let targets_scrolled = layout_targets(&ui);
+        for t in targets_scrolled.slice().iter().skip(4) {
+            if t.h > 0 {
+                assert!(t.y >= 104 && (t.y + t.h) <= 2308);
+            }
+        }
+        let mut fb_full = vec![0u32; HANOIP_PANEL_WIDTH * HANOIP_PANEL_HEIGHT];
+        let mut fb_clip = vec![0u32; HANOIP_PANEL_WIDTH * HANOIP_PANEL_HEIGHT];
+        let snap = collect_system_snapshot(12, true);
+        unsafe {
+            let mut pf = HardwareScreenPainter::from_host_buffer(&mut fb_full, HANOIP_PANEL_WIDTH, HANOIP_PANEL_HEIGHT);
+            render_shell_frame(&mut pf, &ui, &snap);
+            assert_eq!(pf.oob_attempts, 0);
+            fb_clip.copy_from_slice(&fb_full);
+            for y in 400..760 {
+                for x in 100..900 {
+                    fb_clip[y * HANOIP_PANEL_WIDTH + x] = 0xDEAD_BEEF;
+                }
+            }
+            let mut pc = HardwareScreenPainter::from_host_buffer(&mut fb_clip, HANOIP_PANEL_WIDTH, HANOIP_PANEL_HEIGHT);
+            pc.set_clip(Some((100, 400, 800, 360)));
+            render_shell_frame(&mut pc, &ui, &snap);
+            assert_eq!(pc.oob_attempts, 0);
+            for y in 400..760 {
+                let off = y * HANOIP_PANEL_WIDTH;
+                assert_eq!(&fb_clip[off + 100..off + 900], &fb_full[off + 100..off + 900]);
+            }
+        }
+
+        // 2. Forgiving tap release (`<= 20px` outside edge without exceeding 32px drag slop) still activates
+        execute_ui_action(&mut ui, UiAction::NavHome, true, &mut noop);
+        ui.last_mono_ms = 2000;
+        let _ = evaluate_shell_refresh(&mut ui, false, false, false, false);
+        let nav_apps = layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::ToggleLauncher)
+            .copied()
+            .expect("Nav Apps button");
+        let press_x = nav_apps.x + 8;
+        let press_y = nav_apps.y + 8;
+        handle_pointer_input(&mut ui, press_x, press_y, PointerInputKind::Down, true, false, &mut noop);
+        ui.last_mono_ms = 2024;
+        // Drift 10 px across top border (`moved_far == false`, within 20px border cushion) -> still clicks!
+        let rel_y = nav_apps.y.saturating_sub(8);
+        handle_pointer_input(&mut ui, press_x, rel_y, PointerInputKind::Move, true, false, &mut noop);
+        ui.last_mono_ms = 2036;
+        handle_pointer_input(&mut ui, press_x, rel_y, PointerInputKind::Up, true, false, &mut noop);
+        assert_eq!(ui.screen, ShellScreen::AppLauncher, "small edge roll during tap must still click reliably");
+
+        // 3. 120 Hz HUD fade & expiry uses localized HUD dirty Region (no FullFrame stall!)
+        let mut ui_hud = IndosShellState::new();
+        ui_hud.last_mono_ms = 2100;
+        let _ = evaluate_shell_refresh(&mut ui_hud, true, false, false, false);
+        ui_hud.motion.trigger_hud(crate::ui::motion::HudKind::Brightness, 60, 2100, false);
+        ui_hud.last_mono_ms = 2108; // 8 ms delta accepted at 120 Hz (`>= 7 ms`)
+        let (changed, full, dirty) = ui_hud.motion.step_with_dirty_at_hz(2108, false, false, 120);
+        assert!(changed && !full, "HUD tween at 120Hz must emit Region without FullFrame");
+        assert!(dirty.is_some());
+        ui_hud.last_mono_ms = 4000;
+        let (exp_ch, exp_full, exp_dirty) = ui_hud.motion.step_with_dirty_at_hz(4000, false, false, 120);
+        assert!(exp_ch && !exp_full, "HUD expiry must not force FullFrame stall");
+        assert!(exp_dirty.is_some());
+
+        // 4. Consecutive slider drag brightness updates stay localized (`< 1200 px` dirty height)
+        execute_ui_action(&mut ui, UiAction::OpenSettingsCategory(SettingsCategory::Appearance), true, &mut noop);
+        let _ = evaluate_shell_refresh(&mut ui, true, false, false, false);
+        execute_ui_action(&mut ui, UiAction::StepBrightness(-10), true, &mut noop); // initial banner change (80->70%)
+        let _ = evaluate_shell_refresh(&mut ui, false, false, false, false);
+        ui.dirty_rect = None;
+        ui.full_dirty = false;
+        execute_ui_action(&mut ui, UiAction::StepBrightness(-10), true, &mut noop); // consecutive drag/step (70->60%)
+        let drag_r = ui.dirty_rect.expect("brightness step marks region dirty");
+        assert!(drag_r.h <= 1200, "consecutive brightness update should stay localized, got h={}", drag_r.h);
+    }
+
+    #[test]
+    fn p0_quick_panel_swipe_down_no_rectangular_tear() {
+        use crate::ui::{HANOIP_WIDTH, NAV_BAR_Y, ShellRefreshKind};
+        use crate::ui::tokens::MAIN_CANVAS_Y;
+        let mut ui = IndosShellState::new();
+        let mut noop = || {};
+        ui.last_mono_ms = 100;
+        let _ = evaluate_shell_refresh(&mut ui, true, false, false, false);
+
+        handle_pointer_input(&mut ui, 540, 48, PointerInputKind::Down, true, false, &mut noop);
+        ui.last_mono_ms = 124;
+        handle_pointer_input(&mut ui, 540, 260, PointerInputKind::Move, true, false, &mut noop);
+        let (_, _, oy, _) = ui.motion.container_transform();
+        assert!(oy > 0, "TopShade drag must engage downward follow offset, got oy={}", oy);
+        match evaluate_shell_refresh(&mut ui, false, false, false, false) {
+            ShellRefreshKind::FullFrame => {}
+            ShellRefreshKind::Region(r) => {
+                assert!(
+                    r.x == 0 && r.w >= HANOIP_WIDTH && r.y <= MAIN_CANVAS_Y && r.y + r.h >= NAV_BAR_Y,
+                    "TopShade drag with container offset must cover full body without rectangular tear, got {:?}",
+                    r
+                );
+            }
+            ShellRefreshKind::None => panic!("TopShade drag frame must redraw"),
+        }
+
+        // Release -> opens QuickSettings cleanly; navigate back -> Home settles cleanly
+        ui.last_mono_ms = 156;
+        handle_pointer_input(&mut ui, 540, 420, PointerInputKind::Up, true, false, &mut noop);
+        assert_eq!(ui.screen, ShellScreen::QuickSettings);
+        execute_ui_action(&mut ui, UiAction::NavHome, true, &mut noop);
+        for step in 1..=90u64 {
+            ui.last_mono_ms = 156 + step * 8;
+            let _ = evaluate_shell_refresh(&mut ui, false, false, false, false);
+        }
+        assert_eq!(ui.motion.container_transform(), (1000, 0, 0, 1000));
+    }
+
+    #[test]
+    fn p0_post_click_and_nav_pixel_luminance_never_dims_over_3s() {
+        use crate::ui::{NAV_BAR_Y, ShellRefreshKind};
+        use crate::ui::tokens::MAIN_CANVAS_Y;
+        let mean_body_luma = |fb: &[u32]| -> u64 {
+            let mut sum = 0u64;
+            let mut cnt = 0u64;
+            for y in (MAIN_CANVAS_Y..NAV_BAR_Y).step_by(4) {
+                let off = y * HANOIP_PANEL_WIDTH;
+                for x in (0..HANOIP_PANEL_WIDTH).step_by(4) {
+                    let p = fb[off + x];
+                    let r = ((p >> 16) & 0xFF) as u64;
+                    let g = ((p >> 8) & 0xFF) as u64;
+                    let b = (p & 0xFF) as u64;
+                    sum += (r * 299 + g * 587 + b * 114) / 1000;
+                    cnt += 1;
+                }
+            }
+            sum / cnt.max(1)
+        };
+        let render_persistent = |fb: &mut [u32], ui: &IndosShellState, kind: ShellRefreshKind, sec: u32| {
+            let snap = collect_system_snapshot(sec, true);
+            unsafe {
+                let mut painter =
+                    HardwareScreenPainter::from_host_buffer(fb, HANOIP_PANEL_WIDTH, HANOIP_PANEL_HEIGHT);
+                match kind {
+                    ShellRefreshKind::FullFrame => {
+                        render_shell_frame(&mut painter, ui, &snap);
+                    }
+                    ShellRefreshKind::Region(r) => {
+                        painter.set_clip(Some((r.x, r.y, r.w, r.h)));
+                        render_shell_frame(&mut painter, ui, &snap);
+                    }
+                    ShellRefreshKind::None => {}
+                }
+                assert_eq!(painter.oob_attempts, 0);
+            }
+        };
+
+        let mut ui = IndosShellState::new();
+        let mut noop = || {};
+        let mut fb = vec![0u32; HANOIP_PANEL_WIDTH * HANOIP_PANEL_HEIGHT];
+        ui.last_mono_ms = 1000;
+        let k0 = evaluate_shell_refresh(&mut ui, true, false, false, false);
+        render_persistent(&mut fb, &ui, k0, 10);
+
+        // Press & navigate while press/glow springs are live (exercises enforce_active_cap!)
+        let nav_settings = layout_targets(&ui)
+            .slice()
+            .iter()
+            .find(|t| t.action == UiAction::OpenScreen(ShellScreen::Settings))
+            .copied()
+            .expect("Settings tile on Home");
+        let (sx, sy) = nav_settings.center();
+        handle_pointer_input(&mut ui, sx, sy, PointerInputKind::Down, true, false, &mut noop);
+        ui.last_mono_ms = 1024;
+        let _ = evaluate_shell_refresh(&mut ui, false, false, false, false);
+        handle_pointer_input(&mut ui, sx, sy, PointerInputKind::Up, true, false, &mut noop);
+        assert_eq!(ui.screen, ShellScreen::Settings);
+
+        let initial_bl = ui.settings.brightness_percent();
+        // Also change a brightness slider step so 1600ms HUD hold timer runs across the 2s window
+        execute_ui_action(&mut ui, UiAction::StepBrightness(5), true, &mut noop);
+        let target_bl = ui.settings.brightness_percent();
+        assert!(target_bl >= initial_bl);
+
+        let mut settled_luma = None;
+        for step in 1..=375u64 {
+            let now = 1024 + step * 8; // 0..=3000 ms @ 120 Hz
+            ui.last_mono_ms = now;
+            let kind = evaluate_shell_refresh(&mut ui, false, false, false, false);
+            render_persistent(&mut fb, &ui, kind, (now / 1000) as u32);
+
+            if now >= 1024 + 700 {
+                let ct = ui.motion.container_transform();
+                assert_eq!(
+                    ct,
+                    (1000, 0, 0, 1000),
+                    "Container transform/fade must settle to full alpha at t={}ms, got {:?}",
+                    now - 1024,
+                    ct
+                );
+                assert_eq!(ui.settings.brightness_percent(), target_bl, "UI brightness % drifted");
+                let luma = mean_body_luma(&fb);
+                if let Some(base) = settled_luma {
+                    assert!(
+                        luma.abs_diff(base) <= 1,
+                        "Persistent FB luminance shifted over time at t={}ms: base={} now={}",
+                        now - 1024,
+                        base,
+                        luma
+                    );
+                } else {
+                    settled_luma = Some(luma);
+                }
+            }
+        }
+
+        // Persistent framebuffer after 3s (post-HUD expiry) must match fresh FullFrame render
+        let mut fb_fresh = vec![0u32; HANOIP_PANEL_WIDTH * HANOIP_PANEL_HEIGHT];
+        render_persistent(&mut fb_fresh, &ui, ShellRefreshKind::FullFrame, 4);
+        assert_eq!(
+            mean_body_luma(&fb),
+            mean_body_luma(&fb_fresh),
+            "Persistent FB luminance diverged from fresh FullFrame after 3s"
+        );
+
+        // Also stress-test Navigation back to Home (`NavHome`) with press+glow+HUD active (`>12` springs)
+        // and verify `Home` blurred glass & pixels never dim over `0..=3000 ms`!
+        let mut ui_h = IndosShellState::new();
+        let mut fb_h = vec![0u32; HANOIP_PANEL_WIDTH * HANOIP_PANEL_HEIGHT];
+        ui_h.last_mono_ms = 5000;
+        let k_h0 = evaluate_shell_refresh(&mut ui_h, true, false, false, false);
+        render_persistent(&mut fb_h, &ui_h, k_h0, 5);
+        execute_ui_action(&mut ui_h, UiAction::OpenScreen(ShellScreen::Settings), true, &mut noop);
+        ui_h.last_mono_ms = 5024;
+        let k_s = evaluate_shell_refresh(&mut ui_h, false, false, false, false);
+        render_persistent(&mut fb_h, &ui_h, k_s, 5);
+        ui_h.motion.on_press((100, 300, 200, 80), 5024, false);
+        ui_h.motion.trigger_hud(crate::ui::motion::HudKind::Volume, 75, 5024, false);
+        execute_ui_action(&mut ui_h, UiAction::NavHome, true, &mut noop);
+
+        let mut home_settled_luma = None;
+        for step in 1..=375u64 {
+            let now = 5024 + step * 8;
+            ui_h.last_mono_ms = now;
+            let k = evaluate_shell_refresh(&mut ui_h, false, false, false, false);
+            render_persistent(&mut fb_h, &ui_h, k, (now / 1000) as u32);
+            if now >= 5024 + 700 {
+                assert_eq!(
+                    ui_h.motion.container_transform(),
+                    (1000, 0, 0, 1000),
+                    "Home return fade/transform must settle to full opacity under spring cap pressure at t={}ms",
+                    now - 5024
+                );
+                let luma = mean_body_luma(&fb_h);
+                if let Some(base) = home_settled_luma {
+                    assert!(
+                        luma.abs_diff(base) <= 1,
+                        "Home FB luminance shifted after returning at t={}ms: base={} now={}",
+                        now - 5024,
+                        base,
+                        luma
+                    );
+                } else {
+                    home_settled_luma = Some(luma);
+                }
+            }
+        }
+        let mut fb_h_fresh = vec![0u32; HANOIP_PANEL_WIDTH * HANOIP_PANEL_HEIGHT];
+        render_persistent(&mut fb_h_fresh, &ui_h, ShellRefreshKind::FullFrame, 8);
+        assert_eq!(
+            mean_body_luma(&fb_h),
+            mean_body_luma(&fb_h_fresh),
+            "Home persistent FB diverged from fresh FullFrame after 3s (stale BACKDROP_SLAB)"
+        );
     }
 }

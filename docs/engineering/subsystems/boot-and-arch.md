@@ -6,7 +6,7 @@
 - **Status:** `ACTIVE — PHYSICALLY VALIDATED (Kryo Core 0) & EMULATOR VERIFIED`
 
 ## Authoritative Source Files & Key Symbols
-- [boot.s](../../../kernel/src/arch/aarch64/boot.s): `_start` (`x0` DTB capture, EL2->EL1 drop, `VBAR_EL1`, `.bss` zeroing, `0x20_0000` load header at `0x8008_0000`).
+- [boot.s](../../../kernel/src/arch/aarch64/boot.s): `_start` (`x0` DTB capture, EL2->EL1 drop, early `SCTLR_EL1.I` L1 I-Cache enable, `VBAR_EL1`, 16-byte `stp` `.bss` zeroing, `0x20_0000` load header at `0x8008_0000`).
 - [main.rs](../../../kernel/src/main.rs): `platform_early_init()`, `kernel_main(dtb_addr)`, `transition_to_higher_half(kernel_root)`, `kernel_main_higher_half(kernel_root)`, `enter_runtime()`.
 - [arch/aarch64/mod.rs](../../../kernel/src/arch/aarch64/mod.rs), [cpu.rs](../../../kernel/src/arch/aarch64/cpu.rs), [errata.rs](../../../kernel/src/arch/aarch64/errata.rs): `CpuFeatures::probe`, `validate_dual_granule_support`, Cortex-A55/A76 TLBI workarounds, `handle_lower_el_sync`, `handle_lower_el_irq`.
 - [drivers/gicv3.rs](../../../kernel/src/drivers/gicv3.rs): `run_readonly_identification`, `activate_gicv3_ns_group1`, `probe_timer_ppi_via_ispendr0`, `arm_verified_timer_and_unmask`, `acknowledge_irq_ns`.

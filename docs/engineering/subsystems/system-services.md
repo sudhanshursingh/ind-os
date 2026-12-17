@@ -16,7 +16,7 @@
 - [services/music.rs](../../../kernel/src/services/music.rs): `scan_indfs_media`, `step_playback`.
 - [services/net.rs](../../../kernel/src/services/net.rs): `NetworkReachability`, `ConnectivitySummary`, `refresh_from_hardware`.
 - [services/pkgmgr.rs](../../../kernel/src/services/pkgmgr.rs): `is_protected_system_path`, `build_signed_repo_ipk`, `verify_ipk_bundle` (SHA-256 + HMAC-SHA256 `.ipk`).
-- [services/screenshot.rs](../../../kernel/src/services/screenshot.rs): `capture_from_pixel_reader`, `capture_from_kernel_surface` (QOI/BMP24 IndFS extents).
+- [services/screenshot.rs](../../../kernel/src/services/screenshot.rs): `capture_from_pixel_reader`, `capture_from_kernel_surface`, `hydrate_preview_from_indfs` (QOI/BMP24 IndFS extents + static `144x328` RGB565 `PREVIEW_SLAB` cache).
 - [services/telephony.rs](../../../kernel/src/services/telephony.rs): `TelephonyHardwareStatus`, `ModemRegStatus`, `SimSlotStatus` (`QMI Voice/NAS/UIM`).
 
 ## Dependencies & Invariants
@@ -25,7 +25,7 @@
 - **Invariants:** Zero `unsafe` (`Rule N-04`), honest fail-closed hardware unavailability (`Rule N-02`), protected OS paths in `pkgmgr.rs`.
 
 ## Tests & Verification
-- **Tier 1/2:** `rustc --edition 2021 --test tools/services_host_test.rs -o /tmp/t_svc && /tmp/t_svc` (`79` checks across services + HALs + IndFS recovery), `python3 ci/check_zero_ambient_authority.py`.
+- **Tier 1/2:** `rustc --edition 2021 --test tools/services_host_test.rs -o /tmp/t_svc && /tmp/t_svc` (`87` checks across services + HALs + IndFS recovery), `python3 ci/check_zero_ambient_authority.py`.
 
 ## Hardware Status & Known Limitations
 - **Host + QEMU IndFS Verified:** Codec/PDU/QOI/HMAC/IndFS logic passes in host tests.
