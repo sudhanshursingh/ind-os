@@ -118,7 +118,15 @@ pub fn begin_shared_power_and_pil(coord: &mut Coordinator) {
             if coord.wlan_bdf_len == 0 {
                 emit_boot_trace("W-IPC P6B: BDF READ...");
                 let mut bdf_buf = WLAN_BDF_SCRATCH.lock();
-                const BDF_CANDIDATES: [&str; 3] = ["bdwlan_hanoip_ipa.bin", "bdwlan.bin", "bdwlan_hanoip.bin"];
+                const BDF_CANDIDATES: [&str; 7] = [
+                    "bdwlan_hanoip_ipa.bin",
+                    "bdwlan.bin",
+                    "bdwlan_hanoip.bin",
+                    "bdwlan.elf",
+                    "bdwlan.b20",
+                    "bdwlan.b10",
+                    "bdwlan20.bin",
+                ];
                 if use_ext4 {
                     if let Ok((vol, dir_ino)) = ext4_ro::open_image_directory(&mut reader) {
                         for &cand in &BDF_CANDIDATES {
@@ -330,7 +338,7 @@ pub fn step_modem_pil_once(coord: &mut Coordinator) -> bool {
         segments_loaded: sess.loaded_segs,
         bytes_loaded: sess.loaded_bytes,
     });
-    for sub_idx in 0..4usize {
+    for sub_idx in 0..8usize {
         if sub_idx > 0
             && !matches!(
                 sess.phase_diag_label(),
@@ -596,8 +604,13 @@ pub fn step_wireless_bringup_tick(coord: &mut Coordinator) -> bool {
         changed = true;
     }
 
-    if matches!(coord.qrtr.wlfw.stage, WlfwClientStage::Error(_)) {
-        coord.wifi_bringup_active = false;
+    if coord.qrtr.wlfw.stage.is_ready() {
+        coord.wlfw_recovery_attempts = 0;
+    } else if matches!(coord.qrtr.wlfw.stage, WlfwClientStage::Error(_)) {
+        coord.wlfw_recovery_attempts = coord.wlfw_recovery_attempts.saturating_add(1);
+        if coord.wlfw_recovery_attempts >= 3 {
+            coord.wifi_bringup_active = false;
+        }
         changed = true;
     }
 
@@ -637,6 +650,31 @@ pub fn init_shared_power_and_ipc(coord: &mut Coordinator) {
     }
 }
 
+fn promote_modem_online_if_glink_active(coord: &mut Coordinator) -> bool {
+    if coord.modem_runtime == ModemRuntimeState::PendingSubsystemStart
+        && (coord.ipc.glink_ipcrtr_open || coord.glink_client.rx_frames > 0)
+    {
+        coord.modem_runtime = ModemRuntimeState::ModemOnline;
+        coord.ipc.stage = ModemWlanStage::ModemOnlineWaitingGlink;
+        coord.snap.modem_boot_action_label = "ONLINE (GLINK ACTIVE)";
+        return true;
+    }
+    false
+}
+
+fn sync_modem_proc_counters(coord: &Coordinator) {
+    let m_code = if coord.qrtr.modem_qmi.sim_slots_present != 0 || coord.qrtr.modem_qmi.nas_ok {
+        2
+    } else if coord.ipc.glink_ipcrtr_open {
+        1
+    } else {
+        0
+    };
+    crate::hal::platform::ramoops::PROC_COUNTERS
+        .modem_stage_code
+        .store(m_code, core::sync::atomic::Ordering::Relaxed);
+}
+
 /// Runs up to `max_polls` steps of SMEM GLINK -> QRTR -> SERVREG -> WLFW handshake.
 /// Returns `true` if channel/service/stage state changed.
 pub fn advance_ipc_step(coord: &mut Coordinator, max_polls: usize, sleep_ms_per_poll: u32) -> bool {
@@ -653,6 +691,12 @@ pub fn advance_ipc_step(coord: &mut Coordinator, max_polls: usize, sleep_ms_per_
     let prev_wlfw = coord.ipc.wlfw_endpoint.online;
     let prev_stage = coord.qrtr.wlfw.stage;
     let prev_servreg = coord.ipc.servreg_wlan_pd_up;
+    let prev_hello = coord.qrtr.hello_received;
+    let prev_new_svcs = coord.qrtr.total_new_servers;
+    let prev_dms = coord.qrtr.modem_qmi.dms_ok;
+    let prev_uim = coord.qrtr.modem_qmi.sim_slots_present;
+    let prev_nas = coord.qrtr.modem_qmi.nas_ok;
+    let prev_loc = coord.qrtr.modem_qmi.loc_fix;
 
     let mut smem_bus = Sm7150SmemBus;
     let poff = coord.ipc.smem.modem_part_offset as usize;
@@ -689,16 +733,14 @@ pub fn advance_ipc_step(coord: &mut Coordinator, max_polls: usize, sleep_ms_per_
             coord.qrtr = qrtr;
             coord.ipc = ipc;
             coord.ipc.glink_ipcrtr_open = coord.glink_client.is_channel_open();
+            let _ = promote_modem_online_if_glink_active(coord);
             if coord.glink_client.tx_frames != tx_before || !coord.ipc.glink_ipcrtr_open {
                 let _ = qcom_ipc::ring_apcs_modem_glink_doorbell();
             }
             if matches!(rx_res, Err(qcom_ipc::IpcError::GlinkRemoteRestart) | Err(qcom_ipc::IpcError::InvalidFrame)) {
                 let _ = pipe.recover_stale_pipes(&mut smem_bus);
                 coord.glink_client.reset_after_remote_restart();
-                coord.qrtr.hello_sent = false;
-                coord.qrtr.hello_received = false;
-                coord.qrtr.lookups_sent = false;
-                coord.qrtr.post_hello_sync_done = false;
+                coord.qrtr.reset_ctrl_sync();
                 coord.ipc.glink_ipcrtr_open = false;
                 break;
             }
@@ -711,17 +753,35 @@ pub fn advance_ipc_step(coord: &mut Coordinator, max_polls: usize, sleep_ms_per_
         }
         coord.glink_pipe = Some(pipe);
     }
+    sync_modem_proc_counters(coord);
     coord.ipc.glink_ipcrtr_open != prev_open
         || coord.ipc.wlfw_endpoint.online != prev_wlfw
         || coord.qrtr.wlfw.stage != prev_stage
         || coord.ipc.servreg_wlan_pd_up != prev_servreg
+        || coord.qrtr.hello_received != prev_hello
+        || coord.qrtr.total_new_servers != prev_new_svcs
+        || coord.qrtr.modem_qmi.dms_ok != prev_dms
+        || coord.qrtr.modem_qmi.sim_slots_present != prev_uim
+        || coord.qrtr.modem_qmi.nas_ok != prev_nas
+        || coord.qrtr.modem_qmi.loc_fix != prev_loc
 }
 
 pub fn step_modem_qmi_poll(coord: &mut Coordinator) -> bool {
+    step_modem_qmi_poll_at(coord, 0)
+}
+
+pub fn step_modem_qmi_poll_at(coord: &mut Coordinator, now_ms: u64) -> bool {
+    let _ = promote_modem_online_if_glink_active(coord);
     if !coord.ipc.smem.valid
         || !coord.ipc.smem.modem_partition_found
-        || coord.modem_runtime != ModemRuntimeState::ModemOnline
+        || !matches!(
+            coord.modem_runtime,
+            ModemRuntimeState::ModemOnline | ModemRuntimeState::PendingSubsystemStart
+        )
     {
+        crate::hal::platform::ramoops::PROC_COUNTERS
+            .modem_stage_code
+            .store(0, core::sync::atomic::Ordering::Relaxed);
         return false;
     }
     let mut smem_bus = Sm7150SmemBus;
@@ -740,15 +800,26 @@ pub fn step_modem_qmi_poll(coord: &mut Coordinator) -> bool {
     let Some(mut pipe) = coord.glink_pipe else {
         return false;
     };
+    let prev_open = coord.ipc.glink_ipcrtr_open;
+    let prev_svcs = coord.qrtr.online_service_count();
+    let prev_new = coord.qrtr.total_new_servers;
+    let prev_dms = coord.qrtr.modem_qmi.dms_ok;
     let prev_loc = coord.qrtr.modem_qmi.loc_fix;
     let prev_reg = coord.qrtr.modem_qmi.nas_reg_state;
     let prev_rssi = coord.qrtr.modem_qmi.nas_rssi_dbm;
     let prev_sim = coord.qrtr.modem_qmi.sim_slots_present;
+    let prev_imei = coord.qrtr.modem_qmi.dms_imei_len;
 
     let tx_before = coord.glink_client.tx_frames;
+    if !coord.glink_client.is_channel_open() || !coord.qrtr.hello_sent {
+        let _ = coord.glink_client.step_handshake(&mut smem_bus, &mut pipe);
+        if coord.glink_client.is_channel_open() {
+            let _ = coord.qrtr.step_tx(&mut smem_bus, &mut coord.glink_client, &mut pipe, &coord.ipc);
+        }
+    }
     let _ = coord
         .qrtr
-        .step_modem_telemetry_tx(&mut smem_bus, &mut coord.glink_client, &mut pipe);
+        .step_modem_telemetry_tx_at(&mut smem_bus, &mut coord.glink_client, &mut pipe, now_ms);
     let mut glink = coord.glink_client.clone();
     let mut qrtr = coord.qrtr.clone();
     let mut ipc = coord.ipc;
@@ -759,7 +830,8 @@ pub fn step_modem_qmi_poll(coord: &mut Coordinator) -> bool {
     coord.qrtr = qrtr;
     coord.ipc = ipc;
     coord.ipc.glink_ipcrtr_open = coord.glink_client.is_channel_open();
-    if coord.glink_client.tx_frames != tx_before {
+    let promoted = promote_modem_online_if_glink_active(coord);
+    if coord.glink_client.tx_frames != tx_before || !coord.ipc.glink_ipcrtr_open {
         let _ = qcom_ipc::ring_apcs_modem_glink_doorbell();
     }
     if matches!(
@@ -768,11 +840,19 @@ pub fn step_modem_qmi_poll(coord: &mut Coordinator) -> bool {
     ) {
         let _ = pipe.recover_stale_pipes(&mut smem_bus);
         coord.glink_client.reset_after_remote_restart();
+        coord.qrtr.reset_ctrl_sync();
         coord.ipc.glink_ipcrtr_open = false;
     }
     coord.glink_pipe = Some(pipe);
-    coord.qrtr.modem_qmi.loc_fix != prev_loc
+    sync_modem_proc_counters(coord);
+    promoted
+        || coord.ipc.glink_ipcrtr_open != prev_open
+        || coord.qrtr.online_service_count() != prev_svcs
+        || coord.qrtr.total_new_servers != prev_new
+        || coord.qrtr.modem_qmi.dms_ok != prev_dms
+        || coord.qrtr.modem_qmi.loc_fix != prev_loc
         || coord.qrtr.modem_qmi.nas_reg_state != prev_reg
         || coord.qrtr.modem_qmi.nas_rssi_dbm != prev_rssi
         || coord.qrtr.modem_qmi.sim_slots_present != prev_sim
+        || coord.qrtr.modem_qmi.dms_imei_len != prev_imei
 }

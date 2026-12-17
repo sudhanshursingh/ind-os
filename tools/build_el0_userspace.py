@@ -13,6 +13,19 @@ INDBIN_MAGIC = b"INDB"
 INDBIN_VERSION = 1
 USER_TEXT_VADDR = 0x0040_0000
 STACK_SIZE = 131072  # 128 KiB stack
+CRC32C_POLYNOMIAL = 0x82F6_3B78
+
+
+def crc32c(data: bytes) -> int:
+    crc = 0xFFFF_FFFF
+    for b in data:
+        crc ^= b
+        for _ in range(8):
+            if crc & 1:
+                crc = (crc >> 1) ^ CRC32C_POLYNOMIAL
+            else:
+                crc >>= 1
+    return crc ^ 0xFFFF_FFFF
 
 EL0_TARGETS = [
     ("indus-testsuite", "testsuite", "testsuite.indbin"),
@@ -78,7 +91,7 @@ def package_indbin(repo_root: str, elf_rel_path: str, out_name: str):
     text_offset = header_size
     data_offset = text_offset + len(text_payload)
 
-    header = struct.pack(
+    header_zero = struct.pack(
         "<4sIQQQQQQQQII",
         INDBIN_MAGIC,
         INDBIN_VERSION,
@@ -93,6 +106,9 @@ def package_indbin(repo_root: str, elf_rel_path: str, out_name: str):
         1,  # AArch64
         0,
     )
+    assert len(header_zero) == header_size
+    checksum = crc32c(header_zero + text_payload + data_payload)
+    header = header_zero[:76] + struct.pack("<I", checksum)
     assert len(header) == header_size
 
     out_dir = os.path.join(repo_root, "target/el0")

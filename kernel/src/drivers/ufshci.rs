@@ -22,8 +22,9 @@ pub const UFS_POLL_LIMIT: usize = 200_000;
 pub const UFS_DMA_OFF_UTRL: usize = 0x0000; // 32 * 32 B = 1024 B (1 KiB aligned)
 pub const UFS_DMA_OFF_UTMRL: usize = 0x0400; // 8 * 80 B = 640 B (1 KiB aligned)
 pub const UFS_DMA_OFF_UCD: usize = 0x0800; // 128 B aligned Command/Response UPIU + PRDT
-pub const UFS_DMA_OFF_BOUNCE: usize = 0x1000; // 4096 B page-aligned data bounce buffer
-pub const UFS_DMA_ARENA_SPAN: usize = 0x2000; // Fits cleanly in one 16 KiB frame
+pub const UFS_DMA_OFF_BOUNCE: usize = 0x1000; // 4096 B page-aligned data bounce buffer (12 KiB = 3 blocks)
+pub const UFS_DMA_BOUNCE_BLOCKS: usize = 3; // Max 4 KiB blocks per SCSI transfer within one 16 KiB frame
+pub const UFS_DMA_ARENA_SPAN: usize = 0x2000; // Minimum 8 KiB (1 block); 16 KiB frame yields 3 bounce blocks
 
 // ============================================================================
 // JEDEC UFSHCI Register Offsets (ufs_mem @ 0x01D8_4000)
@@ -157,6 +158,18 @@ pub const UFS_DESC_IDN_DEVICE: u8 = 0x00;
 pub const UFS_DESC_IDN_CONFIGURATION: u8 = 0x01;
 pub const UFS_DESC_IDN_UNIT: u8 = 0x02;
 pub const UFS_DESC_IDN_GEOMETRY: u8 = 0x07;
+pub const UFS_DESC_IDN_HEALTH: u8 = 0x09;
+
+// Task Management Functions (JESD220 §10.7.7)
+pub const UFS_TM_ABORT_TASK: u8 = 0x01;
+pub const UFS_TM_ABORT_TASK_SET: u8 = 0x02;
+pub const UFS_TM_CLEAR_TASK_SET: u8 = 0x04;
+pub const UFS_TM_LOGICAL_UNIT_RESET: u8 = 0x08;
+pub const UFS_TM_QUERY_TASK: u8 = 0x80;
+pub const UPIU_OP_TASK_MGMT_RSP: u8 = 0x24;
+
+// SCSI Service Actions
+pub const SCSI_SA_READ_CAPACITY_16: u8 = 0x10;
 
 // SCSI Opcodes (SBC / SPC)
 pub const SCSI_OP_TEST_UNIT_READY: u8 = 0x00;
@@ -1048,6 +1061,217 @@ pub fn cdb_inquiry(alloc_len: u8) -> [u8; 16] {
     cdb
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScsiSenseInfo {
+    pub response_code: u8,
+    pub sense_key: u8,
+    pub asc: u8,
+    pub ascq: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UfsDeviceDescriptor {
+    pub b_length: u8,
+    pub b_number_lu: u8,
+    pub b_number_wlu: u8,
+    pub b_device_sub_class: u8,
+    pub w_spec_version: u16,
+    pub w_manufacturer_id: u16,
+    pub i_manufacturer_name: u8,
+    pub i_product_name: u8,
+    pub d_ext_ufs_features_support: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UfsGeometryDescriptor {
+    pub b_length: u8,
+    pub q_raw_device_capacity_512b: u64,
+    pub b_max_number_lu: u8,
+    pub d_segment_size: u32,
+    pub b_allocation_unit_size: u8,
+}
+
+impl UfsGeometryDescriptor {
+    #[inline]
+    pub const fn raw_device_bytes(&self) -> u64 {
+        self.q_raw_device_capacity_512b.saturating_mul(512)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UfsUnitDescriptor {
+    pub lun: u8,
+    pub b_lu_enable: u8,
+    pub b_boot_lun_id: u8,
+    pub b_lu_write_protect: u8,
+    pub b_logical_block_size: u8,
+    pub q_logical_block_count: u64,
+    pub b_provisioning_type: u8,
+}
+
+impl UfsUnitDescriptor {
+    #[inline]
+    pub const fn is_enabled(&self) -> bool {
+        self.b_lu_enable != 0
+    }
+
+    #[inline]
+    pub const fn block_size_bytes(&self) -> u32 {
+        if self.b_logical_block_size >= 9 && self.b_logical_block_size <= 16 {
+            1u32 << (self.b_logical_block_size as u32)
+        } else {
+            4096
+        }
+    }
+
+    #[inline]
+    pub const fn total_bytes(&self) -> u64 {
+        self.q_logical_block_count.saturating_mul(self.block_size_bytes() as u64)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UfsHealthDescriptor {
+    pub b_length: u8,
+    pub b_pre_eol_info: u8,
+    pub b_device_life_time_est_a: u8,
+    pub b_device_life_time_est_b: u8,
+}
+
+pub fn cdb_read_capacity_16() -> [u8; 16] {
+    let mut cdb = [0u8; 16];
+    cdb[0] = SCSI_OP_SERVICE_ACTION_IN_16;
+    cdb[1] = SCSI_SA_READ_CAPACITY_16;
+    cdb[13] = 32; // Allocation length
+    cdb
+}
+
+pub fn cdb_request_sense() -> [u8; 16] {
+    let mut cdb = [0u8; 16];
+    cdb[0] = SCSI_OP_REQUEST_SENSE;
+    cdb[4] = 18;
+    cdb
+}
+
+pub fn parse_read_capacity_16(buf: &[u8]) -> Result<UfsCapacityInfo, UfsError> {
+    if buf.len() < 12 {
+        return Err(UfsError::InvalidResponse);
+    }
+    let last_lba = u64::from_be_bytes(buf[0..8].try_into().map_err(|_| UfsError::InvalidResponse)?);
+    let blk_sz = u32::from_be_bytes([buf[8], buf[9], buf[10], buf[11]]);
+    if blk_sz == 0 {
+        return Err(UfsError::InvalidResponse);
+    }
+    let count = last_lba.saturating_add(1);
+    Ok(UfsCapacityInfo {
+        block_count: count,
+        block_size: blk_sz,
+        total_bytes: count.saturating_mul(blk_sz as u64),
+    })
+}
+
+pub fn parse_upiu_sense(resp_full: &[u8]) -> Option<ScsiSenseInfo> {
+    if resp_full.len() < 48 {
+        return None;
+    }
+    let sense_len = u16::from_be_bytes([resp_full[32], resp_full[33]]) as usize;
+    if sense_len < 14 || 34 + sense_len > resp_full.len() {
+        return None;
+    }
+    let s = &resp_full[34..34 + sense_len];
+    let code = s[0] & 0x7F;
+    if code == 0x72 || code == 0x73 {
+        Some(ScsiSenseInfo {
+            response_code: code,
+            sense_key: s[1] & 0x0F,
+            asc: s[2],
+            ascq: s[3],
+        })
+    } else {
+        Some(ScsiSenseInfo {
+            response_code: code,
+            sense_key: s[2] & 0x0F,
+            asc: s[12],
+            ascq: s[13],
+        })
+    }
+}
+
+pub fn parse_device_descriptor(desc: &[u8]) -> Result<UfsDeviceDescriptor, UfsError> {
+    if desc.len() < 0x1A || desc[1] != UFS_DESC_IDN_DEVICE {
+        return Err(UfsError::InvalidResponse);
+    }
+    let ext = if desc.len() >= 0x53 {
+        u32::from_be_bytes([desc[0x4F], desc[0x50], desc[0x51], desc[0x52]])
+    } else {
+        0
+    };
+    Ok(UfsDeviceDescriptor {
+        b_length: desc[0],
+        b_number_lu: desc[0x06],
+        b_number_wlu: desc[0x07],
+        b_device_sub_class: desc[0x05],
+        w_spec_version: u16::from_be_bytes([desc[0x10], desc[0x11]]),
+        w_manufacturer_id: u16::from_be_bytes([desc[0x18], desc[0x19]]),
+        i_manufacturer_name: desc[0x14],
+        i_product_name: desc[0x15],
+        d_ext_ufs_features_support: ext,
+    })
+}
+
+pub fn parse_geometry_descriptor(desc: &[u8]) -> Result<UfsGeometryDescriptor, UfsError> {
+    if desc.len() < 0x10 || desc[1] != UFS_DESC_IDN_GEOMETRY {
+        return Err(UfsError::InvalidResponse);
+    }
+    let raw_cap = u64::from_be_bytes([
+        desc[0x04], desc[0x05], desc[0x06], desc[0x07], desc[0x08], desc[0x09], desc[0x0A], desc[0x0B],
+    ]);
+    let seg_sz = if desc.len() >= 0x11 {
+        u32::from_be_bytes([desc[0x0D], desc[0x0E], desc[0x0F], desc[0x10]])
+    } else {
+        0
+    };
+    let alloc_unit = if desc.len() > 0x11 { desc[0x11] } else { 0 };
+    Ok(UfsGeometryDescriptor {
+        b_length: desc[0],
+        q_raw_device_capacity_512b: raw_cap,
+        b_max_number_lu: desc[0x0C],
+        d_segment_size: seg_sz,
+        b_allocation_unit_size: alloc_unit,
+    })
+}
+
+pub fn parse_unit_descriptor(lun: u8, desc: &[u8]) -> Result<UfsUnitDescriptor, UfsError> {
+    if desc.len() < 0x13 || desc[1] != UFS_DESC_IDN_UNIT {
+        return Err(UfsError::InvalidResponse);
+    }
+    let blk_cnt = u64::from_be_bytes([
+        desc[0x0B], desc[0x0C], desc[0x0D], desc[0x0E], desc[0x0F], desc[0x10], desc[0x11], desc[0x12],
+    ]);
+    let prov = if desc.len() > 0x14 { desc[0x14] } else { 0 };
+    Ok(UfsUnitDescriptor {
+        lun,
+        b_lu_enable: desc[0x03],
+        b_boot_lun_id: desc[0x04],
+        b_lu_write_protect: desc[0x05],
+        b_logical_block_size: desc[0x0A],
+        q_logical_block_count: blk_cnt,
+        b_provisioning_type: prov,
+    })
+}
+
+pub fn parse_health_descriptor(desc: &[u8]) -> Result<UfsHealthDescriptor, UfsError> {
+    if desc.len() < 0x06 || desc[1] != UFS_DESC_IDN_HEALTH {
+        return Err(UfsError::InvalidResponse);
+    }
+    Ok(UfsHealthDescriptor {
+        b_length: desc[0],
+        b_pre_eol_info: desc[0x02],
+        b_device_life_time_est_a: desc[0x03],
+        b_device_life_time_est_b: desc[0x04],
+    })
+}
+
 pub fn cdb_read_capacity_10() -> [u8; 16] {
     let mut cdb = [0u8; 16];
     cdb[0] = SCSI_OP_READ_CAPACITY_10;
@@ -1318,6 +1542,7 @@ pub struct UfshciController<B: UfsMmioBus> {
     last_verdict: UfsOwnershipVerdict,
     indos_enabled_hce: bool,
     indos_queues_configured: bool,
+    last_sense: Option<ScsiSenseInfo>,
 }
 
 impl<B: UfsMmioBus> UfshciController<B> {
@@ -1336,7 +1561,13 @@ impl<B: UfsMmioBus> UfshciController<B> {
             last_verdict: UfsOwnershipVerdict::Unverified,
             indos_enabled_hce: false,
             indos_queues_configured: false,
+            last_sense: None,
         }
+    }
+
+    #[inline]
+    pub const fn last_sense(&self) -> Option<ScsiSenseInfo> {
+        self.last_sense
     }
 
     #[inline]
@@ -1689,6 +1920,21 @@ impl<B: UfsMmioBus> UfshciController<B> {
         self.send_uic_command(UIC_CMD_DME_GET, arg1, 0, 0)
     }
 
+    pub fn dme_link_status(&mut self) -> (u32, u32, u32, u32, u32) {
+        (
+            self.dme_get(MIB_PA_ACTIVETXDATALANES, 0).unwrap_or(0),
+            self.dme_get(MIB_PA_ACTIVERXDATALANES, 0).unwrap_or(0),
+            self.dme_get(MIB_PA_TXGEAR, 0).unwrap_or(0),
+            self.dme_get(MIB_PA_RXGEAR, 0).unwrap_or(0),
+            self.dme_get(MIB_PA_PWRMODE, 0).unwrap_or(0),
+        )
+    }
+
+    pub fn hibernate_exit(&mut self) -> Result<(), UfsError> {
+        self.send_uic_command(UIC_CMD_DME_HIBERNATE_EXIT, 0, 0, 0)?;
+        Ok(())
+    }
+
     pub fn link_startup(&mut self) -> Result<(), UfsError> {
         let verdict = self.reverify_live_ownership()?;
         if verdict == UfsOwnershipVerdict::OwnedCleanForSetup {
@@ -1711,16 +1957,14 @@ impl<B: UfsMmioBus> UfshciController<B> {
         Ok(())
     }
 
-    /// Submits a slot-0 UTRD transfer after verifying live ownership and either the strict
-    /// read-only gate or an armed GPT-partition-scoped R/W boundary (`allow_write`).
-    fn submit_slot0_inner(
+    fn submit_slot0_inner_full(
         &mut self,
         cmd_upiu: &[u8; 32],
         prdt_opt: Option<PrdtEntry>,
         data_dir: u32,
         xfer_len: usize,
         allow_write: bool,
-    ) -> Result<[u8; 32], UfsError> {
+    ) -> Result<[u8; 128], UfsError> {
         let verdict = self.reverify_live_ownership()?;
         if !verdict.can_submit_transfers() {
             return Err(UfsError::OwnershipDenied(verdict));
@@ -1807,7 +2051,7 @@ impl<B: UfsMmioBus> UfshciController<B> {
             self.ucd_phys(),
             data_dir,
             (UfsCommandDescriptor::RESP_OFF / 4) as u16,
-            8, // 32 bytes = 8 dwords
+            32, // 128 bytes = 32 dwords (header + Query data segment / SCSI sense data)
             (UfsCommandDescriptor::PRDT_OFF / 4) as u16,
             prdt_entries,
         );
@@ -1858,14 +2102,32 @@ impl<B: UfsMmioBus> UfshciController<B> {
         }
 
         let resp_phys = self.ucd_phys() + UfsCommandDescriptor::RESP_OFF as u64;
-        self.bus.dma_sync_from_device(resp_phys, 32, &bus_cap);
-        let mut resp = [0u8; 32];
+        self.bus.dma_sync_from_device(resp_phys, 128, &bus_cap);
+        let mut resp = [0u8; 128];
         self.bus.dma_read_bytes(resp_phys, &mut resp, &bus_cap);
+
+        if (resp[0] & 0x3F) == UPIU_OP_RESPONSE && resp[7] != 0 {
+            self.last_sense = parse_upiu_sense(&resp);
+        }
 
         if data_dir == UTRD_DD_DEV_TO_SYS && xfer_len > 0 {
             self.bus.dma_sync_from_device(self.bounce_phys(), xfer_len, &bus_cap);
         }
         Ok(resp)
+    }
+
+    fn submit_slot0_inner(
+        &mut self,
+        cmd_upiu: &[u8; 32],
+        prdt_opt: Option<PrdtEntry>,
+        data_dir: u32,
+        xfer_len: usize,
+        allow_write: bool,
+    ) -> Result<[u8; 32], UfsError> {
+        let full = self.submit_slot0_inner_full(cmd_upiu, prdt_opt, data_dir, xfer_len, allow_write)?;
+        let mut head = [0u8; 32];
+        head.copy_from_slice(&full[..32]);
+        Ok(head)
     }
 
     fn submit_slot0_transfer(
@@ -1897,6 +2159,96 @@ impl<B: UfsMmioBus> UfshciController<B> {
             return Err(UfsError::InvalidResponse);
         }
         Ok(resp)
+    }
+
+    pub fn query_read_descriptor_full(&mut self, desc_idn: u8, index: u8, read_len: u16) -> Result<([u8; 96], usize), UfsError> {
+        let req_len = read_len.min(96).max(8);
+        let tag = self.alloc_tag();
+        let cmd = encode_query_read_desc_upiu(tag, desc_idn, index, req_len);
+        let full = self.submit_slot0_inner_full(&cmd, None, UTRD_DD_NO_DATA, 0, false)?;
+        if (full[0] & 0x3F) != UPIU_OP_QUERY_RSP || full[6] != 0 {
+            return Err(UfsError::InvalidResponse);
+        }
+        let data_seg_len = (u16::from_be_bytes([full[10], full[11]]) as usize).min(96);
+        let mut payload = [0u8; 96];
+        if data_seg_len > 0 {
+            payload[..data_seg_len].copy_from_slice(&full[32..32 + data_seg_len]);
+        }
+        Ok((payload, data_seg_len))
+    }
+
+    pub fn read_device_descriptor(&mut self) -> Result<UfsDeviceDescriptor, UfsError> {
+        let (buf, n) = self.query_read_descriptor_full(UFS_DESC_IDN_DEVICE, 0, 0x59)?;
+        parse_device_descriptor(&buf[..n])
+    }
+
+    pub fn read_geometry_descriptor(&mut self) -> Result<UfsGeometryDescriptor, UfsError> {
+        let (buf, n) = self.query_read_descriptor_full(UFS_DESC_IDN_GEOMETRY, 0, 0x48)?;
+        parse_geometry_descriptor(&buf[..n])
+    }
+
+    pub fn read_unit_descriptor(&mut self, lun: u8) -> Result<UfsUnitDescriptor, UfsError> {
+        let (buf, n) = self.query_read_descriptor_full(UFS_DESC_IDN_UNIT, lun, 0x2D)?;
+        parse_unit_descriptor(lun, &buf[..n])
+    }
+
+    pub fn read_health_descriptor(&mut self) -> Result<UfsHealthDescriptor, UfsError> {
+        let (buf, n) = self.query_read_descriptor_full(UFS_DESC_IDN_HEALTH, 0, 0x25)?;
+        parse_health_descriptor(&buf[..n])
+    }
+
+    /// Issues Task Management Request via `UTMRL` Slot 0 (e.g. `UFS_TM_ABORT_TASK`, `UFS_TM_LOGICAL_UNIT_RESET`).
+    pub fn task_mgmt_request(&mut self, lun: u8, tm_func: u8, task_tag: u8) -> Result<u8, UfsError> {
+        let verdict = self.reverify_live_ownership()?;
+        if !verdict.can_submit_transfers() {
+            return Err(UfsError::OwnershipDenied(verdict));
+        }
+        let bus_cap = Self::bus_cap();
+        let mut utmrd = UtmrdDescriptor::zero();
+        // DW0: intr=1 (bit 24)
+        utmrd.words[0] = 1 << 24;
+        // DW2: OCS = INVALID (0x0F)
+        utmrd.words[2] = UTRD_OCS_INVALID as u32;
+        // Request UPIU (8 dwords starting at word 4): Task Mgmt Request (0x04)
+        let tag = self.alloc_tag();
+        let req_w0 = (UPIU_OP_TASK_MGMT_REQ as u32)
+            | ((tm_func as u32) << 8)
+            | ((lun as u32) << 16)
+            | ((tag as u32) << 24);
+        let req_w1 = (lun as u32) | ((task_tag as u32) << 8);
+        utmrd.words[4] = req_w0;
+        utmrd.words[5] = req_w1;
+
+        self.bus
+            .dma_write_bytes(self.utmrl_phys(), unsafe_struct_as_bytes(&utmrd), &bus_cap);
+        self.bus
+            .dma_sync_to_device(self.utmrl_phys(), core::mem::size_of::<UtmrdDescriptor>(), &bus_cap);
+
+        self.bus.write32(REG_IS, IS_UTMRCS, &bus_cap);
+        self.bus.fence(&bus_cap);
+        self.bus.write32(REG_UTMRLDBR, 1 << 0, &bus_cap);
+        self.bus.fence(&bus_cap);
+
+        let mut waited = 0usize;
+        while (self.bus.read32(REG_UTMRLDBR, &bus_cap) & 1) != 0 {
+            let is = self.bus.read32(REG_IS, &bus_cap);
+            if (is & IS_FATAL_ERR_MASK) != 0 {
+                return Err(UfsError::FatalControllerError(is));
+            }
+            waited += 1;
+            if waited >= UFS_POLL_LIMIT {
+                return Err(UfsError::Timeout);
+            }
+        }
+        self.bus.write32(REG_IS, IS_UTMRCS, &bus_cap);
+        self.bus
+            .dma_sync_from_device(self.utmrl_phys(), core::mem::size_of::<UtmrdDescriptor>(), &bus_cap);
+        let mut raw = [0u8; core::mem::size_of::<UtmrdDescriptor>()];
+        self.bus.dma_read_bytes(self.utmrl_phys(), &mut raw, &bus_cap);
+        if raw[8] != UTRD_OCS_SUCCESS {
+            return Err(UfsError::CommandStatusError(raw[8]));
+        }
+        Ok(raw[48 + 4]) // Response parameter / Task Mgmt service response
     }
 
     pub fn scsi_test_unit_ready(&mut self, lun: u8) -> Result<(), UfsError> {
@@ -1938,6 +2290,29 @@ impl<B: UfsMmioBus> UfshciController<B> {
         parse_read_capacity_10(&raw)
     }
 
+    pub fn scsi_read_capacity_16(&mut self, lun: u8) -> Result<UfsCapacityInfo, UfsError> {
+        let tag = self.alloc_tag();
+        let cmd = encode_scsi_cmd_upiu(lun, tag, true, 32, &cdb_read_capacity_16())?;
+        let prdt = PrdtEntry::new(self.bounce_phys(), 32);
+        let resp = self.submit_slot0_transfer(&cmd, Some(prdt), UTRD_DD_DEV_TO_SYS, 32)?;
+        if (resp[0] & 0x3F) != UPIU_OP_RESPONSE || resp[7] != 0 {
+            return Err(UfsError::ScsiCheckCondition(resp[7]));
+        }
+        let mut raw = [0u8; 32];
+        let bus_cap = Self::bus_cap();
+        self.bus.dma_read_bytes(self.bounce_phys(), &mut raw, &bus_cap);
+        parse_read_capacity_16(&raw)
+    }
+
+    /// Reads capacity via `READ CAPACITY(10)` and upgrades to `READ CAPACITY(16)` when 32-bit saturated.
+    pub fn read_capacity_best(&mut self, lun: u8) -> Result<UfsCapacityInfo, UfsError> {
+        match self.scsi_read_capacity_10(lun) {
+            Ok(cap10) if cap10.block_count <= (u32::MAX as u64) => Ok(cap10),
+            Ok(cap10) => self.scsi_read_capacity_16(lun).or(Ok(cap10)),
+            Err(_) => self.scsi_read_capacity_16(lun),
+        }
+    }
+
     pub fn read_block_4k(&mut self, lun: u8, lba: u32, buf: &mut [u8; UFS_BLOCK_SIZE]) -> Result<(), UfsError> {
         let tag = self.alloc_tag();
         let cmd = encode_scsi_cmd_upiu(lun, tag, true, UFS_BLOCK_SIZE as u32, &cdb_read_10(lba, 1))?;
@@ -1948,6 +2323,48 @@ impl<B: UfsMmioBus> UfshciController<B> {
         }
         let bus_cap = Self::bus_cap();
         self.bus.dma_read_bytes(self.bounce_phys(), buf, &bus_cap);
+        Ok(())
+    }
+
+    /// Reads `count` contiguous 4 KiB blocks safely using bounded DMA multi-block chunks (`<= UFS_DMA_BOUNCE_BLOCKS`).
+    pub fn read_blocks_4k(&mut self, lun: u8, start_lba: u32, count: usize, out: &mut [u8]) -> Result<(), UfsError> {
+        let need_bytes = count.checked_mul(UFS_BLOCK_SIZE).ok_or(UfsError::OutOfBounds)?;
+        if out.len() < need_bytes {
+            return Err(UfsError::InvalidAlignment);
+        }
+        if count == 0 {
+            return Ok(());
+        }
+        let mut done = 0usize;
+        while done < count {
+            let chunk = (count - done).min(UFS_DMA_BOUNCE_BLOCKS);
+            let lba = start_lba.checked_add(done as u32).ok_or(UfsError::OutOfBounds)?;
+            let xfer_bytes = chunk * UFS_BLOCK_SIZE;
+            if chunk == 1 {
+                let off = done * UFS_BLOCK_SIZE;
+                let mut tmp = [0u8; UFS_BLOCK_SIZE];
+                self.read_block_4k(lun, lba, &mut tmp)?;
+                out[off..off + UFS_BLOCK_SIZE].copy_from_slice(&tmp);
+            } else {
+                let tag = self.alloc_tag();
+                let cmd = encode_scsi_cmd_upiu(
+                    lun,
+                    tag,
+                    true,
+                    xfer_bytes as u32,
+                    &cdb_read_10(lba, chunk as u16),
+                )?;
+                let prdt = PrdtEntry::new(self.bounce_phys(), xfer_bytes as u32);
+                let resp = self.submit_slot0_transfer(&cmd, Some(prdt), UTRD_DD_DEV_TO_SYS, xfer_bytes)?;
+                if (resp[0] & 0x3F) != UPIU_OP_RESPONSE || resp[7] != 0 {
+                    return Err(UfsError::ScsiCheckCondition(resp[7]));
+                }
+                let bus_cap = Self::bus_cap();
+                let off = done * UFS_BLOCK_SIZE;
+                self.bus.dma_read_bytes(self.bounce_phys(), &mut out[off..off + xfer_bytes], &bus_cap);
+            }
+            done += chunk;
+        }
         Ok(())
     }
 
@@ -2016,6 +2433,63 @@ impl<B: UfsMmioBus> UfshciController<B> {
             return Err(UfsError::ScsiCheckCondition(resp[7]));
         }
         self.successful_writes = self.successful_writes.saturating_add(1);
+        Ok(())
+    }
+
+    /// Writes `count` contiguous 4 KiB blocks inside the armed partition scope (`<= UFS_DMA_BOUNCE_BLOCKS` per CDB).
+    pub fn write_blocks_4k_scoped(
+        &mut self,
+        lun: u8,
+        start_lba: u32,
+        count: usize,
+        data: &[u8],
+    ) -> Result<(), UfsError> {
+        let need_bytes = count.checked_mul(UFS_BLOCK_SIZE).ok_or(UfsError::OutOfBounds)?;
+        if data.len() < need_bytes {
+            return Err(UfsError::InvalidAlignment);
+        }
+        if count == 0 {
+            return Ok(());
+        }
+        if self.write_protected {
+            self.blocked_writes = self.blocked_writes.saturating_add(1);
+            return Err(UfsError::WriteProtected);
+        }
+        let Some((bound_lun, bound_start, bound_blocks)) = self.rw_partition_bounds else {
+            self.blocked_writes = self.blocked_writes.saturating_add(1);
+            return Err(UfsError::WriteProtected);
+        };
+        let end_lba = (start_lba as u64).checked_add(count as u64).ok_or(UfsError::OutOfBounds)?;
+        if lun != bound_lun || (start_lba as u64) < bound_start || end_lba > bound_start.saturating_add(bound_blocks) {
+            self.blocked_writes = self.blocked_writes.saturating_add(1);
+            return Err(UfsError::OutOfBounds);
+        }
+        let mut done = 0usize;
+        while done < count {
+            let chunk = (count - done).min(UFS_DMA_BOUNCE_BLOCKS);
+            let lba = start_lba.checked_add(done as u32).ok_or(UfsError::OutOfBounds)?;
+            let xfer_bytes = chunk * UFS_BLOCK_SIZE;
+            let off = done * UFS_BLOCK_SIZE;
+            let tag = self.alloc_tag();
+            let cmd = encode_scsi_cmd_upiu_checked(
+                lun,
+                tag,
+                false,
+                xfer_bytes as u32,
+                &cdb_write_10(lba, chunk as u16),
+                true,
+            )?;
+            let bus_cap = Self::bus_cap();
+            self.bus
+                .dma_write_bytes(self.bounce_phys(), &data[off..off + xfer_bytes], &bus_cap);
+            let prdt = PrdtEntry::new(self.bounce_phys(), xfer_bytes as u32);
+            let resp = self.submit_slot0_inner(&cmd, Some(prdt), UTRD_DD_SYS_TO_DEV, xfer_bytes, true)?;
+            if (resp[0] & 0x3F) != UPIU_OP_RESPONSE || resp[7] != 0 {
+                return Err(UfsError::ScsiCheckCondition(resp[7]));
+            }
+            self.successful_writes = self.successful_writes.saturating_add(1);
+            done += chunk;
+        }
         Ok(())
     }
 
@@ -2195,9 +2669,11 @@ pub struct GptHeader {
     pub backup_lba: u64,
     pub first_usable_lba: u64,
     pub last_usable_lba: u64,
+    pub disk_guid: [u8; 16],
     pub part_entry_lba: u64,
     pub num_part_entries: u32,
     pub part_entry_size: u32,
+    pub part_array_crc32: u32,
 }
 
 #[inline]
@@ -2231,6 +2707,8 @@ pub fn parse_gpt_header(sector: &[u8; UFS_BLOCK_SIZE]) -> Result<GptHeader, UfsE
     if ieee_crc32(&hdr_copy[..header_size as usize]) != stored_crc {
         return Err(UfsError::InvalidResponse);
     }
+    let mut disk_guid = [0u8; 16];
+    disk_guid.copy_from_slice(&sector[56..72]);
 
     Ok(GptHeader {
         revision: u32::from_le_bytes([sector[8], sector[9], sector[10], sector[11]]),
@@ -2239,16 +2717,20 @@ pub fn parse_gpt_header(sector: &[u8; UFS_BLOCK_SIZE]) -> Result<GptHeader, UfsE
         backup_lba: u64::from_le_bytes(sector[32..40].try_into().unwrap_or([0; 8])),
         first_usable_lba: u64::from_le_bytes(sector[40..48].try_into().unwrap_or([0; 8])),
         last_usable_lba: u64::from_le_bytes(sector[48..56].try_into().unwrap_or([0; 8])),
+        disk_guid,
         part_entry_lba: u64::from_le_bytes(sector[72..80].try_into().unwrap_or([0; 8])),
         num_part_entries: u32::from_le_bytes([sector[80], sector[81], sector[82], sector[83]]),
         part_entry_size: u32::from_le_bytes([sector[84], sector[85], sector[86], sector[87]]),
+        part_array_crc32: u32::from_le_bytes([sector[88], sector[89], sector[90], sector[91]]),
     })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GptPartitionSummary {
+    pub type_guid: [u8; 16],
     pub first_lba: u64,
     pub last_lba: u64,
+    pub attributes: u64,
     pub name_ascii: [u8; 36],
     pub name_len: usize,
 }
@@ -2266,8 +2748,11 @@ pub fn parse_gpt_entry(entry: &[u8]) -> Option<GptPartitionSummary> {
     if entry[0..16].iter().all(|&b| b == 0) {
         return None;
     }
+    let mut type_guid = [0u8; 16];
+    type_guid.copy_from_slice(&entry[0..16]);
     let first_lba = u64::from_le_bytes(entry[32..40].try_into().ok()?);
     let last_lba = u64::from_le_bytes(entry[40..48].try_into().ok()?);
+    let attributes = u64::from_le_bytes(entry[48..56].try_into().ok()?);
     let mut name_ascii = [0u8; 36];
     let mut name_len = 0usize;
     for chunk in entry[56..128].chunks_exact(2) {
@@ -2281,11 +2766,31 @@ pub fn parse_gpt_entry(entry: &[u8]) -> Option<GptPartitionSummary> {
         }
     }
     Some(GptPartitionSummary {
+        type_guid,
         first_lba,
         last_lba,
+        attributes,
         name_ascii,
         name_len,
     })
+}
+
+/// Checks whether any two valid GPT partition intervals overlap `[first_lba..=last_lba]`.
+pub fn gpt_partitions_have_overlap(parts: &[GptPartitionSummary]) -> bool {
+    let mut i = 0;
+    while i < parts.len() {
+        let a = &parts[i];
+        let mut j = i + 1;
+        while j < parts.len() {
+            let b = &parts[j];
+            if a.first_lba <= b.last_lba && b.first_lba <= a.last_lba {
+                return true;
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    false
 }
 
 #[cfg(test)]
@@ -2304,6 +2809,8 @@ mod tests {
         doorbells_rung: u32,
         allow_partition_rw: bool,
         sync_cache_count: u32,
+        tm_requests: u32,
+        mock_blocks: [[u8; UFS_BLOCK_SIZE]; 8],
     }
 
     impl MockUfsBus {
@@ -2319,6 +2826,8 @@ mod tests {
                 doorbells_rung: 0,
                 allow_partition_rw: false,
                 sync_cache_count: 0,
+                tm_requests: 0,
+                mock_blocks: [[0u8; UFS_BLOCK_SIZE]; 8],
             };
             s.regs[REG_CAP / 4] = 0x0100_071F; // 64-bit, 32 UTRD slots, 8 TM slots
             s.regs[REG_VER / 4] = 0x0000_0210; // UFSHCI 2.1
@@ -2472,6 +2981,37 @@ mod tests {
                         self.dma[resp_off] = UPIU_OP_QUERY_RSP;
                         self.dma[resp_off + 3] = tag;
                         self.dma[resp_off + 6] = 0; // Query Response = Success
+                        let idn = self.dma[ucd_off + 13];
+                        if idn == UFS_DESC_IDN_GEOMETRY {
+                            let mut d = [0u8; 0x48];
+                            d[0] = 0x48;
+                            d[1] = UFS_DESC_IDN_GEOMETRY;
+                            d[4..12].copy_from_slice(&250_085_376u64.to_be_bytes());
+                            d[12] = 8;
+                            self.dma[resp_off + 10] = 0;
+                            self.dma[resp_off + 11] = d.len() as u8;
+                            self.dma[resp_off + 32..resp_off + 32 + d.len()].copy_from_slice(&d);
+                        } else if idn == UFS_DESC_IDN_UNIT {
+                            let mut d = [0u8; 0x23];
+                            d[0] = 0x23;
+                            d[1] = UFS_DESC_IDN_UNIT;
+                            d[3] = 1;
+                            d[10] = 12;
+                            d[11..19].copy_from_slice(&31_250_001u64.to_be_bytes());
+                            self.dma[resp_off + 10] = 0;
+                            self.dma[resp_off + 11] = d.len() as u8;
+                            self.dma[resp_off + 32..resp_off + 32 + d.len()].copy_from_slice(&d);
+                        } else if idn == UFS_DESC_IDN_HEALTH {
+                            let mut d = [0u8; 16];
+                            d[0] = 16;
+                            d[1] = UFS_DESC_IDN_HEALTH;
+                            d[2] = 1;
+                            d[3] = 1;
+                            d[4] = 2;
+                            self.dma[resp_off + 10] = 0;
+                            self.dma[resp_off + 11] = 16;
+                            self.dma[resp_off + 32..resp_off + 48].copy_from_slice(&d);
+                        }
                     }
                     UPIU_OP_COMMAND => {
                         let scsi_op = self.dma[ucd_off + 16];
@@ -2495,13 +3035,47 @@ mod tests {
                             let last_lba: u32 = 31_250_000;
                             self.dma[UFS_DMA_OFF_BOUNCE..UFS_DMA_OFF_BOUNCE + 4].copy_from_slice(&last_lba.to_be_bytes());
                             self.dma[UFS_DMA_OFF_BOUNCE + 4..UFS_DMA_OFF_BOUNCE + 8].copy_from_slice(&(UFS_BLOCK_SIZE as u32).to_be_bytes());
+                        } else if scsi_op == SCSI_OP_SERVICE_ACTION_IN_16
+                            && (self.dma[ucd_off + 17] & 0x1F) == SCSI_SA_READ_CAPACITY_16
+                        {
+                            let last_lba: u64 = 31_250_000;
+                            self.dma[UFS_DMA_OFF_BOUNCE..UFS_DMA_OFF_BOUNCE + 8].copy_from_slice(&last_lba.to_be_bytes());
+                            self.dma[UFS_DMA_OFF_BOUNCE + 8..UFS_DMA_OFF_BOUNCE + 12].copy_from_slice(&(UFS_BLOCK_SIZE as u32).to_be_bytes());
                         } else if scsi_op == SCSI_OP_READ_10 {
-                            self.dma[UFS_DMA_OFF_BOUNCE..UFS_DMA_OFF_BOUNCE + UFS_BLOCK_SIZE]
-                                .copy_from_slice(&self.mock_sector0);
+                            let lba = u32::from_be_bytes([
+                                self.dma[ucd_off + 18],
+                                self.dma[ucd_off + 19],
+                                self.dma[ucd_off + 20],
+                                self.dma[ucd_off + 21],
+                            ]);
+                            let cnt = u16::from_be_bytes([self.dma[ucd_off + 23], self.dma[ucd_off + 24]]) as usize;
+                            for i in 0..cnt.min(UFS_DMA_BOUNCE_BLOCKS) {
+                                let off = UFS_DMA_OFF_BOUNCE + i * UFS_BLOCK_SIZE;
+                                if lba >= 2000 && ((lba - 2000) as usize + i) < self.mock_blocks.len() {
+                                    self.dma[off..off + UFS_BLOCK_SIZE]
+                                        .copy_from_slice(&self.mock_blocks[(lba - 2000) as usize + i]);
+                                } else {
+                                    self.dma[off..off + UFS_BLOCK_SIZE].copy_from_slice(&self.mock_sector0);
+                                }
+                            }
                         } else if scsi_op == SCSI_OP_WRITE_10 {
-                            self.mock_sector0.copy_from_slice(
-                                &self.dma[UFS_DMA_OFF_BOUNCE..UFS_DMA_OFF_BOUNCE + UFS_BLOCK_SIZE],
-                            );
+                            let lba = u32::from_be_bytes([
+                                self.dma[ucd_off + 18],
+                                self.dma[ucd_off + 19],
+                                self.dma[ucd_off + 20],
+                                self.dma[ucd_off + 21],
+                            ]);
+                            let cnt = u16::from_be_bytes([self.dma[ucd_off + 23], self.dma[ucd_off + 24]]) as usize;
+                            for i in 0..cnt.min(UFS_DMA_BOUNCE_BLOCKS) {
+                                let off = UFS_DMA_OFF_BOUNCE + i * UFS_BLOCK_SIZE;
+                                if lba >= 2000 && ((lba - 2000) as usize + i) < self.mock_blocks.len() {
+                                    self.mock_blocks[(lba - 2000) as usize + i]
+                                        .copy_from_slice(&self.dma[off..off + UFS_BLOCK_SIZE]);
+                                } else {
+                                    self.mock_sector0
+                                        .copy_from_slice(&self.dma[off..off + UFS_BLOCK_SIZE]);
+                                }
+                            }
                         } else if scsi_op == SCSI_OP_SYNCHRONIZE_CACHE_10 {
                             self.sync_cache_count = self.sync_cache_count.saturating_add(1);
                         }
@@ -2510,6 +3084,14 @@ mod tests {
                 }
                 self.regs[REG_UTRLDBR / 4] = 0;
                 self.regs[REG_IS / 4] |= IS_UTRCS;
+            } else if offset == REG_UTMRLDBR && (val & 1) != 0 {
+                self.tm_requests = self.tm_requests.saturating_add(1);
+                let utm_off = UFS_DMA_OFF_UTMRL;
+                self.dma[utm_off + 8] = UTRD_OCS_SUCCESS;
+                self.dma[utm_off + 48] = 0x25; // TASK MGMT RESPONSE
+                self.dma[utm_off + 60..utm_off + 64].copy_from_slice(&0u32.to_be_bytes());
+                self.regs[REG_UTMRLDBR / 4] = 0;
+                self.regs[REG_IS / 4] |= IS_UTMRCS;
             }
         }
 
@@ -3486,5 +4068,40 @@ mod tests {
         let mut readback = [0u8; UFS_BLOCK_SIZE];
         ctrl.read_block_4k(0, 1005, &mut readback).expect("readback");
         assert_eq!(readback, payload);
+    }
+
+    #[test]
+    fn m7_multiblock_descriptors_rc16_and_tm_abort() {
+        const DMA_BASE: u64 = 0x9000_0000;
+        let mut bus = MockUfsBus::new(DMA_BASE);
+        bus.allow_partition_rw = true;
+        let mut ctrl = UfshciController::new_write_protected(bus, DMA_BASE);
+        ctrl.authorize_ownership(issue_test_capability(DMA_BASE)).expect("auth");
+        ctrl.enable_controller().expect("enable");
+        ctrl.configure_lists().expect("configure");
+        ctrl.arm_partition_write_scope(0, 2000, 64).expect("scope");
+
+        let geom = ctrl.read_geometry_descriptor().expect("geometry");
+        assert_eq!(geom.raw_device_bytes(), 128_043_712_512);
+        let unit = ctrl.read_unit_descriptor(0).expect("unit0");
+        assert_eq!(unit.block_size_bytes(), 4096);
+        let health = ctrl.read_health_descriptor().expect("health");
+        assert_eq!(health.b_pre_eol_info, 1);
+        let rc16 = ctrl.scsi_read_capacity_16(0).expect("rc16");
+        assert_eq!(rc16.block_count, 31_250_001);
+
+        // 5-block transfer (> UFS_DMA_BOUNCE_BLOCKS=3 chunking boundary)
+        let mut payload = [0u8; 5 * UFS_BLOCK_SIZE];
+        for (i, b) in payload.iter_mut().enumerate() {
+            *b = ((i * 5 + 17) & 0xFF) as u8;
+        }
+        ctrl.write_blocks_4k_scoped(0, 2000, 5, &payload).expect("5-blk write");
+        let mut rb = [0u8; 5 * UFS_BLOCK_SIZE];
+        ctrl.read_blocks_4k(0, 2000, 5, &mut rb).expect("5-blk read");
+        assert_eq!(rb, payload);
+
+        let tm_resp = ctrl.task_mgmt_request(0, UFS_TM_ABORT_TASK, 0).expect("tm abort");
+        assert_eq!(tm_resp, 0);
+        assert_eq!(ctrl.bus.tm_requests, 1);
     }
 }

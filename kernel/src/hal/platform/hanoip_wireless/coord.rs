@@ -116,10 +116,15 @@ pub struct Coordinator {
     pub pil_cur_ext4: Option<(u16, ext4_ro::Ext4FileCursor)>,
     pub wifi_bringup_active: bool,
     pub wifi_bringup_started_ms: Option<u64>,
+    pub wifi_last_progress_ms: Option<u64>,
+    pub wifi_last_progress_sig: (u64, u32, u32, usize),
+    pub wlfw_recovery_attempts: u8,
     pub wifi_radio_init_started: bool,
     pub wifi_connect_job: WifiConnectJob,
     pub bt_bringup_pending: bool,
     pub bt_bringup_started_ms: Option<u64>,
+    pub bt_last_progress_ms: Option<u64>,
+    pub bt_last_progress_sig: (u8, usize, usize, u8),
     pub bt_async_phase: BtAsyncPhase,
     pub bt_scan_pending: bool,
     pub bt_scan_done: Option<Result<usize, &'static str>>,
@@ -181,10 +186,15 @@ impl Coordinator {
             pil_cur_ext4: None,
             wifi_bringup_active: false,
             wifi_bringup_started_ms: None,
+            wifi_last_progress_ms: None,
+            wifi_last_progress_sig: (0, 0, 0, 0),
+            wlfw_recovery_attempts: 0,
             wifi_radio_init_started: false,
             wifi_connect_job: WifiConnectJob::empty(),
             bt_bringup_pending: false,
             bt_bringup_started_ms: None,
+            bt_last_progress_ms: None,
+            bt_last_progress_sig: (0, 0, 0, 0),
             bt_async_phase: BtAsyncPhase::Idle,
             bt_scan_pending: false,
             bt_scan_done: None,
@@ -418,12 +428,20 @@ impl Coordinator {
         self.snap.pil_meta_diag = qcom_ipc::last_pil_meta_diag();
         self.snap.pil_gcc_diag = qcom_ipc::last_pil_gcc_diag();
         self.snap.pil_ipc_diag = qcom_ipc::last_pil_ipc_diag();
+        let remote_intents_cnt = self
+            .glink_client
+            .remote_intents
+            .iter()
+            .filter(|i| i.active)
+            .count() as u32;
         self.snap.w_ipc_diag_tuple = (
             self.glink_client.rx_frames,
+            self.glink_client.tx_frames,
             (self.qrtr.hello_received as u32)
-                | ((self.qrtr.online_service_count() as u32) << 8),
+                | (((self.qrtr.online_service_count() as u32) & 0xFF) << 8)
+                | ((remote_intents_cnt & 0xFF) << 16)
+                | (((self.qrtr.post_hello_mask as u32) & 0xFF) << 24),
             self.qrtr.total_new_servers,
-            self.snap.pil_ipc_diag,
         );
         self.snap.smem_diag_label = self.smem_diag_label;
         let ord = core::sync::atomic::Ordering::Acquire;

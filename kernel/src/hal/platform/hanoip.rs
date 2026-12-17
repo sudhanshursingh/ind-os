@@ -395,7 +395,7 @@ pub fn verify_sp73_kernel_core() -> Sp73KernelCoreReport {
     }
 
     {
-        let g = crate::drivers::GICV3_REPORT.lock();
+        let g = crate::drivers::GICV3_REPORT.lock_irqsave();
         rep.gic_active = g.activated && g.gicr_wake_ok;
     }
     rep.timer_live = crate::interrupts::get_ticks() > 0 || crate::drivers::is_irq_dispatch_ready();
@@ -712,6 +712,7 @@ pub fn psci_reboot_bootloader() -> ! {
 pub struct HanoipHwFlags {
     pub hw_enabled: bool,
     pub vsync_double_buf: bool,
+    pub dfps_hw_switch: bool,
     pub touch_precision: bool,
     pub touch_debug_overlay: bool,
     pub realtime_statusbar: bool,
@@ -730,6 +731,7 @@ impl HanoipHwFlags {
         Self {
             hw_enabled: on,
             vsync_double_buf: on,
+            dfps_hw_switch: false,
             touch_precision: on,
             touch_debug_overlay: false,
             realtime_statusbar: true,

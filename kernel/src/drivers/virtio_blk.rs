@@ -578,7 +578,8 @@ impl BlockDevice for VirtioMmioBlk {
 }
 
 /// Global VirtIO-MMIO block device driver protected by kernel spinlock.
-pub static VIRTIO_BLK_DEVICE: Spinlock<VirtioMmioBlk> = Spinlock::new(VirtioMmioBlk::new());
+pub static VIRTIO_BLK_DEVICE: Spinlock<VirtioMmioBlk> =
+    Spinlock::new_ranked(VirtioMmioBlk::new(), crate::sync::LockRank::Storage, false);
 
 /// Probes and returns live VirtIO block device telemetry (initializes if uninitialized).
 pub fn init_virtio_blk() -> Result<VirtioBlkInfo, &'static str> {

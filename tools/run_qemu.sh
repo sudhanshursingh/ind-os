@@ -19,6 +19,8 @@ LOG_PATH=""
 META_PATH=""
 TIMEOUT_SECS=15
 SMP_CORES=1
+MEM_SIZE="512M"
+MACHINE_SPEC="virt,gic-version=2"
 ALLOW_BIN_FALLBACK=1
 CHECK_ONLY=0
 EXTRA_ARGS=()
@@ -47,6 +49,14 @@ while [[ $# -gt 0 ]]; do
             ;;
         -s|--smp)
             SMP_CORES="$2"
+            shift 2
+            ;;
+        -M|--machine)
+            MACHINE_SPEC="$2"
+            shift 2
+            ;;
+        --mem)
+            MEM_SIZE="$2"
             shift 2
             ;;
         --no-bin-fallback)
@@ -261,10 +271,10 @@ fi
 
 QEMU_CMD=(
     "${QEMU_PREFIX[@]}"
-    -machine virt,gic-version=2
+    -machine "$MACHINE_SPEC"
     -cpu cortex-a76
     -smp "$SMP_CORES"
-    -m 512M
+    -m "$MEM_SIZE"
     -nographic
     -monitor none
     -serial stdio

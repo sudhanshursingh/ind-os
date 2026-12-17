@@ -63,9 +63,12 @@ pub struct ModemCommsSnapshot {
     pub uim_qmi_online: bool,
     pub sim_slots_present: u8,
     pub nas_reg_state: u8,
+    pub nas_rat_label: &'static str,
     pub nas_rssi_dbm: Option<i16>,
     pub dms_rev: [u8; 48],
     pub dms_rev_len: u8,
+    pub dms_imei: [u8; 20],
+    pub dms_imei_len: u8,
 }
 
 #[cfg(not(test))]
@@ -80,9 +83,12 @@ pub fn modem_comms_snapshot() -> ModemCommsSnapshot {
         uim_qmi_online: m.uim_ok,
         sim_slots_present: m.sim_slots_present,
         nas_reg_state: m.nas_reg_state,
+        nas_rat_label: m.rat_label(),
         nas_rssi_dbm: m.nas_rssi_dbm,
         dms_rev: m.dms_rev,
         dms_rev_len: m.dms_rev_len,
+        dms_imei: m.dms_imei,
+        dms_imei_len: m.dms_imei_len,
     }
 }
 
@@ -96,9 +102,12 @@ pub fn modem_comms_snapshot() -> ModemCommsSnapshot {
         uim_qmi_online: false,
         sim_slots_present: 0,
         nas_reg_state: 0,
+        nas_rat_label: "",
         nas_rssi_dbm: None,
         dms_rev: [0; 48],
         dms_rev_len: 0,
+        dms_imei: [0; 20],
+        dms_imei_len: 0,
     }
 }
 
@@ -145,8 +154,16 @@ pub fn wireless_snapshot() -> WirelessRuntimeSnapshot {
 
 #[cfg(not(test))]
 pub fn poll_modem_qmi_step() -> bool {
+    poll_modem_qmi_step_at(0)
+}
+
+#[cfg(not(test))]
+pub fn poll_modem_qmi_step_at(now_ms: u64) -> bool {
+    if !crate::hal::platform::hanoip::hanoip_hw_flags().qmi_modem_poll {
+        return false;
+    }
     let mut coord = target_rt::HANOIP_WIRELESS.lock();
-    let changed = target_rt::step_modem_qmi_poll(&mut coord);
+    let changed = target_rt::step_modem_qmi_poll_at(&mut coord, now_ms);
     if changed {
         coord.refresh_snapshot();
     }
@@ -155,6 +172,11 @@ pub fn poll_modem_qmi_step() -> bool {
 
 #[cfg(test)]
 pub fn poll_modem_qmi_step() -> bool {
+    false
+}
+
+#[cfg(test)]
+pub fn poll_modem_qmi_step_at(_now_ms: u64) -> bool {
     false
 }
 

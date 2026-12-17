@@ -13,13 +13,14 @@ pub use irq_broker::{IrqBroker, IrqState, IrqSubscription, MAX_IRQS};
 pub use protocol::{DriverMessage, DriverOp, DriverStatus};
 pub use reference::{FramebufferDriver, InputDriver, InputEvent, InputEventType, VirtioBlkDriver, VirtioNetDriver};
 
-use crate::sync::Spinlock;
+use crate::sync::{LockRank, Spinlock};
 
 /// Global Device Manager singleton
 pub static DEVICE_MANAGER: Spinlock<DeviceManager> = Spinlock::new(DeviceManager::new());
 
-/// Global IRQ Broker singleton
-pub static IRQ_BROKER: Spinlock<IrqBroker> = Spinlock::new(IrqBroker::new());
+/// Global IRQ Broker singleton (IRQ-shared, rank-ordered before IPC registries)
+pub static IRQ_BROKER: Spinlock<IrqBroker> =
+    Spinlock::new_ranked(IrqBroker::new(), LockRank::IrqBroker, true);
 
 /// Global DMA Broker singleton
 pub static DMA_BROKER: Spinlock<DmaBroker> = Spinlock::new(DmaBroker::new());

@@ -13,14 +13,16 @@ pub mod ufs_queue_lifecycle;
 pub mod usb_dwc3;
 pub mod virtio_blk;
 pub mod wcn3990_bt;
+pub mod bt_obex;
 pub mod wcn3990_wifi;
 pub mod wifi_net;
 
 pub use gicv2::{GicV2, GIC, SPURIOUS_IRQ};
 pub use gicv3::{
     activate_gicv3_ns_group1, acknowledge_irq_ns, active_timer_irq, arm_verified_timer_and_unmask,
-    disable_irq_lockfree, end_of_interrupt_ns, is_irq_dispatch_ready,
-    probe_timer_ppi_via_ispendr0, GicIdentVerdict, GICV3_REPORT,
+    classify_icc_sre_access, disable_irq_lockfree, end_of_interrupt_ns, is_gicv3_dtb_mode,
+    is_irq_dispatch_ready, probe_cpu_preflight, probe_timer_ppi_via_ispendr0, set_gicv3_dtb_mode,
+    CpuGicPreflight, GicIdentVerdict, GICV3_REPORT,
 };
 pub use pl011::Pl011Uart;
 pub use timer::{TIMER_IRQ, DEFAULT_TICK_HZ};

@@ -70,6 +70,17 @@ impl CallPhase {
         )
     }
 
+    /// True when a call exists in any setup, ringing, active, or held phase that can be hung up or rejected.
+    pub const fn can_hangup(self) -> bool {
+        self.is_in_call()
+    }
+
+    /// True only when an interactive voice media path is active (`Active` or `Holding`).
+    /// Outgoing `Dialing`/`Alerting`, unanswered `Incoming`, `Idle`, `Ended`, and `FailedHardware` cannot be muted.
+    pub const fn can_mute(self) -> bool {
+        matches!(self, Self::Active | Self::Holding)
+    }
+
     pub const fn label(self) -> &'static str {
         match self {
             Self::Idle => "Idle",
@@ -116,6 +127,9 @@ pub struct TelephonyHardwareStatus {
     pub signal_dbm: Option<i16>,
     pub baseband_rev: [u8; 32],
     pub baseband_rev_len: u8,
+    pub imei: [u8; 20],
+    pub imei_len: u8,
+    pub rat_label: &'static str,
     pub active_call_id: u8,
     pub active_phase: CallPhase,
     pub muted: bool,
@@ -134,6 +148,9 @@ impl TelephonyHardwareStatus {
             signal_dbm: None,
             baseband_rev: [0; 32],
             baseband_rev_len: 0,
+            imei: [0; 20],
+            imei_len: 0,
+            rat_label: "",
             active_call_id: 0,
             active_phase: CallPhase::Idle,
             muted: false,
@@ -144,6 +161,13 @@ impl TelephonyHardwareStatus {
     pub fn baseband_str(&self) -> &str {
         core::str::from_utf8(
             &self.baseband_rev[..(self.baseband_rev_len as usize).min(self.baseband_rev.len())],
+        )
+        .unwrap_or("")
+    }
+
+    pub fn imei_str(&self) -> &str {
+        core::str::from_utf8(
+            &self.imei[..(self.imei_len as usize).min(self.imei.len())],
         )
         .unwrap_or("")
     }
@@ -189,11 +213,27 @@ pub fn update_from_modem_probe(
     *g
 }
 
+pub fn update_modem_identity_and_rat(imei: &[u8], rat_label: &'static str) {
+    let mut g = TELEPHONY_SVC.lock();
+    let n = imei.len().min(g.imei.len());
+    g.imei.fill(0);
+    g.imei[..n].copy_from_slice(&imei[..n]);
+    g.imei_len = n as u8;
+    g.rat_label = rat_label;
+}
+
 #[cfg(not(test))]
 pub fn refresh_from_hardware() -> TelephonyHardwareStatus {
-    let _ = crate::hal::platform::hanoip_wireless::poll_modem_qmi_step();
+    refresh_from_hardware_at(0)
+}
+
+#[cfg(not(test))]
+pub fn refresh_from_hardware_at(now_ms: u64) -> TelephonyHardwareStatus {
+    let _ = crate::hal::platform::hanoip_wireless::poll_modem_qmi_step_at(now_ms);
     let cs = crate::hal::platform::hanoip_wireless::modem_comms_snapshot();
     let rev_len = (cs.dms_rev_len as usize).min(cs.dms_rev.len());
+    let imei_len = (cs.dms_imei_len as usize).min(cs.dms_imei.len());
+    update_modem_identity_and_rat(&cs.dms_imei[..imei_len], cs.nas_rat_label);
     update_from_modem_probe(
         cs.modem_online,
         cs.voice_qmi_online,
@@ -230,10 +270,14 @@ pub fn dial_call(number: &str, now_ms: u64) -> Result<u8, TelephonyError> {
         let mut g = TELEPHONY_SVC.lock();
         if !g.voice_qmi_online {
             g.active_phase = CallPhase::FailedHardware;
+            g.active_call_id = 0;
+            g.muted = false;
             return Err(TelephonyError::VoiceServiceOffline);
         }
         if g.sim_status != SimSlotStatus::Present {
             g.active_phase = CallPhase::FailedHardware;
+            g.active_call_id = 0;
+            g.muted = false;
             return Err(TelephonyError::SimAbsent);
         }
     }
@@ -244,10 +288,14 @@ pub fn dial_call(number: &str, now_ms: u64) -> Result<u8, TelephonyError> {
                 let mut g = TELEPHONY_SVC.lock();
                 g.active_call_id = hw_cid.max(1);
                 g.active_phase = CallPhase::Dialing;
+                g.muted = false;
                 g.active_call_id
             }
             Err(_) => {
-                TELEPHONY_SVC.lock().active_phase = CallPhase::FailedHardware;
+                let mut g = TELEPHONY_SVC.lock();
+                g.active_phase = CallPhase::FailedHardware;
+                g.active_call_id = 0;
+                g.muted = false;
                 return Err(TelephonyError::VoiceServiceOffline);
             }
         }
@@ -257,6 +305,7 @@ pub fn dial_call(number: &str, now_ms: u64) -> Result<u8, TelephonyError> {
         let mut g = TELEPHONY_SVC.lock();
         g.active_call_id = g.active_call_id.wrapping_add(1).max(1);
         g.active_phase = CallPhase::Dialing;
+        g.muted = false;
         g.active_call_id
     };
     let _ = crate::services::audio::request_chime(
@@ -269,14 +318,70 @@ pub fn dial_call(number: &str, now_ms: u64) -> Result<u8, TelephonyError> {
     Ok(cid)
 }
 
+/// Registers an incoming call notification when voice QMI and SIM are ready.
+pub fn receive_incoming_call() -> Result<u8, TelephonyError> {
+    let mut g = TELEPHONY_SVC.lock();
+    if !g.voice_qmi_online {
+        g.active_phase = CallPhase::FailedHardware;
+        g.active_call_id = 0;
+        g.muted = false;
+        return Err(TelephonyError::VoiceServiceOffline);
+    }
+    if g.sim_status != SimSlotStatus::Present {
+        g.active_phase = CallPhase::FailedHardware;
+        g.active_call_id = 0;
+        g.muted = false;
+        return Err(TelephonyError::SimAbsent);
+    }
+    g.active_call_id = g.active_call_id.wrapping_add(1).max(1);
+    g.active_phase = CallPhase::Incoming;
+    g.muted = false;
+    Ok(g.active_call_id)
+}
+
+/// Advances an outgoing `Dialing` call to `Alerting` (remote ringing).
+pub fn mark_call_alerting() -> Result<CallPhase, TelephonyError> {
+    let mut g = TELEPHONY_SVC.lock();
+    if g.active_phase != CallPhase::Dialing {
+        return Err(TelephonyError::NoActiveCall);
+    }
+    g.active_phase = CallPhase::Alerting;
+    Ok(g.active_phase)
+}
+
+/// Transitions a setup/ringing/held call (`Dialing`, `Alerting`, `Incoming`, or `Holding`) to `Active`.
+pub fn mark_call_active() -> Result<CallPhase, TelephonyError> {
+    let mut g = TELEPHONY_SVC.lock();
+    if !matches!(
+        g.active_phase,
+        CallPhase::Dialing | CallPhase::Alerting | CallPhase::Incoming | CallPhase::Holding
+    ) {
+        return Err(TelephonyError::NoActiveCall);
+    }
+    g.active_phase = CallPhase::Active;
+    Ok(g.active_phase)
+}
+
+/// Toggles call hold state between `Active` and `Holding`.
+pub fn toggle_hold() -> Result<CallPhase, TelephonyError> {
+    let mut g = TELEPHONY_SVC.lock();
+    match g.active_phase {
+        CallPhase::Active => g.active_phase = CallPhase::Holding,
+        CallPhase::Holding => g.active_phase = CallPhase::Active,
+        _ => return Err(TelephonyError::NoActiveCall),
+    }
+    Ok(g.active_phase)
+}
+
 pub fn end_active_call() -> Result<(), TelephonyError> {
     let call_id = {
         let mut g = TELEPHONY_SVC.lock();
-        if !g.active_phase.is_in_call() {
+        if !g.active_phase.can_hangup() {
             return Err(TelephonyError::NoActiveCall);
         }
         let cid = g.active_call_id;
         g.active_phase = CallPhase::Ended;
+        g.active_call_id = 0;
         g.muted = false;
         cid
     };
@@ -289,7 +394,7 @@ pub fn end_active_call() -> Result<(), TelephonyError> {
 
 pub fn toggle_mute() -> Result<bool, TelephonyError> {
     let mut g = TELEPHONY_SVC.lock();
-    if !g.active_phase.is_in_call() {
+    if !g.active_phase.can_mute() {
         return Err(TelephonyError::NoActiveCall);
     }
     g.muted = !g.muted;
@@ -300,23 +405,82 @@ pub fn toggle_mute() -> Result<bool, TelephonyError> {
 mod tests {
     use super::*;
 
+    static TEST_SVC_GUARD: Spinlock<()> = Spinlock::new(());
+
     #[test]
     fn telephony_fails_honestly_when_qmi_voice_or_sim_offline() {
+        let _g = TEST_SVC_GUARD.lock();
         let _ = update_from_modem_probe(false, false, false, false, false, 0, None, b"");
         assert_eq!(dial_call("+919876543210", 100), Err(TelephonyError::VoiceServiceOffline));
+        assert_eq!(snapshot().active_phase, CallPhase::FailedHardware);
 
         let _ = update_from_modem_probe(true, true, true, true, false, 1, Some(-82), b"MPSS.AT.4.4");
         assert_eq!(dial_call("112", 200), Err(TelephonyError::SimAbsent));
+        assert_eq!(snapshot().active_phase, CallPhase::FailedHardware);
     }
 
     #[test]
     fn telephony_validates_digits_and_tracks_call_lifecycle_when_ready() {
+        let _g = TEST_SVC_GUARD.lock();
+        assert_eq!(validate_dial_number(""), Err(TelephonyError::EmptyNumber));
+        assert_eq!(validate_dial_number("   "), Err(TelephonyError::EmptyNumber));
         assert_eq!(validate_dial_number("abc"), Err(TelephonyError::InvalidCharacter));
         let _ = update_from_modem_probe(true, true, true, true, true, 1, Some(-75), b"MPSS.AT.4.4");
+
         let cid = dial_call("+91 98765-43210", 300).expect("dial ready");
         assert!(cid >= 1);
-        assert!(toggle_mute().unwrap());
+        assert_eq!(snapshot().active_phase, CallPhase::Dialing);
+        // Voice path is not yet connected during Dialing: mute must fail with NoActiveCall.
+        assert_eq!(toggle_mute(), Err(TelephonyError::NoActiveCall));
+
+        assert_eq!(mark_call_alerting(), Ok(CallPhase::Alerting));
+        assert_eq!(toggle_mute(), Err(TelephonyError::NoActiveCall));
+
+        assert_eq!(mark_call_active(), Ok(CallPhase::Active));
+        assert_eq!(toggle_mute(), Ok(true));
+        assert!(snapshot().muted);
+        assert_eq!(toggle_mute(), Ok(false));
+        assert_eq!(toggle_mute(), Ok(true));
+
+        assert_eq!(toggle_hold(), Ok(CallPhase::Holding));
+        assert_eq!(toggle_mute(), Ok(false));
+
         end_active_call().unwrap();
+        assert_eq!(snapshot().active_phase, CallPhase::Ended);
+        assert_eq!(snapshot().active_call_id, 0);
+        assert!(!snapshot().muted);
+    }
+
+    #[test]
+    fn telephony_distinguishes_dialing_hangup_from_mute_and_rejects_invalid_transitions() {
+        let _g = TEST_SVC_GUARD.lock();
+        let _ = update_from_modem_probe(true, true, true, true, true, 1, Some(-78), b"MPSS.AT.4.4");
+
+        // Mute when Idle/Ended/FailedHardware must fail cleanly.
+        assert_eq!(toggle_mute(), Err(TelephonyError::NoActiveCall));
+        assert_eq!(mark_call_alerting(), Err(TelephonyError::NoActiveCall));
+        assert_eq!(mark_call_active(), Err(TelephonyError::NoActiveCall));
+        assert_eq!(toggle_hold(), Err(TelephonyError::NoActiveCall));
+
+        // Dialing followed directly by hangup succeeds; mute while Dialing fails.
+        assert!(dial_call("100", 400).is_ok());
+        assert_eq!(snapshot().active_phase, CallPhase::Dialing);
+        assert_eq!(toggle_mute(), Err(TelephonyError::NoActiveCall));
+        assert_eq!(toggle_hold(), Err(TelephonyError::NoActiveCall));
+        assert_eq!(end_active_call(), Ok(()));
+        assert_eq!(snapshot().active_phase, CallPhase::Ended);
+
+        // Repeated hangup, post-hangup mute, and post-ended activation fail cleanly.
+        assert_eq!(end_active_call(), Err(TelephonyError::NoActiveCall));
+        assert_eq!(toggle_mute(), Err(TelephonyError::NoActiveCall));
+        assert_eq!(mark_call_alerting(), Err(TelephonyError::NoActiveCall));
+        assert_eq!(mark_call_active(), Err(TelephonyError::NoActiveCall));
+
+        // Incoming call can be rejected (hangup) or answered (Incoming -> Active -> Mute -> Hangup).
+        assert!(receive_incoming_call().is_ok());
+        assert_eq!(snapshot().active_phase, CallPhase::Incoming);
+        assert_eq!(toggle_mute(), Err(TelephonyError::NoActiveCall));
+        assert_eq!(end_active_call(), Ok(()));
         assert_eq!(snapshot().active_phase, CallPhase::Ended);
     }
 }

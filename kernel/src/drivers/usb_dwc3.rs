@@ -417,6 +417,7 @@ pub struct UsbDwc3Report {
     pub setup_count: u32,
     pub rx_bytes: u32,
     pub tx_bytes: u32,
+    pub tx_dropped_bytes: u32,
     pub dsts_raw: u32,
     pub dctl_raw: u32,
     pub qcfg_raw: u32,
@@ -437,6 +438,7 @@ impl UsbDwc3Report {
             setup_count: 0,
             rx_bytes: 0,
             tx_bytes: 0,
+            tx_dropped_bytes: 0,
             dsts_raw: 0,
             dctl_raw: 0,
             qcfg_raw: 0,
@@ -561,6 +563,7 @@ impl UsbDwc3Runtime {
             let next = (self.tx_head + 1) % self.tx_ring.len();
             if next == self.tx_tail {
                 self.tx_tail = (self.tx_tail + 1) % self.tx_ring.len();
+                self.report.tx_dropped_bytes = self.report.tx_dropped_bytes.saturating_add(1);
             }
             self.tx_ring[self.tx_head] = b;
             self.tx_head = next;
@@ -1499,14 +1502,19 @@ pub fn init() -> UsbDwc3Report {
     st.report
 }
 
-/// Queue a log line for transmission on Bulk IN (`0x81`) when host terminal is active.
+/// Queue a log line non-blockingly for USB CDC-ACM Bulk IN (`0x81`).
+/// When USB is not yet configured or disconnected, buffers safely into `logger`'s deferred ring without blocking.
 #[cfg(not(test))]
 pub fn log_line(msg: &str) {
-    let mut st = USB_DWC3_STATE.lock();
-    if st.report.initialized && st.report.configured {
-        st.push_tx_str(msg);
-        st.push_tx_str("\r\n");
+    if let Some(mut st) = USB_DWC3_STATE.try_lock() {
+        if st.report.initialized && st.report.configured {
+            st.push_tx_str(msg);
+            st.push_tx_str("\r\n");
+            return;
+        }
     }
+    crate::logger::push_usb_deferred(msg.as_bytes());
+    crate::logger::push_usb_deferred(b"\r\n");
 }
 
 /// Drain DWC3 event ring, service EP0/Bulk IN+OUT endpoints, and execute pending host commands.
@@ -1540,6 +1548,8 @@ pub fn poll() -> UsbDwc3Report {
                         st.report.dtr_active = false;
                         st.config_val = 0;
                         st.dev_addr = 0;
+                        st.ep1_out_busy = false;
+                        st.ep1_in_busy = false;
                         let mut dcfg = mmio_read_u32_phys_checked(HANOIP_DWC3_BASE + DWC3_DCFG);
                         dcfg &= !DWC3_DCFG_DEVADDR_MASK;
                         mmio_write_u32_phys_checked(HANOIP_DWC3_BASE + DWC3_DCFG, dcfg);
@@ -1558,6 +1568,8 @@ pub fn poll() -> UsbDwc3Report {
                         st.report.configured = false;
                         st.report.dtr_active = false;
                         st.config_val = 0;
+                        st.ep1_out_busy = false;
+                        st.ep1_in_busy = false;
                     }
                     _ => {}
                 },
@@ -1600,6 +1612,14 @@ pub fn poll() -> UsbDwc3Report {
             }
         }
         mmio_write_u32_phys_checked(HANOIP_DWC3_BASE + DWC3_GEVNTCOUNT0, (words * 4) as u32);
+    }
+
+    if st.report.configured && !st.ep1_in_busy {
+        let mut deferred = [0u8; 512];
+        let n = crate::logger::drain_usb_deferred(&mut deferred);
+        if n > 0 {
+            st.push_tx_bytes(&deferred[..n]);
+        }
     }
 
     st.kick_bulk_in();
@@ -1718,5 +1738,12 @@ mod tests {
         assert_eq!(parse_host_command("VIB 120"), UsbHostCommand::VibratorPulseMs(120));
         assert_eq!(parse_host_command("REBOOT_BOOTLOADER"), UsbHostCommand::RebootBootloader);
         assert_eq!(parse_host_command("BOGUS"), UsbHostCommand::Unknown);
+
+        let r_empty = UsbDwc3Report::empty();
+        assert_eq!(r_empty.tx_dropped_bytes, 0);
+        let raw_rst = (DEVT_RESET as u32) << 8 | 1;
+        let raw_disc = (DEVT_DISCONNECT as u32) << 8 | 1;
+        assert_eq!(decode_dwc3_event(raw_rst), Dwc3Event::Device { evt_type: DEVT_RESET, info: 0 });
+        assert_eq!(decode_dwc3_event(raw_disc), Dwc3Event::Device { evt_type: DEVT_DISCONNECT, info: 0 });
     }
 }

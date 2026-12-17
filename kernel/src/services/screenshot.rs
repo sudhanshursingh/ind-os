@@ -9,9 +9,12 @@ extern crate alloc;
 
 use alloc::vec;
 use crate::fs::crc32::crc32c;
+#[cfg(not(test))]
+use crate::ui::screenshot::{decode_qoi_or_bmp24_into_preview, preview_cache_matches};
 use crate::ui::screenshot::{
-    encode_bmp24_from_reader, encode_qoi_from_reader, sample_thumbnail_rgb565, ScreenshotEntry,
-    ScreenshotError, ScreenshotFormat, ScreenshotSaveLocation, ScreenshotState, THUMB_LEN,
+    capture_preview_from_reader, encode_bmp24_from_reader, encode_qoi_from_reader,
+    sample_thumbnail_rgb565, ScreenshotEntry, ScreenshotError, ScreenshotFormat,
+    ScreenshotSaveLocation, ScreenshotState, THUMB_LEN,
 };
 
 pub const MAX_SHOT_ENCODE_BYTES: usize = 512 * 1024;
@@ -20,6 +23,22 @@ pub const MAX_SHOT_ENCODE_BYTES: usize = 512 * 1024;
 pub struct CaptureOutcome {
     pub entry: ScreenshotEntry,
     pub persisted_to_disk: bool,
+}
+
+pub fn classify_storage_err(err: &str) -> ScreenshotError {
+    if err.contains("EROFS") || err.contains("WriteProtected") || err.contains("read-only") {
+        ScreenshotError::StorageReadOnly
+    } else if err.contains("Inode table full") {
+        ScreenshotError::StorageInodeTableFull
+    } else if err.contains("ENOSPC") {
+        ScreenshotError::StorageOutOfSpace
+    } else if err.contains("EIO") || err.contains("ETIMEDOUT") {
+        ScreenshotError::StorageIoError
+    } else if err.contains("ENODEV") || err.contains("unavailable") {
+        ScreenshotError::StorageNotMounted
+    } else {
+        ScreenshotError::StorageFullOrUnavailable
+    }
 }
 
 /// Captures directly from a synchronized pixel source `(x, y) -> 0x00RRGGBB`, compresses without
@@ -75,10 +94,11 @@ where
     if state.save_location == ScreenshotSaveLocation::IndFsScreenshots {
         match save_blob(fname_str, payload) {
             Ok(_) => persisted = true,
-            Err(_) => {
-                // Never commit an incomplete file; if storage is unavailable/full fail clearly.
-                state.last_error = Some(ScreenshotError::StorageFullOrUnavailable.label());
-                return Err(ScreenshotError::StorageFullOrUnavailable);
+            Err(err_msg) => {
+                // Never commit an incomplete file; classify exact storage failure reason clearly.
+                let classified = classify_storage_err(err_msg);
+                state.last_error = Some(classified.label());
+                return Err(classified);
             }
         }
     }
@@ -97,12 +117,34 @@ where
         persisted,
         thumb_rgb565: thumb,
     };
+    capture_preview_from_reader(seq_id, sum, src_w, src_h, &mut read_rgb);
     state.record_entry(entry);
 
     Ok(CaptureOutcome {
         entry,
         persisted_to_disk: persisted,
     })
+}
+
+/// Lazily reads a persisted QOI/BMP24 screenshot from IndFS into the crisp `144x328` preview slab.
+#[cfg(not(test))]
+pub fn hydrate_preview_from_indfs(entry: &ScreenshotEntry) -> bool {
+    if !entry.active || !entry.persisted || entry.byte_len == 0 {
+        return false;
+    }
+    if preview_cache_matches(entry.id, entry.crc32c) {
+        return true;
+    }
+    let fname = entry.filename_str();
+    if fname.is_empty() {
+        return false;
+    }
+    let cap = (entry.byte_len as usize).clamp(64, MAX_SHOT_ENCODE_BYTES);
+    let mut raw = vec![0u8; cap];
+    let Ok(read_len) = crate::fs::persist::read_named_blob_into(fname, &mut raw) else {
+        return false;
+    };
+    decode_qoi_or_bmp24_into_preview(entry.id, entry.crc32c, &raw[..read_len.min(cap)]).is_ok()
 }
 
 #[cfg(not(test))]
@@ -137,11 +179,15 @@ mod tests {
             16,
             1000,
             |x, _| if x < 8 { 0x00102030 } else { 0x00405060 },
-            |_, _| Err("ENOSPC"),
+            |_, _| Err("ENOSPC: Out of blocks"),
         )
         .unwrap_err();
-        assert_eq!(err, ScreenshotError::StorageFullOrUnavailable);
+        assert_eq!(err, ScreenshotError::StorageOutOfSpace);
         assert_eq!(st.count(), 0, "Failed write must not register partial screenshot");
+        assert_eq!(classify_storage_err("ENODEV: Persistent storage unavailable"), ScreenshotError::StorageNotMounted);
+        assert_eq!(classify_storage_err("EROFS: Medium read-only"), ScreenshotError::StorageReadOnly);
+        assert_eq!(classify_storage_err("ENOSPC: Inode table full"), ScreenshotError::StorageInodeTableFull);
+        assert_eq!(classify_storage_err("EIO: UFS write error"), ScreenshotError::StorageIoError);
 
         let ok = capture_from_pixel_reader(
             &mut st,

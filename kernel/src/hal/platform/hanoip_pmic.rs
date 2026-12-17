@@ -30,6 +30,7 @@ pub const PID_SMB5_USBIN: u8 = 0x13;
 pub const PID_SMB5_TYPEC: u8 = 0x15;
 pub const PID_VADC: u8 = 0x31;
 pub const PID_QPNP_QG: u8 = 0x48;
+pub const PID_QG_SDAM: u8 = 0xB6;
 pub const PID_VIB_LDO: u8 = 0x53;
 /// PM6150L GPIO 2 (`volume_up` irq `0x4C10_00F1` in `stock_dump/proc_interrupts.txt`).
 pub const PID_PM6150L_GPIO2_VOL_UP: u8 = 0xC1;
@@ -49,7 +50,11 @@ const ADC5_USR_EN_CTL1: u8 = 0x46;
 const ADC5_USR_CONV_REQ: u8 = 0x47;
 const ADC5_USR_DATA0: u8 = 0x50;
 const ADC5_CH_USB_IN_V_DIV16: u8 = 0x08;
+const ADC5_CH_BAT_THERM: u8 = 0x4A;
 const ADC5_CH_VBAT_SNS: u8 = 0x84;
+const QG_STATUS1_REG: u8 = 0x08;
+const QG_INT_RT_STS: u8 = 0x10;
+const QG_SDAM_MONO_SOC_REG: u8 = 0x4B;
 const VADC5_VREF_MV: u64 = 1875;
 const VADC5_FULL_SCALE: u64 = 0x4000;
 
@@ -112,7 +117,9 @@ pub struct PmicPowerReport {
     pub vadc_ee_writable: bool,
     pub vbat_mv: Option<u32>,
     pub vbus_mv: Option<u32>,
+    pub batt_therm_raw: Option<u16>,
     pub battery_soc_pct: Option<u8>,
+    pub soc_estimated: bool,
     pub battery_safety: Option<BatterySafetyVerdict>,
     pub vib_ee_owner: u8,
     pub vib_writable: bool,
@@ -140,7 +147,9 @@ impl PmicPowerReport {
             vadc_ee_writable: false,
             vbat_mv: None,
             vbus_mv: None,
+            batt_therm_raw: None,
             battery_soc_pct: None,
+            soc_estimated: false,
             battery_safety: None,
             vib_ee_owner: 0xFF,
             vib_writable: false,
@@ -155,6 +164,14 @@ impl PmicPowerReport {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Adc5PendingChannel {
+    Idle,
+    Vbat,
+    Vbus,
+    BatTherm,
+}
+
 struct PmicRuntimeState {
     report: PmicPowerReport,
     governor: ThermalGovernorPolicy,
@@ -162,6 +179,8 @@ struct PmicRuntimeState {
     vib_stop_at_ms: u64,
     vol_up_active_low: bool,
     vol_up_available: bool,
+    adc5_step: Adc5PendingChannel,
+    adc5_started_ms: u64,
 }
 
 impl PmicRuntimeState {
@@ -173,6 +192,8 @@ impl PmicRuntimeState {
             vib_stop_at_ms: 0,
             vol_up_active_low: true,
             vol_up_available: false,
+            adc5_step: Adc5PendingChannel::Idle,
+            adc5_started_ms: 0,
         }
     }
 }
@@ -259,28 +280,95 @@ pub fn init(now_mono_ms: u64) -> PmicPowerReport {
 }
 
 #[cfg(not(test))]
-fn read_adc5_mv_blocking(channel: u8, prescale_num: u32, prescale_den: u32) -> Option<u32> {
+fn start_adc5_conv(channel: u8, decimation_512: bool) -> bool {
     let mut params = [0u8; 6];
-    crate::drivers::spmi::spmi_obsrvr_read(PM6150_SID_MAIN, PID_VADC, ADC5_USR_DIG_PARAM, &mut params).ok()?;
-    // Preserve decimation & cal fields, select channel, set 200 us settle, enable & trigger conv
-    params[1] = params[1] & !0x07;
+    if crate::drivers::spmi::spmi_obsrvr_read(
+        PM6150_SID_MAIN,
+        PID_VADC,
+        ADC5_USR_DIG_PARAM,
+        &mut params,
+    )
+    .is_err()
+    {
+        return false;
+    }
+    if decimation_512 {
+        params[0] = (params[0] & !0x0C) | (0x01 << 2);
+    }
+    params[1] &= !0x07;
     params[2] = channel;
     params[3] = (params[3] & !0x0F) | 0x02;
     params[4] |= 1 << 7;
     params[5] |= 1 << 7;
-    crate::drivers::spmi::spmi_chnl_write(PM6150_SID_MAIN, PID_VADC, ADC5_USR_DIG_PARAM, &params).ok()?;
+    crate::drivers::spmi::spmi_chnl_write(
+        PM6150_SID_MAIN,
+        PID_VADC,
+        ADC5_USR_DIG_PARAM,
+        &params,
+    )
+    .is_ok()
+}
 
-    for _ in 0..4_000 {
-        let sts = crate::drivers::spmi::spmi_obsrvr_read_u8(PM6150_SID_MAIN, PID_VADC, ADC5_USR_STATUS1).ok()?;
-        if (sts & 0x01) != 0 && (sts & 0x02) == 0 {
-            let mut raw = [0u8; 2];
-            crate::drivers::spmi::spmi_obsrvr_read(PM6150_SID_MAIN, PID_VADC, ADC5_USR_DATA0, &mut raw).ok()?;
-            let code = u16::from_le_bytes(raw);
-            return Some(scale_adc5_mv(code, prescale_num, prescale_den));
-        }
-        core::hint::spin_loop();
+#[cfg(not(test))]
+fn poll_adc5_ready_code() -> Option<u16> {
+    let sts = crate::drivers::spmi::spmi_obsrvr_read_u8(
+        PM6150_SID_MAIN,
+        PID_VADC,
+        ADC5_USR_STATUS1,
+    )
+    .ok()?;
+    if (sts & 0x01) != 0 && (sts & 0x02) == 0 {
+        let mut raw = [0u8; 2];
+        crate::drivers::spmi::spmi_obsrvr_read(
+            PM6150_SID_MAIN,
+            PID_VADC,
+            ADC5_USR_DATA0,
+            &mut raw,
+        )
+        .ok()?;
+        Some(u16::from_le_bytes(raw))
+    } else {
+        None
     }
-    None
+}
+
+#[cfg(not(test))]
+fn sample_fuel_gauge_soc_pct(ocv_fallback: Option<u8>) -> Option<u8> {
+    if !super::hanoip::hanoip_hw_flags().pmic_fuel_gauge {
+        return None;
+    }
+    let qg_sts = crate::drivers::spmi::spmi_obsrvr_read_u8(
+        PM6150_SID_MAIN,
+        PID_QPNP_QG,
+        QG_STATUS1_REG,
+    )
+    .ok()?;
+    let qg_rt = crate::drivers::spmi::spmi_obsrvr_read_u8(
+        PM6150_SID_MAIN,
+        PID_QPNP_QG,
+        QG_INT_RT_STS,
+    )
+    .unwrap_or(0);
+    // Bit 0 on QG INT_RT_STS is `qg-batt-missing`. Abort if missing or uninitialized status.
+    if (qg_rt & 0x01) != 0 || qg_sts == 0 {
+        return None;
+    }
+    let sdam_soc = crate::drivers::spmi::spmi_obsrvr_read_u8(
+        PM6150_SID_MAIN,
+        PID_QG_SDAM,
+        QG_SDAM_MONO_SOC_REG,
+    )
+    .ok()?;
+    if sdam_soc == 0 || sdam_soc > 100 {
+        return None;
+    }
+    // Sanity guard against uncalibrated SDAM offset on cold bootloader handoff.
+    if let Some(ocv) = ocv_fallback {
+        if sdam_soc.abs_diff(ocv) > 25 {
+            return None;
+        }
+    }
+    Some(sdam_soc)
 }
 
 /// Trigger a bounded haptic vibrator LDO pulse (`10..=2000 ms`) on `pm6150@1/vibrator@5300`.
@@ -353,7 +441,56 @@ pub fn poll(now_mono_ms: u64, now_sec: u64) -> PmicPowerReport {
         );
     }
 
-    // 3. Periodic (1 Hz) SMB5 + VADC + Live TSENS Thermal Governor update
+    // 3. Non-blocking ADC5 state machine (`Vbat -> Vbus -> BatTherm`, zero blocking spins)
+    let (vadc_wr, pending_step, started_ms) = {
+        let st = PMIC_STATE.lock();
+        (st.report.vadc_ee_writable, st.adc5_step, st.adc5_started_ms)
+    };
+    if vadc_wr && pending_step != Adc5PendingChannel::Idle {
+        let timed_out = now_mono_ms.saturating_sub(started_ms) > 120;
+        if let Some(code) = poll_adc5_ready_code() {
+            let mut next_step = Adc5PendingChannel::Idle;
+            let mut kick_ch: Option<(u8, bool)> = None;
+            {
+                let mut st = PMIC_STATE.lock();
+                match pending_step {
+                    Adc5PendingChannel::Vbat => {
+                        let mv = scale_adc5_mv(code, 1, 3);
+                        st.report.vbat_mv = Some(mv);
+                        let ocv = estimate_lipo_soc_pct(mv);
+                        if st.report.battery_soc_pct.is_none() || st.report.soc_estimated {
+                            st.report.battery_soc_pct = ocv;
+                            st.report.soc_estimated = ocv.is_some();
+                        }
+                        next_step = Adc5PendingChannel::Vbus;
+                        kick_ch = Some((ADC5_CH_USB_IN_V_DIV16, false));
+                    }
+                    Adc5PendingChannel::Vbus => {
+                        st.report.vbus_mv = Some(scale_adc5_mv(code, 1, 16));
+                        next_step = Adc5PendingChannel::BatTherm;
+                        kick_ch = Some((ADC5_CH_BAT_THERM, true));
+                    }
+                    Adc5PendingChannel::BatTherm => {
+                        st.report.batt_therm_raw = Some(code);
+                        next_step = Adc5PendingChannel::Idle;
+                    }
+                    Adc5PendingChannel::Idle => {}
+                }
+                st.adc5_step = next_step;
+            }
+            if let Some((ch, dec512)) = kick_ch {
+                if start_adc5_conv(ch, dec512) {
+                    PMIC_STATE.lock().adc5_started_ms = now_mono_ms;
+                } else {
+                    PMIC_STATE.lock().adc5_step = Adc5PendingChannel::Idle;
+                }
+            }
+        } else if timed_out {
+            PMIC_STATE.lock().adc5_step = Adc5PendingChannel::Idle;
+        }
+    }
+
+    // 4. Periodic (1 Hz) SMB5 + Non-blocking ADC5 trigger + QGauge SoC + Live TSENS
     let need_1hz = {
         let st = PMIC_STATE.lock();
         st.last_sample_sec != now_sec
@@ -364,15 +501,17 @@ pub fn poll(now_mono_ms: u64, now_sec: u64) -> PmicPowerReport {
         let usbin_rt = crate::drivers::spmi::spmi_obsrvr_read_u8(PM6150_SID_MAIN, PID_SMB5_USBIN, SMB5_USBIN_RT_STS).ok();
         let typec_misc = crate::drivers::spmi::spmi_obsrvr_read_u8(PM6150_SID_MAIN, PID_SMB5_TYPEC, SMB5_TYPEC_MISC_STATUS).ok();
 
-        let vadc_wr = PMIC_STATE.lock().report.vadc_ee_writable;
-        let (vbat_mv, vbus_mv) = if vadc_wr {
-            (
-                read_adc5_mv_blocking(ADC5_CH_VBAT_SNS, 1, 3),
-                read_adc5_mv_blocking(ADC5_CH_USB_IN_V_DIV16, 1, 16),
-            )
-        } else {
-            (None, None)
+        let (vbat_cached, idle_step) = {
+            let st = PMIC_STATE.lock();
+            (st.report.vbat_mv, st.adc5_step == Adc5PendingChannel::Idle)
         };
+        if vadc_wr && idle_step && start_adc5_conv(ADC5_CH_VBAT_SNS, false) {
+            let mut st = PMIC_STATE.lock();
+            st.adc5_step = Adc5PendingChannel::Vbat;
+            st.adc5_started_ms = now_mono_ms;
+        }
+        let ocv_soc = vbat_cached.and_then(estimate_lipo_soc_pct);
+        let qg_soc = sample_fuel_gauge_soc_pct(ocv_soc);
 
         let mut st = PMIC_STATE.lock();
         st.last_sample_sec = now_sec;
@@ -385,7 +524,7 @@ pub fn poll(now_mono_ms: u64, now_sec: u64) -> PmicPowerReport {
             (None, None) => None,
         } {
             st.report.thermal_state = st.governor.step(max_t);
-            if let Some(mv) = vbat_mv {
+            if let Some(mv) = st.report.vbat_mv {
                 st.report.battery_safety = Some(evaluate_battery_safety(mv, max_t));
             }
         }
@@ -398,13 +537,22 @@ pub fn poll(now_mono_ms: u64, now_sec: u64) -> PmicPowerReport {
         if let Some(tc) = typec_misc {
             st.report.typec_misc_status = tc;
         }
-        if vbat_mv.is_some() {
-            st.report.vbat_mv = vbat_mv;
-            st.report.battery_soc_pct = vbat_mv.and_then(estimate_lipo_soc_pct);
+        if let Some(fg) = qg_soc {
+            st.report.battery_soc_pct = Some(fg);
+            st.report.soc_estimated = false;
+        } else if let Some(ocv) = ocv_soc {
+            st.report.battery_soc_pct = Some(ocv);
+            st.report.soc_estimated = true;
         }
-        if vbus_mv.is_some() {
-            st.report.vbus_mv = vbus_mv;
+        if let Some(pct) = st.report.battery_soc_pct {
+            super::ramoops::PROC_COUNTERS
+                .battery_soc_pct
+                .store(pct as u32, core::sync::atomic::Ordering::Relaxed);
+            super::ramoops::PROC_COUNTERS
+                .battery_estimated
+                .store(st.report.soc_estimated, core::sync::atomic::Ordering::Relaxed);
         }
+        let vbat_now = st.report.vbat_mv.unwrap_or(0);
         record_device_state(
             DeviceId::PmicPower,
             if chgr1.is_some() || usbin_rt.is_some() {
@@ -412,7 +560,7 @@ pub fn poll(now_mono_ms: u64, now_sec: u64) -> PmicPowerReport {
             } else {
                 DeviceLifecycle::Unavailable
             },
-            vbat_mv.unwrap_or(0),
+            vbat_now,
         );
     }
 

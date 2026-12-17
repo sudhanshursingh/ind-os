@@ -342,9 +342,21 @@ pub fn probe_and_init_audio() -> AudioHwStatus {
 
     let adsp_fw_present = subsys.fw.adsp_mdt_bytes > 0;
     let adsp_pas_supported = subsys.fw.adsp_pas_supported;
-    // Honest readiness: ADSP LPASS PIL + GLINK `apr_audio_svc` handshake has not yet been
-    // executed over TZ PAS / SMEM-LPASS in kernel boot, so do not claim ADSP PCM is live.
+    let adsp_hw_flag = super::hanoip::hanoip_hw_flags().adsp_audio;
+    // Honest readiness: only mark ADSP APR active once TZ PAS + GLINK apr_audio_svc handshake
+    // completes; keep codec I2C & FSA4480 jack detection live cleanly.
     let adsp_apr_ready = false;
+
+    let route_code = if headset {
+        2u32
+    } else if adsp_hw_flag && (chip_id.is_some() || adsp_apr_ready) {
+        1u32
+    } else {
+        0u32
+    };
+    super::ramoops::PROC_COUNTERS
+        .audio_route_code
+        .store(route_code, core::sync::atomic::Ordering::Relaxed);
 
     let status_label = if chip_id.is_some() && adsp_fw_present {
         "AW882XX_I2C_OK_ADSP_PENDING"
@@ -397,6 +409,48 @@ pub fn probe_and_init_audio() -> AudioHwStatus {
 #[cfg(test)]
 pub fn probe_and_init_audio() -> AudioHwStatus {
     AudioHwStatus::empty()
+}
+
+/// Polls FSA4480 jack-detect status over I2C2 (`0x17`) to keep wired headset routing live.
+#[cfg(not(test))]
+pub fn poll_jack_detect_changed() -> bool {
+    if !super::hanoip::hanoip_hw_flags().adsp_audio {
+        return false;
+    }
+    let st_snap = *AUDIO_HW_STATUS.lock();
+    let Some(_) = st_snap.fsa4480_dev_id else {
+        return false;
+    };
+    let i2c = geni_i2c::report();
+    if !i2c.buses[2].initialized {
+        return false;
+    }
+    let mut jr = [0u8; 1];
+    if geni_i2c::i2c_write_read(
+        I2cBusId::Bus2Wrap1Se3,
+        FSA4480_I2C_ADDR,
+        &[FSA4480_REG_JACK_STATUS],
+        &mut jr,
+    )
+    .is_ok()
+    {
+        let headset = decode_fsa4480_jack_present(jr[0]);
+        let mut g = AUDIO_HW_STATUS.lock();
+        let changed = g.wired_headset_present != headset;
+        g.fsa4480_jack_raw = Some(jr[0]);
+        g.wired_headset_present = headset;
+        super::ramoops::PROC_COUNTERS.audio_route_code.store(
+            if headset { 2 } else if g.aw882xx_chip_id.is_some() { 1 } else { 0 },
+            core::sync::atomic::Ordering::Relaxed,
+        );
+        return changed;
+    }
+    false
+}
+
+#[cfg(test)]
+pub fn poll_jack_detect_changed() -> bool {
+    false
 }
 
 /// Applies volume/mute safely to AW882xx SmartPA when present on I2C0 (`no_op` otherwise).

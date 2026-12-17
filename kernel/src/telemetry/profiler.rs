@@ -177,11 +177,11 @@ pub fn run_g95_kernel_profiler(phase_tag: &str) {
 
     // 4. Synchronous IPC Endpoint send+recv batch (64 rendezvous/sample x 64 samples = 4,096 transfers)
     let ep_id = {
-        let mut reg = crate::ipc::ENDPOINT_REGISTRY.lock();
+        let mut reg = crate::ipc::ENDPOINT_REGISTRY.lock_irqsave();
         reg.create_endpoint().expect("G9.5 IPC bench endpoint")
     };
     if let Ok(st) = measure_cycles(64, || {
-        let mut reg = crate::ipc::ENDPOINT_REGISTRY.lock();
+        let mut reg = crate::ipc::ENDPOINT_REGISTRY.lock_irqsave();
         let msg = crate::ipc::IpcMessage::new(0x95, [1, 2, 3, 4], None);
         let mut iter = 0;
         while iter < 64 {
@@ -192,15 +192,15 @@ pub fn run_g95_kernel_profiler(phase_tag: &str) {
     }) {
         print_profile_row("ipc_rendezvous_x64", &st, "64 xfers/sample");
     }
-    let _ = crate::ipc::ENDPOINT_REGISTRY.lock().destroy_endpoint(ep_id);
+    let _ = crate::ipc::ENDPOINT_REGISTRY.lock_irqsave().destroy_endpoint(ep_id);
 
     // 5. KObject lookup batch (256 lookups/sample x 64 samples = 16,384 lookups)
     let kobj_id = {
-        let mut tbl = crate::object::OBJECT_TABLE.lock();
+        let mut tbl = crate::object::OBJECT_TABLE.lock_irqsave();
         tbl.create_endpoint(950).expect("G9.5 kobj bench endpoint")
     };
     if let Ok(st) = measure_cycles(64, || {
-        let tbl = crate::object::OBJECT_TABLE.lock();
+        let tbl = crate::object::OBJECT_TABLE.lock_irqsave();
         let mut iter = 0;
         while iter < 256 {
             let _ = core::hint::black_box(tbl.get(kobj_id));
@@ -209,7 +209,7 @@ pub fn run_g95_kernel_profiler(phase_tag: &str) {
     }) {
         print_profile_row("kobject_lookup_x256", &st, "256 lookups/sample");
     }
-    let _ = crate::object::OBJECT_TABLE.lock().release(kobj_id);
+    let _ = crate::object::OBJECT_TABLE.lock_irqsave().release(kobj_id);
 
     // 6. Syscall dispatch path (SYS_GETPID x 64 calls/sample x 64 samples = 4,096 syscalls)
     if let Ok(st) = measure_cycles(64, || {

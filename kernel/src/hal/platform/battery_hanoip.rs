@@ -11,7 +11,7 @@
 use crate::sync::Spinlock;
 #[cfg(not(test))]
 use crate::hal::platform::hanoip_pmic::{
-    self, PID_QPNP_QG, PID_SMB5_CHGR, PID_SMB5_USBIN, PID_VADC, PM6150_SID_MAIN,
+    self, PID_QPNP_QG, PID_SMB5_CHGR, PID_SMB5_USBIN, PM6150_SID_MAIN,
 };
 
 pub const PID_SMB5_BATIF: u8 = 0x12;
@@ -99,28 +99,6 @@ pub fn prepare_adc5_therm_params(params: &mut [u8; 6], ch: u8) {
 }
 
 #[cfg(not(test))]
-fn read_adc5_therm_blocking() -> Option<u16> {
-    const ADC5_USR_STATUS1: u8 = 0x08;
-    const ADC5_USR_DIG_PARAM: u8 = 0x42;
-    const ADC5_USR_DATA0: u8 = 0x50;
-
-    let mut params = [0u8; 6];
-    crate::drivers::spmi::spmi_obsrvr_read(PM6150_SID_MAIN, PID_VADC, ADC5_USR_DIG_PARAM, &mut params).ok()?;
-    prepare_adc5_therm_params(&mut params, ADC5_CH_BAT_THERM);
-    crate::drivers::spmi::spmi_chnl_write(PM6150_SID_MAIN, PID_VADC, ADC5_USR_DIG_PARAM, &params).ok()?;
-    for _ in 0..8000 {
-        let sts = crate::drivers::spmi::spmi_obsrvr_read_u8(PM6150_SID_MAIN, PID_VADC, ADC5_USR_STATUS1).ok()?;
-        if (sts & 0x01) != 0 && (sts & 0x02) == 0 {
-            let mut raw = [0u8; 2];
-            crate::drivers::spmi::spmi_obsrvr_read(PM6150_SID_MAIN, PID_VADC, ADC5_USR_DATA0, &mut raw).ok()?;
-            return Some(u16::from_le_bytes(raw));
-        }
-        core::hint::spin_loop();
-    }
-    None
-}
-
-#[cfg(not(test))]
 pub fn poll_battery_extras() -> BatteryHardwareExtras {
     let pmic = hanoip_pmic::report();
     if !pmic.initialized {
@@ -135,15 +113,17 @@ pub fn poll_battery_extras() -> BatteryHardwareExtras {
     let apsd_result = crate::drivers::spmi::spmi_obsrvr_read_u8(
         PM6150_SID_MAIN, PID_SMB5_USBIN, SMB5_USBIN_APSD_RESULT_STATUS,
     ).unwrap_or(0);
-    let qg_status1 = crate::drivers::spmi::spmi_obsrvr_read_u8(
+    let qg_raw = crate::drivers::spmi::spmi_obsrvr_read_u8(
         PM6150_SID_MAIN, PID_QPNP_QG, QG_STATUS1_REG,
     ).unwrap_or(0);
-
-    let batt_therm_raw = if pmic.vadc_ee_writable {
-        read_adc5_therm_blocking()
+    let qg_status1 = if !pmic.soc_estimated && pmic.battery_soc_pct.is_some() {
+        qg_raw.max(1)
     } else {
-        None
+        0
     };
+
+    // Reuse non-blocking ADC5 BAT_THERM sample from `hanoip_pmic` (zero blocking SPMI spin).
+    let batt_therm_raw = pmic.batt_therm_raw;
     let batt_therm_deci_c = batt_therm_raw.and_then(decode_bat_therm_deci_c);
 
     let ext = BatteryHardwareExtras {

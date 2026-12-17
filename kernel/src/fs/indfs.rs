@@ -1,13 +1,18 @@
 //! IndFS Core Implementation: Superblock, Inode Management, and Checksummed Storage
 //! Compliant with Bible §8.10 (SP-25), INDOS-SPEC-INDFS-01, Rule N-01, Rule N-04, and Invariant INV-FS-001.
 
+extern crate alloc;
+
+use alloc::vec;
+use alloc::vec::Vec;
 use crate::fs::block::{BlockDevice, BLOCK_SIZE};
 use crate::fs::crc32::crc32c;
 use crate::fs::journal::{Journal, OP_WRITE_BLOCK, OP_WRITE_INODE};
 
 pub const INDFS_MAGIC: [u8; 8] = *b"INDFS01\0";
 pub const INDFS_VERSION: u32 = 1;
-pub const INDFS_MAX_TRACKED_BLOCKS: usize = 1024; // Up to 4 MiB addressable with 4KB CRC32C table
+pub const INDFS_MAX_TRACKED_BLOCKS: usize = 65_536; // Up to 256 MiB CRC32C-tracked per volume
+pub const INDFS_LEGACY_TRACKED_BLOCKS: usize = 1024;
 
 pub const SUPERBLOCK_BLOCK_NUM: u64 = 1;
 pub const JOURNAL_START_BLOCK: u64 = 3;
@@ -15,7 +20,34 @@ pub const JOURNAL_BLOCK_COUNT: u32 = 8;
 pub const INODE_TABLE_BLOCK: u64 = 12;
 pub const CHECKSUM_TABLE_BLOCK: u64 = 13;
 pub const DATA_START_BLOCK: u64 = 14;
-pub const MAX_INODES: usize = 48;
+pub const MAX_INODES: usize = 64; // 64 * 64B = 4096B (fits 1:1 in INODE_TABLE_BLOCK)
+
+pub const INODE_TYPE_FILE: u16 = 1;
+pub const INODE_TYPE_DIR: u16 = 2;
+pub const DEFAULT_FILE_PERMS: u16 = 0o644;
+pub const DEFAULT_DIR_PERMS: u16 = 0o755;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IndFsFileStat {
+    pub inode_num: u32,
+    pub is_dir: bool,
+    pub size_bytes: u64,
+    pub block_num: u64,
+    pub blocks_allocated: u64,
+    pub perms: u16,
+    pub owner_pid: u32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct IndFsDirEntry {
+    pub inode_num: u32,
+    pub is_dir: bool,
+    pub perms: u16,
+    pub owner_pid: u32,
+    pub size_bytes: u64,
+    pub name: [u8; 24],
+    pub name_len: u8,
+}
 
 /// On-disk IndFS Superblock structure
 #[derive(Clone, Copy, Debug)]
@@ -33,16 +65,38 @@ pub struct Superblock {
     pub root_inode: u32,
     pub clean_unmount: u8,
     pub crc32c: u32,
+    pub data_start_block: u64,
 }
 
 impl Superblock {
+    #[inline]
+    pub fn compute_data_start_for(total_blocks: u64) -> u64 {
+        if total_blocks <= INDFS_LEGACY_TRACKED_BLOCKS as u64 {
+            DATA_START_BLOCK
+        } else {
+            let tracked = core::cmp::min(total_blocks as usize, INDFS_MAX_TRACKED_BLOCKS);
+            let chk_blocks = (tracked.div_ceil(1024)) as u64;
+            CHECKSUM_TABLE_BLOCK.saturating_add(chk_blocks)
+        }
+    }
+
+    #[inline]
+    pub fn effective_data_start(&self) -> u64 {
+        if self.data_start_block >= DATA_START_BLOCK && self.data_start_block < self.total_blocks {
+            self.data_start_block
+        } else {
+            DATA_START_BLOCK
+        }
+    }
+
     pub fn new(total_blocks: u64) -> Self {
+        let data_start = Self::compute_data_start_for(total_blocks);
         let mut sb = Self {
             magic: INDFS_MAGIC,
             version: INDFS_VERSION,
             block_size: BLOCK_SIZE as u32,
             total_blocks,
-            free_blocks: total_blocks.saturating_sub(DATA_START_BLOCK),
+            free_blocks: total_blocks.saturating_sub(data_start),
             total_inodes: MAX_INODES as u32,
             free_inodes: (MAX_INODES - 1) as u32,
             journal_start_block: JOURNAL_START_BLOCK,
@@ -51,6 +105,7 @@ impl Superblock {
             root_inode: 1,
             clean_unmount: 1,
             crc32c: 0,
+            data_start_block: data_start,
         };
         sb.crc32c = sb.compute_checksum();
         sb
@@ -88,6 +143,7 @@ impl Superblock {
         buf[60..64].copy_from_slice(&self.root_inode.to_le_bytes());
         buf[64] = self.clean_unmount;
         buf[68..72].copy_from_slice(&self.crc32c.to_le_bytes());
+        buf[72..80].copy_from_slice(&self.data_start_block.to_le_bytes());
     }
 
     pub fn deserialize(buf: &[u8; BLOCK_SIZE]) -> Result<Self, &'static str> {
@@ -109,6 +165,12 @@ impl Superblock {
         let root_inode = u32::from_le_bytes([buf[60], buf[61], buf[62], buf[63]]);
         let clean_unmount = buf[64];
         let stored_crc = u32::from_le_bytes([buf[68], buf[69], buf[70], buf[71]]);
+        let raw_data_start = u64::from_le_bytes([buf[72], buf[73], buf[74], buf[75], buf[76], buf[77], buf[78], buf[79]]);
+        let data_start_block = if raw_data_start >= DATA_START_BLOCK && raw_data_start < total_blocks {
+            raw_data_start
+        } else {
+            DATA_START_BLOCK
+        };
 
         let sb = Self {
             magic,
@@ -124,6 +186,7 @@ impl Superblock {
             root_inode,
             clean_unmount,
             crc32c: stored_crc,
+            data_start_block,
         };
 
         if sb.compute_checksum() != stored_crc {
@@ -158,6 +221,66 @@ impl Inode {
             name: [0u8; 24],
             name_len: 0,
             crc32c: 0,
+        }
+    }
+
+    #[inline]
+    pub const fn file_type(&self) -> u16 {
+        let low = self.mode & 0x0F;
+        if low == 0 { self.mode } else { low }
+    }
+
+    #[inline]
+    pub const fn is_dir(&self) -> bool {
+        self.file_type() == INODE_TYPE_DIR
+    }
+
+    #[inline]
+    pub const fn is_regular_file(&self) -> bool {
+        self.file_type() == INODE_TYPE_FILE
+    }
+
+    #[inline]
+    pub const fn encode_mode(ftype: u16, perms: u16) -> u16 {
+        (ftype & 0x0F) | ((perms & 0x0FFF) << 4)
+    }
+
+    #[inline]
+    pub const fn perms(&self) -> u16 {
+        let raw = self.mode >> 4;
+        if raw == 0 {
+            if self.is_dir() { DEFAULT_DIR_PERMS } else { DEFAULT_FILE_PERMS }
+        } else {
+            raw
+        }
+    }
+
+    #[inline]
+    pub const fn owner_pid(&self) -> u32 {
+        (self.cap_badge >> 32) as u32
+    }
+
+    #[inline]
+    pub fn set_owner_pid(&mut self, pid: u32) {
+        self.cap_badge = (self.cap_badge & 0xFFFF_FFFF) | ((pid as u64) << 32);
+    }
+
+    #[inline]
+    pub fn set_perms(&mut self, perms: u16) {
+        self.mode = Self::encode_mode(self.file_type(), perms);
+    }
+
+    #[inline]
+    pub fn check_access(&self, caller_pid: u32, need_write: bool) -> bool {
+        let owner = self.owner_pid();
+        if owner == 0 || caller_pid == 0 || caller_pid == owner {
+            return true;
+        }
+        let p = self.perms();
+        if need_write {
+            (p & 0o022) != 0
+        } else {
+            (p & 0o044) != 0
         }
     }
 
@@ -217,19 +340,43 @@ impl Inode {
     }
 }
 
-/// IndFS Persistent Filesystem Manager (lightweight struct, device passed by reference)
+/// IndFS Persistent Filesystem Manager (scalable CRC32C checksums & extents, device passed by reference)
 pub struct IndFs {
     pub sb: Superblock,
     pub journal: Journal,
     pub inodes: [Inode; MAX_INODES],
-    pub block_checksums: [u32; INDFS_MAX_TRACKED_BLOCKS],
+    pub block_checksums: Vec<u32>,
     pub is_mounted: bool,
 }
 
 impl IndFs {
     #[inline]
     fn tracked_blocks_limit(&self) -> usize {
-        core::cmp::min(self.sb.total_blocks as usize, INDFS_MAX_TRACKED_BLOCKS)
+        self.block_checksums.len()
+    }
+
+    #[inline]
+    pub fn data_start_block(&self) -> u64 {
+        self.sb.effective_data_start()
+    }
+
+    pub fn recompute_free_counts(&mut self) {
+        let data_start = self.data_start_block();
+        let mut used_blocks = 0u64;
+        let mut active_inodes = 0u32;
+        for i in 0..MAX_INODES {
+            let ino = &self.inodes[i];
+            if ino.inode_number != 0 {
+                active_inodes += 1;
+                if ino.is_regular_file() && ino.block_num >= data_start {
+                    used_blocks = used_blocks.saturating_add(Self::blocks_for_size(ino.size_bytes));
+                }
+            }
+        }
+        let total_data = self.sb.total_blocks.saturating_sub(data_start);
+        self.sb.free_blocks = total_data.saturating_sub(used_blocks);
+        self.sb.total_inodes = MAX_INODES as u32;
+        self.sb.free_inodes = (MAX_INODES as u32).saturating_sub(active_inodes);
     }
 
     fn zero_journal_blocks<D: BlockDevice + ?Sized>(&mut self, dev: &mut D) -> Result<(), &'static str> {
@@ -247,11 +394,14 @@ impl IndFs {
     /// Formats a block device with initial IndFS filesystem metadata
     pub fn format<D: BlockDevice + ?Sized>(dev: &mut D) -> Result<Self, &'static str> {
         let total = dev.block_count();
-        if total < DATA_START_BLOCK + 2 {
+        let data_start = Superblock::compute_data_start_for(total);
+        if total < data_start + 2 {
             return Err("ENOSPC: Block device too small for IndFS layout");
         }
 
         let sb = Superblock::new(total);
+        let tracked = core::cmp::min(total as usize, INDFS_MAX_TRACKED_BLOCKS);
+        let chk_blocks = (tracked.div_ceil(1024)) as u64;
         let mut block_buf = [0u8; BLOCK_SIZE];
 
         // 1. Clear Journal and Checksum table blocks on underlying medium
@@ -260,7 +410,9 @@ impl IndFs {
             dev.write_block(jblk, &block_buf)?;
             jblk += 1;
         }
-        dev.write_block(CHECKSUM_TABLE_BLOCK, &block_buf)?;
+        for c_off in 0..chk_blocks {
+            dev.write_block(CHECKSUM_TABLE_BLOCK + c_off, &block_buf)?;
+        }
 
         // 2. Write Superblock
         sb.serialize(&mut block_buf);
@@ -289,7 +441,7 @@ impl IndFs {
             sb,
             journal,
             inodes,
-            block_checksums: [0u32; INDFS_MAX_TRACKED_BLOCKS],
+            block_checksums: vec![0u32; tracked],
             is_mounted: true,
         })
     }
@@ -300,7 +452,8 @@ impl IndFs {
         dev.read_block(SUPERBLOCK_BLOCK_NUM, &mut block_buf)?;
 
         let mut sb = Superblock::deserialize(&block_buf)?;
-        if sb.block_size != BLOCK_SIZE as u32 || sb.total_blocks < DATA_START_BLOCK + 2 {
+        let data_start = sb.effective_data_start();
+        if sb.block_size != BLOCK_SIZE as u32 || sb.total_blocks < data_start + 2 {
             return Err("EINVAL: Unsupported IndFS superblock geometry");
         }
 
@@ -320,29 +473,36 @@ impl IndFs {
             }
         }
 
-        // Load Checksum table
-        dev.read_block(CHECKSUM_TABLE_BLOCK, &mut block_buf)?;
-        let mut block_checksums = [0u32; INDFS_MAX_TRACKED_BLOCKS];
-        let limit = core::cmp::min(sb.total_blocks as usize, INDFS_MAX_TRACKED_BLOCKS);
-        for i in 0..limit {
-            let offset = i * 4;
-            block_checksums[i] = u32::from_le_bytes([
-                block_buf[offset],
-                block_buf[offset + 1],
-                block_buf[offset + 2],
-                block_buf[offset + 3],
-            ]);
+        // Load Checksum table (across 1 or more table blocks cleanly)
+        let tracked = core::cmp::min(sb.total_blocks as usize, INDFS_MAX_TRACKED_BLOCKS);
+        let mut block_checksums = vec![0u32; tracked];
+        let chk_blocks = tracked.div_ceil(1024);
+        for cb in 0..chk_blocks {
+            dev.read_block(CHECKSUM_TABLE_BLOCK + cb as u64, &mut block_buf)?;
+            let base = cb * 1024;
+            let n_entries = core::cmp::min(1024, tracked - base);
+            for i in 0..n_entries {
+                let offset = i * 4;
+                block_checksums[base + i] = u32::from_le_bytes([
+                    block_buf[offset],
+                    block_buf[offset + 1],
+                    block_buf[offset + 2],
+                    block_buf[offset + 3],
+                ]);
+            }
         }
 
         let journal = Journal::new(sb.journal_start_block, sb.journal_block_count);
 
-        Ok(Self {
+        let mut fs = Self {
             sb,
             journal,
             inodes,
             block_checksums,
             is_mounted: true,
-        })
+        };
+        fs.recompute_free_counts();
+        Ok(fs)
     }
 
     /// Finds an active regular file inode number by exact name.
@@ -353,7 +513,7 @@ impl IndFs {
         while i < MAX_INODES {
             let ino = &self.inodes[i];
             if ino.inode_number != 0
-                && ino.mode == 1
+                && ino.is_regular_file()
                 && (ino.name_len as usize) == target_len
                 && ino.name[..target_len] == target[..target_len]
             {
@@ -364,8 +524,81 @@ impl IndFs {
         None
     }
 
-    /// Creates a regular file with journal logging (INV-FS-002)
-    pub fn create_file<D: BlockDevice + ?Sized>(&mut self, dev: &mut D, name: &str) -> Result<u32, &'static str> {
+    /// Finds any active entry (file or directory) by exact name.
+    pub fn find_entry(&self, name: &str) -> Option<u32> {
+        let target = name.as_bytes();
+        let target_len = if target.len() > 24 { 24 } else { target.len() };
+        let mut i = 0;
+        while i < MAX_INODES {
+            let ino = &self.inodes[i];
+            if ino.inode_number != 0
+                && (ino.name_len as usize) == target_len
+                && ino.name[..target_len] == target[..target_len]
+            {
+                return Some(ino.inode_number);
+            }
+            i += 1;
+        }
+        None
+    }
+
+    /// Creates a directory entry with journal logging.
+    pub fn mkdir<D: BlockDevice + ?Sized>(
+        &mut self,
+        dev: &mut D,
+        name: &str,
+        owner_pid: u32,
+        perms: u16,
+    ) -> Result<u32, &'static str> {
+        if let Some(existing) = self.find_entry(name) {
+            let slot = (existing as usize).saturating_sub(1);
+            if self.inodes[slot].is_dir() {
+                return Ok(existing);
+            }
+            return Err("EEXIST: Entry exists as regular file");
+        }
+        let mut free_slot = None;
+        for i in 1..MAX_INODES {
+            if self.inodes[i].inode_number == 0 {
+                free_slot = Some(i);
+                break;
+            }
+        }
+        let slot = free_slot.ok_or("ENOSPC: Inode table full")?;
+        let inode_num = (slot + 1) as u32;
+
+        let mut inode = Inode::empty();
+        inode.inode_number = inode_num;
+        inode.mode = Inode::encode_mode(INODE_TYPE_DIR, perms);
+        inode.size_bytes = 0;
+        inode.block_num = 0;
+        inode.cap_badge = 0xD112;
+        inode.set_owner_pid(owner_pid);
+        let bytes = name.as_bytes();
+        let len = core::cmp::min(bytes.len(), 24);
+        inode.name[..len].copy_from_slice(&bytes[..len]);
+        inode.name_len = len as u8;
+        inode.crc32c = inode.compute_checksum();
+
+        let mut inode_bytes = [0u8; 64];
+        inode.serialize(&mut inode_bytes);
+        self.journal.log_op(dev, OP_WRITE_INODE, inode_num as u64, &inode_bytes)?;
+        self.journal.commit(dev)?;
+
+        self.inodes[slot] = inode;
+        self.recompute_free_counts();
+        self.flush_inode_table(dev)?;
+        Ok(inode_num)
+    }
+
+    /// Creates a regular file with explicit owner PID & permission bits (`INV-FS-002`).
+    pub fn create_file_with_perms<D: BlockDevice + ?Sized>(
+        &mut self,
+        dev: &mut D,
+        name: &str,
+        owner_pid: u32,
+        perms: u16,
+    ) -> Result<u32, &'static str> {
         if let Some(existing) = self.find_file(name) {
             return Ok(existing);
         }
@@ -378,8 +611,8 @@ impl IndFs {
         }
         let slot = free_slot.ok_or("ENOSPC: Inode table full")?;
         let inode_num = (slot + 1) as u32;
-
-        let preferred = DATA_START_BLOCK + (slot as u64);
+        let data_start = self.data_start_block();
+        let preferred = data_start + (slot as u64);
         let data_block = if slot < 16 && preferred < self.sb.total_blocks && !self.is_block_in_use(preferred) {
             preferred
         } else {
@@ -389,10 +622,15 @@ impl IndFs {
 
         let mut inode = Inode::empty();
         inode.inode_number = inode_num;
-        inode.mode = 1; // Regular file
+        inode.mode = if perms == 0 {
+            INODE_TYPE_FILE
+        } else {
+            Inode::encode_mode(INODE_TYPE_FILE, perms)
+        };
         inode.size_bytes = 0;
         inode.block_num = data_block;
         inode.cap_badge = 0xF11E;
+        inode.set_owner_pid(owner_pid);
 
         let bytes = name.as_bytes();
         let len = if bytes.len() > 24 { 24 } else { bytes.len() };
@@ -400,19 +638,21 @@ impl IndFs {
         inode.name_len = len as u8;
         inode.crc32c = inode.compute_checksum();
 
-        // 1. Log inode creation to journal
         let mut inode_bytes = [0u8; 64];
         inode.serialize(&mut inode_bytes);
         self.journal.log_op(dev, OP_WRITE_INODE, inode_num as u64, &inode_bytes)?;
-
-        // 2. Commit transaction
         self.journal.commit(dev)?;
 
-        // 3. Write inode to in-memory cache and flush to inode table block
         self.inodes[slot] = inode;
+        self.recompute_free_counts();
         self.flush_inode_table(dev)?;
 
         Ok(inode_num)
+    }
+
+    /// Creates a regular file with journal logging (INV-FS-002)
+    pub fn create_file<D: BlockDevice + ?Sized>(&mut self, dev: &mut D, name: &str) -> Result<u32, &'static str> {
+        self.create_file_with_perms(dev, name, 0, 0)
     }
 
     /// Writes data to a file with WAL journaling and per-block CRC32C checksum (INV-FS-001, INV-FS-002)
@@ -426,8 +666,8 @@ impl IndFs {
         }
 
         let target_block = self.inodes[slot].block_num;
-        if (target_block as usize) >= self.tracked_blocks_limit() {
-            return Err("ENOSPC: Target block exceeds checksum table range");
+        if target_block >= self.sb.total_blocks {
+            return Err("ENOSPC: Target block exceeds volume capacity");
         }
         let mut block_buf = [0u8; BLOCK_SIZE];
 
@@ -461,7 +701,10 @@ impl IndFs {
         dev.write_block(target_block, &block_buf)?;
 
         // 4. Update checksum table (INV-FS-001)
-        self.block_checksums[target_block as usize] = new_crc;
+        if (target_block as usize) < self.tracked_blocks_limit() {
+            self.block_checksums[target_block as usize] = new_crc;
+        }
+        self.recompute_free_counts();
         self.flush_checksum_table(dev)?;
         self.flush_inode_table(dev)?;
 
@@ -534,19 +777,27 @@ impl IndFs {
         dev.write_block(INODE_TABLE_BLOCK, &block_buf)
     }
 
-    /// Flushes checksum table to device
+    /// Flushes checksum table to device across 1 or more table blocks cleanly.
     fn flush_checksum_table<D: BlockDevice + ?Sized>(&mut self, dev: &mut D) -> Result<(), &'static str> {
         let mut block_buf = [0u8; BLOCK_SIZE];
         let limit = self.tracked_blocks_limit();
-        for i in 0..limit {
-            let offset = i * 4;
-            block_buf[offset..offset + 4].copy_from_slice(&self.block_checksums[i].to_le_bytes());
+        let chk_blocks = limit.div_ceil(1024);
+        for cb in 0..chk_blocks {
+            block_buf.fill(0);
+            let base = cb * 1024;
+            let n_entries = core::cmp::min(1024, limit - base);
+            for i in 0..n_entries {
+                let offset = i * 4;
+                block_buf[offset..offset + 4].copy_from_slice(&self.block_checksums[base + i].to_le_bytes());
+            }
+            dev.write_block(CHECKSUM_TABLE_BLOCK + cb as u64, &block_buf)?;
         }
-        dev.write_block(CHECKSUM_TABLE_BLOCK, &block_buf)
+        Ok(())
     }
 
     /// Persists tables cleanly, zeroes replayed journal ring, marks superblock clean & flushes medium.
     pub fn sync_clean<D: BlockDevice + ?Sized>(&mut self, dev: &mut D) -> Result<(), &'static str> {
+        self.recompute_free_counts();
         self.flush_inode_table(dev)?;
         self.flush_checksum_table(dev)?;
         self.zero_journal_blocks(dev)?;
@@ -575,7 +826,7 @@ impl IndFs {
         while i < MAX_INODES {
             if Some(i) != ignore_slot {
                 let ino = &self.inodes[i];
-                if ino.inode_number != 0 && ino.mode == 1 && ino.block_num != 0 {
+                if ino.inode_number != 0 && ino.is_regular_file() && ino.block_num != 0 {
                     let span = Self::blocks_for_size(ino.size_bytes);
                     if block_num >= ino.block_num && block_num < ino.block_num.saturating_add(span) {
                         return true;
@@ -592,18 +843,19 @@ impl IndFs {
         self.is_block_in_use_except(block_num, None)
     }
 
-    /// Searches for a contiguous free extent of `needed_blocks`, preferring blocks `>= DATA_START_BLOCK + 16`
-    /// so small fixed-slot system config files remain compactly grouped at `14..=29`.
+    /// Searches for a contiguous free extent of `needed_blocks`, preferring blocks `>= data_start + 16`
+    /// so small fixed-slot system config files remain compactly grouped at `data_start..data_start+16`.
     fn find_contiguous_free_run(&self, needed_blocks: u64, ignore_slot: Option<usize>) -> Option<u64> {
-        if needed_blocks == 0 || self.sb.total_blocks <= DATA_START_BLOCK {
+        let data_start = self.data_start_block();
+        if needed_blocks == 0 || self.sb.total_blocks <= data_start {
             return None;
         }
         let max_start = match self.sb.total_blocks.checked_sub(needed_blocks) {
             Some(v) => v,
             None => return None,
         };
-        let pref_start = DATA_START_BLOCK + 16;
-        let passes = [(pref_start, max_start), (DATA_START_BLOCK, max_start)];
+        let pref_start = data_start + 16;
+        let passes = [(pref_start, max_start), (data_start, max_start)];
         for &(scan_lo, scan_hi) in &passes {
             if scan_lo > scan_hi {
                 continue;
@@ -630,18 +882,37 @@ impl IndFs {
 
     /// Estimates remaining free 4 KiB data blocks across the mounted IndFS partition.
     pub fn free_data_blocks_estimate(&self) -> u64 {
-        if self.sb.total_blocks <= DATA_START_BLOCK {
+        let data_start = self.data_start_block();
+        if self.sb.total_blocks <= data_start {
             return 0;
         }
-        let mut free = 0u64;
-        let mut b = DATA_START_BLOCK;
-        while b < self.sb.total_blocks {
-            if !self.is_block_in_use(b) {
-                free += 1;
+        let mut used = 0u64;
+        for i in 1..MAX_INODES {
+            let ino = &self.inodes[i];
+            if ino.inode_number != 0 && ino.is_regular_file() && ino.block_num >= data_start {
+                used = used.saturating_add(Self::blocks_for_size(ino.size_bytes));
             }
-            b += 1;
         }
-        free
+        self.sb.total_blocks.saturating_sub(data_start).saturating_sub(used)
+    }
+
+    /// Reclaims any orphaned incomplete `.tmp*` extents before reporting `ENOSPC`.
+    pub fn purge_stale_temp_files<D: BlockDevice + ?Sized>(&mut self, dev: &mut D) -> usize {
+        let mut removed = 0usize;
+        for i in 1..MAX_INODES {
+            let ino = self.inodes[i];
+            if ino.inode_number != 0 && ino.is_regular_file() && ino.name_len >= 4 && &ino.name[..4] == b".tmp" {
+                let mut tmp_name = [0u8; 24];
+                let nlen = (ino.name_len as usize).min(24);
+                tmp_name[..nlen].copy_from_slice(&ino.name[..nlen]);
+                if let Ok(s) = core::str::from_utf8(&tmp_name[..nlen]) {
+                    if self.delete_file(dev, s).unwrap_or(false) {
+                        removed += 1;
+                    }
+                }
+            }
+        }
+        removed
     }
 
     /// Atomically writes an arbitrary-length named blob to a contiguous multi-block extent.
@@ -714,9 +985,132 @@ impl IndFs {
         self.journal.commit(dev)?;
 
         self.inodes[slot] = inode;
+        self.recompute_free_counts();
         self.flush_checksum_table(dev)?;
         self.flush_inode_table(dev)?;
         Ok(inode_num)
+    }
+
+    /// Atomically appends bytes to an existing regular file (growing extent via CoW when needed).
+    pub fn append_file<D: BlockDevice + ?Sized>(
+        &mut self,
+        dev: &mut D,
+        name: &str,
+        extra: &[u8],
+    ) -> Result<usize, &'static str> {
+        let ino = self.find_file(name).ok_or("ENOENT: File not found")?;
+        let slot = (ino as usize).checked_sub(1).ok_or("EINVAL: Invalid inode")?;
+        let cur_size = self.inodes[slot].size_bytes as usize;
+        let perms = self.inodes[slot].perms();
+        let owner = self.inodes[slot].owner_pid();
+        let new_len = cur_size.checked_add(extra.len()).ok_or("EINVAL: File size overflow")?;
+        let mut combined = vec![0u8; new_len];
+        if cur_size > 0 {
+            let _ = self.read_blob_into(dev, name, &mut combined[..cur_size])?;
+        }
+        combined[cur_size..].copy_from_slice(extra);
+        let written_ino = self.write_blob_extent(dev, name, &combined)?;
+        let wslot = (written_ino as usize).saturating_sub(1);
+        if wslot < MAX_INODES && (owner != 0 || perms != DEFAULT_FILE_PERMS) {
+            self.inodes[wslot].set_perms(perms);
+            self.inodes[wslot].set_owner_pid(owner);
+            self.inodes[wslot].crc32c = self.inodes[wslot].compute_checksum();
+            self.flush_inode_table(dev)?;
+        }
+        Ok(extra.len())
+    }
+
+    /// Atomically renames an existing file or directory via WAL journal (`OP_WRITE_INODE`).
+    pub fn rename_file<D: BlockDevice + ?Sized>(
+        &mut self,
+        dev: &mut D,
+        old_name: &str,
+        new_name: &str,
+    ) -> Result<u32, &'static str> {
+        if old_name == new_name {
+            return self.find_entry(old_name).ok_or("ENOENT: Source path not found");
+        }
+        if self.find_entry(new_name).is_some() {
+            return Err("EEXIST: Destination name already exists");
+        }
+        let ino = self.find_entry(old_name).ok_or("ENOENT: Source path not found")?;
+        let slot = (ino as usize).checked_sub(1).ok_or("EINVAL: Invalid inode")?;
+        if slot == 0 {
+            return Err("EPERM: Cannot rename root directory");
+        }
+        self.inodes[slot].name.fill(0);
+        let bytes = new_name.as_bytes();
+        let len = core::cmp::min(bytes.len(), 24);
+        self.inodes[slot].name[..len].copy_from_slice(&bytes[..len]);
+        self.inodes[slot].name_len = len as u8;
+        self.inodes[slot].crc32c = self.inodes[slot].compute_checksum();
+
+        let mut inode_bytes = [0u8; 64];
+        self.inodes[slot].serialize(&mut inode_bytes);
+        self.journal.log_op(dev, OP_WRITE_INODE, ino as u64, &inode_bytes)?;
+        self.journal.commit(dev)?;
+        self.flush_inode_table(dev)?;
+        Ok(ino)
+    }
+
+    /// Updates POSIX-style permission bits on an existing entry cleanly.
+    pub fn chmod_file<D: BlockDevice + ?Sized>(
+        &mut self,
+        dev: &mut D,
+        name: &str,
+        perms: u16,
+    ) -> Result<(), &'static str> {
+        let ino = self.find_entry(name).ok_or("ENOENT: Entry not found")?;
+        let slot = (ino as usize).checked_sub(1).ok_or("EINVAL: Invalid inode")?;
+        self.inodes[slot].set_perms(perms);
+        self.inodes[slot].crc32c = self.inodes[slot].compute_checksum();
+        let mut inode_bytes = [0u8; 64];
+        self.inodes[slot].serialize(&mut inode_bytes);
+        self.journal.log_op(dev, OP_WRITE_INODE, ino as u64, &inode_bytes)?;
+        self.journal.commit(dev)?;
+        self.flush_inode_table(dev)?;
+        Ok(())
+    }
+
+    /// Returns file/directory metadata snapshot (`IndFsFileStat`).
+    pub fn stat_file(&self, name: &str) -> Option<IndFsFileStat> {
+        let ino = self.find_entry(name)?;
+        let slot = (ino as usize).checked_sub(1)?;
+        let e = &self.inodes[slot];
+        if e.inode_number != ino {
+            return None;
+        }
+        Some(IndFsFileStat {
+            inode_num: ino,
+            is_dir: e.is_dir(),
+            size_bytes: e.size_bytes,
+            block_num: e.block_num,
+            blocks_allocated: if e.is_regular_file() { Self::blocks_for_size(e.size_bytes) } else { 0 },
+            perms: e.perms(),
+            owner_pid: e.owner_pid(),
+        })
+    }
+
+    pub fn list_entries(&self, include_dirs: bool, out: &mut [IndFsDirEntry]) -> usize {
+        let mut count = 0usize;
+        let mut i = 1usize;
+        while i < MAX_INODES && count < out.len() {
+            let ino = &self.inodes[i];
+            if ino.inode_number != 0 && ino.name_len > 0 && (include_dirs || ino.is_regular_file()) {
+                out[count] = IndFsDirEntry {
+                    inode_num: ino.inode_number,
+                    is_dir: ino.is_dir(),
+                    perms: ino.perms(),
+                    owner_pid: ino.owner_pid(),
+                    size_bytes: ino.size_bytes,
+                    name: ino.name,
+                    name_len: ino.name_len,
+                };
+                count += 1;
+            }
+            i += 1;
+        }
+        count
     }
 
     /// Returns on-disk byte length of named regular file if present.
@@ -786,9 +1180,203 @@ impl IndFs {
         let inode_bytes = [0u8; 64];
         self.journal.log_op(dev, OP_WRITE_INODE, ino as u64, &inode_bytes)?;
         self.journal.commit(dev)?;
+        self.recompute_free_counts();
         self.flush_checksum_table(dev)?;
         self.flush_inode_table(dev)?;
         Ok(true)
+    }
+
+    /// Reserves a contiguous multi-block temporary extent (`temp_name`) for bounded streaming writes.
+    pub fn begin_streaming_blob<D: BlockDevice + ?Sized>(
+        &mut self,
+        dev: &mut D,
+        temp_name: &str,
+        reserved_bytes: u64,
+    ) -> Result<u32, &'static str> {
+        if self.find_file(temp_name).is_some() {
+            let _ = self.delete_file(dev, temp_name);
+        }
+        let needed_blocks = Self::blocks_for_size(reserved_bytes.max(1));
+        let mut free_slot = None;
+        for i in 1..MAX_INODES {
+            if self.inodes[i].inode_number == 0 {
+                free_slot = Some(i);
+                break;
+            }
+        }
+        let slot = free_slot.ok_or("ENOSPC: Inode table full")?;
+        let inode_num = (slot + 1) as u32;
+        let start_block = self
+            .find_contiguous_free_run(needed_blocks, None)
+            .ok_or("ENOSPC: Insufficient contiguous IndFS blocks for streaming blob")?;
+
+        let limit = self.tracked_blocks_limit();
+        let zero_blk = [0u8; BLOCK_SIZE];
+        let zero_crc = crc32c(&zero_blk);
+        let mut k = 0u64;
+        while k < needed_blocks {
+            let b = start_block + k;
+            dev.write_block(b, &zero_blk)?;
+            if (b as usize) < limit {
+                self.block_checksums[b as usize] = zero_crc;
+            }
+            k += 1;
+        }
+
+        let mut inode = Inode::empty();
+        inode.inode_number = inode_num;
+        inode.mode = 1;
+        inode.size_bytes = needed_blocks * (BLOCK_SIZE as u64);
+        inode.block_num = start_block;
+        inode.cap_badge = 0xB701;
+        let bytes = temp_name.as_bytes();
+        let len = core::cmp::min(bytes.len(), 24);
+        inode.name[..len].copy_from_slice(&bytes[..len]);
+        inode.name_len = len as u8;
+        inode.crc32c = inode.compute_checksum();
+
+        let mut inode_bytes = [0u8; 64];
+        inode.serialize(&mut inode_bytes);
+        self.journal.log_op(dev, OP_WRITE_INODE, inode_num as u64, &inode_bytes)?;
+        self.journal.commit(dev)?;
+
+        self.inodes[slot] = inode;
+        self.recompute_free_counts();
+        self.flush_checksum_table(dev)?;
+        self.flush_inode_table(dev)?;
+        Ok(inode_num)
+    }
+
+    /// Writes a bounded chunk at `offset` inside a pre-reserved extent using only a 4 KiB block buffer.
+    pub fn write_blob_chunk_at<D: BlockDevice + ?Sized>(
+        &mut self,
+        dev: &mut D,
+        name: &str,
+        offset: usize,
+        data: &[u8],
+    ) -> Result<usize, &'static str> {
+        let ino = self.find_file(name).ok_or("ENOENT: Streaming file not found")?;
+        let slot = (ino as usize).checked_sub(1).ok_or("EINVAL: Invalid inode")?;
+        let cap_bytes = self.inodes[slot].size_bytes as usize;
+        if offset.saturating_add(data.len()) > cap_bytes {
+            return Err("ENOSPC: Streaming write exceeds reserved extent");
+        }
+        let start = self.inodes[slot].block_num;
+        let limit = self.tracked_blocks_limit();
+        let mut blk_buf = [0u8; BLOCK_SIZE];
+        let mut written = 0usize;
+
+        while written < data.len() {
+            let abs = offset + written;
+            let blk_idx = (abs / BLOCK_SIZE) as u64;
+            let in_blk = abs % BLOCK_SIZE;
+            let take = core::cmp::min(BLOCK_SIZE - in_blk, data.len() - written);
+            let target_block = start + blk_idx;
+
+            if in_blk != 0 || take < BLOCK_SIZE {
+                dev.read_block(target_block, &mut blk_buf)?;
+            } else {
+                blk_buf.fill(0);
+            }
+            blk_buf[in_blk..in_blk + take].copy_from_slice(&data[written..written + take]);
+            dev.write_block(target_block, &blk_buf)?;
+            if (target_block as usize) < limit {
+                self.block_checksums[target_block as usize] = crc32c(&blk_buf);
+            }
+            written += take;
+        }
+        Ok(written)
+    }
+
+    /// Atomically commits a completed streaming temporary file to `final_name` with exact byte length.
+    pub fn finalize_streaming_blob<D: BlockDevice + ?Sized>(
+        &mut self,
+        dev: &mut D,
+        temp_name: &str,
+        final_name: &str,
+        exact_bytes: u64,
+    ) -> Result<u32, &'static str> {
+        if self.find_file(final_name).is_some() {
+            return Err("EEXIST: Target file already exists");
+        }
+        let ino = self.find_file(temp_name).ok_or("ENOENT: Temp streaming file missing")?;
+        let slot = (ino as usize).checked_sub(1).ok_or("EINVAL: Invalid inode")?;
+        let cap_bytes = self.inodes[slot].size_bytes;
+        if exact_bytes > cap_bytes {
+            return Err("EINVAL: Final length exceeds reserved extent");
+        }
+        self.inodes[slot].size_bytes = exact_bytes;
+        self.inodes[slot].cap_badge = 0xF11E;
+        self.inodes[slot].name.fill(0);
+        let fb = final_name.as_bytes();
+        let flen = core::cmp::min(fb.len(), 24);
+        self.inodes[slot].name[..flen].copy_from_slice(&fb[..flen]);
+        self.inodes[slot].name_len = flen as u8;
+        self.inodes[slot].crc32c = self.inodes[slot].compute_checksum();
+
+        let mut inode_bytes = [0u8; 64];
+        self.inodes[slot].serialize(&mut inode_bytes);
+        self.journal.log_op(dev, OP_WRITE_INODE, ino as u64, &inode_bytes)?;
+        self.journal.commit(dev)?;
+
+        self.flush_checksum_table(dev)?;
+        self.flush_inode_table(dev)?;
+        self.sync_clean(dev)?;
+        Ok(ino)
+    }
+
+    /// Reads an arbitrary slice `[offset .. offset + out.len()]` from a named extent with CRC32C checks.
+    pub fn read_blob_chunk_at<D: BlockDevice + ?Sized>(
+        &self,
+        dev: &D,
+        name: &str,
+        offset: usize,
+        out: &mut [u8],
+    ) -> Result<usize, &'static str> {
+        let ino = self.find_file(name).ok_or("ENOENT: File not found")?;
+        let slot = (ino as usize).checked_sub(1).ok_or("EINVAL: Invalid inode")?;
+        let size = self.inodes[slot].size_bytes as usize;
+        if offset >= size || out.is_empty() {
+            return Ok(0);
+        }
+        let start = self.inodes[slot].block_num;
+        let limit = self.tracked_blocks_limit();
+        let mut blk_buf = [0u8; BLOCK_SIZE];
+        let want_total = core::cmp::min(out.len(), size - offset);
+        let mut copied = 0usize;
+
+        while copied < want_total {
+            let abs = offset + copied;
+            let blk_idx = (abs / BLOCK_SIZE) as u64;
+            let in_blk = abs % BLOCK_SIZE;
+            let take = core::cmp::min(BLOCK_SIZE - in_blk, want_total - copied);
+            let target_block = start + blk_idx;
+            dev.read_block(target_block, &mut blk_buf)?;
+            if (target_block as usize) < limit {
+                let expected = self.block_checksums[target_block as usize];
+                if expected != 0 && crc32c(&blk_buf) != expected {
+                    return Err("EIO: Extent block CRC32C mismatch (INV-FS-001)");
+                }
+            }
+            out[copied..copied + take].copy_from_slice(&blk_buf[in_blk..in_blk + take]);
+            copied += take;
+        }
+        Ok(copied)
+    }
+
+    /// Enumerates active regular files `(name_buf, name_len, size_bytes)` without allocating.
+    pub fn list_regular_files(&self, out: &mut [([u8; 24], u8, u64)]) -> usize {
+        let mut count = 0usize;
+        let mut i = 1usize;
+        while i < MAX_INODES && count < out.len() {
+            let ino = &self.inodes[i];
+            if ino.inode_number != 0 && ino.is_regular_file() && ino.name_len > 0 {
+                out[count] = (ino.name, ino.name_len, ino.size_bytes);
+                count += 1;
+            }
+            i += 1;
+        }
+        count
     }
 
     /// Cleanly unmounts filesystem, setting clean_unmount = 1

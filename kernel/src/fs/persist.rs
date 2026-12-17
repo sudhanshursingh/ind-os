@@ -12,8 +12,8 @@ use alloc::boxed::Box;
 
 use crate::fs::block::{BlockDevice, BLOCK_SIZE};
 use crate::fs::fsck::{Fsck, FsckReport};
-use crate::fs::indfs::{IndFs, Superblock, SUPERBLOCK_BLOCK_NUM};
-use crate::sync::Spinlock;
+use crate::fs::indfs::{IndFs, IndFsDirEntry, IndFsFileStat, Superblock, DEFAULT_DIR_PERMS, DEFAULT_FILE_PERMS, SUPERBLOCK_BLOCK_NUM};
+use crate::sync::{LockRank, Spinlock};
 use crate::ui::alarm::ALARMS_BLOCK_BYTES;
 use crate::ui::app_runtime::{seal_ui_block, verify_ui_block, UI_BLOCK_HDR_LEN};
 use crate::ui::calendar::CAL_BLOCK_BYTES;
@@ -49,6 +49,11 @@ pub const FILE_CALLS: &str = "calls.db";
 pub const FILE_MSGS: &str = "msgs.db";
 pub const FILE_STORE: &str = "store.db";
 pub const FILE_CAMERA: &str = "camera.db";
+pub const FILE_DIAG_LOG: &str = "diag_log.bin";
+
+const DIAG_LOG_MAGIC: [u8; 4] = *b"IDLG";
+const DIAG_LOG_VERSION: u32 = 1;
+const DIAG_LOG_HDR_BYTES: usize = 36;
 
 const BOOTMETA_MAGIC: [u8; 4] = *b"IBMT";
 const BOOTMETA_VERSION: u32 = 1;
@@ -189,13 +194,85 @@ pub struct PersistentFlushReport {
     pub netcfg_crc: u32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PersistFailureReason {
+    None,
+    NotAttempted,
+    UfsInitFailed,
+    VirtioMissing,
+    IndFsMountOrFormatFailed,
+    ReadOnlyMedium,
+    OutOfBlocks,
+    InodeTableFull,
+    IoError,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct PersistStorageHealth {
+    pub mounted: bool,
+    pub backend: &'static str,
+    pub read_only: bool,
+    pub total_blocks: u64,
+    pub free_blocks: u64,
+    pub total_inodes: u32,
+    pub free_inodes: u32,
+    pub failure_reason: PersistFailureReason,
+    pub last_error: Option<&'static str>,
+}
+
+impl PersistStorageHealth {
+    pub const fn unmounted() -> Self {
+        Self {
+            mounted: false,
+            backend: "None",
+            read_only: true,
+            total_blocks: 0,
+            free_blocks: 0,
+            total_inodes: 0,
+            free_inodes: 0,
+            failure_reason: PersistFailureReason::NotAttempted,
+            last_error: None,
+        }
+    }
+}
+
 struct PersistMountState {
     indfs: Box<IndFs>,
     meta: PersistentBootMeta,
     restored_existing: bool,
+    sim_dev: Option<Box<crate::fs::block::SimBlockDevice>>,
 }
 
-static PERSIST_MOUNT: Spinlock<Option<PersistMountState>> = Spinlock::new(None);
+static PERSIST_MOUNT: Spinlock<Option<PersistMountState>> =
+    Spinlock::new_ranked(None, LockRank::Filesystem, false);
+static PERSIST_HEALTH: Spinlock<PersistStorageHealth> =
+    Spinlock::new(PersistStorageHealth::unmounted());
+
+pub fn persist_health() -> PersistStorageHealth {
+    *PERSIST_HEALTH.lock()
+}
+
+fn update_health_from_mount(indfs: &IndFs, backend: &'static str, read_only: bool) {
+    let mut h = PERSIST_HEALTH.lock();
+    h.mounted = true;
+    h.backend = backend;
+    h.read_only = read_only;
+    h.total_blocks = indfs.sb.total_blocks;
+    h.free_blocks = indfs.sb.free_blocks;
+    h.total_inodes = indfs.sb.total_inodes;
+    h.free_inodes = indfs.sb.free_inodes;
+    h.failure_reason = PersistFailureReason::None;
+    h.last_error = None;
+}
+
+fn record_health_failure(backend: &'static str, reason: PersistFailureReason, err: &'static str) {
+    let mut h = PERSIST_HEALTH.lock();
+    h.mounted = false;
+    h.backend = backend;
+    h.read_only = true;
+    h.failure_reason = reason;
+    h.last_error = Some(err);
+}
 
 fn read_named_block<D: BlockDevice + ?Sized>(
     indfs: &IndFs,
@@ -529,37 +606,42 @@ pub fn mount_and_restore(
     // Drop any previous mount state without co-holding locks alongside the block device mutex.
     let _ = PERSIST_MOUNT.lock().take();
 
-    let res = if uses_hanoip_ufs_persist() {
+    let (backend_label, res) = if uses_hanoip_ufs_persist() {
         #[cfg(not(test))]
         {
             let mut ufs_dev = crate::hal::platform::ufs_hanoip::UFS_HANOIP_PERSIST_DEVICE.lock();
-            if ufs_dev.init_persistent_hanoip().is_err() {
+            if let Err(e) = ufs_dev.init_persistent_hanoip() {
+                let err_s = e.as_errno_str();
+                record_health_failure("UFS-Hanoip", PersistFailureReason::UfsInitFailed, err_s);
                 ui.settings.set_persistence_posture(PersistencePosture::RamOnlyGuarded);
                 ui.persisted_boot_count = 0;
                 return PersistentBootReport::unavailable();
             }
-            boot_init_and_load_on(&mut *ufs_dev, ui, now_utc_sec, now_mono_ms)
+            ("UFS-Hanoip", boot_init_and_load_on(&mut *ufs_dev, ui, now_utc_sec, now_mono_ms))
         }
         #[cfg(test)]
         {
-            Err("ENODEV: Test mode uses explicit BlockDevice")
+            ("Test", Err("ENODEV: Test mode uses explicit BlockDevice"))
         }
     } else {
-        if crate::drivers::virtio_blk::init_virtio_blk().is_err() {
+        if let Err(e) = crate::drivers::virtio_blk::init_virtio_blk() {
+            record_health_failure("VirtIO-Blk", PersistFailureReason::VirtioMissing, e);
             ui.settings.set_persistence_posture(PersistencePosture::RamOnlyGuarded);
             ui.persisted_boot_count = 0;
             return PersistentBootReport::unavailable();
         }
         let mut dev = crate::drivers::virtio_blk::VIRTIO_BLK_DEVICE.lock();
-        boot_init_and_load_on(&mut *dev, ui, now_utc_sec, now_mono_ms)
+        ("VirtIO-Blk", boot_init_and_load_on(&mut *dev, ui, now_utc_sec, now_mono_ms))
     };
 
     match res {
         Ok((indfs, meta, rep)) => {
+            update_health_from_mount(&indfs, backend_label, false);
             *PERSIST_MOUNT.lock() = Some(PersistMountState {
                 indfs,
                 meta,
                 restored_existing: rep.mounted_existing,
+                sim_dev: None,
             });
             ui.security_baseline_synced = false;
             if rep.loaded_settings {
@@ -601,7 +683,12 @@ pub fn mount_and_restore(
             );
             rep
         }
-        Err(_) => {
+        Err(err_s) => {
+            record_health_failure(
+                backend_label,
+                PersistFailureReason::IndFsMountOrFormatFailed,
+                err_s,
+            );
             ui.settings.set_persistence_posture(PersistencePosture::RamOnlyGuarded);
             PersistentBootReport::unavailable()
         }
@@ -645,34 +732,83 @@ pub fn flush_if_persistent(
 fn with_active_mount_dev<T>(
     f: impl FnOnce(&mut PersistMountState, &mut dyn BlockDevice) -> Result<T, &'static str>,
 ) -> Result<T, &'static str> {
-    let mut state = PERSIST_MOUNT
+    let state = PERSIST_MOUNT
         .lock()
         .take()
-        .ok_or("ENODEV: Persistent storage unavailable")?;
+        .ok_or_else(|| PERSIST_HEALTH.lock().last_error.unwrap_or("ENODEV: Persistent storage unavailable"))?;
 
-    let res = if uses_hanoip_ufs_persist() {
+    let mut indfs = state.indfs;
+    let mut meta = state.meta;
+    let restored_existing = state.restored_existing;
+    let mut sim_dev = state.sim_dev;
+
+    let mut wrapper = PersistMountState {
+        indfs,
+        meta,
+        restored_existing,
+        sim_dev: None,
+    };
+
+    let (backend, res) = if let Some(ref mut sdev) = sim_dev {
+        ("SimBlock", f(&mut wrapper, &mut **sdev))
+    } else if uses_hanoip_ufs_persist() {
         #[cfg(not(test))]
         {
             let mut ufs_dev = crate::hal::platform::ufs_hanoip::UFS_HANOIP_PERSIST_DEVICE.lock();
-            f(&mut state, &mut *ufs_dev)
+            ("UFS-Hanoip", f(&mut wrapper, &mut *ufs_dev))
         }
         #[cfg(test)]
         {
-            Err("ENODEV: Test mode uses explicit BlockDevice")
+            ("Test", Err("ENODEV: Test mode uses explicit BlockDevice"))
         }
     } else {
         let mut dev = crate::drivers::virtio_blk::VIRTIO_BLK_DEVICE.lock();
-        f(&mut state, &mut *dev)
+        ("VirtIO-Blk", f(&mut wrapper, &mut *dev))
     };
 
-    *PERSIST_MOUNT.lock() = Some(state);
+    indfs = wrapper.indfs;
+    meta = wrapper.meta;
+    update_health_from_mount(&indfs, backend, false);
+    if let Err(err_s) = res {
+        let mut h = PERSIST_HEALTH.lock();
+        h.last_error = Some(err_s);
+        h.failure_reason = if err_s.contains("EROFS") {
+            PersistFailureReason::ReadOnlyMedium
+        } else if err_s.contains("Inode table full") {
+            PersistFailureReason::InodeTableFull
+        } else if err_s.contains("ENOSPC") {
+            PersistFailureReason::OutOfBlocks
+        } else if err_s.contains("EIO") {
+            PersistFailureReason::IoError
+        } else {
+            PersistFailureReason::None
+        };
+    }
+
+    *PERSIST_MOUNT.lock() = Some(PersistMountState {
+        indfs,
+        meta,
+        restored_existing,
+        sim_dev,
+    });
     res
 }
 
 /// Atomically persists an arbitrary named multi-block blob (e.g. screenshot QOI/BMP, media asset) to IndFS.
 pub fn save_named_blob(name: &str, data: &[u8]) -> Result<u32, &'static str> {
     with_active_mount_dev(|state, dev| {
-        let ino = state.indfs.write_blob_extent(dev, name, data)?;
+        let res = state.indfs.write_blob_extent(dev, name, data);
+        let ino = match res {
+            Ok(id) => id,
+            Err(e) if e.contains("ENOSPC") => {
+                if state.indfs.purge_stale_temp_files(dev) > 0 {
+                    state.indfs.write_blob_extent(dev, name, data)?
+                } else {
+                    return Err(e);
+                }
+            }
+            Err(e) => return Err(e),
+        };
         state.indfs.sync_clean(dev)?;
         Ok(ino)
     })
@@ -692,6 +828,41 @@ pub fn delete_named_blob(name: &str) -> Result<bool, &'static str> {
         }
         Ok(deleted)
     })
+}
+
+pub fn begin_streaming_blob(temp_name: &str, reserved_bytes: u64) -> Result<u32, &'static str> {
+    with_active_mount_dev(|state, dev| state.indfs.begin_streaming_blob(dev, temp_name, reserved_bytes))
+}
+
+pub fn write_streaming_blob_chunk(
+    temp_name: &str,
+    offset: usize,
+    data: &[u8],
+) -> Result<usize, &'static str> {
+    with_active_mount_dev(|state, dev| state.indfs.write_blob_chunk_at(dev, temp_name, offset, data))
+}
+
+pub fn finalize_streaming_blob(
+    temp_name: &str,
+    final_name: &str,
+    exact_bytes: u64,
+) -> Result<u32, &'static str> {
+    with_active_mount_dev(|state, dev| state.indfs.finalize_streaming_blob(dev, temp_name, final_name, exact_bytes))
+}
+
+pub fn read_named_blob_chunk_at(
+    name: &str,
+    offset: usize,
+    out: &mut [u8],
+) -> Result<usize, &'static str> {
+    with_active_mount_dev(|state, dev| state.indfs.read_blob_chunk_at(dev, name, offset, out))
+}
+
+pub fn list_active_files(out: &mut [([u8; 24], u8, u64)]) -> usize {
+    PERSIST_MOUNT
+        .lock()
+        .as_ref()
+        .map_or(0, |m| m.indfs.list_regular_files(out))
 }
 
 pub fn named_blob_size(name: &str) -> Option<usize> {
@@ -718,4 +889,460 @@ pub fn persistent_restored_existing() -> bool {
         .lock()
         .as_ref()
         .map_or(false, |m| m.restored_existing)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DiagnosticPersistHeader {
+    pub boot_seq: u32,
+    pub prev_panic: bool,
+    pub partial_recovery: bool,
+    pub dropped_records: u64,
+    pub payload_len: usize,
+}
+
+/// Encodes a CRC32C-sealed diagnostic crash/boot log blob (`HEADER 36B + payload`) for `IndFs` WAL persistence.
+pub fn encode_diagnostic_blob(
+    boot_seq: u32,
+    prev_panic: bool,
+    partial_recovery: bool,
+    dropped_records: u64,
+    payload: &[u8],
+    out: &mut [u8],
+) -> Result<usize, &'static str> {
+    if out.len() < DIAG_LOG_HDR_BYTES {
+        return Err("EINVAL: Diagnostic output buffer too small");
+    }
+    let plen = payload.len().min(out.len() - DIAG_LOG_HDR_BYTES);
+    out[..4].copy_from_slice(&DIAG_LOG_MAGIC);
+    out[4..8].copy_from_slice(&DIAG_LOG_VERSION.to_le_bytes());
+    out[8..12].copy_from_slice(&boot_seq.to_le_bytes());
+    out[12] = prev_panic as u8;
+    out[13] = partial_recovery as u8;
+    out[14] = 0;
+    out[15] = 0;
+    out[16..24].copy_from_slice(&dropped_records.to_le_bytes());
+    out[24..28].copy_from_slice(&(plen as u32).to_le_bytes());
+    out[DIAG_LOG_HDR_BYTES..DIAG_LOG_HDR_BYTES + plen].copy_from_slice(&payload[..plen]);
+    let crc = crate::fs::crc32::crc32c(&out[..28]) ^ crate::fs::crc32::crc32c(&payload[..plen]);
+    out[28..32].copy_from_slice(&crc.to_le_bytes());
+    out[32..36].copy_from_slice(&DIAG_LOG_MAGIC);
+    Ok(DIAG_LOG_HDR_BYTES + plen)
+}
+
+/// Verifies and decodes a persisted diagnostic log blob, rejecting invalid, truncated, or corrupted records.
+pub fn decode_diagnostic_blob<'a>(
+    raw: &'a [u8],
+) -> Result<(DiagnosticPersistHeader, &'a [u8]), &'static str> {
+    if raw.len() < DIAG_LOG_HDR_BYTES {
+        return Err("EIO: Truncated diagnostic header");
+    }
+    if raw[..4] != DIAG_LOG_MAGIC || raw[32..36] != DIAG_LOG_MAGIC {
+        return Err("EIO: Invalid diagnostic magic");
+    }
+    let ver = u32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]);
+    if ver != DIAG_LOG_VERSION {
+        return Err("EINVAL: Unsupported diagnostic log version");
+    }
+    let boot_seq = u32::from_le_bytes([raw[8], raw[9], raw[10], raw[11]]);
+    let prev_panic = raw[12] != 0;
+    let partial_recovery = raw[13] != 0;
+    let dropped_records = u64::from_le_bytes([
+        raw[16], raw[17], raw[18], raw[19], raw[20], raw[21], raw[22], raw[23],
+    ]);
+    let plen = u32::from_le_bytes([raw[24], raw[25], raw[26], raw[27]]) as usize;
+    let total = DIAG_LOG_HDR_BYTES
+        .checked_add(plen)
+        .ok_or("EIO: Diagnostic length overflow")?;
+    if total > raw.len() {
+        return Err("EIO: Incomplete diagnostic payload");
+    }
+    let stored_crc = u32::from_le_bytes([raw[28], raw[29], raw[30], raw[31]]);
+    let payload = &raw[DIAG_LOG_HDR_BYTES..total];
+    let calc = crate::fs::crc32::crc32c(&raw[..28]) ^ crate::fs::crc32::crc32c(payload);
+    if calc != stored_crc {
+        return Err("EIO: Diagnostic payload CRC32C mismatch");
+    }
+    Ok((
+        DiagnosticPersistHeader {
+            boot_seq,
+            prev_panic,
+            partial_recovery,
+            dropped_records,
+            payload_len: plen,
+        },
+        payload,
+    ))
+}
+
+/// Persists sealed diagnostic log bytes cleanly to WAL-journaled `IndFs` (`FILE_DIAG_LOG`).
+pub fn save_diagnostic_snapshot_on<D: BlockDevice + ?Sized>(
+    indfs: &mut IndFs,
+    dev: &mut D,
+    boot_seq: u32,
+    prev_panic: bool,
+    partial_recovery: bool,
+    dropped_records: u64,
+    payload: &[u8],
+) -> Result<usize, &'static str> {
+    let mut blob = [0u8; 4096];
+    let total = encode_diagnostic_blob(
+        boot_seq,
+        prev_panic,
+        partial_recovery,
+        dropped_records,
+        payload,
+        &mut blob,
+    )?;
+    let _ = indfs.write_blob_extent(dev, FILE_DIAG_LOG, &blob[..total])?;
+    indfs.sync_clean(dev)?;
+    Ok(total)
+}
+
+/// Reads and verifies `FILE_DIAG_LOG` from a mounted `IndFs` volume into `out_payload`.
+pub fn load_diagnostic_snapshot_on<D: BlockDevice + ?Sized>(
+    indfs: &IndFs,
+    dev: &D,
+    out_payload: &mut [u8],
+) -> Result<DiagnosticPersistHeader, &'static str> {
+    let sz = indfs
+        .file_size(FILE_DIAG_LOG)
+        .ok_or("ENOENT: No persisted diagnostic snapshot")?;
+    if sz > 4096 {
+        return Err("EIO: Diagnostic blob exceeds 4KB limit");
+    }
+    let mut blob = [0u8; 4096];
+    let got = indfs.read_blob_into(dev, FILE_DIAG_LOG, &mut blob[..sz])?;
+    let (hdr, payload) = decode_diagnostic_blob(&blob[..got])?;
+    let take = payload.len().min(out_payload.len());
+    out_payload[..take].copy_from_slice(&payload[..take]);
+    Ok(hdr)
+}
+
+/// Saves current `ramoops` / `logger` diagnostics onto the active `IndFs` mount if available.
+pub fn save_active_diagnostic_snapshot() -> Result<usize, &'static str> {
+    let rstat = crate::hal::platform::ramoops::status();
+    let lstat = crate::logger::diag_stats();
+    let mut text = [0u8; 4000];
+    let (from_prev, klen) = crate::hal::platform::ramoops::copy_last_kmsg(&mut text);
+    let len = if from_prev && klen > 0 {
+        klen
+    } else {
+        crate::logger::copy_diag_ring(&mut text)
+    };
+    with_active_mount_dev(|state, dev| {
+        save_diagnostic_snapshot_on(
+            &mut state.indfs,
+            dev,
+            rstat.boot_seq,
+            rstat.prev_panic,
+            rstat.prev_partial_recovery,
+            lstat.dropped_records,
+            &text[..len],
+        )
+    })
+}
+
+/// Mounts an explicit simulated block device into `PERSIST_MOUNT` for deterministic host/QEMU verification
+/// when no physical VirtIO-BLK or UFS partition is attached. Never overwrites an already-mounted live disk.
+pub fn mount_sim_device_if_absent(block_count: usize) -> Result<bool, &'static str> {
+    if is_persistent_active() {
+        return Ok(false);
+    }
+    let mut dev = Box::new(crate::fs::block::SimBlockDevice::with_blocks(block_count));
+    let indfs = Box::new(IndFs::format(&mut *dev)?);
+    update_health_from_mount(&indfs, "SimBlock", false);
+    *PERSIST_MOUNT.lock() = Some(PersistMountState {
+        indfs,
+        meta: PersistentBootMeta::empty(),
+        restored_existing: false,
+        sim_dev: Some(dev),
+    });
+    Ok(true)
+}
+
+pub fn unmount_active_for_test() {
+    let _ = PERSIST_MOUNT.lock().take();
+    *PERSIST_HEALTH.lock() = PersistStorageHealth::unmounted();
+}
+
+pub fn vfs_open_or_create(
+    caller_pid: u32,
+    name: &str,
+    create: bool,
+    want_write: bool,
+    perms: u16,
+) -> Result<IndFsFileStat, &'static str> {
+    with_active_mount_dev(|state, dev| {
+        if let Some(st) = state.indfs.stat_file(name) {
+            let slot = (st.inode_num as usize).saturating_sub(1);
+            if !state.indfs.inodes[slot].check_access(caller_pid, want_write) {
+                return Err("EPERM: Permission denied by IndFS owner/mode");
+            }
+            return Ok(st);
+        }
+        if !create {
+            return Err("ENOENT: File not found");
+        }
+        let eff_perms = if perms == 0 { DEFAULT_FILE_PERMS } else { perms };
+        let _ino = state
+            .indfs
+            .create_file_with_perms(dev, name, caller_pid, eff_perms)?;
+        state
+            .indfs
+            .stat_file(name)
+            .ok_or("EIO: Created file missing from inode table")
+    })
+}
+
+pub fn vfs_mkdir(caller_pid: u32, name: &str, perms: u16) -> Result<IndFsFileStat, &'static str> {
+    with_active_mount_dev(|state, dev| {
+        let eff = if perms == 0 { DEFAULT_DIR_PERMS } else { perms };
+        let _ = state.indfs.mkdir(dev, name, caller_pid, eff)?;
+        state
+            .indfs
+            .stat_file(name)
+            .ok_or("EIO: Created directory missing")
+    })
+}
+
+pub fn vfs_read_at(
+    caller_pid: u32,
+    name: &str,
+    offset: usize,
+    out: &mut [u8],
+) -> Result<usize, &'static str> {
+    with_active_mount_dev(|state, dev| {
+        let st = state.indfs.stat_file(name).ok_or("ENOENT: File not found")?;
+        if st.is_dir {
+            return Err("EISDIR: Cannot read directory bytes");
+        }
+        let slot = (st.inode_num as usize).saturating_sub(1);
+        if !state.indfs.inodes[slot].check_access(caller_pid, false) {
+            return Err("EPERM: Read permission denied");
+        }
+        state.indfs.read_blob_chunk_at(dev, name, offset, out)
+    })
+}
+
+pub fn vfs_write_all(
+    caller_pid: u32,
+    name: &str,
+    data: &[u8],
+    append: bool,
+) -> Result<usize, &'static str> {
+    with_active_mount_dev(|state, dev| {
+        let st = state.indfs.stat_file(name).ok_or("ENOENT: File not found")?;
+        if st.is_dir {
+            return Err("EISDIR: Cannot write directory");
+        }
+        let slot = (st.inode_num as usize).saturating_sub(1);
+        if !state.indfs.inodes[slot].check_access(caller_pid, true) {
+            return Err("EPERM: Write permission denied");
+        }
+        if append {
+            let n = state.indfs.append_file(dev, name, data)?;
+            state.indfs.sync_clean(dev)?;
+            Ok(n)
+        } else {
+            let perms = state.indfs.inodes[slot].perms();
+            let owner = state.indfs.inodes[slot].owner_pid();
+            let new_ino = state.indfs.write_blob_extent(dev, name, data)?;
+            let nslot = (new_ino as usize).saturating_sub(1);
+            if owner != 0 || perms != DEFAULT_FILE_PERMS {
+                state.indfs.inodes[nslot].set_owner_pid(owner);
+                state.indfs.inodes[nslot].set_perms(perms);
+                state.indfs.inodes[nslot].crc32c = state.indfs.inodes[nslot].compute_checksum();
+            }
+            state.indfs.sync_clean(dev)?;
+            Ok(data.len())
+        }
+    })
+}
+
+pub fn vfs_unlink(caller_pid: u32, name: &str) -> Result<bool, &'static str> {
+    with_active_mount_dev(|state, dev| {
+        let st = state.indfs.stat_file(name).ok_or("ENOENT: File not found")?;
+        let slot = (st.inode_num as usize).saturating_sub(1);
+        if !state.indfs.inodes[slot].check_access(caller_pid, true) {
+            return Err("EPERM: Unlink permission denied");
+        }
+        let deleted = state.indfs.delete_file(dev, name)?;
+        if deleted {
+            state.indfs.sync_clean(dev)?;
+        }
+        Ok(deleted)
+    })
+}
+
+pub fn vfs_rename(caller_pid: u32, old_name: &str, new_name: &str) -> Result<u32, &'static str> {
+    with_active_mount_dev(|state, dev| {
+        let st = state.indfs.stat_file(old_name).ok_or("ENOENT: Source not found")?;
+        let slot = (st.inode_num as usize).saturating_sub(1);
+        if !state.indfs.inodes[slot].check_access(caller_pid, true) {
+            return Err("EPERM: Rename permission denied");
+        }
+        let ino = state.indfs.rename_file(dev, old_name, new_name)?;
+        state.indfs.sync_clean(dev)?;
+        Ok(ino)
+    })
+}
+
+pub fn vfs_stat(caller_pid: u32, name: &str) -> Result<IndFsFileStat, &'static str> {
+    with_active_mount_dev(|state, _dev| {
+        let st = state.indfs.stat_file(name).ok_or("ENOENT: Entry not found")?;
+        let slot = (st.inode_num as usize).saturating_sub(1);
+        if !state.indfs.inodes[slot].check_access(caller_pid, false) {
+            return Err("EPERM: Stat permission denied");
+        }
+        Ok(st)
+    })
+}
+
+pub fn vfs_readdir(out: &mut [IndFsDirEntry]) -> Result<usize, &'static str> {
+    with_active_mount_dev(|state, _dev| Ok(state.indfs.list_entries(true, out)))
+}
+
+pub fn vfs_sync() -> Result<(), &'static str> {
+    with_active_mount_dev(|state, dev| state.indfs.sync_clean(dev))
+}
+
+// ============================================================================
+// Per-Process VFS Open-File Descriptor Table (`SYS_FS_OPEN..SYS_FS_CLOSE`)
+// ============================================================================
+
+const MAX_VFS_FDS: usize = 64;
+pub const VFS_O_RDONLY: u64 = 1;
+pub const VFS_O_WRONLY: u64 = 2;
+pub const VFS_O_RDWR: u64 = 3;
+pub const VFS_O_CREAT: u64 = 4;
+pub const VFS_O_APPEND: u64 = 8;
+pub const VFS_O_TRUNC: u64 = 16;
+
+#[derive(Clone, Copy)]
+struct VfsFdSlot {
+    active: bool,
+    pid: u32,
+    name: [u8; 24],
+    name_len: u8,
+    offset: usize,
+    can_read: bool,
+    can_write: bool,
+    append: bool,
+}
+
+impl VfsFdSlot {
+    const fn empty() -> Self {
+        Self {
+            active: false,
+            pid: 0,
+            name: [0u8; 24],
+            name_len: 0,
+            offset: 0,
+            can_read: false,
+            can_write: false,
+            append: false,
+        }
+    }
+}
+
+static VFS_FD_TABLE: Spinlock<[VfsFdSlot; MAX_VFS_FDS]> =
+    Spinlock::new([const { VfsFdSlot::empty() }; MAX_VFS_FDS]);
+
+pub fn vfs_fd_open(pid: u32, name: &str, flags: u64, perms: u16) -> Result<(usize, u32), &'static str> {
+    if name.is_empty() || name.len() > 24 || name.contains("..") || name.contains('/') {
+        return Err("EINVAL: Invalid IndFS filename");
+    }
+    let rw_bits = flags & 3;
+    let can_write = rw_bits == VFS_O_WRONLY || rw_bits == VFS_O_RDWR;
+    let can_read = rw_bits == VFS_O_RDONLY || rw_bits == VFS_O_RDWR || rw_bits == 0;
+    let create = (flags & VFS_O_CREAT) != 0;
+    let append = (flags & VFS_O_APPEND) != 0;
+    let trunc = (flags & VFS_O_TRUNC) != 0;
+
+    let st = vfs_open_or_create(pid, name, create, can_write || trunc, perms)?;
+    if st.is_dir {
+        return Err("EISDIR: Target is a directory");
+    }
+    if trunc && can_write {
+        let _ = vfs_write_all(pid, name, &[], false)?;
+    }
+    let init_offset = if append { st.size_bytes as usize } else { 0 };
+
+    let mut tbl = VFS_FD_TABLE.lock();
+    let slot_idx = tbl
+        .iter()
+        .position(|s| !s.active)
+        .ok_or("ENOSPC: Process FD table exhausted")?;
+    let mut nm = [0u8; 24];
+    let nlen = name.len().min(24);
+    nm[..nlen].copy_from_slice(&name.as_bytes()[..nlen]);
+    tbl[slot_idx] = VfsFdSlot {
+        active: true,
+        pid,
+        name: nm,
+        name_len: nlen as u8,
+        offset: init_offset,
+        can_read,
+        can_write,
+        append,
+    };
+    Ok((slot_idx, st.inode_num))
+}
+
+pub fn vfs_fd_read(pid: u32, slot_idx: usize, out: &mut [u8]) -> Result<usize, &'static str> {
+    let (name_buf, name_len, off) = {
+        let tbl = VFS_FD_TABLE.lock();
+        if slot_idx >= MAX_VFS_FDS || !tbl[slot_idx].active || tbl[slot_idx].pid != pid {
+            return Err("EBADF: Invalid file descriptor");
+        }
+        if !tbl[slot_idx].can_read {
+            return Err("EPERM: FD not opened for reading");
+        }
+        (tbl[slot_idx].name, tbl[slot_idx].name_len as usize, tbl[slot_idx].offset)
+    };
+    let name_s = core::str::from_utf8(&name_buf[..name_len]).map_err(|_| "EINVAL: Bad filename")?;
+    let got = vfs_read_at(pid, name_s, off, out)?;
+    let mut tbl = VFS_FD_TABLE.lock();
+    if slot_idx < MAX_VFS_FDS && tbl[slot_idx].active && tbl[slot_idx].pid == pid {
+        tbl[slot_idx].offset = tbl[slot_idx].offset.saturating_add(got);
+    }
+    Ok(got)
+}
+
+pub fn vfs_fd_write(pid: u32, slot_idx: usize, data: &[u8]) -> Result<usize, &'static str> {
+    let (name_buf, name_len, append) = {
+        let tbl = VFS_FD_TABLE.lock();
+        if slot_idx >= MAX_VFS_FDS || !tbl[slot_idx].active || tbl[slot_idx].pid != pid {
+            return Err("EBADF: Invalid file descriptor");
+        }
+        if !tbl[slot_idx].can_write {
+            return Err("EPERM: FD not opened for writing");
+        }
+        (tbl[slot_idx].name, tbl[slot_idx].name_len as usize, tbl[slot_idx].append)
+    };
+    let name_s = core::str::from_utf8(&name_buf[..name_len]).map_err(|_| "EINVAL: Bad filename")?;
+    let wrote = vfs_write_all(pid, name_s, data, append)?;
+    let mut tbl = VFS_FD_TABLE.lock();
+    if slot_idx < MAX_VFS_FDS && tbl[slot_idx].active && tbl[slot_idx].pid == pid {
+        tbl[slot_idx].offset = tbl[slot_idx].offset.saturating_add(wrote);
+    }
+    Ok(wrote)
+}
+
+pub fn vfs_fd_close(pid: u32, slot_idx: usize) -> Result<(), &'static str> {
+    let mut tbl = VFS_FD_TABLE.lock();
+    if slot_idx >= MAX_VFS_FDS || !tbl[slot_idx].active || tbl[slot_idx].pid != pid {
+        return Err("EBADF: Invalid file descriptor");
+    }
+    tbl[slot_idx] = VfsFdSlot::empty();
+    Ok(())
+}
+
+pub fn vfs_close_all_for_pid(pid: u32) {
+    let mut tbl = VFS_FD_TABLE.lock();
+    for s in tbl.iter_mut() {
+        if s.active && s.pid == pid {
+            *s = VfsFdSlot::empty();
+        }
+    }
 }

@@ -11,6 +11,7 @@
 pub mod alarm;
 pub mod audio;
 pub mod battery;
+pub mod bt_transfer;
 pub mod camera;
 pub mod location;
 pub mod messaging;

@@ -37,11 +37,16 @@ pub fn wifi_set_enabled(enable: bool) -> Result<WirelessRuntimeSnapshot, &'stati
         return Err("ENODEV: WCN3990 ICNSS MMIO unmapped");
     }
     crate::drivers::qcom_ipc::set_allow_modem_pas_smc(true);
-    coord.pil_session = None;
+    if let Some(prev) = coord.pil_session.take() {
+        crate::drivers::qcom_ipc::abort_active_modem_pil_if_needed(&prev);
+    }
     coord.rpmh_err = None;
     coord.pil_prep_pending = true;
     coord.wifi_bringup_active = true;
     coord.wifi_bringup_started_ms = None;
+    coord.wifi_last_progress_ms = None;
+    coord.wifi_last_progress_sig = (0, 0, 0, 0);
+    coord.wlfw_recovery_attempts = 0;
     coord.wifi_radio_init_started = false;
     coord.snap.modem_boot_action_label = "PIL: QUEUED";
     if let Some(wf) = coord.wifi_ctrl.as_mut() {
@@ -105,6 +110,13 @@ pub fn wifi_scan_hardware(
     });
     if !can_scan {
         if !coord.wifi_bringup_active && !coord.snap.wifi_ready && coord.snap.pil_diag_tuple.0 == 0 {
+            crate::drivers::qcom_ipc::set_allow_modem_pas_smc(true);
+            if let Some(prev) = coord.pil_session.take() {
+                crate::drivers::qcom_ipc::abort_active_modem_pil_if_needed(&prev);
+            }
+            coord.wifi_last_progress_ms = None;
+            coord.wifi_last_progress_sig = (0, 0, 0, 0);
+            coord.wlfw_recovery_attempts = 0;
             target_rt::begin_shared_power_and_pil(&mut coord);
         }
         coord.refresh_snapshot();
@@ -149,6 +161,13 @@ pub fn wifi_start_scan_async() -> Result<(), &'static str> {
     if !can_scan {
         coord.wifi_scan_in_progress = false;
         if !coord.wifi_bringup_active && !coord.snap.wifi_ready && coord.snap.pil_diag_tuple.0 == 0 {
+            crate::drivers::qcom_ipc::set_allow_modem_pas_smc(true);
+            if let Some(prev) = coord.pil_session.take() {
+                crate::drivers::qcom_ipc::abort_active_modem_pil_if_needed(&prev);
+            }
+            coord.wifi_last_progress_ms = None;
+            coord.wifi_last_progress_sig = (0, 0, 0, 0);
+            coord.wlfw_recovery_attempts = 0;
             target_rt::begin_shared_power_and_pil(&mut coord);
         }
         coord.refresh_snapshot();
@@ -232,20 +251,102 @@ pub fn wifi_poll_scan_step(
     None
 }
 
-const WIFI_BRINGUP_DEADLINE_MS: u64 = 12_000;
-const BT_BRINGUP_DEADLINE_MS: u64 = 12_000;
+const WIFI_BRINGUP_STALL_MS: u64 = 25_000;
+const WIFI_BRINGUP_MAX_MS: u64 = 45_000;
+const BT_BRINGUP_STALL_MS: u64 = 15_000;
+const BT_BRINGUP_MAX_MS: u64 = 45_000;
+
+#[cfg(not(test))]
+fn wlfw_stage_diag_code(stage: crate::drivers::qcom_ipc::WlfwClientStage) -> usize {
+    use crate::drivers::qcom_ipc::WlfwClientStage;
+    match stage {
+        WlfwClientStage::WaitingService => 1,
+        WlfwClientStage::IndRegisterSent => 2,
+        WlfwClientStage::IndRegistered => 3,
+        WlfwClientStage::HostCapSent => 4,
+        WlfwClientStage::HostCapDone => 5,
+        WlfwClientStage::CapSent => 6,
+        WlfwClientStage::CapReceived => 7,
+        WlfwClientStage::BdfSent => 8,
+        WlfwClientStage::BdfDone => 9,
+        WlfwClientStage::CalReportSent => 10,
+        WlfwClientStage::MsaInfoSent => 11,
+        WlfwClientStage::MsaInfoAcked => 12,
+        WlfwClientStage::MsaReadySent => 13,
+        WlfwClientStage::MsaReadyAcked => 14,
+        WlfwClientStage::WaitingFwReadyInd => 15,
+        WlfwClientStage::WlanCfgSent => 16,
+        WlfwClientStage::WlanCfgAcked => 17,
+        WlfwClientStage::WlanModeSent => 18,
+        WlfwClientStage::Ready => 19,
+        WlfwClientStage::Error(code) => 0x1000 | (code as usize),
+    }
+}
+
+#[cfg(not(test))]
+fn wifi_init_phase_diag_code(phase: crate::drivers::wcn3990_wifi::WifiRadioInitPhase) -> usize {
+    use crate::drivers::wcn3990_wifi::WifiRadioInitPhase;
+    match phase {
+        WifiRadioInitPhase::Idle => 0,
+        WifiRadioInitPhase::ValidateAndQmi => 1,
+        WifiRadioInitPhase::WaitHtcWmiResp(_) => 2,
+        WifiRadioInitPhase::WaitHtcHttResp(_) => 3,
+        WifiRadioInitPhase::WaitWmiServiceReady(_) => 4,
+        WifiRadioInitPhase::WaitWmiReady(_) => 5,
+        WifiRadioInitPhase::WaitHttVersionConf(_) => 6,
+        WifiRadioInitPhase::Done => 7,
+        WifiRadioInitPhase::Failed(_) => 8,
+    }
+}
 
 #[cfg(not(test))]
 pub fn poll_wireless_ipc_step(now_ms: u64) -> bool {
     let mut coord = target_rt::HANOIP_WIRELESS.lock();
     if coord.wifi_bringup_active && !coord.snap.wifi_ready {
         let started = *coord.wifi_bringup_started_ms.get_or_insert(now_ms);
-        if now_ms.saturating_sub(started) >= WIFI_BRINGUP_DEADLINE_MS {
+        let pil_bytes = coord.pil_session.as_ref().map_or(0, |s| s.loaded_bytes as u64);
+        let pil_step = coord.pil_session.as_ref().map_or(0, |s| {
+            let phase_hash = s
+                .phase_diag_label()
+                .as_bytes()
+                .iter()
+                .fold(0u16, |acc, &b| acc.wrapping_mul(31).wrapping_add(b as u16));
+            ((s.loaded_segs as u32) << 16) | (phase_hash as u32)
+        });
+        let ipc_prog = (coord.glink_client.rx_frames as u32)
+            .wrapping_add(coord.glink_client.tx_frames as u32)
+            .wrapping_add(coord.qrtr.total_new_servers)
+            .wrapping_add(coord.qrtr.wlfw.bdf_offset);
+        let stage_code = (wlfw_stage_diag_code(coord.qrtr.wlfw.stage) << 8)
+            | ((coord.qrtr.hello_received as usize) << 7)
+            | ((coord.qrtr.online_service_count() & 0x0F) << 3)
+            | (coord
+                .wifi_ctrl
+                .as_ref()
+                .map_or(0, |wf| wifi_init_phase_diag_code(wf.init_phase))
+                & 0x07);
+        let sig = (pil_bytes, pil_step, ipc_prog, stage_code);
+        if coord.wifi_last_progress_ms.is_none() || sig != coord.wifi_last_progress_sig {
+            coord.wifi_last_progress_sig = sig;
+            coord.wifi_last_progress_ms = Some(now_ms);
+        }
+        let last_prog = coord.wifi_last_progress_ms.unwrap_or(started);
+        let stalled = now_ms.saturating_sub(last_prog) >= WIFI_BRINGUP_STALL_MS;
+        let capped = now_ms.saturating_sub(started) >= WIFI_BRINGUP_MAX_MS;
+        if stalled || capped {
             coord.wifi_bringup_active = false;
             coord.wifi_bringup_started_ms = None;
+            coord.wifi_last_progress_ms = None;
+            coord.wifi_radio_init_started = false;
             coord.pil_prep_pending = false;
-            coord.pil_session = None;
-            coord.snap.modem_boot_action_label = "WIFI BRINGUP TIMEOUT";
+            if let Some(prev) = coord.pil_session.take() {
+                crate::drivers::qcom_ipc::abort_active_modem_pil_if_needed(&prev);
+            }
+            coord.snap.modem_boot_action_label = if capped {
+                "WIFI BRINGUP MAX TIMEOUT"
+            } else {
+                "WIFI BRINGUP STALL"
+            };
             if let Some(wf) = coord.wifi_ctrl.as_mut() {
                 if wf.last_error.is_none() {
                     wf.last_error = Some(crate::drivers::wcn3990_wifi::WifiHwError::ModemMsaQmiPending);
@@ -256,10 +357,12 @@ pub fn poll_wireless_ipc_step(now_ms: u64) -> bool {
         }
     } else if !coord.wifi_bringup_active {
         coord.wifi_bringup_started_ms = None;
+        coord.wifi_last_progress_ms = None;
     }
     let changed = target_rt::step_wireless_bringup_tick(&mut coord);
     if !coord.wifi_bringup_active || coord.snap.wifi_ready {
         coord.wifi_bringup_started_ms = None;
+        coord.wifi_last_progress_ms = None;
     }
     if changed {
         coord.refresh_snapshot();
@@ -273,13 +376,46 @@ pub fn poll_wireless_ipc_step(_now_ms: u64) -> bool {
 }
 
 #[cfg(not(test))]
+pub fn poll_modem_background_qmi(now_ms: u64) -> bool {
+    let mut coord = target_rt::HANOIP_WIRELESS.lock();
+    if coord.pil_session.is_some() || !coord.ipc.smem.valid || !coord.ipc.smem.modem_partition_found {
+        return false;
+    }
+    let changed = target_rt::step_modem_qmi_poll_at(&mut coord, now_ms);
+    if changed {
+        coord.refresh_snapshot();
+    }
+    changed
+}
+
+#[cfg(test)]
+pub fn poll_modem_background_qmi(_now_ms: u64) -> bool {
+    false
+}
+
+#[cfg(not(test))]
 pub fn poll_bt_async_step(now_ms: u64) -> bool {
     let mut coord = target_rt::HANOIP_WIRELESS.lock();
     if coord.bt_bringup_pending {
         let started = *coord.bt_bringup_started_ms.get_or_insert(now_ms);
-        if now_ms.saturating_sub(started) >= BT_BRINGUP_DEADLINE_MS {
+        let bt_stage = coord.bt_ctrl.as_ref().map_or(0, |b| b.stage as u8);
+        let sig = (
+            coord.bt_async_phase as u8,
+            coord.bt_fw_offset,
+            coord.bt_nvm_offset,
+            bt_stage,
+        );
+        if coord.bt_last_progress_ms.is_none() || sig != coord.bt_last_progress_sig {
+            coord.bt_last_progress_sig = sig;
+            coord.bt_last_progress_ms = Some(now_ms);
+        }
+        let last_prog = coord.bt_last_progress_ms.unwrap_or(started);
+        let stalled = now_ms.saturating_sub(last_prog) >= BT_BRINGUP_STALL_MS;
+        let capped = now_ms.saturating_sub(started) >= BT_BRINGUP_MAX_MS;
+        if stalled || capped {
             coord.bt_bringup_pending = false;
             coord.bt_bringup_started_ms = None;
+            coord.bt_last_progress_ms = None;
             coord.bt_async_phase = target_rt::BtAsyncPhase::Idle;
             coord.bt_power_wait_until_ms = None;
             if let Some(bt) = coord.bt_ctrl.as_mut() {
@@ -287,12 +423,14 @@ pub fn poll_bt_async_step(now_ms: u64) -> bool {
                     bt.last_error = Some(crate::drivers::wcn3990_bt::BtHwError::ControllerSilentTimeout);
                 }
             }
+            target_rt::update_bt_uart_diag(&mut coord);
             coord.refresh_snapshot();
             return true;
         }
         let progressed = target_rt::step_bt_async_state(&mut coord, now_ms);
         if !coord.bt_bringup_pending {
             coord.bt_bringup_started_ms = None;
+            coord.bt_last_progress_ms = None;
         }
         if progressed {
             coord.refresh_snapshot();
@@ -300,6 +438,7 @@ pub fn poll_bt_async_step(now_ms: u64) -> bool {
         return progressed;
     }
     coord.bt_bringup_started_ms = None;
+    coord.bt_last_progress_ms = None;
     if coord.bt_scan_pending {
         let res = match coord.bt_ctrl.as_mut() {
             Some(bt) => bt.poll_scan_step_nb(now_ms),
@@ -356,8 +495,13 @@ pub fn poll_bt_async_step(now_ms: u64) -> bool {
     };
     let prev_stage = bt.stage;
     let prev_addr = bt.connected_addr;
-    let handled = bt.pump_idle_hci_events(4);
-    if handled > 0 || bt.stage != prev_stage || bt.connected_addr != prev_addr {
+    let prev_acl_rx = bt.acl_rx_pdus;
+    let handled = if bt.stage == crate::drivers::wcn3990_bt::BtHwStage::Connected {
+        bt.pump_connected_rx_nb(4).unwrap_or(0)
+    } else {
+        bt.pump_idle_hci_events(4)
+    };
+    if handled > 0 || bt.stage != prev_stage || bt.connected_addr != prev_addr || bt.acl_rx_pdus != prev_acl_rx {
         coord.refresh_snapshot();
         true
     } else {
@@ -838,4 +982,41 @@ pub fn bt_disconnect_hardware() -> Result<(), &'static str> {
     }
     coord.refresh_snapshot();
     Ok(())
+}
+
+#[cfg(not(test))]
+pub fn bt_set_discoverable_hardware(discoverable: bool) -> Result<(), &'static str> {
+    let mut coord = target_rt::HANOIP_WIRELESS.lock();
+    let Some(bt) = coord.bt_ctrl.as_mut() else {
+        return Err("ENODEV: WCN3990 BT controller uninitialized");
+    };
+    let res = bt.set_discoverable_scan_enable(discoverable).map_err(|e| e.as_str());
+    coord.refresh_snapshot();
+    res
+}
+
+#[cfg(not(test))]
+pub fn bt_send_l2cap_pdu_hardware(pdu: &[u8]) -> Result<(), &'static str> {
+    let mut coord = target_rt::HANOIP_WIRELESS.lock();
+    let Some(bt) = coord.bt_ctrl.as_mut() else {
+        return Err("ENODEV: WCN3990 BT controller uninitialized");
+    };
+    bt.send_acl_l2cap(pdu).map_err(|e| e.as_str())
+}
+
+#[cfg(not(test))]
+pub fn bt_pop_l2cap_pdu_hardware(out: &mut [u8]) -> Option<usize> {
+    let mut coord = target_rt::HANOIP_WIRELESS.lock();
+    let bt = coord.bt_ctrl.as_mut()?;
+    let _ = bt.pump_connected_rx_nb(4);
+    bt.pop_rx_l2cap_pdu(out)
+}
+
+#[cfg(not(test))]
+pub fn bt_is_connected_hardware() -> bool {
+    let coord = target_rt::HANOIP_WIRELESS.lock();
+    coord
+        .bt_ctrl
+        .as_ref()
+        .is_some_and(|bt| bt.stage == crate::drivers::wcn3990_bt::BtHwStage::Connected)
 }

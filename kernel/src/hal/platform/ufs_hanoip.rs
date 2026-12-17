@@ -17,15 +17,17 @@ const BLOCK_SIZE: usize = 4096;
 use core::sync::atomic::{AtomicBool, Ordering};
 #[cfg(not(test))]
 use crate::drivers::ufshci::{
-    acquire_quiesced_hanoip_controller, evaluate_ufs_ownership, parse_gpt_entry, parse_gpt_header,
-    ufshci_supports_utrlcnr, OwnershipOriginHint, PhysDirectUfsBus, UfsCapacityInfo,
-    UfsDmaProvenance, UfsDtbProvenance, UfsError, UfsIommuProvenance, UfsMmioBus,
-    UfsMmioMappingProvenance, UfsOwnershipObservation, UfsOwnershipVerdict, UfsPlatformProvenance,
-    UfsPowerClockProvenance, UfshciController, HCE_ENABLE, REG_CAP, REG_HCE, REG_HCMID, REG_HCPID,
-    REG_HCS, REG_IE, REG_IS, REG_UECDL, REG_UECDME, REG_UECN, REG_UECPA, REG_UECT, REG_UTMRLBA,
-    REG_UTMRLBAU, REG_UTMRLDBR, REG_UTMRLRSR, REG_UTRLBA, REG_UTRLBAU, REG_UTRLCNR, REG_UTRLDBR,
-    REG_UTRLRSR, REG_VER, REG_VS_UFS_CFG1, REG_VS_UFS_DBG, REG_VS_UFS_SYS1CLK_1US, UTMRLRSR_EN,
-    UTRLRSR_EN,
+    acquire_quiesced_hanoip_controller, evaluate_ufs_ownership, gpt_partitions_have_overlap,
+    ieee_crc32, parse_gpt_entry, parse_gpt_header, ufshci_supports_utrlcnr, GptPartitionSummary,
+    OwnershipOriginHint, PhysDirectUfsBus, UfsCapacityInfo, UfsDeviceDescriptor,
+    UfsDmaProvenance, UfsDtbProvenance, UfsError, UfsGeometryDescriptor, UfsHealthDescriptor,
+    UfsIommuProvenance, UfsMmioBus, UfsMmioMappingProvenance, UfsOwnershipObservation,
+    UfsOwnershipVerdict, UfsPlatformProvenance, UfsPowerClockProvenance,
+    UfshciController, HCE_ENABLE, REG_CAP, REG_HCE, REG_HCMID, REG_HCPID, REG_HCS, REG_IE,
+    REG_IS, REG_UECDL, REG_UECDME, REG_UECN, REG_UECPA, REG_UECT, REG_UTMRLBA, REG_UTMRLBAU,
+    REG_UTMRLDBR, REG_UTMRLRSR, REG_UTRLBA, REG_UTRLBAU, REG_UTRLCNR, REG_UTRLDBR, REG_UTRLRSR,
+    REG_VER, REG_VS_UFS_CFG1, REG_VS_UFS_DBG, REG_VS_UFS_SYS1CLK_1US, UFS_TM_ABORT_TASK,
+    UTMRLRSR_EN, UTRLRSR_EN,
 };
 #[cfg(not(test))]
 use crate::mm::dtb::{DmaAddressResolution, DtbRamBank, RamDiscoveryStatus};
@@ -37,13 +39,14 @@ mod test_ufshci;
 #[allow(unused_imports)]
 use test_ufshci::{
     evaluate_ufs_ownership, ufshci_supports_utrlcnr, MmioBusCap, OwnershipOriginHint,
-    PhysDirectUfsBus, UfsCapacityInfo, UfsDmaProvenance, UfsDtbProvenance, UfsError,
-    UfsIommuProvenance, UfsMmioBus, UfsMmioMappingProvenance, UfsOwnershipObservation,
-    UfsOwnershipVerdict, UfsPlatformProvenance, UfsPowerClockProvenance, UfshciController,
-    HCE_ENABLE, REG_CAP, REG_HCE, REG_HCMID, REG_HCPID, REG_HCS, REG_IE, REG_IS, REG_UECDL,
-    REG_UECDME, REG_UECN, REG_UECPA, REG_UECT, REG_UTMRLBA, REG_UTMRLBAU, REG_UTMRLDBR,
-    REG_UTMRLRSR, REG_UTRLBA, REG_UTRLBAU, REG_UTRLCNR, REG_UTRLDBR, REG_UTRLRSR, REG_VER,
-    REG_VS_UFS_CFG1, REG_VS_UFS_DBG, REG_VS_UFS_SYS1CLK_1US, UTMRLRSR_EN, UTRLRSR_EN,
+    PhysDirectUfsBus, UfsCapacityInfo, UfsDeviceDescriptor, UfsDmaProvenance, UfsDtbProvenance,
+    UfsError, UfsGeometryDescriptor, UfsHealthDescriptor, UfsIommuProvenance, UfsMmioBus,
+    UfsMmioMappingProvenance, UfsOwnershipObservation, UfsOwnershipVerdict, UfsPlatformProvenance,
+    UfsPowerClockProvenance, UfsUnitDescriptor, UfshciController, HCE_ENABLE, REG_CAP, REG_HCE,
+    REG_HCMID, REG_HCPID, REG_HCS, REG_IE, REG_IS, REG_UECDL, REG_UECDME, REG_UECN, REG_UECPA,
+    REG_UECT, REG_UTMRLBA, REG_UTMRLBAU, REG_UTMRLDBR, REG_UTMRLRSR, REG_UTRLBA, REG_UTRLBAU,
+    REG_UTRLCNR, REG_UTRLDBR, REG_UTRLRSR, REG_VER, REG_VS_UFS_CFG1, REG_VS_UFS_DBG,
+    REG_VS_UFS_SYS1CLK_1US, UTMRLRSR_EN, UTRLRSR_EN,
 };
 #[cfg(test)]
 #[path = "../../mm/dtb.rs"]
@@ -719,8 +722,127 @@ impl UfsReadOnlyWriteGuard {
     }
 }
 
+pub const MAX_UFS_LUNS: usize = 8;
+pub const MAX_GPT_INVENTORY_PARTS: usize = 64;
+
+#[derive(Debug, Clone, Copy)]
+pub struct UfsLunInfo {
+    pub lun: u8,
+    pub enabled: bool,
+    pub unit_ready: bool,
+    pub write_protected: bool,
+    pub block_size: u32,
+    pub block_count: u64,
+    pub total_bytes: u64,
+    pub gpt_primary_valid: bool,
+    pub gpt_backup_valid: bool,
+    pub gpt_array_crc_ok: bool,
+    pub gpt_overlap_detected: bool,
+    pub partition_count: u16,
+}
+
+impl UfsLunInfo {
+    pub const fn empty(lun: u8) -> Self {
+        Self {
+            lun,
+            enabled: false,
+            unit_ready: false,
+            write_protected: false,
+            block_size: 0,
+            block_count: 0,
+            total_bytes: 0,
+            gpt_primary_valid: false,
+            gpt_backup_valid: false,
+            gpt_array_crc_ok: false,
+            gpt_overlap_detected: false,
+            partition_count: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct GptPartitionRecord {
+    pub lun: u8,
+    pub first_lba: u64,
+    pub last_lba: u64,
+    pub block_count: u64,
+    pub type_guid: [u8; 16],
+    pub name_ascii: [u8; 36],
+    pub name_len: u8,
+    pub writable_allowlisted: bool,
+}
+
+impl GptPartitionRecord {
+    pub const fn empty() -> Self {
+        Self {
+            lun: 0,
+            first_lba: 0,
+            last_lba: 0,
+            block_count: 0,
+            type_guid: [0u8; 16],
+            name_ascii: [0u8; 36],
+            name_len: 0,
+            writable_allowlisted: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct UfsFullInventoryReport {
+    pub initialized: bool,
+    pub controller_ready: bool,
+    pub link_up: bool,
+    pub tx_lanes: u32,
+    pub rx_lanes: u32,
+    pub tx_gear: u32,
+    pub rx_gear: u32,
+    pub pwr_mode: u32,
+    pub device_desc: Option<UfsDeviceDescriptor>,
+    pub geometry_desc: Option<UfsGeometryDescriptor>,
+    pub health_desc: Option<UfsHealthDescriptor>,
+    pub geometry_raw_bytes: u64,
+    pub total_lun_bytes: u64,
+    pub luns: [UfsLunInfo; MAX_UFS_LUNS],
+    pub partition_count: usize,
+    pub partitions: [GptPartitionRecord; MAX_GPT_INVENTORY_PARTS],
+}
+
+impl UfsFullInventoryReport {
+    pub const fn empty() -> Self {
+        Self {
+            initialized: false,
+            controller_ready: false,
+            link_up: false,
+            tx_lanes: 0,
+            rx_lanes: 0,
+            tx_gear: 0,
+            rx_gear: 0,
+            pwr_mode: 0,
+            device_desc: None,
+            geometry_desc: None,
+            health_desc: None,
+            geometry_raw_bytes: 0,
+            total_lun_bytes: 0,
+            luns: [
+                UfsLunInfo::empty(0),
+                UfsLunInfo::empty(1),
+                UfsLunInfo::empty(2),
+                UfsLunInfo::empty(3),
+                UfsLunInfo::empty(4),
+                UfsLunInfo::empty(5),
+                UfsLunInfo::empty(6),
+                UfsLunInfo::empty(7),
+            ],
+            partition_count: 0,
+            partitions: [GptPartitionRecord::empty(); MAX_GPT_INVENTORY_PARTS],
+        }
+    }
+}
+
 #[cfg(not(test))]
 pub static mut UFS_REPORT: UfsHanoipReport = UfsHanoipReport::empty();
+#[cfg(not(test))]
+pub static mut UFS_FULL_INVENTORY: UfsFullInventoryReport = UfsFullInventoryReport::empty();
 
 #[cfg(not(test))]
 pub fn ufs_report() -> UfsHanoipReport {
@@ -728,9 +850,66 @@ pub fn ufs_report() -> UfsHanoipReport {
 }
 
 #[cfg(not(test))]
+pub fn ufs_full_inventory() -> UfsFullInventoryReport {
+    unsafe { UFS_FULL_INVENTORY }
+}
+
+#[cfg(not(test))]
 #[inline]
 unsafe fn mmio_read(phys: usize) -> u32 {
     core::ptr::read_volatile((crate::mm::PHYS_DIRECT_MAP + phys) as *const u32)
+}
+
+#[cfg(not(test))]
+#[inline]
+unsafe fn mmio_write(phys: usize, val: u32) {
+    core::ptr::write_volatile((crate::mm::PHYS_DIRECT_MAP + phys) as *mut u32, val);
+    core::arch::asm!("dsb sy", options(nostack, preserves_flags));
+}
+
+#[cfg(not(test))]
+fn try_enable_hanoip_ufs_power_and_clocks() {
+    if !HANOIP_UFS_MMIO_MAPPED.load(Ordering::Acquire) {
+        return;
+    }
+    unsafe {
+        let mut gdsc = mmio_read(GCC_UFS_PHY_GDSC);
+        if !gdsc_is_powered(gdsc) {
+            mmio_write(GCC_UFS_PHY_GDSC, gdsc & !GCC_GDSCR_SW_COLLAPSE_BIT);
+            for i in 0..5000usize {
+                if (i & 0x3F) == 0 {
+                    super::qcom_watchdog::pet();
+                }
+                gdsc = mmio_read(GCC_UFS_PHY_GDSC);
+                if gdsc_is_powered(gdsc) {
+                    break;
+                }
+            }
+        }
+        let clks = [
+            GCC_UFS_PHY_AHB_CBCR,
+            GCC_UFS_PHY_AXI_CBCR,
+            GCC_UFS_PHY_UNIPRO_CORE_CBCR,
+            GCC_UFS_PHY_ICE_CORE_CBCR,
+            GCC_UFS_PHY_AUX_CBCR,
+            GCC_UFS_PHY_TX_SYMBOL_0_CBCR,
+            GCC_UFS_PHY_RX_SYMBOL_0_CBCR,
+        ];
+        for addr in clks {
+            let v = mmio_read(addr);
+            if !cbcr_is_active(v) {
+                mmio_write(addr, v | GCC_CBCR_CLK_ENABLE_BIT);
+            }
+        }
+        if HANOIP_UFS_EXTRA_GCC_MAPPED.load(Ordering::Acquire) {
+            for addr in [GCC_AGGRE_UFS_PHY_AXI_CBCR, GCC_UFS_MEM_CLKREF_CBCR] {
+                let v = mmio_read(addr);
+                if !cbcr_is_active(v) {
+                    mmio_write(addr, v | GCC_CBCR_CLK_ENABLE_BIT);
+                }
+            }
+        }
+    }
 }
 
 /// Execute SP-74 (clock-gated read-only UFSHCI probe) and SP-75 (write-guard + IndFS WAL/fsck).
@@ -980,7 +1159,11 @@ pub struct UfsHanoipBlockDevice {
 
 #[cfg(not(test))]
 pub static UFS_HANOIP_PERSIST_DEVICE: crate::sync::Spinlock<UfsHanoipBlockDevice> =
-    crate::sync::Spinlock::new(UfsHanoipBlockDevice::new_read_only());
+    crate::sync::Spinlock::new_ranked(
+        UfsHanoipBlockDevice::new_read_only(),
+        crate::sync::LockRank::Storage,
+        false,
+    );
 
 impl UfsHanoipBlockDevice {
     pub const fn new_read_only() -> Self {
@@ -1049,8 +1232,17 @@ impl UfsHanoipBlockDevice {
         super::qcom_watchdog::pet();
         let mut rep = probe_ufs_and_resilience();
         if !rep.sp74_passed {
+            try_enable_hanoip_ufs_power_and_clocks();
+            rep = probe_ufs_and_resilience();
+        }
+        if !rep.sp74_passed {
             self.ownership_verdict = rep.ownership_verdict;
-            rep.persistent_stage_note = "SP74 PROBE INCOMPLETE";
+            rep.persistent_stage_note = match rep.status {
+                UfsProbeStatus::DtNodeMissingOrDisabled => "DTB NODE MISSING/DISABLED",
+                UfsProbeStatus::PowerDomainGatedByAbl => "UFS GDSC POWER GATED",
+                UfsProbeStatus::AhbClockGatedByAbl => "UFS AHB CLK GATED",
+                _ => "SP74 PROBE INCOMPLETE",
+            };
             unsafe {
                 UFS_REPORT = rep;
             }
@@ -1151,14 +1343,33 @@ impl UfsHanoipBlockDevice {
                 nop_ok = true;
                 break;
             }
+            let _ = ctrl.hibernate_exit();
+            let _ = ctrl.link_startup();
         }
         if !nop_ok {
-            let _ = crate::mm::FRAME_ALLOCATOR.lock().free_frame(dma_frame);
-            rep.persistent_stage_note = "UFS NOP FAILED";
+            let _ = crate::mm::FRAME_ALLOCATOR.lock_irqsave().free_frame(dma_frame);
+            rep.persistent_stage_note = "UFS NOP/LINK FAILED";
             unsafe {
                 UFS_REPORT = rep;
             }
             return Err(UfsError::InvalidResponse);
+        }
+
+        let full_inv = discover_full_ufs_inventory(&mut ctrl);
+        unsafe {
+            UFS_FULL_INVENTORY = full_inv;
+        }
+        if self.capacity.is_none() {
+            for l in &full_inv.luns {
+                if l.enabled && l.unit_ready && l.block_count > 0 {
+                    self.capacity = Some(UfsCapacityInfo {
+                        block_count: l.block_count,
+                        block_size: l.block_size,
+                        total_bytes: l.total_bytes,
+                    });
+                    break;
+                }
+            }
         }
 
         let verdict = ctrl.ownership_verdict();
@@ -1196,7 +1407,7 @@ impl UfsHanoipBlockDevice {
         };
 
         let mut best: Option<(u8, u8, crate::drivers::ufshci::GptPartitionSummary, u64)> = None;
-        scan_gpt_luns_0_to_5(ctrl, 5, |lun, part, blocks| {
+        scan_gpt_luns_all(ctrl, 5, |lun, part, blocks| {
             if blocks < 512 || part.last_lba > (u32::MAX as u64) {
                 return false;
             }
@@ -1331,11 +1542,45 @@ impl UfsHanoipBlockDevice {
             let ctrl = guard_ctrl
                 .as_mut()
                 .ok_or("ENODEV: Hanoip UFS controller unavailable")?;
-            let res = ctrl
-                .read_block_4k(self.lun, abs_lba, buf)
-                .map_err(|e| e.as_errno_str());
+            let mut res = ctrl.read_block_4k(self.lun, abs_lba, buf);
+            if matches!(res, Err(UfsError::Timeout) | Err(UfsError::ScsiCheckCondition(_))) {
+                let _ = ctrl.task_mgmt_request(self.lun, UFS_TM_ABORT_TASK, 0);
+                res = ctrl.read_block_4k(self.lun, abs_lba, buf);
+            }
             super::qcom_watchdog::pet();
-            res
+            res.map_err(|e| e.as_errno_str())
+        }
+    }
+
+    pub fn read_blocks(&self, block_idx: u64, count: usize, out: &mut [u8]) -> Result<(), &'static str> {
+        let need_bytes = count.checked_mul(BLOCK_SIZE).ok_or("EINVAL: Byte length overflow")?;
+        if out.len() < need_bytes {
+            return Err("EINVAL: Output buffer too small");
+        }
+        if count == 0 {
+            return Ok(());
+        }
+        let abs_start = self.translate_partition_lba(block_idx)?;
+        let _ = self.translate_partition_lba(block_idx.saturating_add(count as u64).saturating_sub(1))?;
+        #[cfg(test)]
+        {
+            let _ = (abs_start, out);
+            return Err("ENODEV: Hanoip UFS controller not initialized");
+        }
+        #[cfg(not(test))]
+        {
+            super::qcom_watchdog::pet();
+            let mut guard_ctrl = self.ctrl.lock();
+            let ctrl = guard_ctrl
+                .as_mut()
+                .ok_or("ENODEV: Hanoip UFS controller unavailable")?;
+            let mut res = ctrl.read_blocks_4k(self.lun, abs_start, count, out);
+            if matches!(res, Err(UfsError::Timeout) | Err(UfsError::ScsiCheckCondition(_))) {
+                let _ = ctrl.task_mgmt_request(self.lun, UFS_TM_ABORT_TASK, 0);
+                res = ctrl.read_blocks_4k(self.lun, abs_start, count, out);
+            }
+            super::qcom_watchdog::pet();
+            res.map_err(|e| e.as_errno_str())
         }
     }
 
@@ -1357,10 +1602,55 @@ impl UfsHanoipBlockDevice {
             let ctrl = guard_ctrl
                 .as_mut()
                 .ok_or("ENODEV: Hanoip UFS controller unavailable")?;
-            ctrl.write_block_4k_scoped(self.lun, abs_lba, buf)
-                .map_err(|e| e.as_errno_str())?;
+            let mut wres = ctrl.write_block_4k_scoped(self.lun, abs_lba, buf);
+            if matches!(wres, Err(UfsError::Timeout) | Err(UfsError::ScsiCheckCondition(_))) {
+                let _ = ctrl.task_mgmt_request(self.lun, UFS_TM_ABORT_TASK, 0);
+                wres = ctrl.write_block_4k_scoped(self.lun, abs_lba, buf);
+            }
+            wres.map_err(|e| e.as_errno_str())?;
             super::qcom_watchdog::pet();
             self.successful_writes = self.successful_writes.saturating_add(1);
+            unsafe {
+                UFS_REPORT.persistent_writes_issued = self.successful_writes;
+                UFS_REPORT.physical_writes_issued = self.successful_writes;
+            }
+            Ok(())
+        }
+    }
+
+    pub fn write_blocks(&mut self, block_idx: u64, count: usize, data: &[u8]) -> Result<(), &'static str> {
+        let need_bytes = count.checked_mul(BLOCK_SIZE).ok_or("EINVAL: Byte length overflow")?;
+        if data.len() < need_bytes {
+            return Err("EINVAL: Input buffer too small");
+        }
+        if count == 0 {
+            return Ok(());
+        }
+        if !self.persistent_rw_enabled {
+            return Err("EROFS: Physical UFS writes locked by INV-UFS-JRN-003");
+        }
+        let abs_start = self.translate_partition_lba(block_idx)?;
+        let _ = self.translate_partition_lba(block_idx.saturating_add(count as u64).saturating_sub(1))?;
+        #[cfg(test)]
+        {
+            let _ = (abs_start, data);
+            return Err("ENODEV: Hanoip UFS controller not initialized");
+        }
+        #[cfg(not(test))]
+        {
+            super::qcom_watchdog::pet();
+            let mut guard_ctrl = self.ctrl.lock();
+            let ctrl = guard_ctrl
+                .as_mut()
+                .ok_or("ENODEV: Hanoip UFS controller unavailable")?;
+            let mut wres = ctrl.write_blocks_4k_scoped(self.lun, abs_start, count, data);
+            if matches!(wres, Err(UfsError::Timeout) | Err(UfsError::ScsiCheckCondition(_))) {
+                let _ = ctrl.task_mgmt_request(self.lun, UFS_TM_ABORT_TASK, 0);
+                wres = ctrl.write_blocks_4k_scoped(self.lun, abs_start, count, data);
+            }
+            wres.map_err(|e| e.as_errno_str())?;
+            super::qcom_watchdog::pet();
+            self.successful_writes = self.successful_writes.saturating_add(count as u32);
             unsafe {
                 UFS_REPORT.persistent_writes_issued = self.successful_writes;
                 UFS_REPORT.physical_writes_issued = self.successful_writes;
@@ -1397,6 +1687,11 @@ impl UfsHanoipBlockDevice {
         }
     }
 
+    #[inline]
+    pub const fn is_read_only(&self) -> bool {
+        !self.persistent_rw_enabled
+    }
+
     pub fn block_count(&self) -> u64 {
         if self.persistent_rw_enabled {
             self.part_block_count
@@ -1418,6 +1713,22 @@ impl BlockDevice for UfsHanoipBlockDevice {
 
     fn block_count(&self) -> u64 {
         UfsHanoipBlockDevice::block_count(self)
+    }
+
+    fn read_blocks(&self, block_idx: u64, count: usize, out: &mut [u8]) -> Result<(), &'static str> {
+        UfsHanoipBlockDevice::read_blocks(self, block_idx, count, out)
+    }
+
+    fn write_blocks(&mut self, block_idx: u64, count: usize, data: &[u8]) -> Result<(), &'static str> {
+        UfsHanoipBlockDevice::write_blocks(self, block_idx, count, data)
+    }
+
+    fn is_ready(&self) -> bool {
+        self.capacity.is_some()
+    }
+
+    fn is_read_only(&self) -> bool {
+        !self.persistent_rw_enabled
     }
 
     fn flush(&mut self) -> Result<(), &'static str> {
@@ -1450,10 +1761,167 @@ fn ascii_eq_ignore_case(a: &[u8], b: &[u8]) -> bool {
     true
 }
 
-/// Shared read-only GPT scanner across ready LUNs `0..=5`, invoking `visit(lun, part, blocks)`.
+/// Strictly read-only UFS hardware, descriptor, LUN, and GPT inventory discovery (`0..=7`).
+#[cfg(not(test))]
+fn discover_full_ufs_inventory(ctrl: &mut UfshciController<PhysDirectUfsBus>) -> UfsFullInventoryReport {
+    let mut inv = UfsFullInventoryReport::empty();
+    inv.initialized = true;
+    inv.controller_ready = true;
+    inv.link_up = true;
+    let (txl, rxl, txg, rxg, pm) = ctrl.dme_link_status();
+    inv.tx_lanes = txl;
+    inv.rx_lanes = rxl;
+    inv.tx_gear = txg;
+    inv.rx_gear = rxg;
+    inv.pwr_mode = pm;
+
+    inv.device_desc = ctrl.read_device_descriptor().ok();
+    inv.geometry_desc = ctrl.read_geometry_descriptor().ok();
+    inv.geometry_raw_bytes = inv.geometry_desc.map_or(0, |g| g.raw_device_bytes());
+    inv.health_desc = ctrl.read_health_descriptor().ok();
+
+    let mut sector = [0u8; BLOCK_SIZE];
+    let mut tmp_parts = [GptPartitionSummary {
+        type_guid: [0u8; 16],
+        first_lba: 0,
+        last_lba: 0,
+        attributes: 0,
+        name_ascii: [0u8; 36],
+        name_len: 0,
+    }; 32];
+
+    for lun in 0..MAX_UFS_LUNS as u8 {
+        super::qcom_watchdog::pet();
+        let unit_desc = ctrl.read_unit_descriptor(lun).ok();
+        let mut linfo = UfsLunInfo::empty(lun);
+        if let Some(ud) = unit_desc {
+            linfo.enabled = ud.is_enabled();
+            linfo.write_protected = ud.b_lu_write_protect != 0;
+            linfo.block_size = ud.block_size_bytes();
+            linfo.block_count = ud.q_logical_block_count;
+            linfo.total_bytes = ud.total_bytes();
+        }
+
+        let mut tur_ok = false;
+        for _ in 0..3 {
+            match ctrl.scsi_test_unit_ready(lun) {
+                Ok(()) => {
+                    tur_ok = true;
+                    break;
+                }
+                Err(UfsError::ScsiCheckCondition(_)) => continue,
+                Err(_) => break,
+            }
+        }
+        linfo.unit_ready = tur_ok;
+        if tur_ok {
+            if let Ok(cap) = ctrl.read_capacity_best(lun) {
+                linfo.enabled = true;
+                linfo.block_size = cap.block_size;
+                linfo.block_count = cap.block_count;
+                linfo.total_bytes = cap.total_bytes;
+            }
+        }
+        if linfo.enabled {
+            inv.total_lun_bytes = inv.total_lun_bytes.saturating_add(linfo.total_bytes);
+        }
+
+        if tur_ok && linfo.block_size == BLOCK_SIZE as u32 && linfo.block_count >= 34 {
+            if ctrl.read_block_4k(lun, 1, &mut sector).is_ok() {
+                if let Ok(hdr) = parse_gpt_header(&sector) {
+                    linfo.gpt_primary_valid = true;
+                    if hdr.backup_lba > 1 && hdr.backup_lba < linfo.block_count && hdr.backup_lba <= (u32::MAX as u64) {
+                        let mut bak = [0u8; BLOCK_SIZE];
+                        if ctrl.read_block_4k(lun, hdr.backup_lba as u32, &mut bak).is_ok() {
+                            linfo.gpt_backup_valid = parse_gpt_header(&bak).is_ok();
+                        }
+                    }
+                    let entry_sz = (hdr.part_entry_size as usize).max(128);
+                    if entry_sz <= BLOCK_SIZE && (BLOCK_SIZE % entry_sz) == 0 {
+                        let entries_per_blk = BLOCK_SIZE / entry_sz;
+                        let total_entries = (hdr.num_part_entries as usize).min(256);
+                        let num_blks = total_entries.div_ceil(entries_per_blk);
+                        let mut array_crc = 0xFFFF_FFFFu32;
+                        let mut crc_active = hdr.part_entry_lba <= (u32::MAX as u64);
+                        let mut rem_crc_bytes = (hdr.num_part_entries as usize).saturating_mul(entry_sz);
+                        let mut parsed = 0usize;
+                        let mut lun_part_cnt = 0usize;
+
+                        for blk_off in 0..num_blks {
+                            super::qcom_watchdog::pet();
+                            let Some(lba) = hdr.part_entry_lba.checked_add(blk_off as u64) else {
+                                crc_active = false;
+                                break;
+                            };
+                            if lba > (u32::MAX as u64) || ctrl.read_block_4k(lun, lba as u32, &mut sector).is_err() {
+                                crc_active = false;
+                                break;
+                            }
+                            if crc_active && rem_crc_bytes > 0 {
+                                let take = rem_crc_bytes.min(BLOCK_SIZE);
+                                for &b in &sector[..take] {
+                                    array_crc ^= b as u32;
+                                    for _ in 0..8 {
+                                        let m = (array_crc & 1).wrapping_neg();
+                                        array_crc = (array_crc >> 1) ^ (0xEDB8_8320 & m);
+                                    }
+                                }
+                                rem_crc_bytes -= take;
+                            }
+                            for slot in 0..entries_per_blk {
+                                if parsed >= total_entries {
+                                    break;
+                                }
+                                parsed += 1;
+                                let s = slot * entry_sz;
+                                if let Some(part) = parse_gpt_entry(&sector[s..s + entry_sz]) {
+                                    if part.last_lba >= part.first_lba && part.last_lba < linfo.block_count {
+                                        if lun_part_cnt < tmp_parts.len() {
+                                            tmp_parts[lun_part_cnt] = part;
+                                        }
+                                        lun_part_cnt += 1;
+                                        linfo.partition_count = linfo.partition_count.saturating_add(1);
+                                        if inv.partition_count < MAX_GPT_INVENTORY_PARTS {
+                                            let writable = core::str::from_utf8(&part.name_ascii[..part.name_len])
+                                                .ok()
+                                                .and_then(persistent_partition_priority)
+                                                .is_some();
+                                            let mut nm = [0u8; 36];
+                                            let nl = part.name_len.min(36);
+                                            nm[..nl].copy_from_slice(&part.name_ascii[..nl]);
+                                            inv.partitions[inv.partition_count] = GptPartitionRecord {
+                                                lun,
+                                                first_lba: part.first_lba,
+                                                last_lba: part.last_lba,
+                                                block_count: part.last_lba - part.first_lba + 1,
+                                                type_guid: part.type_guid,
+                                                name_ascii: nm,
+                                                name_len: nl as u8,
+                                                writable_allowlisted: writable,
+                                            };
+                                            inv.partition_count += 1;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        linfo.gpt_array_crc_ok = crc_active && rem_crc_bytes == 0 && (!array_crc == hdr.part_array_crc32);
+                        let chk_n = lun_part_cnt.min(tmp_parts.len());
+                        linfo.gpt_overlap_detected = gpt_partitions_have_overlap(&tmp_parts[..chk_n]);
+                    }
+                }
+            }
+        }
+        inv.luns[lun as usize] = linfo;
+    }
+    let _ = ieee_crc32;
+    inv
+}
+
+/// Shared read-only GPT scanner across ready LUNs `0..=7`, invoking `visit(lun, part, blocks)`.
 /// Stops early if `visit` returns `true`.
 #[cfg(not(test))]
-fn scan_gpt_luns_0_to_5<F>(
+fn scan_gpt_luns_all<F>(
     ctrl: &mut UfshciController<PhysDirectUfsBus>,
     tur_retries: usize,
     mut visit: F,
@@ -1461,7 +1929,7 @@ fn scan_gpt_luns_0_to_5<F>(
     F: FnMut(u8, crate::drivers::ufshci::GptPartitionSummary, u64) -> bool,
 {
     let mut sector = [0u8; BLOCK_SIZE];
-    for lun in 0..=5u8 {
+    for lun in 0..MAX_UFS_LUNS as u8 {
         super::qcom_watchdog::pet();
         let mut tur_ok = false;
         for _ in 0..tur_retries {
@@ -1540,7 +2008,7 @@ pub fn find_ro_firmware_partition(candidates: &[&str]) -> Option<RoFirmwareParti
     let ctrl = guard_ctrl.as_mut()?;
 
     let mut best: Option<(usize, RoFirmwarePartition)> = None;
-    scan_gpt_luns_0_to_5(ctrl, 3, |lun, part, blocks| {
+    scan_gpt_luns_all(ctrl, 3, |lun, part, blocks| {
         for (prio, &cand) in candidates.iter().enumerate() {
             if ascii_eq_ignore_case(&part.name_ascii[..part.name_len], cand.as_bytes()) {
                 let replace = best.map_or(true, |(cur_prio, _)| prio < cur_prio);

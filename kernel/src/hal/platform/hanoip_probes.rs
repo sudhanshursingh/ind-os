@@ -1469,6 +1469,281 @@ pub fn hanoip_bt_disconnect() -> Result<(), &'static str> {
 }
 
 #[cfg(not(test))]
+pub fn hanoip_bt_set_discoverable(discoverable: bool) -> Result<(), &'static str> {
+    super::hanoip_wireless::bt_set_discoverable_hardware(discoverable)
+}
+
+#[cfg(not(test))]
+static BT_OPP_RT: crate::sync::Spinlock<crate::drivers::bt_obex::BtOppSession> =
+    crate::sync::Spinlock::new(crate::drivers::bt_obex::BtOppSession::new());
+#[cfg(not(test))]
+static BT_RX_TARGET_NAME: crate::sync::Spinlock<([u8; 24], usize, u64)> =
+    crate::sync::Spinlock::new(([0u8; 24], 0, 0));
+
+#[cfg(not(test))]
+pub fn hanoip_bt_start_send_file(filename: &str, size_bytes: u64, now_ms: u64) -> Result<(), &'static str> {
+    let mut sess = BT_OPP_RT.lock();
+    crate::services::bt_transfer::begin_outgoing_file_transfer(
+        &mut sess,
+        filename,
+        size_bytes.min(u32::MAX as u64) as u32,
+        now_ms,
+    )
+    .map(|_| ())
+    .map_err(|e| e.label())
+}
+
+#[cfg(not(test))]
+pub fn hanoip_bt_decide_incoming(accept: bool, now_ms: u64) {
+    let ev = {
+        let mut sess = BT_OPP_RT.lock();
+        sess.respond_incoming_consent(accept, None, now_ms).ok()
+    };
+    if !accept {
+        let _ = crate::fs::persist::delete_named_blob(crate::services::bt_transfer::BT_TEMP_RX_FILENAME);
+        return;
+    }
+    if let Some(ev) = ev {
+        hanoip_handle_opp_storage_event(ev, now_ms);
+    }
+}
+
+#[cfg(not(test))]
+pub fn hanoip_bt_cancel_transfer(now_ms: u64) {
+    {
+        let mut sess = BT_OPP_RT.lock();
+        let _ = sess.cancel_transfer(now_ms);
+    }
+    let _ = crate::fs::persist::delete_named_blob(crate::services::bt_transfer::BT_TEMP_RX_FILENAME);
+}
+
+#[cfg(not(test))]
+fn hanoip_handle_opp_storage_event(ev: crate::drivers::bt_obex::BtOppEvent, now_ms: u64) {
+    use crate::drivers::bt_obex::BtOppEvent;
+    use crate::services::bt_transfer::{validate_incoming_offer, BT_TEMP_RX_FILENAME};
+
+    match ev {
+        BtOppEvent::IncomingConsentNeeded => {
+            let (raw_name, raw_len, mime_b, mime_len, exp_bytes) = {
+                let sess = BT_OPP_RT.lock();
+                (
+                    sess.rx_raw_filename,
+                    sess.rx_raw_filename_len,
+                    sess.rx_mime,
+                    sess.rx_mime_len,
+                    sess.rx_expected_bytes,
+                )
+            };
+            let raw_s = core::str::from_utf8(&raw_name[..raw_len]).unwrap_or("bt_file.bin");
+            let mime_s = core::str::from_utf8(&mime_b[..mime_len]).unwrap_or("");
+            let free_blk = crate::fs::persist::free_data_blocks_estimate();
+            match validate_incoming_offer(raw_s, mime_s, exp_bytes, free_blk, |cand| {
+                crate::fs::persist::named_blob_size(cand).is_some()
+            }) {
+                Ok(prep) => {
+                    let reserve = exp_bytes.unwrap_or(128 * 1024) as u64;
+                    if crate::fs::persist::begin_streaming_blob(BT_TEMP_RX_FILENAME, reserve).is_err() {
+                        let mut sess = BT_OPP_RT.lock();
+                        let _ = sess.respond_incoming_consent(
+                            false,
+                            Some(crate::drivers::bt_obex::OBEX_RSP_INSUFFICIENT_STORAGE),
+                            now_ms,
+                        );
+                    } else {
+                        let mut tgt = BT_RX_TARGET_NAME.lock();
+                        *tgt = (prep.filename, prep.filename_len, 0);
+                    }
+                }
+                Err((rej_code, _)) => {
+                    let mut sess = BT_OPP_RT.lock();
+                    let _ = sess.respond_incoming_consent(false, Some(rej_code), now_ms);
+                }
+            }
+        }
+        BtOppEvent::RxChunkAvailable(len) => {
+            let mut chunk = [0u8; crate::drivers::bt_obex::OBEX_BODY_CHUNK_CAP];
+            let take = len.min(chunk.len());
+            {
+                let sess = BT_OPP_RT.lock();
+                chunk[..take].copy_from_slice(&sess.rx_staging_buf[..take]);
+            }
+            let write_off = {
+                let tgt = BT_RX_TARGET_NAME.lock();
+                tgt.2 as usize
+            };
+            let ok = crate::fs::persist::write_streaming_blob_chunk(
+                BT_TEMP_RX_FILENAME,
+                write_off,
+                &chunk[..take],
+            )
+            .is_ok();
+            if ok {
+                let mut tgt = BT_RX_TARGET_NAME.lock();
+                tgt.2 = tgt.2.saturating_add(take as u64);
+            } else {
+                let _ = crate::fs::persist::delete_named_blob(BT_TEMP_RX_FILENAME);
+            }
+            let next_ev = {
+                let mut sess = BT_OPP_RT.lock();
+                sess.acknowledge_rx_chunk_stored(ok, now_ms).ok()
+            };
+            if matches!(next_ev, Some(BtOppEvent::RxCompleteCommitNeeded)) {
+                hanoip_handle_opp_storage_event(BtOppEvent::RxCompleteCommitNeeded, now_ms);
+            }
+        }
+        BtOppEvent::RxCompleteCommitNeeded => {
+            let (fname_b, fname_len, written_bytes) = *BT_RX_TARGET_NAME.lock();
+            let final_name = core::str::from_utf8(&fname_b[..fname_len]).unwrap_or("bt_file.bin");
+            let committed = crate::fs::persist::finalize_streaming_blob(
+                BT_TEMP_RX_FILENAME,
+                final_name,
+                written_bytes,
+            )
+            .is_ok();
+            if !committed {
+                let _ = crate::fs::persist::delete_named_blob(BT_TEMP_RX_FILENAME);
+            }
+            let mut sess = BT_OPP_RT.lock();
+            let _ = sess.confirm_rx_storage_committed(committed, now_ms);
+        }
+        BtOppEvent::ReadyToStreamTx => {
+            let mut tx_fn_b = [0u8; 64];
+            let tx_fn_len = {
+                let sess = BT_OPP_RT.lock();
+                let n = sess.tx_filename_len.min(tx_fn_b.len());
+                tx_fn_b[..n].copy_from_slice(&sess.tx_filename[..n]);
+                n
+            };
+            let fname = core::str::from_utf8(&tx_fn_b[..tx_fn_len]).unwrap_or("");
+            let mut sess = BT_OPP_RT.lock();
+            let _ = crate::services::bt_transfer::pump_streaming_tx_chunk(&mut sess, now_ms, |off, out| {
+                crate::fs::persist::read_named_blob_chunk_at(fname, off, out)
+            });
+        }
+        BtOppEvent::Error(_) | BtOppEvent::Cancelled => {
+            let _ = crate::fs::persist::delete_named_blob(BT_TEMP_RX_FILENAME);
+        }
+        _ => {}
+    }
+}
+
+#[cfg(not(test))]
+pub fn hanoip_bt_opp_poll_step(ui_bt: &mut crate::ui::connectivity::BtConfigState, now_ms: u64) -> bool {
+    use crate::drivers::bt_obex::{BtOppState, L2CAP_MAX_PDU};
+    use crate::ui::connectivity::{
+        BtTransferKindTag, BtTransferOutcome, BtTransferUiPhase,
+    };
+
+    let mut changed = false;
+    let connected = super::hanoip_wireless::bt_is_connected_hardware();
+    if !connected {
+        let lost = {
+            let mut sess = BT_OPP_RT.lock();
+            matches!(sess.on_link_disconnected(), crate::drivers::bt_obex::BtOppEvent::Error(_))
+        };
+        if lost {
+            let _ = crate::fs::persist::delete_named_blob(crate::services::bt_transfer::BT_TEMP_RX_FILENAME);
+            ui_bt.finish_transfer_ui(BtTransferOutcome::Failed, "Bluetooth connection lost");
+            return true;
+        }
+    }
+
+    // 1. Pump outbound L2CAP PDUs queued by OBEX/RFCOMM/SDP
+    let mut pdu = [0u8; L2CAP_MAX_PDU];
+    for _ in 0..4 {
+        let len_opt = { BT_OPP_RT.lock().pop_tx_pdu(&mut pdu) };
+        let Some(len) = len_opt else { break; };
+        if super::hanoip_wireless::bt_send_l2cap_pdu_hardware(&pdu[..len]).is_err() {
+            BT_OPP_RT.lock().on_link_disconnected();
+            let _ = crate::fs::persist::delete_named_blob(crate::services::bt_transfer::BT_TEMP_RX_FILENAME);
+            ui_bt.finish_transfer_ui(BtTransferOutcome::Failed, "Bluetooth ACL transmit failed");
+            return true;
+        }
+        changed = true;
+    }
+
+    // 2. Feed inbound L2CAP PDUs from WCN3990 H4_ACL ring
+    for _ in 0..4 {
+        let Some(rlen) = super::hanoip_wireless::bt_pop_l2cap_pdu_hardware(&mut pdu) else {
+            break;
+        };
+        let ev = { BT_OPP_RT.lock().on_rx_l2cap_pdu(&pdu[..rlen], now_ms) };
+        hanoip_handle_opp_storage_event(ev, now_ms);
+        changed = true;
+    }
+
+    // 3. Enforce bounded timeouts
+    let timed_out = { BT_OPP_RT.lock().check_timeout(now_ms).is_some() };
+    if timed_out {
+        let _ = crate::fs::persist::delete_named_blob(crate::services::bt_transfer::BT_TEMP_RX_FILENAME);
+        ui_bt.finish_transfer_ui(BtTransferOutcome::Failed, "Bluetooth file transfer timed out");
+        return true;
+    }
+
+    // 4. Sync progress snapshot back to UI state cleanly
+    let (st, snap) = {
+        let sess = BT_OPP_RT.lock();
+        (sess.state, crate::services::bt_transfer::progress_snapshot(&sess))
+    };
+    if snap.awaiting_consent && ui_bt.transfer_phase != BtTransferUiPhase::IncomingOffer {
+        let (fn_b, fn_len, _, total_b) = {
+            let (fb, fl, _) = *BT_RX_TARGET_NAME.lock();
+            (fb, fl, (), snap.total_bytes as u64)
+        };
+        let fname = core::str::from_utf8(&fn_b[..fn_len]).unwrap_or("bt_file.bin");
+        ui_bt.present_incoming_offer_ui("Connected Phone", fname, total_b, BtTransferKindTag::from_filename(fname));
+        return true;
+    }
+    if changed {
+        match st {
+            BtOppState::ObexSendingMetaAndChunks => {
+                ui_bt.update_transfer_progress_ui(
+                    BtTransferUiPhase::Sending,
+                    snap.bytes_done as u64,
+                    snap.total_bytes as u64,
+                    "Sending file...",
+                );
+            }
+            BtOppState::ObexAwaitingFinalAck | BtOppState::ObexDisconnecting => {
+                ui_bt.update_transfer_progress_ui(
+                    BtTransferUiPhase::AwaitingPeerConfirm,
+                    snap.total_bytes as u64,
+                    snap.total_bytes as u64,
+                    "Waiting for peer confirmation...",
+                );
+            }
+            BtOppState::RxReceivingChunks | BtOppState::RxFinalizingStorage => {
+                ui_bt.update_transfer_progress_ui(
+                    BtTransferUiPhase::Receiving,
+                    snap.bytes_done as u64,
+                    snap.total_bytes as u64,
+                    "Receiving file...",
+                );
+            }
+            BtOppState::Completed => {
+                let outcome = if snap.is_rx {
+                    BtTransferOutcome::Received
+                } else {
+                    BtTransferOutcome::Sent
+                };
+                ui_bt.finish_transfer_ui(
+                    outcome,
+                    if snap.is_rx { "File received cleanly" } else { "File sent and confirmed" },
+                );
+            }
+            BtOppState::Failed(err) => {
+                ui_bt.finish_transfer_ui(BtTransferOutcome::Failed, err.label());
+            }
+            BtOppState::Cancelled => {
+                ui_bt.finish_transfer_ui(BtTransferOutcome::Cancelled, "Transfer cancelled");
+            }
+            _ => {}
+        }
+    }
+    changed
+}
+
+#[cfg(not(test))]
 pub fn hanoip_wifi_disconnect() -> Result<(), &'static str> {
     super::hanoip_wireless::wifi_disconnect_hardware()
 }

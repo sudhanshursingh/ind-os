@@ -96,14 +96,20 @@ pub fn step_wifi_controller_async(
             coord.net_session.mac = cfg.mac_addr;
         }
         if coord.ce_tx_ring_phys == 0 || coord.ce_rx_ring_phys == 0 {
-            if let Ok(pool_base) = crate::mm::FRAME_ALLOCATOR.lock().alloc_contiguous_frames(6) {
-                coord.ce_tx_ring_phys = pool_base.0 as u64;
-                coord.ce_rx_ring_phys = (pool_base.0 + 0x8000) as u64;
+            if let Ok((ce_pa, _)) = crate::hal::platform::hanoip_resources::alloc_coherent_dma(
+                crate::drivers::wcn3990_wifi::WCN3990_CE_POOL_ALLOC_BYTES,
+                16_384,
+            ) {
+                coord.ce_tx_ring_phys = ce_pa;
+                coord.ce_rx_ring_phys = ce_pa + 0x200;
             }
         }
         if coord.htt_dma_phys == 0 {
-            if let Ok(htt_base) = crate::mm::FRAME_ALLOCATOR.lock().alloc_contiguous_frames(20) {
-                coord.htt_dma_phys = htt_base.0 as u64;
+            if let Ok((htt_pa, _)) = crate::hal::platform::hanoip_resources::alloc_coherent_dma(
+                crate::drivers::wcn3990_wifi::WCN3990_HTT_POOL_ALLOC_BYTES,
+                16_384,
+            ) {
+                coord.htt_dma_phys = htt_pa;
             }
         }
 

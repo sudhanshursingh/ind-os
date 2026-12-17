@@ -59,6 +59,8 @@ pub struct QmiServregClient {
     pub wlan_pd_up: bool,
     pub pd_state_raw: u32,
     pub last_txn_id: u16,
+    pub pending_ind_ack_txn: Option<u16>,
+    pub ack_seq: u16,
 }
 
 impl QmiServregClient {
@@ -68,6 +70,8 @@ impl QmiServregClient {
             wlan_pd_up: false,
             pd_state_raw: 0,
             last_txn_id: 0,
+            pending_ind_ack_txn: None,
+            ack_seq: 1,
         }
     }
 
@@ -77,6 +81,16 @@ impl QmiServregClient {
         w.push_tlv(0x02, b"msm/modem/wlan_pd\0")?;
         w.finish(QMI_FLAG_REQUEST, txn_id, QMI_SERVREG_NOTIF_REGISTER_LISTENER_REQ_V01);
         self.last_txn_id = txn_id;
+        Ok(w)
+    }
+
+    pub fn build_state_ind_ack(&mut self, ind_txn_id: u16) -> Result<QmiTlvWriter, IpcError> {
+        let txn = self.ack_seq.max(2);
+        self.ack_seq = self.ack_seq.wrapping_add(1).max(2);
+        let mut w = QmiTlvWriter::new();
+        w.push_tlv(0x01, b"msm/modem/wlan_pd\0")?;
+        w.push_tlv(0x02, &ind_txn_id.to_le_bytes())?;
+        w.finish(QMI_FLAG_REQUEST, txn, QMI_SERVREG_NOTIF_SET_ACK_REQ_V01);
         Ok(w)
     }
 
@@ -98,6 +112,8 @@ impl QmiServregClient {
                     self.wlan_pd_up = self.pd_state_raw == SERVREG_NOTIF_SERVICE_STATE_UP_V01;
                 }
             }
+        } else if hdr.ctl_flags == QMI_FLAG_RESPONSE && hdr.msg_id == QMI_SERVREG_NOTIF_SET_ACK_REQ_V01 {
+            return Ok(());
         } else if hdr.ctl_flags == QMI_FLAG_INDICATION
             && hdr.msg_id == QMI_SERVREG_NOTIF_STATE_UPDATED_IND_V01
         {
@@ -105,6 +121,11 @@ impl QmiServregClient {
                 if st.len() >= 4 {
                     self.pd_state_raw = le32(st, 0);
                     self.wlan_pd_up = self.pd_state_raw == SERVREG_NOTIF_SERVICE_STATE_UP_V01;
+                }
+            }
+            if let Ok(Some(tid)) = reader.find(0x02) {
+                if tid.len() >= 2 {
+                    self.pending_ind_ack_txn = Some(le16(tid, 0));
                 }
             }
         }
@@ -139,10 +160,10 @@ pub struct QmiWlfwClient {
 }
 
 impl QmiWlfwClient {
-    pub const MAX_RETRIES: u8 = 3;
-    pub const RETRY_POLL_THRESHOLD: u16 = 16;
-    pub const BDF_CHUNK_BYTES: usize = 1024;
-    pub const MSA_READY_IND_FALLBACK_TICKS: u16 = 48;
+    pub const MAX_RETRIES: u8 = 4;
+    pub const RETRY_POLL_THRESHOLD: u16 = 24;
+    pub const BDF_CHUNK_BYTES: usize = 4096;
+    pub const MSA_READY_IND_FALLBACK_TICKS: u16 = 32;
 
     pub const fn new(msa_addr: u64, msa_size: u32) -> Self {
         Self {
@@ -370,14 +391,15 @@ impl QmiWlfwClient {
     pub fn build_wlan_cfg_req(&mut self) -> Result<QmiTlvWriter, IpcError> {
         let txn = self.alloc_txn(QMI_WLFW_WLAN_CFG_REQ_V01);
         let mut w = QmiTlvWriter::new();
-        // Matches Linux `drivers/net/wireless/ath/ath10k/snoc.c::target_ce_config_wlan`:
+        // Match `Sm7150IcnssHwBus` Copy Engine ring geometry (`WCN3990_CE_RING_ENTRIES = 32` for CE0..CE4)
+        // so host CE_SR_SIZE/CE_DR_SIZE and firmware WLFW pipe table agree symmetrically.
         // PIPEDIR_IN = 1 (target->host), PIPEDIR_OUT = 2 (host->target), PIPEDIR_INOUT = 3, CE_ATTR_DIS_INTR = 8
         let ce_pipes: [(u32, u32, u32, u32, u32); 12] = [
             (0, 2, 32, 2048, 0),    // CE0: HTC ctrl TX (PIPEDIR_OUT=2)
             (1, 1, 32, 2048, 0),    // CE1: HTT RX + HTC ctrl (PIPEDIR_IN=1)
-            (2, 1, 64, 2048, 0),    // CE2: WMI Event + HTC Ready RX (PIPEDIR_IN=1)
+            (2, 1, 32, 2048, 0),    // CE2: WMI Event + HTC Ready RX (PIPEDIR_IN=1)
             (3, 2, 32, 2048, 0),    // CE3: WMI Cmd TX (PIPEDIR_OUT=2)
-            (4, 2, 256, 256, 8),    // CE4: HTT Data TX (PIPEDIR_OUT=2, DIS_INTR=8)
+            (4, 2, 32, 256, 8),     // CE4: HTT Data TX (PIPEDIR_OUT=2, DIS_INTR=8)
             (5, 2, 1024, 64, 8),    // CE5: HIF->HTT (PIPEDIR_OUT=2, DIS_INTR=8)
             (6, 3, 32, 16384, 0),   // CE6: Target hif_memcpy (PIPEDIR_INOUT=3)
             (7, 4, 0, 0, 8),        // CE7: Host-only (DIS_INTR=8)
@@ -510,6 +532,14 @@ impl QmiWlfwClient {
                 && (err_code == QMI_ERR_MALFORMED_MSG_V01 || err_code == 71)
             {
                 self.stage = WlfwClientStage::BdfDone;
+                return Ok(());
+            }
+            if hdr.msg_id == QMI_WLFW_CAL_REPORT_REQ_V01
+                && self.stage == WlfwClientStage::CalReportSent
+                && err_code == QMI_ERR_NOT_SUPPORTED_V01
+            {
+                self.cal_report_done = true;
+                self.stage = WlfwClientStage::WaitingFwReadyInd;
                 return Ok(());
             }
             self.last_qmi_error = err_code;

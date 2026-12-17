@@ -7,8 +7,10 @@ use super::*;
 pub struct QrtrRouterClient {
     pub hello_sent: bool,
     pub hello_received: bool,
-    pub lookups_sent: bool,
-    pub post_hello_sync_done: bool,
+    pub servreg_lookup_sent: bool,
+    pub wlfw_lookup_sent: bool,
+    pub post_hello_mask: u8,
+    pub lookup_retry_ticks: u16,
     pub remote_node_id: u32,
     pub total_new_servers: u32,
     pub last_svc_seen: u32,
@@ -29,8 +31,10 @@ impl QrtrRouterClient {
         Self {
             hello_sent: false,
             hello_received: false,
-            lookups_sent: false,
-            post_hello_sync_done: false,
+            servreg_lookup_sent: false,
+            wlfw_lookup_sent: false,
+            post_hello_mask: 0,
+            lookup_retry_ticks: 0,
             remote_node_id: QRTR_MODEM_NODE_ID,
             total_new_servers: 0,
             last_svc_seen: 0,
@@ -45,6 +49,16 @@ impl QrtrRouterClient {
             servreg: QmiServregClient::new(),
             modem_qmi: ModemTelemetryQmiClient::new(),
         }
+    }
+
+    /// Resets QRTR control-plane handshake flags after a GLINK restart or SSR.
+    pub fn reset_ctrl_sync(&mut self) {
+        self.hello_sent = false;
+        self.hello_received = false;
+        self.servreg_lookup_sent = false;
+        self.wlfw_lookup_sent = false;
+        self.post_hello_mask = 0;
+        self.lookup_retry_ticks = 0;
     }
 
     pub fn online_service_count(&self) -> usize {
@@ -105,6 +119,7 @@ impl QrtrRouterClient {
             self.servreg.subscribed = false;
             self.servreg.wlan_pd_up = false;
             self.servreg.last_txn_id = 0;
+            self.servreg.pending_ind_ack_txn = None;
         }
     }
 
@@ -270,7 +285,10 @@ impl QrtrRouterClient {
                     self.wlfw.pending_txn_id = 0;
                     self.modem_qmi.reset();
                     self.hello_received = false;
-                    self.post_hello_sync_done = false;
+                    self.servreg_lookup_sent = false;
+                    self.wlfw_lookup_sent = false;
+                    self.post_hello_mask = 0;
+                    self.lookup_retry_ticks = 0;
                 } else if hdr.pkt_type as u32 == QRTR_TYPE_NEW_SERVER && body.len() >= 20 {
                     let svc = le32(body, 4);
                     let ver = le32(body, 8);
@@ -376,34 +394,76 @@ impl QrtrRouterClient {
             self.hello_sent = true;
             return Ok(());
         }
-        if !self.lookups_sent {
+        if !self.servreg_lookup_sent {
             self.send_ctrl_cmd(bus, glink, pipe, QRTR_TYPE_NEW_LOOKUP, QMI_SERVREG_SERVICE_ID, 0)?;
-            self.send_ctrl_cmd(bus, glink, pipe, QRTR_TYPE_NEW_LOOKUP, QMI_WLFW_SERVICE_ID, 0)?;
-            self.lookups_sent = true;
+            self.servreg_lookup_sent = true;
+            if !self.wlfw_lookup_sent
+                && self
+                    .send_ctrl_cmd(bus, glink, pipe, QRTR_TYPE_NEW_LOOKUP, QMI_WLFW_SERVICE_ID, 0)
+                    .is_ok()
+            {
+                self.wlfw_lookup_sent = true;
+            }
             return Ok(());
         }
-        if self.hello_received && !self.post_hello_sync_done {
-            self.post_hello_sync_done = true;
-            let _ = self.send_ctrl_cmd_to(bus, glink, pipe, self.remote_node_id, QRTR_TYPE_HELLO, 0, 0);
-            let _ = self.send_ctrl_cmd_to(
-                bus,
-                glink,
-                pipe,
-                self.remote_node_id,
-                QRTR_TYPE_NEW_LOOKUP,
-                QMI_SERVREG_SERVICE_ID,
-                0,
-            );
-            let _ = self.send_ctrl_cmd_to(
-                bus,
-                glink,
-                pipe,
-                self.remote_node_id,
-                QRTR_TYPE_NEW_LOOKUP,
-                QMI_WLFW_SERVICE_ID,
-                0,
-            );
+        if !self.wlfw_lookup_sent {
+            self.send_ctrl_cmd(bus, glink, pipe, QRTR_TYPE_NEW_LOOKUP, QMI_WLFW_SERVICE_ID, 0)?;
+            self.wlfw_lookup_sent = true;
             return Ok(());
+        }
+        if self.hello_received && self.post_hello_mask != 0x07 {
+            if (self.post_hello_mask & 0x01) == 0
+                && self
+                    .send_ctrl_cmd_to(bus, glink, pipe, self.remote_node_id, QRTR_TYPE_HELLO, 0, 0)
+                    .is_ok()
+            {
+                self.post_hello_mask |= 0x01;
+            }
+            if (self.post_hello_mask & 0x02) == 0
+                && self
+                    .send_ctrl_cmd_to(
+                        bus,
+                        glink,
+                        pipe,
+                        self.remote_node_id,
+                        QRTR_TYPE_NEW_LOOKUP,
+                        QMI_SERVREG_SERVICE_ID,
+                        0,
+                    )
+                    .is_ok()
+            {
+                self.post_hello_mask |= 0x02;
+            }
+            if (self.post_hello_mask & 0x04) == 0
+                && self
+                    .send_ctrl_cmd_to(
+                        bus,
+                        glink,
+                        pipe,
+                        self.remote_node_id,
+                        QRTR_TYPE_NEW_LOOKUP,
+                        QMI_WLFW_SERVICE_ID,
+                        0,
+                    )
+                    .is_ok()
+            {
+                self.post_hello_mask |= 0x04;
+            }
+            return Ok(());
+        }
+        if !ipc_state.wlfw_endpoint.online || !self.servreg_endpoint.online {
+            self.lookup_retry_ticks = self.lookup_retry_ticks.wrapping_add(1);
+            if self.lookup_retry_ticks % 20 == 0 {
+                if !self.hello_received && self.online_service_count() == 0 {
+                    let _ = self.send_ctrl_cmd(bus, glink, pipe, QRTR_TYPE_HELLO, 0, 0);
+                }
+                if !self.servreg_endpoint.online {
+                    let _ = self.send_ctrl_cmd(bus, glink, pipe, QRTR_TYPE_NEW_LOOKUP, QMI_SERVREG_SERVICE_ID, 0);
+                }
+                if !ipc_state.wlfw_endpoint.online {
+                    let _ = self.send_ctrl_cmd(bus, glink, pipe, QRTR_TYPE_NEW_LOOKUP, QMI_WLFW_SERVICE_ID, 0);
+                }
+            }
         }
         if self.servreg_endpoint.online && !self.servreg.subscribed && self.servreg.last_txn_id == 0 {
             let w = self.servreg.build_register_wlan_pd(1)?;
@@ -418,6 +478,27 @@ impl QrtrRouterClient {
                 ep.port,
                 &w.buf[..w.len],
             )?;
+        }
+        if self.servreg_endpoint.online {
+            if let Some(ind_txn) = self.servreg.pending_ind_ack_txn.take() {
+                if let Ok(w) = self.servreg.build_state_ind_ack(ind_txn) {
+                    let ep = self.servreg_endpoint;
+                    if self.send_qrtr_packet(
+                        bus,
+                        glink,
+                        pipe,
+                        QRTR_TYPE_DATA as u8,
+                        QRTR_SERVREG_CLIENT_PORT,
+                        ep.node,
+                        ep.port,
+                        &w.buf[..w.len],
+                    )
+                    .is_err()
+                    {
+                        self.servreg.pending_ind_ack_txn = Some(ind_txn);
+                    }
+                }
+            }
         }
         if !ipc_state.wlfw_endpoint.online {
             return Ok(());
@@ -506,17 +587,54 @@ impl QrtrRouterClient {
         glink: &mut GlinkNativeClient,
         pipe: &mut GlinkSmemPipePair,
     ) -> Result<(), IpcError> {
+        self.step_modem_telemetry_tx_at(bus, glink, pipe, 0)
+    }
+
+    pub fn step_modem_telemetry_tx_at<B: SmemHwBus>(
+        &mut self,
+        bus: &mut B,
+        glink: &mut GlinkNativeClient,
+        pipe: &mut GlinkSmemPipePair,
+        now_ms: u64,
+    ) -> Result<(), IpcError> {
         if !glink.is_channel_open() || !self.hello_sent {
             return Ok(());
         }
-        if !self.modem_qmi.lookups_sent {
-            self.modem_qmi.lookups_sent = true;
-            let _ = self.send_ctrl_cmd_to(bus, glink, pipe, self.remote_node_id, QRTR_TYPE_NEW_LOOKUP, QMI_DMS_SERVICE_ID, 0);
-            let _ = self.send_ctrl_cmd_to(bus, glink, pipe, self.remote_node_id, QRTR_TYPE_NEW_LOOKUP, QMI_UIM_SERVICE_ID, 0);
-            let _ = self.send_ctrl_cmd_to(bus, glink, pipe, self.remote_node_id, QRTR_TYPE_NEW_LOOKUP, QMI_NAS_SERVICE_ID, 0);
-            let _ = self.send_ctrl_cmd_to(bus, glink, pipe, self.remote_node_id, QRTR_TYPE_NEW_LOOKUP, QMI_LOC_SERVICE_ID, 0);
-            let _ = self.send_ctrl_cmd_to(bus, glink, pipe, self.remote_node_id, QRTR_TYPE_NEW_LOOKUP, QMI_VOICE_SERVICE_ID, 0);
-            let _ = self.send_ctrl_cmd_to(bus, glink, pipe, self.remote_node_id, QRTR_TYPE_NEW_LOOKUP, QMI_WMS_SERVICE_ID, 0);
+        const MODEM_QMI_SVCS: [(u8, u32); 6] = [
+            (0, QMI_DMS_SERVICE_ID),
+            (1, QMI_UIM_SERVICE_ID),
+            (2, QMI_NAS_SERVICE_ID),
+            (3, QMI_LOC_SERVICE_ID),
+            (4, QMI_VOICE_SERVICE_ID),
+            (5, QMI_WMS_SERVICE_ID),
+        ];
+        if now_ms >= 2_000 && now_ms.saturating_sub(self.modem_qmi.last_lookup_ms) >= 2_000 {
+            self.modem_qmi.last_lookup_ms = now_ms;
+            for &(bit, svc_id) in &MODEM_QMI_SVCS[..4] {
+                if self.lookup_service(svc_id).is_none() {
+                    self.modem_qmi.lookup_mask &= !(1 << bit);
+                }
+            }
+        }
+        if self.modem_qmi.lookup_mask != 0x3F {
+            for &(bit, svc_id) in &MODEM_QMI_SVCS {
+                if (self.modem_qmi.lookup_mask & (1 << bit)) != 0 {
+                    continue;
+                }
+                if self.lookup_service(svc_id).is_some() {
+                    self.modem_qmi.lookup_mask |= 1 << bit;
+                    continue;
+                }
+                if self
+                    .send_ctrl_cmd_to(bus, glink, pipe, self.remote_node_id, QRTR_TYPE_NEW_LOOKUP, svc_id, 0)
+                    .is_ok()
+                {
+                    self.modem_qmi.lookup_mask |= 1 << bit;
+                } else {
+                    break;
+                }
+            }
+            self.modem_qmi.lookups_sent = self.modem_qmi.lookup_mask == 0x3F;
         }
         if !self.modem_qmi.dms_sent {
             if let Some(ep) = self.lookup_service(QMI_DMS_SERVICE_ID) {
@@ -527,6 +645,21 @@ impl QrtrRouterClient {
                 self.modem_qmi.dms_sent = true;
                 self.send_qrtr_packet(bus, glink, pipe, QRTR_TYPE_DATA as u8, QRTR_DMS_CLIENT_PORT, ep.node, ep.port, frame)?;
             }
+        }
+        if !self.modem_qmi.dms_imei_sent {
+            if let Some(ep) = self.lookup_service(QMI_DMS_SERVICE_ID) {
+                let mut w = QmiTlvWriter::new();
+                let txn = self.modem_qmi.txn_seq;
+                self.modem_qmi.txn_seq = self.modem_qmi.txn_seq.wrapping_add(1).max(1);
+                let frame = w.finish(QMI_FLAG_REQUEST, txn, QMI_DMS_GET_DEVICE_SERIAL_NUMBERS_REQ_V01);
+                self.modem_qmi.dms_imei_sent = true;
+                self.send_qrtr_packet(bus, glink, pipe, QRTR_TYPE_DATA as u8, QRTR_DMS_CLIENT_PORT, ep.node, ep.port, frame)?;
+            }
+        }
+        if now_ms >= 2_000 && now_ms.saturating_sub(self.modem_qmi.last_nas_poll_ms) >= 2_000 {
+            self.modem_qmi.last_nas_poll_ms = now_ms;
+            self.modem_qmi.nas_sent = false;
+            self.modem_qmi.nas_sig_sent = false;
         }
         if !self.modem_qmi.uim_sent {
             if let Some(ep) = self.lookup_service(QMI_UIM_SERVICE_ID) {

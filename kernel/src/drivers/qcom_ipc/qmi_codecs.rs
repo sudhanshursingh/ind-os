@@ -26,6 +26,7 @@ pub const QMI_LOC_SERVICE_ID: u32 = 0x0010;
 pub const QMI_WLFW_SERVICE_ID: u32 = 0x0045;
 pub const QMI_SERVREG_SERVICE_ID: u32 = 0x0042;
 pub const QMI_DMS_GET_DEVICE_REV_ID_REQ_V01: u16 = 0x0023;
+pub const QMI_DMS_GET_DEVICE_SERIAL_NUMBERS_REQ_V01: u16 = 0x0025;
 pub const QMI_NAS_GET_SERVING_SYSTEM_REQ_V01: u16 = 0x0024;
 pub const QMI_NAS_GET_SIGNAL_INFO_REQ_V01: u16 = 0x004F;
 pub const QMI_WMS_RAW_SEND_REQ_V01: u16 = 0x0020;
@@ -51,6 +52,7 @@ pub const QMI_WLFW_MSA_READY_REQ_V01: u16 = 0x002E;
 
 pub const QMI_SERVREG_NOTIF_REGISTER_LISTENER_REQ_V01: u16 = 0x0020;
 pub const QMI_SERVREG_NOTIF_STATE_UPDATED_IND_V01: u16 = 0x0022;
+pub const QMI_SERVREG_NOTIF_SET_ACK_REQ_V01: u16 = 0x0023;
 pub const SERVREG_NOTIF_SERVICE_STATE_UP_V01: u32 = 0x1FFF_FFFF;
 
 pub const QRTR_LOCAL_NODE_ID: u32 = 1;
@@ -172,11 +174,17 @@ pub fn ieee754_f32_bits_to_scaled_i32(bits: u32, scale: u64) -> Option<i32> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModemTelemetryQmiClient {
     pub lookups_sent: bool,
+    pub lookup_mask: u8,
+    pub last_lookup_ms: u64,
     pub dms_sent: bool,
     pub dms_ok: bool,
     pub dms_err: u16,
     pub dms_rev: [u8; 48],
     pub dms_rev_len: u8,
+    pub dms_imei_sent: bool,
+    pub dms_imei_ok: bool,
+    pub dms_imei: [u8; 20],
+    pub dms_imei_len: u8,
     pub uim_sent: bool,
     pub uim_ok: bool,
     pub uim_err: u16,
@@ -190,7 +198,9 @@ pub struct ModemTelemetryQmiClient {
     pub nas_sig_sent: bool,
     pub nas_ok: bool,
     pub nas_reg_state: u8,
+    pub nas_rat: u8,
     pub nas_rssi_dbm: Option<i16>,
+    pub last_nas_poll_ms: u64,
     pub voice_last_call_id: u8,
     pub wms_last_msg_id: u16,
     pub txn_seq: u16,
@@ -200,11 +210,17 @@ impl ModemTelemetryQmiClient {
     pub const fn new() -> Self {
         Self {
             lookups_sent: false,
+            lookup_mask: 0,
+            last_lookup_ms: 0,
             dms_sent: false,
             dms_ok: false,
             dms_err: 0,
             dms_rev: [0; 48],
             dms_rev_len: 0,
+            dms_imei_sent: false,
+            dms_imei_ok: false,
+            dms_imei: [0; 20],
+            dms_imei_len: 0,
             uim_sent: false,
             uim_ok: false,
             uim_err: 0,
@@ -218,7 +234,9 @@ impl ModemTelemetryQmiClient {
             nas_sig_sent: false,
             nas_ok: false,
             nas_reg_state: 0,
+            nas_rat: 0,
             nas_rssi_dbm: None,
+            last_nas_poll_ms: 0,
             voice_last_call_id: 0,
             wms_last_msg_id: 0,
             txn_seq: 1,
@@ -227,11 +245,17 @@ impl ModemTelemetryQmiClient {
 
     pub fn reset(&mut self) {
         self.lookups_sent = false;
+        self.lookup_mask = 0;
+        self.last_lookup_ms = 0;
         self.dms_sent = false;
         self.dms_ok = false;
         self.dms_err = 0;
         self.dms_rev = [0; 48];
         self.dms_rev_len = 0;
+        self.dms_imei_sent = false;
+        self.dms_imei_ok = false;
+        self.dms_imei = [0; 20];
+        self.dms_imei_len = 0;
         self.uim_sent = false;
         self.uim_ok = false;
         self.uim_err = 0;
@@ -245,13 +269,28 @@ impl ModemTelemetryQmiClient {
         self.nas_sig_sent = false;
         self.nas_ok = false;
         self.nas_reg_state = 0;
+        self.nas_rat = 0;
         self.nas_rssi_dbm = None;
+        self.last_nas_poll_ms = 0;
         self.voice_last_call_id = 0;
         self.wms_last_msg_id = 0;
     }
 
     pub fn rev_str(&self) -> &str {
         core::str::from_utf8(&self.dms_rev[..(self.dms_rev_len as usize).min(self.dms_rev.len())]).unwrap_or("")
+    }
+
+    pub fn imei_str(&self) -> &str {
+        core::str::from_utf8(&self.dms_imei[..(self.dms_imei_len as usize).min(self.dms_imei.len())]).unwrap_or("")
+    }
+
+    pub const fn rat_label(&self) -> &'static str {
+        match self.nas_rat {
+            3 => "4G",
+            2 => "3G",
+            1 => "2G",
+            _ => "",
+        }
     }
 
     pub fn handle_qmi_rx(&mut self, dst_port: u32, pkt: &[u8]) -> Result<(), IpcError> {
@@ -330,6 +369,18 @@ impl ModemTelemetryQmiClient {
             self.dms_ok = true;
             return Ok(());
         }
+        if dst_port == QRTR_DMS_CLIENT_PORT && hdr.msg_id == QMI_DMS_GET_DEVICE_SERIAL_NUMBERS_REQ_V01 {
+            if reader.check_result_tlv().is_ok() {
+                if let Some(imei) = reader.find(0x11)? {
+                    let n = imei.len().min(self.dms_imei.len());
+                    self.dms_imei.fill(0);
+                    self.dms_imei[..n].copy_from_slice(&imei[..n]);
+                    self.dms_imei_len = n as u8;
+                    self.dms_imei_ok = n > 0;
+                }
+            }
+            return Ok(());
+        }
         if dst_port == QRTR_UIM_CLIENT_PORT && hdr.msg_id == QMI_UIM_GET_CARD_STATUS_REQ_V01 {
             if let Err(code) = reader.check_result_tlv() {
                 self.uim_err = code;
@@ -367,6 +418,15 @@ impl ModemTelemetryQmiClient {
                     if !ss.is_empty() {
                         self.nas_reg_state = ss[0];
                     }
+                    // Serving System TLV 0x01: byte 4 is `radio_if_list_len`, bytes 5.. contain `radio_if`.
+                    if ss.len() >= 6 && ss[4] >= 1 {
+                        self.nas_rat = match ss[5] {
+                            8 => 3, // LTE -> 4G
+                            5 | 9 => 2, // UMTS / TD-SCDMA -> 3G
+                            4 => 1, // GSM -> 2G
+                            _ => self.nas_rat,
+                        };
+                    }
                 }
                 self.nas_ok = true;
             } else if hdr.msg_id == QMI_NAS_GET_SIGNAL_INFO_REQ_V01 {
@@ -374,6 +434,17 @@ impl ModemTelemetryQmiClient {
                 if let Some(lte) = reader.find(0x14)? {
                     if !lte.is_empty() {
                         self.nas_rssi_dbm = Some((lte[0] as i8) as i16);
+                        self.nas_rat = 3;
+                    }
+                } else if let Some(wcdma) = reader.find(0x13)? {
+                    if !wcdma.is_empty() {
+                        self.nas_rssi_dbm = Some((wcdma[0] as i8) as i16);
+                        self.nas_rat = 2;
+                    }
+                } else if let Some(gsm) = reader.find(0x10)? {
+                    if !gsm.is_empty() {
+                        self.nas_rssi_dbm = Some((gsm[0] as i8) as i16);
+                        self.nas_rat = 1;
                     }
                 }
                 self.nas_ok = true;
@@ -589,14 +660,14 @@ impl QmiHeader {
 }
 
 pub struct QmiTlvWriter {
-    pub buf: [u8; 1600],
+    pub buf: [u8; 4608],
     pub len: usize,
 }
 
 impl QmiTlvWriter {
     pub const fn new() -> Self {
         Self {
-            buf: [0u8; 1600],
+            buf: [0u8; 4608],
             len: QmiHeader::SIZE,
         }
     }

@@ -14,7 +14,7 @@ use crate::mm::dtb::{DtbGicInfo, MAX_GICR_REGIONS};
 #[cfg(not(test))]
 use crate::mm::page_table::MmioMapError;
 #[cfg(not(test))]
-use crate::sync::Spinlock;
+use crate::sync::{LockRank, Spinlock};
 
 #[cfg(test)]
 mod test_stubs {
@@ -171,6 +171,8 @@ pub struct CpuGicPreflight {
     pub entry_el: u8,
     pub entry_sre_el2_valid: bool,
     pub entry_sre_el2: u64,
+    pub entry_sre_el2_post: u64,
+    pub entry_sre_el2_enable_ok: bool,
     pub current_el: u8,
     pub mpidr_el1: u64,
     pub mpidr_affinity: u32,
@@ -179,6 +181,7 @@ pub struct CpuGicPreflight {
     pub irq_masked: bool,
     pub icc_sre_el1_probed: bool,
     pub icc_sre_el1: u64,
+    pub icc_sre_el1_post: u64,
     pub icc_probe_note: &'static str,
 }
 
@@ -188,6 +191,8 @@ impl CpuGicPreflight {
             entry_el: 0,
             entry_sre_el2_valid: false,
             entry_sre_el2: 0,
+            entry_sre_el2_post: 0,
+            entry_sre_el2_enable_ok: false,
             current_el: 0,
             mpidr_el1: 0,
             mpidr_affinity: 0,
@@ -196,8 +201,36 @@ impl CpuGicPreflight {
             irq_masked: true,
             icc_sre_el1_probed: false,
             icc_sre_el1: 0,
+            icc_sre_el1_post: 0,
             icc_probe_note: "NOT PROBED",
         }
+    }
+}
+
+/// Pure host-testable classifier for EL2/EL1 `ICC_SRE_*` accessibility without trapping.
+pub const fn classify_icc_sre_access(
+    entry_el: u8,
+    pfr0_gic: u8,
+    el2_valid: bool,
+    _el2_pre: u64,
+    el2_post: u64,
+    el1_probed: bool,
+    el1_val: u64,
+) -> &'static str {
+    if pfr0_gic == 0 {
+        "NO GIC SYSREG (PFR0.GIC=0)"
+    } else if entry_el == 2 && (!el2_valid || (el2_post & (1 << 3)) == 0) {
+        "SKIP EL1 ICC_SRE (EL2 ENABLE=0)"
+    } else if !el1_probed {
+        "EL1 ICC_SRE UNPROBED"
+    } else if (el1_val & 1) != 0 {
+        if entry_el == 2 && (el2_post & 0x9) == 0x9 {
+            "EL2 SRE|ENABLE -> ICC_SRE_EL1.SRE=1"
+        } else {
+            "ICC_SRE_EL1.SRE=1"
+        }
+    } else {
+        "ICC_SRE_EL1.SRE=0"
     }
 }
 
@@ -335,14 +368,18 @@ impl GicV3IdentificationReport {
 
 #[cfg(not(test))]
 pub static GICV3_REPORT: Spinlock<GicV3IdentificationReport> =
-    Spinlock::new(GicV3IdentificationReport::empty());
+    Spinlock::new_ranked(GicV3IdentificationReport::empty(), LockRank::Gic, true);
 
+#[cfg(not(test))]
+static GICV3_DTB_MODE: AtomicBool = AtomicBool::new(false);
 #[cfg(not(test))]
 static IRQ_DISPATCH_READY: AtomicBool = AtomicBool::new(false);
 #[cfg(not(test))]
 static ACTIVE_GICD_BASE: AtomicUsize = AtomicUsize::new(0);
 #[cfg(not(test))]
 static ACTIVE_GICR_SGI_BASE: AtomicUsize = AtomicUsize::new(0);
+#[cfg(not(test))]
+static ACTIVE_GICR_SGI_BASES: [AtomicUsize; 8] = [const { AtomicUsize::new(0) }; 8];
 #[cfg(not(test))]
 static ACTIVE_GICD_MAX_INTIDS: AtomicU32 = AtomicU32::new(0);
 #[cfg(not(test))]
@@ -546,6 +583,9 @@ pub fn probe_cpu_preflight() -> CpuGicPreflight {
         let entry_sre_el2 = core::ptr::read_volatile(core::ptr::addr_of!(
             crate::arch::aarch64::INDK_ENTRY_ICC_SRE_EL2
         ));
+        let entry_sre_el2_post = core::ptr::read_volatile(core::ptr::addr_of!(
+            crate::arch::aarch64::INDK_ENTRY_ICC_SRE_EL2_POST
+        ));
         let entry_sre_valid = core::ptr::read_volatile(core::ptr::addr_of!(
             crate::arch::aarch64::INDK_ENTRY_ICC_SRE_EL2_VALID
         )) != 0;
@@ -562,30 +602,35 @@ pub fn probe_cpu_preflight() -> CpuGicPreflight {
         pre.entry_el = ((entry_el_raw >> 2) & 0x3) as u8;
         pre.entry_sre_el2_valid = entry_sre_valid;
         pre.entry_sre_el2 = entry_sre_el2;
+        pre.entry_sre_el2_post = entry_sre_el2_post;
         pre.current_el = ((cur_el_raw >> 2) & 0x3) as u8;
         pre.mpidr_el1 = mpidr;
         pre.mpidr_affinity = decode_mpidr_affinity(mpidr);
         pre.id_aa64pfr0_gic = ((pfr0 >> 24) & 0xF) as u8;
+        pre.entry_sre_el2_enable_ok = pre.id_aa64pfr0_gic == 0
+            || pre.entry_el != 2
+            || (entry_sre_valid && (entry_sre_el2_post & 0x9) == 0x9);
         pre.daif = daif;
         pre.irq_masked = (daif & (1 << 7)) != 0;
 
-        if pre.id_aa64pfr0_gic == 0 {
-            pre.icc_probe_note = "NO GIC SYSREG (PFR0.GIC=0)";
-        } else if pre.entry_el == 2 && (!entry_sre_valid || (entry_sre_el2 & (1 << 3)) == 0) {
-            // Kernel entered via EL2 without setting ICC_SRE_EL2.Enable:
-            // Reading ICC_SRE_EL1 from EL1 would trap into EL2.
-            pre.icc_probe_note = "SKIP EL1 ICC_SRE (EL2 ENABLE=0)";
-        } else {
+        if pre.id_aa64pfr0_gic != 0
+            && !(pre.entry_el == 2 && (!entry_sre_valid || (entry_sre_el2_post & (1 << 3)) == 0))
+        {
             let sre_el1: u64;
             core::arch::asm!("mrs {}, s3_0_c12_c12_5", out(reg) sre_el1, options(nomem, nostack));
             pre.icc_sre_el1_probed = true;
             pre.icc_sre_el1 = sre_el1;
-            pre.icc_probe_note = if (sre_el1 & 1) != 0 {
-                "ICC_SRE_EL1.SRE=1 (READ-ONLY)"
-            } else {
-                "ICC_SRE_EL1.SRE=0 (READ-ONLY)"
-            };
+            pre.icc_sre_el1_post = sre_el1;
         }
+        pre.icc_probe_note = classify_icc_sre_access(
+            pre.entry_el,
+            pre.id_aa64pfr0_gic,
+            pre.entry_sre_el2_valid,
+            pre.entry_sre_el2,
+            pre.entry_sre_el2_post,
+            pre.icc_sre_el1_probed,
+            pre.icc_sre_el1,
+        );
     }
 
     pre
@@ -598,7 +643,7 @@ pub fn record_mapping_outcome(
     gicd_res: Result<usize, MmioMapError>,
     gicr_res: Result<usize, MmioMapError>,
 ) {
-    let mut rep = GICV3_REPORT.lock();
+    let mut rep = GICV3_REPORT.lock_irqsave();
     *rep = GicV3IdentificationReport::empty();
     rep.dtb_gic = dtb_gic;
     match gicd_res {
@@ -621,6 +666,42 @@ pub fn record_mapping_outcome(
             rep.gicr_map_err = Some(e);
         }
     }
+}
+
+#[cfg(not(test))]
+fn map_gic_mmio_pages_16k(
+    pt_mgr: &mut crate::mm::PageTableManager16K,
+    phys_base: usize,
+    size: usize,
+) -> Result<usize, MmioMapError> {
+    if phys_base == 0 || size == 0 {
+        return Err(MmioMapError::EmptyOrZeroRange);
+    }
+    if phys_base % crate::mm::PAGE_SIZE_16K != 0 || size % crate::mm::PAGE_SIZE_16K != 0 {
+        return Err(MmioMapError::Unaligned16K);
+    }
+    let mut off = 0usize;
+    let mut mapped = 0usize;
+    while off < size {
+        let phys = phys_base + off;
+        let virt = crate::mm::PHYS_DIRECT_MAP + phys;
+        if let Some((t_phys, t_flags)) = pt_mgr.translate(virt) {
+            if t_phys == phys
+                && t_flags.contains(crate::mm::page_table::PTE_PXN)
+                && t_flags.contains(crate::mm::page_table::PTE_UXN)
+                && t_flags.is_writable()
+                && !t_flags.is_user()
+            {
+                mapped += 1;
+                off += crate::mm::PAGE_SIZE_16K;
+                continue;
+            }
+            return Err(MmioMapError::MappingConflict);
+        }
+        mapped += pt_mgr.map_device_mmio_region(phys, crate::mm::PAGE_SIZE_16K)?;
+        off += crate::mm::PAGE_SIZE_16K;
+    }
+    Ok(mapped)
 }
 
 /// Map runtime-DTB-validated GICD and GICR apertures into `TTBR1_EL1` (`PageTableManager16K`).
@@ -649,7 +730,7 @@ pub fn map_gicv3_from_dtb(
     }
 
     let gicd_res = if dtb_gic.gicd_base <= usize::MAX as u64 && dtb_gic.gicd_size <= usize::MAX as u64 {
-        pt_mgr.map_device_mmio_region(dtb_gic.gicd_base as usize, dtb_gic.gicd_size as usize)
+        map_gic_mmio_pages_16k(pt_mgr, dtb_gic.gicd_base as usize, dtb_gic.gicd_size as usize)
     } else {
         Err(MmioMapError::AddressOverflow)
     };
@@ -668,7 +749,7 @@ pub fn map_gicv3_from_dtb(
         while i < count {
             let reg = dtb_gic.gicr_regions[i];
             if reg.base <= usize::MAX as u64 && reg.size <= usize::MAX as u64 {
-                match pt_mgr.map_device_mmio_region(reg.base as usize, reg.size as usize) {
+                match map_gic_mmio_pages_16k(pt_mgr, reg.base as usize, reg.size as usize) {
                     Ok(p) => total_pages = total_pages.saturating_add(p),
                     Err(e) => {
                         err_opt = Some(e);
@@ -725,6 +806,20 @@ unsafe fn set_priority_byte_aligned32(prio_base: usize, index: usize, prio: u8) 
     write_mmio_u32(reg_addr, next);
 }
 
+/// Marks DTB-discovered GICv3 dispatch mode active for QEMU `-machine virt,gic-version=3`.
+#[cfg(not(test))]
+#[inline]
+pub fn set_gicv3_dtb_mode(active: bool) {
+    GICV3_DTB_MODE.store(active, Ordering::Release);
+}
+
+/// Returns true when the platform is configured for DTB-driven GICv3 dispatch.
+#[cfg(not(test))]
+#[inline(always)]
+pub fn is_gicv3_dtb_mode() -> bool {
+    GICV3_DTB_MODE.load(Ordering::Acquire)
+}
+
 /// Lock-free query: returns true only once SP-71C GICv3 activation and SP-71D timer PPI verification succeeded.
 #[cfg(not(test))]
 #[inline(always)]
@@ -775,7 +870,13 @@ pub fn disable_irq_lockfree(intid: u32) {
     #[cfg(target_arch = "aarch64")]
     unsafe {
         if intid < 32 {
-            let sgi = ACTIVE_GICR_SGI_BASE.load(Ordering::Relaxed);
+            let cpu = crate::arch::aarch64::percpu::current_cpu_id();
+            let mut sgi = ACTIVE_GICR_SGI_BASES
+                .get(cpu)
+                .map_or(0, |a| a.load(Ordering::Relaxed));
+            if sgi == 0 {
+                sgi = ACTIVE_GICR_SGI_BASE.load(Ordering::Relaxed);
+            }
             if sgi != 0 {
                 write_mmio_u32(sgi + GICR_ICENABLER0_OFFSET, 1u32 << intid);
                 core::arch::asm!("dsb sy", "isb", options(nostack));
@@ -956,13 +1057,16 @@ pub fn dispatch_registered_spi(intid: u32) -> bool {
 /// while `DAIF.I` remains masked (`1`) and all PPI/SPI sources stay disabled.
 #[cfg(not(test))]
 pub fn activate_gicv3_ns_group1() -> Result<(), &'static str> {
-    let (gicd_base, rd_base, max_intids, pre_gic, _irq_masked) = {
-        let rep = GICV3_REPORT.lock();
+    let (gicd_base, rd_base, max_intids, pre_gic, el2_enable_ok) = {
+        let rep = GICV3_REPORT.lock_irqsave();
         if !rep.preflight.irq_masked {
             return Err("BLOCKED: DAIF.I UNMASKED AT SP-71C ENTRY");
         }
         if rep.verdict != GicIdentVerdict::Pass || !rep.gicd_mapped || !rep.gicr_mapped {
             return Err("BLOCKED: SP-71B IDENTIFICATION NOT PASSED");
+        }
+        if !rep.preflight.entry_sre_el2_enable_ok {
+            return Err("BLOCKED: EL2 ICC_SRE_EL2.ENABLE=0");
         }
         let m_idx = match rep.matched_gicr_index {
             Some(i) if i < rep.gicr_count => i,
@@ -973,17 +1077,20 @@ pub fn activate_gicv3_ns_group1() -> Result<(), &'static str> {
             rep.gicr_frames[m_idx].phys_base as usize,
             rep.gicd_max_intids,
             rep.preflight.id_aa64pfr0_gic,
-            rep.preflight.irq_masked,
+            rep.preflight.entry_sre_el2_enable_ok,
         )
     };
 
     if pre_gic == 0 {
         return Err("BLOCKED: PFR0.GIC=0");
     }
+    if !el2_enable_ok {
+        return Err("BLOCKED: EL2 ICC_SRE_EL2.ENABLE=0");
+    }
 
     #[cfg(target_arch = "aarch64")]
     unsafe {
-        // 1. Verify ICC_SRE_EL1.SRE == 1 safely (at EL1 entry QHEE already enabled EL2 SRE)
+        // 1. Verify ICC_SRE_EL1.SRE == 1 safely (EL2 Enable was verified above)
         let mut sre: u64;
         core::arch::asm!("mrs {}, s3_0_c12_c12_5", out(reg) sre, options(nomem, nostack));
         if (sre & 1) == 0 {
@@ -1010,7 +1117,7 @@ pub fn activate_gicv3_ns_group1() -> Result<(), &'static str> {
         }
         let waker_after = read_ro_u32(rd_base + GICR_WAKER_OFFSET);
         if !wake_ok {
-            let mut rep = GICV3_REPORT.lock();
+            let mut rep = GICV3_REPORT.lock_irqsave();
             rep.gicr_waker_before = waker_before;
             rep.gicr_waker_after = waker_after;
             rep.gicr_wake_ok = false;
@@ -1072,9 +1179,11 @@ pub fn activate_gicv3_ns_group1() -> Result<(), &'static str> {
 
         ACTIVE_GICD_BASE.store(gicd_base, Ordering::Release);
         ACTIVE_GICR_SGI_BASE.store(sgi_base, Ordering::Release);
+        ACTIVE_GICR_SGI_BASES[0].store(sgi_base, Ordering::Release);
         ACTIVE_GICD_MAX_INTIDS.store(max_intids, Ordering::Release);
 
-        let mut rep = GICV3_REPORT.lock();
+        let mut rep = GICV3_REPORT.lock_irqsave();
+        rep.preflight.icc_sre_el1_post = sre;
         rep.activated = (igrpen1_rb & 1) != 0 && (ctlr_after & GICD_CTLR_ARE_NS) != 0;
         rep.gicd_ctlr_before = ctlr_before;
         rep.gicd_ctlr_after = ctlr_after;
@@ -1149,7 +1258,7 @@ pub fn probe_timer_ppi_via_ispendr0(dt_ns_phys_ppi: Option<u32>) -> Option<u32> 
             ACTIVE_TIMER_IRQ.store(id, Ordering::Release);
         }
 
-        let mut rep = GICV3_REPORT.lock();
+        let mut rep = GICV3_REPORT.lock_irqsave();
         rep.timer_ppi_probed = true;
         rep.timer_ispendr0_before = ispendr0_before;
         rep.timer_ispendr0 = ispendr0_after;
@@ -1190,9 +1299,12 @@ pub fn arm_verified_timer_and_unmask(timer_ppi: u32) -> bool {
         let icfgr1 = read_ro_u32(sgi_base + GICR_ICFGR1_OFFSET);
         write_mmio_u32(sgi_base + GICR_ICFGR1_OFFSET, icfgr1 & !(0b11 << shift));
 
+        for sgi_id in 0..4usize {
+            set_priority_byte_aligned32(sgi_base + GICR_IPRIORITYR_OFFSET, sgi_id, 0x80);
+        }
         set_priority_byte_aligned32(sgi_base + GICR_IPRIORITYR_OFFSET, timer_ppi as usize, 0x80);
-        write_mmio_u32(sgi_base + GICR_ICPENDR0_OFFSET, 1u32 << timer_ppi);
-        write_mmio_u32(sgi_base + GICR_ISENABLER0_OFFSET, 1u32 << timer_ppi);
+        write_mmio_u32(sgi_base + GICR_ICPENDR0_OFFSET, (1u32 << timer_ppi) | 0x0F);
+        write_mmio_u32(sgi_base + GICR_ISENABLER0_OFFSET, (1u32 << timer_ppi) | 0x0F);
         core::arch::asm!("dsb sy", "isb", options(nostack));
 
         ACTIVE_TIMER_IRQ.store(timer_ppi, Ordering::Release);
@@ -1229,7 +1341,7 @@ pub fn arm_verified_timer_and_unmask(timer_ppi: u32) -> bool {
         core::arch::asm!("mrs {}, daif", out(reg) live_daif, options(nomem, nostack));
         LAST_LIVE_DAIF.store(live_daif, Ordering::Relaxed);
 
-        let mut rep = GICV3_REPORT.lock();
+        let mut rep = GICV3_REPORT.lock_irqsave();
         rep.preflight.daif = live_daif;
         rep.preflight.irq_masked = (live_daif & (1 << 7)) != 0;
         rep.irq_live_verified = verified;
@@ -1246,12 +1358,141 @@ pub fn arm_verified_timer_and_unmask(timer_ppi: u32) -> bool {
     }
 }
 
+/// Encodes an `ICC_SGI1R_EL1` (`S3_0_C12_C11_5`) targeted SGI operand (`IRM = 0`).
+#[inline]
+pub const fn encode_icc_sgi1r(target_mpidr: u64, sgi_id: u32) -> u64 {
+    let aff3 = (target_mpidr >> 32) & 0xFF;
+    let aff2 = (target_mpidr >> 16) & 0xFF;
+    let aff1 = (target_mpidr >> 8) & 0xFF;
+    let aff0 = target_mpidr & 0xFF;
+    let rs = (aff0 >> 4) & 0x0F;
+    let tlist = 1u64 << (aff0 & 0x0F);
+    let intid = (sgi_id as u64) & 0x0F;
+    (aff3 << 48) | (rs << 44) | (aff2 << 32) | (intid << 24) | (aff1 << 16) | tlist
+}
+
+/// Dispatches a Group 1 Non-Secure hardware SGI (`0..=15`) to `target_mpidr` via `ICC_SGI1R_EL1`.
+#[cfg(not(test))]
+#[inline]
+pub fn send_sgi_to_mpidr(target_mpidr: u64, sgi_id: u32) {
+    if sgi_id >= 16 {
+        return;
+    }
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        let val = encode_icc_sgi1r(target_mpidr, sgi_id);
+        core::arch::asm!(
+            "dsb ishst",
+            "msr s3_0_c12_c11_5, {}",
+            "isb",
+            in(reg) val,
+            options(nomem, nostack)
+        );
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    let _ = target_mpidr;
+}
+
+/// Initializes a secondary CPU's GICv3 Redistributor (`GICR_WAKER` + `SGI_base`)
+/// and CPU Interface system registers (`ICC_SRE_EL1`, `ICC_PMR_EL1`, `ICC_BPR1_EL1`, `ICC_IGRPEN1_EL1`).
+#[cfg(not(test))]
+pub fn init_secondary_gicv3_cpu(cpu_id: usize, mpidr_el1: u64, timer_ppi: u32) -> Result<(), &'static str> {
+    let aff = decode_mpidr_affinity(mpidr_el1);
+    let rd_base = {
+        let rep = GICV3_REPORT.lock_irqsave();
+        let mut found = 0usize;
+        for i in 0..rep.gicr_count.min(MAX_GICR_FRAMES) {
+            if rep.gicr_frames[i].affinity_value == aff {
+                found = rep.gicr_frames[i].phys_base as usize;
+                break;
+            }
+        }
+        found
+    };
+    if rd_base == 0 {
+        return Err("BLOCKED: NO MATCHING GICR FRAME FOR SECONDARY MPIDR");
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        let mut sre: u64;
+        core::arch::asm!("mrs {}, s3_0_c12_c12_5", out(reg) sre, options(nomem, nostack));
+        if (sre & 1) == 0 {
+            core::arch::asm!("msr s3_0_c12_c12_5, {}", "isb", in(reg) sre | 1u64, options(nomem, nostack));
+            core::arch::asm!("mrs {}, s3_0_c12_c12_5", out(reg) sre, options(nomem, nostack));
+            if (sre & 1) == 0 {
+                return Err("BLOCKED: SECONDARY ICC_SRE_EL1.SRE STUCK 0");
+            }
+        }
+
+        // Wake this core's GICR redistributor (`ProcessorSleep=0` -> wait `ChildrenAsleep==0`)
+        let waker_before = read_ro_u32(rd_base + GICR_WAKER_OFFSET);
+        write_mmio_u32(rd_base + GICR_WAKER_OFFSET, waker_before & !GICR_WAKER_PROCESSOR_SLEEP);
+        core::arch::asm!("dsb sy", "isb", options(nostack));
+
+        let mut wake_ok = false;
+        for _ in 0..200_000 {
+            if (read_ro_u32(rd_base + GICR_WAKER_OFFSET) & GICR_WAKER_CHILDREN_ASLEEP) == 0 {
+                wake_ok = true;
+                break;
+            }
+            core::hint::spin_loop();
+        }
+        if !wake_ok {
+            return Err("FAIL: SECONDARY GICR_WAKER TIMEOUT");
+        }
+
+        // Configure SGI_base for this core
+        let sgi_base = rd_base + GICR_SGI_BASE_DELTA;
+        write_mmio_u32(sgi_base + GICR_ICENABLER0_OFFSET, 0xFFFF_FFFF);
+        write_mmio_u32(sgi_base + GICR_ICPENDR0_OFFSET, 0xFFFF_FFFF);
+        write_mmio_u32(sgi_base + GICR_IGROUPR0_OFFSET, 0xFFFF_FFFF);
+        write_mmio_u32(sgi_base + GICR_IGRPMODR0_OFFSET, 0x0000_0000);
+        for w in 0..8 {
+            write_mmio_u32(sgi_base + GICR_IPRIORITYR_OFFSET + w * 4, 0xA0A0_A0A0);
+        }
+        for sgi_id in 0..4usize {
+            set_priority_byte_aligned32(sgi_base + GICR_IPRIORITYR_OFFSET, sgi_id, 0x80);
+        }
+        let mut enable_mask = 0x0Fu32;
+        if (16..32).contains(&timer_ppi) {
+            let ppi_idx = (timer_ppi - 16) as usize;
+            let shift = ppi_idx * 2;
+            let icfgr1 = read_ro_u32(sgi_base + GICR_ICFGR1_OFFSET);
+            write_mmio_u32(sgi_base + GICR_ICFGR1_OFFSET, icfgr1 & !(0b11 << shift));
+            set_priority_byte_aligned32(sgi_base + GICR_IPRIORITYR_OFFSET, timer_ppi as usize, 0x80);
+            enable_mask |= 1u32 << timer_ppi;
+        }
+        write_mmio_u32(sgi_base + GICR_ICPENDR0_OFFSET, enable_mask);
+        write_mmio_u32(sgi_base + GICR_ISENABLER0_OFFSET, enable_mask);
+        core::arch::asm!("dsb sy", "isb", options(nostack));
+
+        if cpu_id < ACTIVE_GICR_SGI_BASES.len() {
+            ACTIVE_GICR_SGI_BASES[cpu_id].store(sgi_base, Ordering::Release);
+        }
+
+        // Enable CPU interface (EOImode = 0, PMR = 0xFF, BPR1 = 0, IGRPEN1 = 1)
+        let mut ctlr_el1: u64;
+        core::arch::asm!("mrs {}, s3_0_c12_c12_4", out(reg) ctlr_el1, options(nomem, nostack));
+        core::arch::asm!("msr s3_0_c12_c12_4, {}", "isb", in(reg) ctlr_el1 & !(1u64 << 1), options(nomem, nostack));
+        core::arch::asm!("msr s3_0_c4_c6_0, {}", "isb", in(reg) 0xFFu64, options(nomem, nostack));
+        core::arch::asm!("msr s3_0_c12_c12_3, {}", "isb", in(reg) 0x0u64, options(nomem, nostack));
+        core::arch::asm!("msr s3_0_c12_c12_7, {}", "isb", in(reg) 0x1u64, options(nomem, nostack));
+        Ok(())
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        let _ = (cpu_id, timer_ppi);
+        Ok(())
+    }
+}
+
 /// Execute strictly READ-ONLY hardware GICv3 identification in higher-half `TTBR1_EL1` mode.
 /// Must only be called while `DAIF.I` is masked and after `map_gicv3_from_dtb()` ran pre-MMU.
 #[cfg(not(test))]
 pub fn run_readonly_identification() {
     let pre = probe_cpu_preflight();
-    let mut rep = GICV3_REPORT.lock();
+    let mut rep = GICV3_REPORT.lock_irqsave();
     rep.preflight = pre;
 
     if !pre.irq_masked {
@@ -1455,5 +1696,33 @@ mod tests {
 
         unregister_spi_handler(165);
         assert!(!dispatch_registered_spi(165));
+    }
+
+    #[test]
+    fn m1d_icc_sre_classification_guards_el2_traps() {
+        assert_eq!(
+            classify_icc_sre_access(1, 0, false, 0, 0, false, 0),
+            "NO GIC SYSREG (PFR0.GIC=0)"
+        );
+        assert_eq!(
+            classify_icc_sre_access(2, 1, true, 0x0, 0x0, false, 0),
+            "SKIP EL1 ICC_SRE (EL2 ENABLE=0)"
+        );
+        assert_eq!(
+            classify_icc_sre_access(2, 1, false, 0x0, 0x9, false, 0),
+            "SKIP EL1 ICC_SRE (EL2 ENABLE=0)"
+        );
+        assert_eq!(
+            classify_icc_sre_access(2, 1, true, 0x0, 0x9, true, 0x1),
+            "EL2 SRE|ENABLE -> ICC_SRE_EL1.SRE=1"
+        );
+        assert_eq!(
+            classify_icc_sre_access(1, 1, false, 0x0, 0x0, true, 0x7),
+            "ICC_SRE_EL1.SRE=1"
+        );
+        assert_eq!(
+            classify_icc_sre_access(1, 1, false, 0x0, 0x0, true, 0x0),
+            "ICC_SRE_EL1.SRE=0"
+        );
     }
 }

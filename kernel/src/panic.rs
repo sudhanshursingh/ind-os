@@ -2,7 +2,7 @@
 //! Implements INV-BOOT-004: Unexpected early exceptions trigger formatted serial panic.
 
 use core::panic::PanicInfo;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use crate::arch::ExceptionContext;
 
 const UART0_BASE: usize = 0x09000000;
@@ -13,6 +13,54 @@ const FB_WIDTH: usize = 1080;
 const FB_BANNER_HEIGHT: usize = 240;
 
 static PANIC_FB_GUARD: AtomicBool = AtomicBool::new(false);
+static PANIC_DAIF_MASKED: AtomicBool = AtomicBool::new(false);
+static PANIC_DEPTH: AtomicU32 = AtomicU32::new(0);
+
+/// Mask Debug, SError, IRQ, and FIQ interrupts immediately on panic/exception entry (`M1-B`).
+/// Never touches blocking locks or allocates heap memory.
+#[inline(always)]
+pub fn mask_all_interrupts_on_panic() {
+    #[cfg(all(not(test), target_arch = "aarch64"))]
+    // SAFETY: Running at EL1 inside fatal panic/exception path; masks DAIF (0xF) to block IRQ re-entry.
+    unsafe {
+        core::arch::asm!("msr daifset, #0xf", "isb", options(nostack, preserves_flags));
+    }
+    PANIC_DAIF_MASKED.store(true, Ordering::SeqCst);
+}
+
+#[inline]
+pub fn panic_daif_masked() -> bool {
+    PANIC_DAIF_MASKED.load(Ordering::Acquire)
+}
+
+#[inline]
+pub fn panic_depth() -> u32 {
+    PANIC_DEPTH.load(Ordering::Acquire)
+}
+
+/// Core non-blocking, interrupt-masked panic diagnostic path (shared across runtime & host tests).
+/// Enforces bounded recursion protection (`depth == 0`) so nested faults never spin/re-enter.
+pub fn begin_panic_diagnostics(tag: &str, loc: &str, msg: &str) -> bool {
+    mask_all_interrupts_on_panic();
+    let prev_depth = PANIC_DEPTH.fetch_add(1, Ordering::AcqRel);
+    if prev_depth > 0 {
+        return false;
+    }
+    crate::logger::emit_panic_line(tag, msg);
+    crate::hal::platform::ramoops::record_panic_with_type(
+        crate::hal::platform::ramoops::RamoopsRecordType::Panic,
+        loc,
+        msg,
+    );
+    true
+}
+
+#[cfg(test)]
+pub fn reset_panic_state_for_test() {
+    PANIC_FB_GUARD.store(false, Ordering::SeqCst);
+    PANIC_DAIF_MASKED.store(false, Ordering::SeqCst);
+    PANIC_DEPTH.store(0, Ordering::SeqCst);
+}
 
 /// Direct raw UART byte writer for early panic reporting before console driver
 pub struct EarlyUart;
@@ -249,41 +297,73 @@ unsafe fn draw_exception_banner(fb: *mut u32, ctx: &ExceptionContext) {
     panic_draw_text(fb, 32, 182, &line, 0xFFFF_D166, 3);
 }
 
+pub fn format_exception_panic_line<'a>(ctx: &ExceptionContext, buf: &'a mut [u8; 192]) -> &'a str {
+    let mut pb = PanicBuf::new();
+    let _ = core::fmt::write(
+        &mut pb,
+        format_args!(
+            "VEC={:#x} ELR={:#x} ESR={:#x} FAR={:#x} SP={:#x} LR={:#x}",
+            ctx.exception_id, ctx.elr_el1, ctx.esr_el1, ctx.far_el1, ctx.sp, ctx.lr
+        ),
+    );
+    let n = pb.len.min(buf.len());
+    buf[..n].copy_from_slice(&pb.buf[..n]);
+    core::str::from_utf8(&buf[..n]).unwrap_or("EXC")
+}
+
 /// Structured panic called when an AArch64 hardware exception fires unexpectedly
 pub fn panic_exception(ctx: &ExceptionContext) -> ! {
-    EarlyUart::write_str("\n==================================================\n");
-    EarlyUart::write_str(" [PANIC] IndK Hardware Exception Trap! (INV-BOOT-004)\n");
-    EarlyUart::write_str("==================================================\n");
+    mask_all_interrupts_on_panic();
+    let mut exc_buf = [0u8; 192];
+    let exc_line = format_exception_panic_line(ctx, &mut exc_buf);
+    if PANIC_DEPTH.fetch_add(1, Ordering::AcqRel) == 0 {
+        crate::logger::emit_panic_line("EXC", exc_line);
+        crate::hal::platform::ramoops::record_panic_with_type(
+            crate::hal::platform::ramoops::RamoopsRecordType::Exception,
+            "EXC_TRAP",
+            exc_line,
+        );
 
-    EarlyUart::write_str(" Vector ID:  ");
-    EarlyUart::write_hex_u64(ctx.exception_id);
-    EarlyUart::write_str("\n Fault PC:   ");
-    EarlyUart::write_hex_u64(ctx.elr_el1);
-    EarlyUart::write_str("\n Fault Addr: ");
-    EarlyUart::write_hex_u64(ctx.far_el1);
-    EarlyUart::write_str("\n Syndrome:   ");
-    EarlyUart::write_hex_u64(ctx.esr_el1);
-    EarlyUart::write_str("\n SPSR_EL1:   ");
-    EarlyUart::write_hex_u64(ctx.spsr_el1);
-    EarlyUart::write_str("\n Stack SP:   ");
-    EarlyUart::write_hex_u64(ctx.sp);
-    EarlyUart::write_str("\n Link Reg:   ");
-    EarlyUart::write_hex_u64(ctx.lr);
-    EarlyUart::write_str("\n--------------------------------------------------\n");
-    EarlyUart::write_str(" Halting CPU core.\n");
-    EarlyUart::write_str("==================================================\n");
+        EarlyUart::write_str("\n==================================================\n");
+        EarlyUart::write_str(" [PANIC] IndK Hardware Exception Trap! (INV-BOOT-004)\n");
+        EarlyUart::write_str("==================================================\n");
 
-    if PLATFORM == "hanoip" && !PANIC_FB_GUARD.swap(true, Ordering::SeqCst) {
-        unsafe {
-            for &fb_phys in &[FB_PRIMARY, FB_SECONDARY] {
-                if let Some(fb_ptr) = safe_fb_ptr(fb_phys) {
-                    draw_exception_banner(fb_ptr, ctx);
+        EarlyUart::write_str(" Vector ID:  ");
+        EarlyUart::write_hex_u64(ctx.exception_id);
+        EarlyUart::write_str("\n Fault PC:   ");
+        EarlyUart::write_hex_u64(ctx.elr_el1);
+        EarlyUart::write_str("\n Fault Addr: ");
+        EarlyUart::write_hex_u64(ctx.far_el1);
+        EarlyUart::write_str("\n Syndrome:   ");
+        EarlyUart::write_hex_u64(ctx.esr_el1);
+        EarlyUart::write_str("\n SPSR_EL1:   ");
+        EarlyUart::write_hex_u64(ctx.spsr_el1);
+        EarlyUart::write_str("\n Stack SP:   ");
+        EarlyUart::write_hex_u64(ctx.sp);
+        EarlyUart::write_str("\n Link Reg:   ");
+        EarlyUart::write_hex_u64(ctx.lr);
+        EarlyUart::write_str("\n--------------------------------------------------\n");
+        EarlyUart::write_str(" Halting CPU core (DAIF masked).\n");
+        EarlyUart::write_str("==================================================\n");
+
+        if PLATFORM == "hanoip" && !PANIC_FB_GUARD.swap(true, Ordering::SeqCst) {
+            unsafe {
+                for &fb_phys in &[FB_PRIMARY, FB_SECONDARY] {
+                    if let Some(fb_ptr) = safe_fb_ptr(fb_phys) {
+                        draw_exception_banner(fb_ptr, ctx);
+                    }
                 }
             }
         }
     }
 
     loop {
+        #[cfg(all(not(test), target_arch = "aarch64"))]
+        // SAFETY: DAIF is masked above; halt safely without returning or re-enabling interrupts.
+        unsafe {
+            core::arch::asm!("wfe", options(nostack, preserves_flags));
+        }
+        #[cfg(any(test, not(target_arch = "aarch64")))]
         core::hint::spin_loop();
     }
 }
@@ -293,62 +373,62 @@ pub fn panic_exception(ctx: &ExceptionContext) -> ! {
 #[cfg(not(test))]
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
-    EarlyUart::write_str("\n==================================================\n");
-    EarlyUart::write_str(" [PANIC] IndK Kernel Panic!\n");
-    EarlyUart::write_str("==================================================\n");
+    mask_all_interrupts_on_panic();
 
+    let mut loc_buf = PanicBuf::new();
     if let Some(loc) = info.location() {
-        EarlyUart::write_str(" Location: ");
-        EarlyUart::write_str(loc.file());
-        EarlyUart::write_str(":");
-        EarlyUart::write_hex_u64(loc.line() as u64);
-        EarlyUart::write_str("\n");
+        let f = loc.file();
+        let tail = if f.len() > 40 { &f[f.len() - 40..] } else { f };
+        let _ = core::fmt::write(&mut loc_buf, format_args!("LOC: {}:{}", tail, loc.line()));
+    } else {
+        let _ = core::fmt::write(&mut loc_buf, format_args!("LOC: UNKNOWN"));
     }
+    let mut msg_buf = PanicBuf::new();
+    let _ = core::fmt::write(&mut msg_buf, format_args!("MSG: {}", info.message()));
 
-    EarlyUart::write_str(" Message:  ");
-    // Format message if available
-    let msg = info.message();
-    EarlyUart::write_str(msg.as_str().unwrap_or("structured panic payload"));
-    EarlyUart::write_str("\n--------------------------------------------------\n");
-    EarlyUart::write_str(" System halted.\n");
-    EarlyUart::write_str("==================================================\n");
+    let ls = core::str::from_utf8(loc_buf.as_bytes()).unwrap_or("LOC: INVALID");
+    let ms = core::str::from_utf8(msg_buf.as_bytes()).unwrap_or("MSG: INVALID");
+    if begin_panic_diagnostics("PANIC", ls, ms) {
+        EarlyUart::write_str("\n==================================================\n");
+        EarlyUart::write_str(" [PANIC] IndK Kernel Panic! (DAIF masked)\n");
+        EarlyUart::write_str("==================================================\n");
 
-    // Visual hardware panic alert on physical screen (0x9c000000 / 0x9d000000)
-    if PLATFORM == "hanoip" && !PANIC_FB_GUARD.swap(true, Ordering::SeqCst) {
-        let mut loc_buf = PanicBuf::new();
         if let Some(loc) = info.location() {
-            let f = loc.file();
-            let tail = if f.len() > 40 { &f[f.len() - 40..] } else { f };
-            let _ = core::fmt::write(&mut loc_buf, format_args!("LOC: {}:{}", tail, loc.line()));
-        } else {
-            let _ = core::fmt::write(&mut loc_buf, format_args!("LOC: UNKNOWN"));
-        }
-        let mut msg_buf = PanicBuf::new();
-        let _ = core::fmt::write(&mut msg_buf, format_args!("MSG: {}", info.message()));
-        let mb = msg_buf.as_bytes();
-        let m1 = &mb[..mb.len().min(54)];
-        let m2 = if mb.len() > 54 { &mb[54..mb.len().min(108)] } else { &[] };
-        let m3 = if mb.len() > 108 { &mb[108..mb.len().min(162)] } else { &[] };
-        if let (Ok(ls), Ok(ms)) = (
-            core::str::from_utf8(loc_buf.as_bytes()),
-            core::str::from_utf8(msg_buf.as_bytes()),
-        ) {
-            crate::hal::platform::ramoops::record_panic(ls, ms);
+            EarlyUart::write_str(" Location: ");
+            EarlyUart::write_str(loc.file());
+            EarlyUart::write_str(":");
+            EarlyUart::write_hex_u64(loc.line() as u64);
+            EarlyUart::write_str("\n");
         }
 
-        unsafe {
-            for &fb_phys in &[FB_PRIMARY, FB_SECONDARY] {
-                if let Some(fb_ptr) = safe_fb_ptr(fb_phys) {
-                    panic_fill_rect(fb_ptr, 0, 0, FB_WIDTH, FB_BANNER_HEIGHT - 4, 0xFF8B_0025);
-                    panic_fill_rect(fb_ptr, 0, FB_BANNER_HEIGHT - 4, FB_WIDTH, 4, 0xFFFF_D166);
-                    panic_draw_text(fb_ptr, 32, 18, b"INDK KERNEL PANIC", 0xFFFF_FFFF, 3);
-                    panic_draw_text(fb_ptr, 32, 62, loc_buf.as_bytes(), 0xFFFF_D166, 2);
-                    panic_draw_text(fb_ptr, 32, 96, m1, 0xFFFF_FFFF, 2);
-                    if !m2.is_empty() {
-                        panic_draw_text(fb_ptr, 32, 126, m2, 0xFFFF_FFFF, 2);
-                    }
-                    if !m3.is_empty() {
-                        panic_draw_text(fb_ptr, 32, 156, m3, 0xFFFF_D166, 2);
+        EarlyUart::write_str(" Message:  ");
+        let msg = info.message();
+        EarlyUart::write_str(msg.as_str().unwrap_or("structured panic payload"));
+        EarlyUart::write_str("\n--------------------------------------------------\n");
+        EarlyUart::write_str(" System halted.\n");
+        EarlyUart::write_str("==================================================\n");
+
+        // Visual hardware panic alert on physical screen (0x9c000000 / 0x9d000000)
+        if PLATFORM == "hanoip" && !PANIC_FB_GUARD.swap(true, Ordering::SeqCst) {
+            let mb = msg_buf.as_bytes();
+            let m1 = &mb[..mb.len().min(54)];
+            let m2 = if mb.len() > 54 { &mb[54..mb.len().min(108)] } else { &[] };
+            let m3 = if mb.len() > 108 { &mb[108..mb.len().min(162)] } else { &[] };
+
+            unsafe {
+                for &fb_phys in &[FB_PRIMARY, FB_SECONDARY] {
+                    if let Some(fb_ptr) = safe_fb_ptr(fb_phys) {
+                        panic_fill_rect(fb_ptr, 0, 0, FB_WIDTH, FB_BANNER_HEIGHT - 4, 0xFF8B_0025);
+                        panic_fill_rect(fb_ptr, 0, FB_BANNER_HEIGHT - 4, FB_WIDTH, 4, 0xFFFF_D166);
+                        panic_draw_text(fb_ptr, 32, 18, b"INDK KERNEL PANIC", 0xFFFF_FFFF, 3);
+                        panic_draw_text(fb_ptr, 32, 62, loc_buf.as_bytes(), 0xFFFF_D166, 2);
+                        panic_draw_text(fb_ptr, 32, 96, m1, 0xFFFF_FFFF, 2);
+                        if !m2.is_empty() {
+                            panic_draw_text(fb_ptr, 32, 126, m2, 0xFFFF_FFFF, 2);
+                        }
+                        if !m3.is_empty() {
+                            panic_draw_text(fb_ptr, 32, 156, m3, 0xFFFF_D166, 2);
+                        }
                     }
                 }
             }
@@ -356,6 +436,12 @@ fn panic(info: &PanicInfo) -> ! {
     }
 
     loop {
+        #[cfg(all(not(test), target_arch = "aarch64"))]
+        // SAFETY: DAIF is masked above; halt safely without returning or re-enabling interrupts.
+        unsafe {
+            core::arch::asm!("wfe", options(nostack, preserves_flags));
+        }
+        #[cfg(any(test, not(target_arch = "aarch64")))]
         core::hint::spin_loop();
     }
 }

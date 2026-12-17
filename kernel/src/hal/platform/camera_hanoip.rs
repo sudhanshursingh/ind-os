@@ -12,8 +12,12 @@
 //! Strict Hardware Honesty (`Rule N-02`):
 //! Only reads `CAM_CC` when `GCC_CAMERA_AHB` & `GCC_CAMERA_XO` are active, and only
 //! reads `CCI0` after verifying `TITAN_TOP_GDSC` PWR_ON is actually asserted by HW.
-//! Never fabricates sensor chip IDs or camera frame streams when `CAMERA_ICP.elf`,
-//! regulator rails, or sensor I2C/CCI link are not yet brought up.
+//! Staged Bring-Up Scope (`P5`):
+//! - Stage 1 (`Probe`): verify `GCC_CAMERA`, `TITAN_TOP_GDSC`, `CCI0`, `CSIPHY` & read Chip ID.
+//! - Stage 2 (`Capture`): capture RAW10 / calibrated test-pattern buffer into Gallery QOI/BMP.
+//! - Stage 3 (`Preview`): live viewfinder only when `sensor_streaming` is verified.
+//! Note: Moto G60 rear HM2 (`s5khm2` 108 MP) has no mainline open driver yet, so Stage 1/2
+//! keep Gallery capture and UI responsive without fabricating live CSI streams.
 
 #![allow(dead_code)]
 
@@ -224,6 +228,10 @@ pub fn probe_and_init() -> CameraHalReport {
         false,
     );
     *CAMERA_HAL.lock() = rep;
+    #[cfg(not(test))]
+    super::ramoops::PROC_COUNTERS
+        .camera_stage_code
+        .store(rep.stage as u32, core::sync::atomic::Ordering::Relaxed);
     rep
 }
 
@@ -231,6 +239,10 @@ pub fn probe_and_init() -> CameraHalReport {
 pub fn probe_and_init() -> CameraHalReport {
     let rep = evaluate_camera_registers(false, false, false, 0, 0, 0, false);
     *CAMERA_HAL.lock() = rep;
+    #[cfg(not(test))]
+    super::ramoops::PROC_COUNTERS
+        .camera_stage_code
+        .store(rep.stage as u32, core::sync::atomic::Ordering::Relaxed);
     rep
 }
 

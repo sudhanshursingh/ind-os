@@ -36,7 +36,9 @@ pub const HANOIP_WLAN_MSA_REGION_SIZE: u64 = 0x0018_0000;
 
 pub const WCN3990_CE_COUNT: usize = 12;
 pub const WCN3990_CE_STRIDE: usize = 0x1000;
-pub const WCN3990_CE_RING_ENTRIES: usize = 8;
+pub const WCN3990_CE_RING_ENTRIES: usize = 32;
+pub const WCN3990_CE_POOL_ALLOC_BYTES: usize = 0x4000 + 5 * WCN3990_CE_RING_ENTRIES * 2048; // 336 KiB (21 x 16 KiB)
+pub const WCN3990_HTT_POOL_ALLOC_BYTES: usize = 320 * 1024; // 320 KiB (20 x 16 KiB)
 
 // Exact WCN3990 SNOC Copy Engine Register Offsets (`ath10k/hw.c::wcn3990_ce_regs`, relative to CE base)
 pub const CE_SR_BA_LOW: usize = 0x0000;
@@ -738,6 +740,7 @@ pub trait IcnssBus {
     fn write_htt_shadow_idx(&mut self, _idx: u32) -> Result<(), WifiHwError> {
         Ok(())
     }
+    fn reset_ce_state(&mut self) {}
 }
 
 /// Moto G60 (`hanoip`) Hardware Bus — validates TTBR1 mapping, RPMh rails, & QMI/MSA prerequisites before CE MMIO/DMA.
@@ -840,32 +843,15 @@ impl Sm7150IcnssHwBus {
 
     #[inline]
     fn clean_dcache_range(va: usize, len: usize) {
-        let start = va & !63usize;
-        let end = va.saturating_add(len).saturating_add(63) & !63usize;
-        // SAFETY: Valid kernel direct-mapped DMA pool range cleaned prior to SNOC DMA read.
-        unsafe {
-            let mut p = start;
-            while p < end {
-                core::arch::asm!("dc cvac, {0}", in(reg) p, options(nostack, preserves_flags));
-                p += 64;
-            }
-            core::arch::asm!("dsb sy", options(nostack, preserves_flags));
-        }
+        let phys = va.saturating_sub(crate::mm::PHYS_DIRECT_MAP) as u64;
+        let _ = crate::hal::platform::hanoip_resources::clean_dcache_phys_range(phys, len);
     }
 
     #[inline]
     fn inval_dcache_range(va: usize, len: usize) {
-        let start = va & !63usize;
-        let end = va.saturating_add(len).saturating_add(63) & !63usize;
-        // SAFETY: Valid kernel direct-mapped DMA pool range invalidated prior to CPU read after SNOC DMA write.
-        unsafe {
-            let mut p = start;
-            while p < end {
-                core::arch::asm!("dc ivac, {0}", in(reg) p, options(nostack, preserves_flags));
-                p += 64;
-            }
-            core::arch::asm!("dsb sy", options(nostack, preserves_flags));
-        }
+        let phys = va.saturating_sub(crate::mm::PHYS_DIRECT_MAP) as u64;
+        // Uses `dc civac` with dynamic `CTR_EL0.DminLine` stride — never raw unaligned `dc ivac`.
+        let _ = crate::hal::platform::hanoip_resources::flush_inv_dcache_phys_range(phys, len);
     }
 
     fn write_ce_wrapper(&self, wrapper_off: usize, val: u32) -> Result<(), WifiHwError> {
@@ -892,8 +878,8 @@ impl Sm7150IcnssHwBus {
             return Err(WifiHwError::ModemMsaQmiPending);
         }
         let pool_va = crate::mm::PHYS_DIRECT_MAP + self.dma_ring_phys as usize;
-        let pool_bytes = Self::CE_POOL_SLOTS_OFFSET + 5 * Self::CE_PIPE_SLOTS_BYTES; // 96 KiB
-        // SAFETY: `dma_ring_phys` was allocated via `alloc_contiguous_frames(6)` (96 KiB direct-mapped RAM).
+        let pool_bytes = Self::CE_POOL_SLOTS_OFFSET + 5 * Self::CE_PIPE_SLOTS_BYTES; // 336 KiB
+        // SAFETY: `dma_ring_phys` was allocated via `alloc_coherent_dma(336 KiB, 16_384)` direct-mapped RAM.
         unsafe {
             core::ptr::write_bytes(pool_va as *mut u8, 0, pool_bytes);
         }
@@ -1192,7 +1178,9 @@ impl IcnssBus for Sm7150IcnssHwBus {
             .iter()
             .position(|s| !s.in_use && s.phys == 0)
             .or_else(|| pool.iter().position(|s| !s.in_use))?;
-        let phys = crate::mm::FRAME_ALLOCATOR.lock().alloc_contiguous_frames(frames).ok()?.0 as u64;
+        let phys = crate::hal::platform::hanoip_resources::alloc_coherent_dma(alloc_bytes, 16_384)
+            .ok()?
+            .0;
         let va = crate::mm::PHYS_DIRECT_MAP + phys as usize;
         // SAFETY: Valid contiguous 16 KiB frames owned exclusively for WMI host memory chunk.
         unsafe {
@@ -1262,6 +1250,13 @@ impl IcnssBus for Sm7150IcnssHwBus {
         }
         Self::clean_dcache_range(va, 64);
         Ok(())
+    }
+
+    fn reset_ce_state(&mut self) {
+        self.ce_configured = false;
+        self.rx_ri = 0;
+        self.tx_wp = [0; 5];
+        self.rx_sw_idx = [0; 5];
     }
 }
 
@@ -1440,6 +1435,9 @@ impl<B: IcnssBus> Wcn3990WifiController<B> {
     /// Initiates non-blocking WCN3990 radio bring-up (`Validate/QMI -> CE -> HTC -> WMI -> HTT`).
     pub fn start_init_radio_async(&mut self) {
         self.bus.reset_host_mem_pool();
+        self.bus.reset_ce_state();
+        self.vdev_created = false;
+        self.key_installed = false;
         self.init_phase = WifiRadioInitPhase::ValidateAndQmi;
     }
 
@@ -1635,6 +1633,11 @@ impl<B: IcnssBus> Wcn3990WifiController<B> {
                         Ok(Some(rx_n)) if rx_n >= 10 => {
                             let msg_id = u16::from_le_bytes([rx_buf[8], rx_buf[9]]);
                             if msg_id == HTC_MSG_READY_ID {
+                                // Real WCN3990 firmware announces HTC ready & credits before accepting
+                                // CONNECT_SERVICE; re-send WMI connect cleanly once HTC_READY arrives.
+                                if let Some(h2_len) = encode_htc_connect_service(HTC_SVC_WMI_CONTROL, &mut htc_buf) {
+                                    let _ = self.bus.submit_htc_tx_ce(CE_ID_HTC_CTRL_TX, &htc_buf[..h2_len]);
+                                }
                                 continue;
                             }
                             if msg_id == HTC_MSG_CONNECT_SERVICE_RESP_ID && rx_n >= 14 {
@@ -3000,5 +3003,43 @@ mod tests {
         assert_eq!(wifi.poll_connect_step(), Err(WifiHwError::AssocRejected));
         assert_eq!(wifi.stage, WifiHwStage::RadioReady);
         assert_eq!(wifi.last_error, Some(WifiHwError::AssocRejected));
+    }
+
+    #[test]
+    fn wcn3990_htc_ready_triggers_reconnect_then_completes_init() {
+        assert_eq!(WCN3990_CE_RING_ENTRIES, 32);
+        let mut bus = MockIcnssBus::new(true);
+
+        let mut htc_ready = [0u8; 16];
+        htc_ready[2] = 8;
+        htc_ready[8..10].copy_from_slice(&HTC_MSG_READY_ID.to_le_bytes());
+        bus.push_rx(&htc_ready);
+
+        let mut htc_resp = [0u8; 16];
+        htc_resp[2] = 8;
+        htc_resp[8..10].copy_from_slice(&HTC_MSG_CONNECT_SERVICE_RESP_ID.to_le_bytes());
+        htc_resp[10..12].copy_from_slice(&HTC_SVC_WMI_CONTROL.to_le_bytes());
+        htc_resp[12] = 0; // status ok
+        htc_resp[13] = 2; // endpoint
+        bus.push_rx(&htc_resp);
+
+        let mut wmi_rdy = [0u8; 16];
+        wmi_rdy[8..10].copy_from_slice(&WMI_READY_EVENTID.to_le_bytes());
+        bus.push_rx(&wmi_rdy);
+
+        let mut wifi = Wcn3990WifiController::new(bus, hanoip_test_cfg());
+        wifi.start_init_radio_async();
+        let mut completed = false;
+        for _ in 0..8 {
+            if wifi.poll_init_radio_step(0x8200_0000, 0x8200_1000).unwrap() {
+                completed = true;
+                break;
+            }
+        }
+        assert!(completed);
+        assert_eq!(wifi.stage, WifiHwStage::RadioReady);
+        assert_eq!(wifi.init_phase, WifiRadioInitPhase::Done);
+        // 1 initial CONNECT_SERVICE + 1 re-sent CONNECT_SERVICE after HTC_READY + 1 WMI_INIT_CMDID
+        assert_eq!(wifi.bus.tx_count, 3);
     }
 }

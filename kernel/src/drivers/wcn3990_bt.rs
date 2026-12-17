@@ -307,13 +307,19 @@ fn bt_delay_ms(ms: u32) {
         unsafe {
             core::arch::asm!("mrs {}, cntpct_el0", out(reg) start, options(nomem, nostack));
         }
+        let max_iters = (ms.max(1) as u64).saturating_mul(2_000_000);
+        let mut iters = 0u64;
         loop {
             let now: u64;
             unsafe {
                 core::arch::asm!("mrs {}, cntpct_el0", out(reg) now, options(nomem, nostack));
             }
-            if now.wrapping_sub(start) >= ticks {
+            if now.wrapping_sub(start) >= ticks || iters >= max_iters {
                 break;
+            }
+            iters += 1;
+            if (iters & 0xFFFF) == 0 {
+                crate::hal::platform::qcom_watchdog::pet();
             }
             core::hint::spin_loop();
         }
@@ -652,10 +658,20 @@ pub struct Wcn3990BtController<T: BtUartTransport> {
     pub conn_nb_phase: BtConnNbPhase,
     pub conn_nb_target: [u8; 6],
     pub conn_nb_deadline_ms: u64,
-    rx_buf: [u8; 272],
+    pub acl_tx_packets: u32,
+    pub acl_rx_pdus: u32,
+    rx_buf: [u8; 544],
     rx_len: usize,
     discard_rx_rem: usize,
     edl_cmd_status_seen: bool,
+    l2cap_rx_pdus: [[u8; crate::drivers::bt_obex::L2CAP_MAX_PDU]; 4],
+    l2cap_rx_lens: [u16; 4],
+    l2cap_rx_head: u8,
+    l2cap_rx_tail: u8,
+    l2cap_rx_count: u8,
+    acl_reasm_buf: [u8; crate::drivers::bt_obex::L2CAP_MAX_PDU],
+    acl_reasm_len: usize,
+    acl_reasm_target: usize,
 }
 
 impl<T: BtUartTransport> Wcn3990BtController<T> {
@@ -695,10 +711,20 @@ impl<T: BtUartTransport> Wcn3990BtController<T> {
             conn_nb_phase: BtConnNbPhase::Idle,
             conn_nb_target: [0; 6],
             conn_nb_deadline_ms: 0,
-            rx_buf: [0; 272],
+            acl_tx_packets: 0,
+            acl_rx_pdus: 0,
+            rx_buf: [0; 544],
             rx_len: 0,
             discard_rx_rem: 0,
             edl_cmd_status_seen: false,
+            l2cap_rx_pdus: [[0; crate::drivers::bt_obex::L2CAP_MAX_PDU]; 4],
+            l2cap_rx_lens: [0; 4],
+            l2cap_rx_head: 0,
+            l2cap_rx_tail: 0,
+            l2cap_rx_count: 0,
+            acl_reasm_buf: [0; crate::drivers::bt_obex::L2CAP_MAX_PDU],
+            acl_reasm_len: 0,
+            acl_reasm_target: 0,
         }
     }
 
@@ -798,9 +824,16 @@ impl<T: BtUartTransport> Wcn3990BtController<T> {
                         return Ok(None);
                     }
                     let take = total.min(self.rx_len);
+                    let connected_acl = self.stage == BtHwStage::Connected && take == total && total <= self.rx_buf.len();
+                    if connected_acl {
+                        let pb = (self.rx_buf[2] >> 4) & 0x03;
+                        self.ingest_connected_acl_frag(pb, total);
+                    }
                     self.shift_rx_prefix(take);
                     self.discard_rx_rem = total - take;
-                    self.acl_rx_discarded = self.acl_rx_discarded.saturating_add(1);
+                    if !connected_acl {
+                        self.acl_rx_discarded = self.acl_rx_discarded.saturating_add(1);
+                    }
                     if self.discard_rx_rem > 0 {
                         let mut sink = [0u8; 64];
                         while self.discard_rx_rem > 0 {
@@ -2542,8 +2575,137 @@ impl<T: BtUartTransport> Wcn3990BtController<T> {
         self.conn_handle = 0;
         self.connected_addr = None;
         self.conn_nb_phase = BtConnNbPhase::Idle;
+        self.l2cap_rx_head = 0;
+        self.l2cap_rx_tail = 0;
+        self.l2cap_rx_count = 0;
+        self.acl_reasm_len = 0;
+        self.acl_reasm_target = 0;
         self.stage = BtHwStage::HciReady;
         Ok(())
+    }
+
+    fn ingest_connected_acl_frag(&mut self, pb_flag: u8, total: usize) {
+        let plen = total.saturating_sub(5);
+        if pb_flag == crate::drivers::bt_obex::HCI_ACL_PB_FIRST_FLUSHABLE || pb_flag == 0x00 {
+            self.acl_reasm_len = 0;
+            self.acl_reasm_target = 0;
+            if plen < 4 {
+                self.acl_rx_discarded = self.acl_rx_discarded.saturating_add(1);
+                return;
+            }
+            let l2_len = u16::from_le_bytes([self.rx_buf[5], self.rx_buf[6]]) as usize;
+            let expected = 4 + l2_len;
+            if expected > self.acl_reasm_buf.len() || plen > expected {
+                self.acl_rx_discarded = self.acl_rx_discarded.saturating_add(1);
+                return;
+            }
+            self.acl_reasm_buf[..plen].copy_from_slice(&self.rx_buf[5..total]);
+            self.acl_reasm_len = plen;
+            self.acl_reasm_target = expected;
+        } else if pb_flag == crate::drivers::bt_obex::HCI_ACL_PB_CONTINUING && self.acl_reasm_target > 0 {
+            let next = self.acl_reasm_len.saturating_add(plen);
+            if next > self.acl_reasm_target || next > self.acl_reasm_buf.len() {
+                self.acl_reasm_len = 0;
+                self.acl_reasm_target = 0;
+                self.acl_rx_discarded = self.acl_rx_discarded.saturating_add(1);
+                return;
+            }
+            self.acl_reasm_buf[self.acl_reasm_len..next].copy_from_slice(&self.rx_buf[5..total]);
+            self.acl_reasm_len = next;
+        } else {
+            self.acl_rx_discarded = self.acl_rx_discarded.saturating_add(1);
+            return;
+        }
+
+        if self.acl_reasm_target > 0 && self.acl_reasm_len >= self.acl_reasm_target {
+            let pdu_len = self.acl_reasm_target;
+            if (self.l2cap_rx_count as usize) < self.l2cap_rx_pdus.len() {
+                let idx = self.l2cap_rx_tail as usize;
+                self.l2cap_rx_pdus[idx][..pdu_len].copy_from_slice(&self.acl_reasm_buf[..pdu_len]);
+                self.l2cap_rx_lens[idx] = pdu_len as u16;
+                self.l2cap_rx_tail = ((self.l2cap_rx_tail + 1) as usize % self.l2cap_rx_pdus.len()) as u8;
+                self.l2cap_rx_count += 1;
+                self.acl_rx_pdus = self.acl_rx_pdus.saturating_add(1);
+            } else {
+                self.acl_rx_discarded = self.acl_rx_discarded.saturating_add(1);
+            }
+            self.acl_reasm_len = 0;
+            self.acl_reasm_target = 0;
+        }
+    }
+
+    /// Transmits a complete L2CAP PDU over H4_ACL, segmenting across `HCI_ACL_MAX_FRAG_BYTES` (`251B`).
+    pub fn send_acl_l2cap(&mut self, l2cap_pdu: &[u8]) -> Result<(), BtHwError> {
+        if !self.transport.is_uart_ready() {
+            return Err(BtHwError::UartNotReady);
+        }
+        if self.stage != BtHwStage::Connected || self.conn_handle == 0 {
+            return Err(BtHwError::UartNotReady);
+        }
+        if l2cap_pdu.is_empty() || l2cap_pdu.len() > crate::drivers::bt_obex::L2CAP_MAX_PDU {
+            return Err(BtHwError::InvalidEvent);
+        }
+        let h_lo = (self.conn_handle & 0xFF) as u8;
+        let h_hi_base = ((self.conn_handle >> 8) & 0x0F) as u8;
+        let mut offset = 0usize;
+        let mut first = true;
+        let mut pkt = [0u8; 5 + crate::drivers::bt_obex::HCI_ACL_MAX_FRAG_BYTES];
+        while offset < l2cap_pdu.len() {
+            let chunk = (l2cap_pdu.len() - offset).min(crate::drivers::bt_obex::HCI_ACL_MAX_FRAG_BYTES);
+            let pb = if first {
+                crate::drivers::bt_obex::HCI_ACL_PB_FIRST_FLUSHABLE
+            } else {
+                crate::drivers::bt_obex::HCI_ACL_PB_CONTINUING
+            };
+            pkt[0] = H4_ACL;
+            pkt[1] = h_lo;
+            pkt[2] = h_hi_base | (pb << 4);
+            pkt[3..5].copy_from_slice(&(chunk as u16).to_le_bytes());
+            pkt[5..5 + chunk].copy_from_slice(&l2cap_pdu[offset..offset + chunk]);
+            self.send_ibs_wake()?;
+            self.transport.tx_bytes(&pkt[..5 + chunk])?;
+            self.acl_tx_packets = self.acl_tx_packets.saturating_add(1);
+            offset += chunk;
+            first = false;
+        }
+        Ok(())
+    }
+
+    pub fn pop_rx_l2cap_pdu(&mut self, out: &mut [u8]) -> Option<usize> {
+        if self.l2cap_rx_count == 0 {
+            return None;
+        }
+        let idx = self.l2cap_rx_head as usize;
+        let len = self.l2cap_rx_lens[idx] as usize;
+        if out.len() < len {
+            return None;
+        }
+        out[..len].copy_from_slice(&self.l2cap_rx_pdus[idx][..len]);
+        self.l2cap_rx_head = ((self.l2cap_rx_head + 1) as usize % self.l2cap_rx_pdus.len()) as u8;
+        self.l2cap_rx_count -= 1;
+        Some(len)
+    }
+
+    pub fn pump_connected_rx_nb(&mut self, max_steps: usize) -> Result<usize, BtHwError> {
+        let mut evt = [0u8; 260];
+        let mut drained = 0usize;
+        for _ in 0..max_steps {
+            match self.poll_next_h4_event_nb(&mut evt) {
+                Ok(Some(_)) => drained += 1,
+                Ok(None) => break,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(drained)
+    }
+
+    pub fn set_discoverable_scan_enable(&mut self, discoverable: bool) -> Result<(), BtHwError> {
+        if !matches!(self.stage, BtHwStage::HciReady | BtHwStage::Connected) {
+            return Err(BtHwError::UartNotReady);
+        }
+        // 0x03 = Inquiry Scan + Page Scan enabled, 0x02 = Page Scan enabled only
+        let mode = if discoverable { 0x03 } else { 0x02 };
+        self.send_hci_cmd_no_wait(HCI_OP_WRITE_SCAN_ENABLE, &[mode])
     }
 }
 

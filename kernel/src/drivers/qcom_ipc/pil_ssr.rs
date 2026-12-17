@@ -462,7 +462,7 @@ pub struct ModemPilSession {
 }
 
 impl ModemPilSession {
-    const SEG_CHUNK_BYTES: usize = 256 * 1024;
+    const SEG_CHUNK_BYTES: usize = 512 * 1024;
     const BSS_CHUNK_BYTES: usize = 1024 * 1024;
     const FLUSH_CHUNK_BYTES: usize = 2048 * 1024;
 
@@ -489,6 +489,17 @@ impl ModemPilSession {
 
     pub const fn is_done(&self) -> bool {
         matches!(self.phase, PilSessPhase::Done)
+    }
+
+    pub const fn needs_tz_shutdown(&self) -> bool {
+        matches!(
+            self.phase,
+            PilSessPhase::MemSetup
+                | PilSessPhase::LoadSegments
+                | PilSessPhase::ZeroTailChunk
+                | PilSessPhase::FlushRangeChunk
+                | PilSessPhase::AuthAndReset
+        )
     }
 
     pub const fn active_segment_load(&self) -> Option<(u16, usize, usize)> {
@@ -1278,6 +1289,14 @@ impl ModemPilBackend for Sm7150ModemPilBackend {
 
 /// Executes bounded read-only TZ PAS support query (`SCM_SMC_PAS_IS_SUPPORTED`) for any QTI `pas_id`
 /// (e.g. `1` = ADSP, `4` = Modem, `6` = CDSP, `9` = Venus).
+#[cfg(not(test))]
+pub fn abort_active_modem_pil_if_needed(sess: &ModemPilSession) {
+    if sess.needs_tz_shutdown() {
+        let mut pil = Sm7150ModemPilBackend;
+        pil.pas_shutdown_on_failure(TZ_PAS_MODEM_ID);
+    }
+}
+
 #[cfg(not(test))]
 pub fn query_tz_pas_supported(pas_id: u64) -> bool {
     if smc_call_raw(

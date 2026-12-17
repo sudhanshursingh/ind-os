@@ -98,6 +98,11 @@ pub fn init_timer(hz: u64) {
     }
 }
 
+#[inline]
+pub fn read_interval() -> u64 {
+    TIMER_INTERVAL.load(Ordering::Relaxed)
+}
+
 /// Reloads the down-counter with the configured quantum interval
 #[inline]
 pub fn reload_timer() {

@@ -765,7 +765,9 @@
         // Exercise timeout & retry bound
         let mut retries_seen = 0u32;
         let mut timed_out = false;
-        for _ in 0..80 {
+        let max_polls = ((QmiWlfwClient::MAX_RETRIES as usize) + 2)
+            * (QmiWlfwClient::RETRY_POLL_THRESHOLD as usize);
+        for _ in 0..max_polls {
             match client.tick_poll_timeout() {
                 Ok(true) => {
                     retries_seen += 1;
@@ -1327,4 +1329,178 @@
         assert_eq!(qmi_wms[10], 0x06); // WMS_MESSAGE_FORMAT_GW_PP
         assert_eq!(u16::from_le_bytes([qmi_wms[11], qmi_wms[12]]) as usize, sample_pdu.len());
         assert_eq!(&qmi_wms[13..13 + sample_pdu.len()], &sample_pdu);
+    }
+
+    #[test]
+    fn servreg_state_ind_queues_and_encodes_0x0023_ack() {
+        let mut srv = QmiServregClient::new();
+        let mut ind = QmiTlvWriter::new();
+        ind.push_u32(0x01, SERVREG_NOTIF_SERVICE_STATE_UP_V01).unwrap();
+        ind.push_tlv(0x02, &0x002Au16.to_le_bytes()).unwrap();
+        let pkt = ind.finish(QMI_FLAG_INDICATION, 1, QMI_SERVREG_NOTIF_STATE_UPDATED_IND_V01).to_vec();
+        srv.handle_qmi_rx(&pkt).unwrap();
+        assert!(srv.wlan_pd_up);
+        assert_eq!(srv.pending_ind_ack_txn, Some(0x002A));
+
+        let ack_txn = srv.pending_ind_ack_txn.take().unwrap();
+        let ack_w = srv.build_state_ind_ack(ack_txn).unwrap();
+        let (hdr, rdr) = QmiTlvReader::from_qmi_packet(&ack_w.buf[..ack_w.len]).unwrap();
+        assert_eq!(hdr.ctl_flags, QMI_FLAG_REQUEST);
+        assert_eq!(hdr.msg_id, QMI_SERVREG_NOTIF_SET_ACK_REQ_V01);
+        assert_eq!(hdr.msg_id, 0x0023);
+        assert_eq!(rdr.find(0x01).unwrap().unwrap(), b"msm/modem/wlan_pd\0");
+        assert_eq!(rdr.find(0x02).unwrap().unwrap(), &0x002Au16.to_le_bytes());
+    }
+
+    #[test]
+    fn wlfw_bdf_4k_chunking_cal_report_not_supported_and_32_ce_cfg() {
+        assert_eq!(QmiWlfwClient::BDF_CHUNK_BYTES, 4096);
+        let mut client = QmiWlfwClient::new(0x9750_0000, 0x0018_0000);
+        client.stage = WlfwClientStage::CapReceived;
+
+        let bdf = vec![0x5Au8; 5000];
+        let w1 = client.build_bdf_download_req(&bdf).unwrap();
+        assert!(w1.len > 4096 && w1.len <= w1.buf.len());
+        assert_eq!(client.bdf_offset, 4096);
+        assert_eq!(client.stage, WlfwClientStage::BdfSent);
+
+        let mut ok_r = QmiTlvWriter::new();
+        ok_r.push_tlv(0x02, &[0, 0, 0, 0]).unwrap();
+        let resp1 = ok_r.finish(QMI_FLAG_RESPONSE, client.pending_txn_id, QMI_WLFW_BDF_DOWNLOAD_REQ_V01).to_vec();
+        client.handle_qmi_rx(&resp1).unwrap();
+        assert_eq!(client.stage, WlfwClientStage::CapReceived);
+
+        let w2 = client.build_bdf_download_req(&bdf).unwrap();
+        assert_eq!(client.bdf_offset, 5000);
+        assert!(w2.len < 4096);
+        let resp2 = ok_r.finish(QMI_FLAG_RESPONSE, client.pending_txn_id, QMI_WLFW_BDF_DOWNLOAD_REQ_V01).to_vec();
+        client.handle_qmi_rx(&resp2).unwrap();
+        assert_eq!(client.stage, WlfwClientStage::BdfDone);
+
+        client.build_cal_report_req().unwrap();
+        let mut not_sup_r = QmiTlvWriter::new();
+        not_sup_r
+            .push_tlv(0x02, &[1, 0, QMI_ERR_NOT_SUPPORTED_V01 as u8, 0])
+            .unwrap();
+        let resp_cal = not_sup_r
+            .finish(QMI_FLAG_RESPONSE, client.pending_txn_id, QMI_WLFW_CAL_REPORT_REQ_V01)
+            .to_vec();
+        client.handle_qmi_rx(&resp_cal).unwrap();
+        assert!(client.cal_report_done);
+        assert_eq!(client.stage, WlfwClientStage::WaitingFwReadyInd);
+
+        let cfg_w = client.build_wlan_cfg_req().unwrap();
+        let (_, rdr) = QmiTlvReader::from_qmi_packet(&cfg_w.buf[..cfg_w.len]).unwrap();
+        let tgt_cfg = rdr.find(0x11).unwrap().unwrap();
+        assert_eq!(tgt_cfg[0], 12);
+        for ce_idx in 0..5usize {
+            let base = 1 + ce_idx * 20;
+            let nentries = u32::from_le_bytes([
+                tgt_cfg[base + 8],
+                tgt_cfg[base + 9],
+                tgt_cfg[base + 10],
+                tgt_cfg[base + 11],
+            ]);
+            assert_eq!(nentries, 32, "CE{} pipe depth must match 32-entry host rings", ce_idx);
+        }
+    }
+
+    #[test]
+    fn pil_session_needs_tz_shutdown_tracks_active_pas_phases() {
+        let mut sess = ModemPilSession::new(&[]);
+        sess.phase = PilSessPhase::InitImage;
+        assert!(!sess.needs_tz_shutdown());
+        for active in [
+            PilSessPhase::MemSetup,
+            PilSessPhase::LoadSegments,
+            PilSessPhase::ZeroTailChunk,
+            PilSessPhase::FlushRangeChunk,
+            PilSessPhase::AuthAndReset,
+        ] {
+            sess.phase = active;
+            assert!(sess.needs_tz_shutdown());
+        }
+        sess.phase = PilSessPhase::Done;
+        assert!(!sess.needs_tz_shutdown());
+    }
+
+    #[test]
+    fn qrtr_partial_rx_intent_resumes_wlfw_and_modem_lookups_without_loop() {
+        let mut bus = MockSmemBus::new_with_modem_part(0x4000, 0x2_0000);
+        let mut pipe = GlinkSmemPipePair::attach_or_alloc(&mut bus, 0x4000, 0x2_0000, 4096).unwrap();
+        let rx_span = alloc_private_smem_item(&mut bus, 0x4000, 0x2_0000, SMEM_ITEM_GLINK_RX_FIFO, 4096).unwrap();
+        pipe.resolve_rx_fifo(&bus).unwrap();
+
+        let desc_off = pipe.desc_off;
+        let rx_off = rx_span.offset;
+        let mut glink = GlinkNativeClient::new();
+        glink.version_negotiated = true;
+        glink.local_open = true;
+        glink.local_open_ack = true;
+        glink.rcid = 9;
+
+        let mut pos = 0usize;
+        let mut open = [0u8; 16];
+        open[0..2].copy_from_slice(&GLINK_CMD_OPEN.to_le_bytes());
+        open[2..4].copy_from_slice(&9u16.to_le_bytes());
+        open[4..8].copy_from_slice(&7u32.to_le_bytes());
+        open[8..15].copy_from_slice(b"IPCRTR\0");
+        bus.write_bytes(rx_off + pos, &open).unwrap();
+        pos += 16;
+
+        // Provide ONLY 2 RX intents initially: 1 for HELLO and 1 for SERVREG (WLFW must wait).
+        let mut intents = [0u8; 8 + 2 * 8];
+        intents[0..2].copy_from_slice(&GLINK_CMD_RX_INTENT.to_le_bytes());
+        intents[2..4].copy_from_slice(&9u16.to_le_bytes());
+        intents[4..8].copy_from_slice(&2u32.to_le_bytes());
+        for i in 0..2 {
+            let o = 8 + i * 8;
+            intents[o..o + 4].copy_from_slice(&512u32.to_le_bytes());
+            intents[o + 4..o + 8].copy_from_slice(&((200 + i) as u32).to_le_bytes());
+        }
+        bus.write_bytes(rx_off + pos, &intents).unwrap();
+        pos += intents.len();
+        bus.write_u32(desc_off + 12, pos as u32).unwrap();
+
+        glink.poll_rx(&mut bus, &mut pipe, 8, |_| {}).unwrap();
+        assert!(glink.is_channel_open());
+
+        let mut qrtr = QrtrRouterClient::new(0x9750_0000, 0x0018_0000);
+        let ipc = ModemWlanIpcState::unprobed();
+        qrtr.step_tx(&mut bus, &mut glink, &mut pipe, &ipc).unwrap();
+        assert!(qrtr.hello_sent);
+
+        // Second step consumes the remaining intent for SERVREG; WLFW stays pending without looping SERVREG.
+        qrtr.step_tx(&mut bus, &mut glink, &mut pipe, &ipc).unwrap();
+        assert!(qrtr.servreg_lookup_sent);
+        assert!(!qrtr.wlfw_lookup_sent);
+
+        // Modem telemetry lookup stops cleanly without marking all 6 services done when intents run out.
+        qrtr.step_modem_telemetry_tx_at(&mut bus, &mut glink, &mut pipe, 100).unwrap();
+        assert!(!qrtr.modem_qmi.lookups_sent);
+        assert_eq!(qrtr.modem_qmi.lookup_mask, 0);
+
+        // Replenish 7 more RX intents; WLFW and all 6 Modem QMI lookups complete cleanly.
+        let mut more = [0u8; 8 + 7 * 8];
+        more[0..2].copy_from_slice(&GLINK_CMD_RX_INTENT.to_le_bytes());
+        more[2..4].copy_from_slice(&9u16.to_le_bytes());
+        more[4..8].copy_from_slice(&7u32.to_le_bytes());
+        for i in 0..7 {
+            let o = 8 + i * 8;
+            more[o..o + 4].copy_from_slice(&512u32.to_le_bytes());
+            more[o + 4..o + 8].copy_from_slice(&((210 + i) as u32).to_le_bytes());
+        }
+        bus.write_bytes(rx_off + pos, &more).unwrap();
+        pos += more.len();
+        bus.write_u32(desc_off + 12, pos as u32).unwrap();
+        glink.poll_rx(&mut bus, &mut pipe, 8, |_| {}).unwrap();
+
+        let tx_before_wlfw = glink.tx_frames;
+        qrtr.step_tx(&mut bus, &mut glink, &mut pipe, &ipc).unwrap();
+        assert!(qrtr.wlfw_lookup_sent);
+        assert_eq!(glink.tx_frames - tx_before_wlfw, 1, "must send only pending WLFW lookup without repeating SERVREG");
+
+        qrtr.step_modem_telemetry_tx_at(&mut bus, &mut glink, &mut pipe, 120).unwrap();
+        assert_eq!(qrtr.modem_qmi.lookup_mask, 0x3F);
+        assert!(qrtr.modem_qmi.lookups_sent);
     }

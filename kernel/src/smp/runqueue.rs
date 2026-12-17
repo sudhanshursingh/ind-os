@@ -12,18 +12,26 @@ pub const MAX_TASKS_PER_QUEUE: usize = 16;
 pub struct AffinityMask(pub u8);
 
 impl AffinityMask {
-    pub const ALL: Self = Self(0x0F);
+    pub const ALL: Self = Self(0xFF);
     pub const CPU0: Self = Self(1 << 0);
     pub const CPU1: Self = Self(1 << 1);
     pub const CPU2: Self = Self(1 << 2);
     pub const CPU3: Self = Self(1 << 3);
+    pub const CPU4: Self = Self(1 << 4);
+    pub const CPU5: Self = Self(1 << 5);
+    pub const CPU6: Self = Self(1 << 6);
+    pub const CPU7: Self = Self(1 << 7);
 
     pub const fn from_bits(bits: u8) -> Self {
-        Self(bits & 0x0F)
+        Self(bits)
     }
 
     pub const fn is_allowed_on(&self, cpu_id: CpuId) -> bool {
-        (self.0 & (1 << cpu_id)) != 0
+        if (cpu_id as usize) < 8 {
+            (self.0 & (1 << cpu_id)) != 0
+        } else {
+            false
+        }
     }
 }
 

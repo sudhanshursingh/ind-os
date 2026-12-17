@@ -18,7 +18,7 @@ use crate::hal::traits::{HalError, PowerState};
 use crate::sync::Spinlock;
 
 #[cfg(not(test))]
-use crate::mm::{MmioMapError, PAGE_SIZE, PAGE_SIZE_16K, PHYS_DIRECT_MAP, PageTableManager16K, PhysFrame};
+use crate::mm::{MmioMapError, PAGE_SIZE, PHYS_DIRECT_MAP, PageTableManager16K, PhysFrame};
 
 /// Canonical SM7150 MMIO regions managed by the common hardware integration layer.
 pub const HANOIP_GCC_FULL_BASE: usize = 0x0010_0000;
@@ -954,8 +954,12 @@ pub fn flush_inv_dcache_phys_range(paddr: u64, size_bytes: usize) -> Result<(), 
     Ok(())
 }
 
-/// Allocate contiguous physical DMA frames backed by `FRAME_ALLOCATOR` (zeroed and D-cache cleaned).
-pub fn alloc_coherent_dma(size_bytes: usize, alignment: usize) -> Result<(u64, usize), HalError> {
+/// Shared contiguous 16K-aligned frame allocation helper for DMA buffers and CPU shadow surfaces.
+fn alloc_contiguous_kernel_pages(
+    size_bytes: usize,
+    alignment: usize,
+    clean_dcache: bool,
+) -> Result<(u64, usize), HalError> {
     if size_bytes == 0 || alignment == 0 || !alignment.is_power_of_two() {
         return Err(HalError::DmaAlignmentError);
     }
@@ -986,7 +990,9 @@ pub fn alloc_coherent_dma(size_bytes: usize, alignment: usize) -> Result<(u64, u
         unsafe {
             core::ptr::write_bytes(va as *mut u8, 0, total_bytes);
         }
-        clean_dcache_phys_range(pa, total_bytes)?;
+        if clean_dcache {
+            clean_dcache_phys_range(pa, total_bytes)?;
+        }
         let mut st = HANOIP_RESOURCES.lock();
         if let Some(slot) = st.dma_pool.iter_mut().find(|e| !e.in_use) {
             *slot = DmaAllocEntry {
@@ -1008,6 +1014,7 @@ pub fn alloc_coherent_dma(size_bytes: usize, alignment: usize) -> Result<(u64, u
 
     #[cfg(test)]
     let paddr = {
+        let _ = clean_dcache;
         let mut st = HANOIP_RESOURCES.lock();
         let next = st.test_dma_next_paddr;
         let end = next.checked_add(total_bytes as u64).ok_or(HalError::DmaOutOfMemory)?;
@@ -1029,6 +1036,16 @@ pub fn alloc_coherent_dma(size_bytes: usize, alignment: usize) -> Result<(u64, u
     };
 
     Ok((paddr, total_bytes))
+}
+
+/// Allocate contiguous physical DMA frames backed by `FRAME_ALLOCATOR` (zeroed and D-cache cleaned).
+pub fn alloc_coherent_dma(size_bytes: usize, alignment: usize) -> Result<(u64, usize), HalError> {
+    alloc_contiguous_kernel_pages(size_bytes, alignment, true)
+}
+
+/// Allocate contiguous cached Normal-WB RAM for CPU-only shadow compositing (skips D-cache clean).
+pub fn alloc_cpu_shadow_ram(size_bytes: usize, alignment: usize) -> Result<(u64, usize), HalError> {
+    alloc_contiguous_kernel_pages(size_bytes, alignment, false)
 }
 
 /// Free a previously allocated coherent DMA buffer back to `FRAME_ALLOCATOR`.
@@ -1100,38 +1117,14 @@ pub fn deassert_ps_hold() {
     }
 }
 
-/// Map a 16KB-aligned physical MMIO span idempotently page-by-page without failing on overlaps.
+/// Map a 16KB-aligned physical MMIO span idempotently without failing on overlaps.
 #[cfg(not(test))]
 pub fn map_mmio_pages_idempotent(
     pt_mgr: &mut PageTableManager16K,
     phys_base: usize,
     size: usize,
 ) -> Result<(usize, usize), MmioMapError> {
-    if phys_base == 0 || size == 0 {
-        return Err(MmioMapError::EmptyOrZeroRange);
-    }
-    if phys_base % PAGE_SIZE_16K != 0 || size % PAGE_SIZE_16K != 0 {
-        return Err(MmioMapError::Unaligned16K);
-    }
-    let end = phys_base.checked_add(size).ok_or(MmioMapError::AddressOverflow)?;
-    let mut newly = 0usize;
-    let mut already = 0usize;
-    let mut cur = phys_base;
-    while cur < end {
-        let va = PHYS_DIRECT_MAP.checked_add(cur).ok_or(MmioMapError::AddressOverflow)?;
-        if let Some((pa, _flags)) = pt_mgr.translate(va) {
-            if pa == cur {
-                already += 1;
-                cur += PAGE_SIZE_16K;
-                continue;
-            }
-            return Err(MmioMapError::MappingConflict);
-        }
-        pt_mgr.map_device_mmio_region(cur, PAGE_SIZE_16K)?;
-        newly += 1;
-        cur += PAGE_SIZE_16K;
-    }
-    Ok((newly, already))
+    pt_mgr.map_mmio_range_idempotent(phys_base, size)
 }
 
 /// Map all shared SM7150 MMIO apertures required by hardware drivers in Phase 1-8.
@@ -1264,6 +1257,10 @@ mod tests {
         assert_eq!(free_coherent_dma(pa1, sz1), Ok(()));
         assert_eq!(free_coherent_dma(pa1, sz1), Err(HalError::InvalidOffset));
         assert_eq!(free_coherent_dma(pa2, sz2), Ok(()));
+
+        let (sp, ssz) = alloc_cpu_shadow_ram(10_627_200, 16_384).expect("shadow alloc");
+        assert_eq!(ssz, 649 * 16_384);
+        assert_eq!(free_coherent_dma(sp, ssz), Ok(()));
     }
 
     #[test]

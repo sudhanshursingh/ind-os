@@ -555,7 +555,7 @@ pub fn step_bt_async_state(coord: &mut Coordinator, now_ms: u64) -> bool {
         BtAsyncPhase::UploadFwChunks => {
             let fw_len = coord.bt_fw_len;
             let mut off = coord.bt_fw_offset;
-            let max_chunks = if coord.bt_switched_3m { 4 } else { 1 };
+            let max_chunks = if coord.bt_switched_3m { 32 } else { 8 };
             let batch_res = {
                 let fw_guard = BT_FW_SCRATCH.lock();
                 match coord.bt_ctrl.as_mut() {
@@ -572,7 +572,7 @@ pub fn step_bt_async_state(coord: &mut Coordinator, now_ms: u64) -> bool {
                     enter_nvm_or_hci_phase(coord, seeded);
                     true
                 }
-                Ok(false) => true,
+                Ok(false) => false,
                 Err(e) => {
                     if coord.bt_switched_3m && !coord.bt_skip_3m {
                         coord.bt_switched_3m = false;
@@ -603,7 +603,7 @@ pub fn step_bt_async_state(coord: &mut Coordinator, now_ms: u64) -> bool {
             let nvm_len = coord.bt_nvm_len;
             let raw_len = coord.bt_nvm_raw_len.max(nvm_len);
             let mut off = coord.bt_nvm_offset;
-            let max_chunks = if coord.bt_switched_3m { 4 } else { 1 };
+            let max_chunks = if coord.bt_switched_3m { 32 } else { 8 };
             let batch_res = {
                 let nvm_guard = BT_NVM_SCRATCH.lock();
                 match coord.bt_ctrl.as_mut() {

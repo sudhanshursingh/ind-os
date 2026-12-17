@@ -2,7 +2,8 @@
 //! Implements GIC Distributor (GICD) and CPU Interface (GICC) per INDOS-SPEC-IRQ-01.
 
 use core::ptr::{read_volatile, write_volatile};
-use crate::sync::Spinlock;
+use core::sync::atomic::{AtomicUsize, Ordering};
+use crate::sync::{LockRank, Spinlock};
 
 /// QEMU virt platform GICv2 MMIO base addresses
 pub const GICD_BASE: usize = 0x0800_0000;
@@ -18,6 +19,10 @@ pub const GICD_ICPENDR: usize = 0x280;
 pub const GICD_IPRIORITYR: usize = 0x400;
 pub const GICD_ITARGETSR: usize = 0x800;
 pub const GICD_ICFGR: usize = 0xC00;
+pub const GICD_SGIR: usize = 0xF00;
+
+static ACTIVE_GICV2_DIST_BASE: AtomicUsize = AtomicUsize::new(GICD_BASE);
+static ACTIVE_GICV2_CPU_BASE: AtomicUsize = AtomicUsize::new(GICC_BASE);
 
 /// GIC CPU Interface Register Offsets
 pub const GICC_CTLR: usize = 0x000;
@@ -48,6 +53,8 @@ impl GicV2 {
     pub fn set_bases(&mut self, dist_base: usize, cpu_base: usize) {
         self.dist_base = dist_base;
         self.cpu_base = cpu_base;
+        ACTIVE_GICV2_DIST_BASE.store(dist_base, Ordering::Release);
+        ACTIVE_GICV2_CPU_BASE.store(cpu_base, Ordering::Release);
     }
 
     #[inline]
@@ -126,9 +133,39 @@ impl GicV2 {
         self.cpu_write32(GICC_PMR, 0xFF);
         self.cpu_write32(GICC_BPR, 0x00);
 
+        // Enable SGIs 0..3 for hardware IPIs on CPU 0
+        self.dist_write32(GICD_IPRIORITYR, 0x8080_8080);
+        self.dist_write32(GICD_ISENABLER, 0x0F);
+
+        ACTIVE_GICV2_DIST_BASE.store(self.dist_base, Ordering::Release);
+        ACTIVE_GICV2_CPU_BASE.store(self.cpu_base, Ordering::Release);
+
         // 7. Enable CPU Interface and Distributor
         self.cpu_write32(GICC_CTLR, 1);
         self.dist_write32(GICD_CTLR, 1);
+    }
+
+    /// Initializes the calling secondary CPU's banked GICv2 SGI/PPI distributor bank & GICC interface.
+    pub fn init_secondary_cpu(&self, timer_irq: u32) {
+        if self.dist_base == 0 || self.cpu_base == 0 {
+            return;
+        }
+        // Clear pending banked SGI/PPIs on this CPU and set SGI 0..3 + PPI priority
+        self.dist_write32(GICD_ICENABLER, 0xFFFF_FFFF);
+        self.dist_write32(GICD_ICPENDR, 0xFFFF_FFFF);
+        self.dist_write32(GICD_IPRIORITYR, 0x8080_8080);
+        for w in 1..8 {
+            self.dist_write32(GICD_IPRIORITYR + (w * 4), 0xA0A0_A0A0);
+        }
+        if timer_irq < 32 {
+            self.dist_write8(GICD_IPRIORITYR + (timer_irq as usize), 0x80);
+            self.dist_write32(GICD_ISENABLER, 0x0F | (1u32 << timer_irq));
+        } else {
+            self.dist_write32(GICD_ISENABLER, 0x0F);
+        }
+        self.cpu_write32(GICC_PMR, 0xFF);
+        self.cpu_write32(GICC_BPR, 0x00);
+        self.cpu_write32(GICC_CTLR, 1);
     }
 
     /// Enables an interrupt line by IRQ ID
@@ -164,5 +201,55 @@ impl GicV2 {
     }
 }
 
-/// Global GICv2 instance protected by Spinlock
-pub static GIC: Spinlock<GicV2> = Spinlock::new(GicV2::new(GICD_BASE, GICC_BASE));
+/// Global GICv2 instance protected by ranked IRQ-safe Spinlock
+pub static GIC: Spinlock<GicV2> =
+    Spinlock::new_ranked(GicV2::new(GICD_BASE, GICC_BASE), LockRank::Gic, true);
+
+/// Lock-free per-CPU GICv2 acknowledge (`GICC_IAR` is hardware banked per CPU interface).
+#[inline]
+pub fn acknowledge_irq_lockfree() -> u32 {
+    let cpu_base = ACTIVE_GICV2_CPU_BASE.load(Ordering::Acquire);
+    if cpu_base == 0 {
+        return SPURIOUS_IRQ;
+    }
+    // SAFETY: `cpu_base` is a verified MMIO page mapped in TTBR1; `GICC_IAR` is per-CPU banked.
+    unsafe { read_volatile((cpu_base + GICC_IAR) as *const u32) & 0x3FF }
+}
+
+/// Lock-free per-CPU GICv2 EOI (`GICC_EOIR` is hardware banked per CPU interface).
+#[inline]
+pub fn end_of_interrupt_lockfree(irq: u32) {
+    let cpu_base = ACTIVE_GICV2_CPU_BASE.load(Ordering::Acquire);
+    if cpu_base != 0 {
+        // SAFETY: `cpu_base` is a verified MMIO page mapped in TTBR1; `GICC_EOIR` is per-CPU banked.
+        unsafe { write_volatile((cpu_base + GICC_EOIR) as *mut u32, irq) };
+    }
+}
+
+/// Initializes GICv2 banked per-CPU interface and SGI/PPI enables on a secondary CPU lock-free.
+pub fn init_secondary_gicv2_cpu(timer_irq: u32) {
+    let dist = ACTIVE_GICV2_DIST_BASE.load(Ordering::Acquire);
+    let cpu = ACTIVE_GICV2_CPU_BASE.load(Ordering::Acquire);
+    if dist != 0 && cpu != 0 {
+        let g = GicV2::new(dist, cpu);
+        g.init_secondary_cpu(timer_irq);
+    }
+}
+
+/// Sends a hardware GICv2 Software Generated Interrupt (SGI `0..15`) to `target_cpu_mask` via `GICD_SGIR`.
+#[inline]
+pub fn send_sgi_lockfree(target_cpu_mask: u8, sgi_id: u32) {
+    let dist = ACTIVE_GICV2_DIST_BASE.load(Ordering::Acquire);
+    if dist == 0 || target_cpu_mask == 0 || sgi_id >= 16 {
+        return;
+    }
+    let sgir_val = ((target_cpu_mask as u32) << 16) | (sgi_id & 0x0F);
+    // SAFETY: Writing GICD_SGIR issues hardware IPI; dsb ishst orders prior shared writes.
+    unsafe {
+        #[cfg(target_arch = "aarch64")]
+        core::arch::asm!("dsb ishst", options(nostack));
+        write_volatile((dist + GICD_SGIR) as *mut u32, sgir_val);
+        #[cfg(target_arch = "aarch64")]
+        core::arch::asm!("dsb sy", "isb", options(nostack));
+    }
+}

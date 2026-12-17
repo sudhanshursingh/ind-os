@@ -1,27 +1,212 @@
-//! IndOS Inter-Processor Interrupts (IPI) & SGI Dispatcher
-//! Compliant with Bible §8.10 (SP-28), INDOS-SPEC-SMP-01, Rule N-01, Rule N-04, and REQ-KRN-109.
+//! Inter-Processor Interrupt (IPI) Broker & Hardware GIC SGI Dispatcher
+//! Compliant with Bible §8.10 (SP-28), INDOS-SPEC-SMP-01, INV-SMP-003, and M6 Hardware SMP.
 
+use core::sync::atomic::{AtomicU64, Ordering};
 use crate::smp::core::{CpuId, MAX_CPUS};
 
-/// Inter-Processor Interrupt kinds mapped to ARM GIC SGIs
+/// Standardized Ind OS Inter-Processor Interrupt (IPI) Vector Kinds (mapped to GIC SGIs 0..3)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
 pub enum IpiKind {
-    Reschedule = 0,   // SGI 0: Trigger remote scheduler preemption
-    TlbFlush = 1,     // SGI 1: Coordinate cross-core TLB invalidation
-    FunctionCall = 2, // SGI 2: Remote kernel callback execution
-    Halt = 3,         // SGI 3: Emergency CPU halt on panic
+    Reschedule = 0,
+    TlbFlush = 1,
+    FunctionCall = 2,
+    Halt = 3,
 }
 
-/// Message payload passed across core boundaries via SGI
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+impl IpiKind {
+    #[inline]
+    pub const fn from_sgi(sgi: u32) -> Option<Self> {
+        match sgi {
+            0 => Some(Self::Reschedule),
+            1 => Some(Self::TlbFlush),
+            2 => Some(Self::FunctionCall),
+            3 => Some(Self::Halt),
+            _ => None,
+        }
+    }
+}
+
+/// Hardware IPI Payload Message
+#[derive(Clone, Copy, Debug)]
 pub struct IpiMessage {
+    pub kind: IpiKind,
     pub source_cpu: CpuId,
     pub target_cpu: CpuId,
-    pub kind: IpiKind,
     pub arg: u64,
 }
 
-/// Central IPI routing engine coordinating cross-core messaging (INV-SMP-003)
+/// Lock-free hardware SGI IPI telemetry & cross-core synchronization channels
+pub static HW_SGI_TX_COUNTS: [[AtomicU64; 4]; MAX_CPUS] =
+    [const { [const { AtomicU64::new(0) }; 4] }; MAX_CPUS];
+pub static HW_SGI_RX_COUNTS: [[AtomicU64; 4]; MAX_CPUS] =
+    [const { [const { AtomicU64::new(0) }; 4] }; MAX_CPUS];
+pub static HW_IPI_LAST_SOURCE: [[AtomicU64; 4]; MAX_CPUS] =
+    [const { [const { AtomicU64::new(0) }; 4] }; MAX_CPUS];
+pub static HW_IPI_LAST_ARG: [[AtomicU64; 4]; MAX_CPUS] =
+    [const { [const { AtomicU64::new(0) }; 4] }; MAX_CPUS];
+pub static HW_IPI_ACK_SEQ: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+
+/// Sends a real hardware GIC SGI (`0..=3`) to `target_cpu`, returning expected target ACK sequence.
+pub fn send_hw_ipi(
+    source_cpu: CpuId,
+    target_cpu: CpuId,
+    kind: IpiKind,
+    arg: u64,
+) -> Result<u64, &'static str> {
+    let tgt = target_cpu as usize;
+    let sgi = kind as usize;
+    if tgt >= MAX_CPUS || sgi >= 4 {
+        return Err("EINVAL: Invalid target CPU or IPI kind");
+    }
+    if !crate::smp::is_hw_cpu_online(target_cpu) {
+        return Err("ENODEV: Target CPU not hardware-online");
+    }
+    let mpidr = crate::smp::hw_cpu_mpidr(target_cpu);
+    let expected_ack = HW_IPI_ACK_SEQ[tgt].load(Ordering::Acquire).wrapping_add(1);
+
+    HW_IPI_LAST_SOURCE[tgt][sgi].store(source_cpu as u64, Ordering::Release);
+    HW_IPI_LAST_ARG[tgt][sgi].store(arg, Ordering::Release);
+    HW_SGI_TX_COUNTS[tgt][sgi].fetch_add(1, Ordering::AcqRel);
+
+    #[cfg(not(test))]
+    {
+        if crate::drivers::gicv3::is_gicv3_dtb_mode() || env!("INDK_PLATFORM") == "hanoip" {
+            crate::drivers::gicv3::send_sgi_to_mpidr(mpidr, sgi as u32);
+        } else {
+            crate::drivers::gicv2::send_sgi_lockfree(1u8 << tgt, sgi as u32);
+        }
+    }
+    #[cfg(test)]
+    let _ = mpidr;
+
+    Ok(expected_ack)
+}
+
+/// Non-blocking reschedule poke to `target_cpu` if online (best-effort lock-free SGI 0).
+#[inline]
+pub fn send_hw_reschedule_ipi(source_cpu: CpuId, target_cpu: CpuId) {
+    if target_cpu != source_cpu && crate::smp::is_hw_cpu_online(target_cpu) {
+        let _ = send_hw_ipi(source_cpu, target_cpu, IpiKind::Reschedule, 0);
+    }
+}
+
+/// Hardware SGI interrupt service entry called from `handle_irq_dispatch` on target CPU.
+/// Completely lock-free: never acquires `SCHEDULER` or allocator spinlocks inside SGI IRQ context.
+pub fn handle_hw_sgi_irq(cpu_id: usize, sgi_id: u32) -> bool {
+    let Some(kind) = IpiKind::from_sgi(sgi_id) else {
+        return false;
+    };
+    if cpu_id >= MAX_CPUS {
+        return false;
+    }
+
+    let sgi_idx = sgi_id as usize;
+    let arg = HW_IPI_LAST_ARG[cpu_id][sgi_idx].load(Ordering::Acquire);
+    HW_SGI_RX_COUNTS[cpu_id][sgi_idx].fetch_add(1, Ordering::AcqRel);
+
+    #[cfg(not(test))]
+    if let Some(pcpu) = crate::arch::aarch64::percpu::get_percpu(cpu_id) {
+        match kind {
+            IpiKind::Reschedule => {
+                pcpu.ipi_resched_count.fetch_add(1, Ordering::Relaxed);
+            }
+            IpiKind::TlbFlush => {
+                pcpu.ipi_tlb_count.fetch_add(1, Ordering::Relaxed);
+            }
+            IpiKind::FunctionCall => {
+                pcpu.ipi_fn_count.fetch_add(1, Ordering::Relaxed);
+            }
+            IpiKind::Halt => {
+                pcpu.ipi_halt_count.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    match kind {
+        IpiKind::TlbFlush => {
+            if !crate::mm::tlb::service_pending_local_shootdown(cpu_id) {
+                let asid = arg as u16;
+                if asid != 0 {
+                    crate::arch::aarch64::cpu::local_tlbi_asid(asid);
+                } else {
+                    crate::arch::aarch64::cpu::local_tlbi_all();
+                }
+            }
+        }
+        IpiKind::Reschedule => {
+            // Wakeup from `wfi` already occurs upon interrupt arrival; return immediately.
+        }
+        IpiKind::FunctionCall => {
+            #[cfg(all(not(test), target_arch = "aarch64"))]
+            unsafe {
+                core::arch::asm!("dsb ish", "isb", options(nostack));
+            }
+            // Support remote hardware ping-back verification (`0xBEEF_00xx` where low byte = reply CPU)
+            if (arg & 0xFFFF_FF00) == 0xBEEF_0000 {
+                let reply_cpu = (arg & 0xFF) as u8;
+                send_hw_reschedule_ipi(cpu_id as u8, reply_cpu);
+            }
+        }
+        IpiKind::Halt => {
+            crate::smp::mark_hw_cpu_offline_lockfree(cpu_id);
+        }
+    }
+
+    HW_IPI_ACK_SEQ[cpu_id].fetch_add(1, Ordering::Release);
+    #[cfg(all(not(test), target_arch = "aarch64"))]
+    unsafe {
+        core::arch::asm!("dsb sy", "sev", options(nostack));
+    }
+    true
+}
+
+/// Spins with bounded timeout until `target_cpu` increments `HW_IPI_ACK_SEQ` >= `expected_ack`.
+/// Services any pending local shootdowns on the caller while waiting to guarantee forward progress.
+pub fn wait_hw_ipi_ack(target_cpu: CpuId, expected_ack: u64, max_spins: usize) -> bool {
+    let tgt = target_cpu as usize;
+    if tgt >= MAX_CPUS {
+        return false;
+    }
+    for i in 0..max_spins {
+        if HW_IPI_ACK_SEQ[tgt].load(Ordering::Acquire) >= expected_ack {
+            return true;
+        }
+        #[cfg(all(not(test), target_arch = "aarch64"))]
+        {
+            let cur = crate::arch::aarch64::percpu::current_cpu_id();
+            crate::mm::tlb::service_pending_local_shootdown(cur);
+        }
+        if (i & 0xFF) == 0 {
+            crate::hal::platform::qcom_watchdog::pet();
+        }
+        core::hint::spin_loop();
+    }
+    HW_IPI_ACK_SEQ[tgt].load(Ordering::Acquire) >= expected_ack
+}
+
+#[inline]
+pub fn hw_sgi_rx_count(cpu_id: usize, kind: IpiKind) -> u64 {
+    HW_SGI_RX_COUNTS
+        .get(cpu_id)
+        .and_then(|arr| arr.get(kind as usize))
+        .map_or(0, |a| a.load(Ordering::Acquire))
+}
+
+#[inline]
+pub fn hw_sgi_tx_count(cpu_id: usize, kind: IpiKind) -> u64 {
+    HW_SGI_TX_COUNTS
+        .get(cpu_id)
+        .and_then(|arr| arr.get(kind as usize))
+        .map_or(0, |a| a.load(Ordering::Acquire))
+}
+
+#[inline]
+pub fn hw_ipi_ack_seq(cpu_id: usize) -> u64 {
+    HW_IPI_ACK_SEQ.get(cpu_id).map_or(0, |a| a.load(Ordering::Acquire))
+}
+
+/// Inter-Processor Interrupt Delivery Broker (handles cross-core signal dispatch & queues)
 pub struct IpiBroker {
     pub mailboxes: [[Option<IpiMessage>; 4]; MAX_CPUS],
     pub pending_counts: [usize; MAX_CPUS],
@@ -41,7 +226,6 @@ impl IpiBroker {
         }
     }
 
-    /// Dispatches an IPI to a designated target core (INV-SMP-003)
     pub fn send_ipi(
         &mut self,
         source_cpu: CpuId,
@@ -51,41 +235,36 @@ impl IpiBroker {
     ) -> Result<(), &'static str> {
         let target = target_cpu as usize;
         let source = source_cpu as usize;
-
         if target >= MAX_CPUS || source >= MAX_CPUS {
-            return Err("EINVAL: Invalid CPU ID");
-        }
-        if self.pending_counts[target] >= 4 {
-            return Err("EBUSY: Target CPU mailbox full");
+            return Err("EINVAL: Invalid CPU ID in IPI dispatch");
         }
 
         let msg = IpiMessage {
+            kind,
             source_cpu,
             target_cpu,
-            kind,
             arg,
         };
 
-        for i in 0..4 {
-            if self.mailboxes[target][i].is_none() {
-                self.mailboxes[target][i] = Some(msg);
+        for slot in 0..4 {
+            if self.mailboxes[target][slot].is_none() {
+                self.mailboxes[target][slot] = Some(msg);
                 self.pending_counts[target] += 1;
                 self.sent_counts[source] += 1;
                 return Ok(());
             }
         }
-        Err("EBUSY: No free slot in target mailbox")
+        Err("EBUSY: Target CPU IPI mailbox saturated")
     }
 
-    /// Receives and consumes the next pending IPI on the caller core
-    pub fn receive_ipi(&mut self, target_cpu: CpuId) -> Option<IpiMessage> {
-        let target = target_cpu as usize;
+    pub fn receive_ipi(&mut self, cpu_id: CpuId) -> Option<IpiMessage> {
+        let target = cpu_id as usize;
         if target >= MAX_CPUS || self.pending_counts[target] == 0 {
             return None;
         }
 
-        for i in 0..4 {
-            if let Some(msg) = self.mailboxes[target][i].take() {
+        for slot in 0..4 {
+            if let Some(msg) = self.mailboxes[target][slot].take() {
                 self.pending_counts[target] -= 1;
                 self.handled_counts[target] += 1;
                 return Some(msg);
@@ -94,7 +273,6 @@ impl IpiBroker {
         None
     }
 
-    /// Returns count of pending IPIs on target core
     pub fn pending_count(&self, cpu_id: CpuId) -> usize {
         let id = cpu_id as usize;
         if id < MAX_CPUS {
@@ -104,7 +282,6 @@ impl IpiBroker {
         }
     }
 
-    /// Records an explicit completion acknowledgment from a target core
     pub fn ack_ipi(&mut self, target_cpu: CpuId) {
         let target = target_cpu as usize;
         if target < MAX_CPUS {
@@ -112,7 +289,6 @@ impl IpiBroker {
         }
     }
 
-    /// Returns the total number of acknowledgments recorded by target core
     pub fn ack_count(&self, target_cpu: CpuId) -> u64 {
         let target = target_cpu as usize;
         if target < MAX_CPUS {
@@ -122,7 +298,6 @@ impl IpiBroker {
         }
     }
 
-    /// Dispatches a cross-core TLB shootdown request and returns the expected acknowledgment counter
     pub fn send_tlb_shootdown(
         &mut self,
         source_cpu: CpuId,
@@ -138,7 +313,6 @@ impl IpiBroker {
         Ok(expected_ack)
     }
 
-    /// Verifies whether target core has completed and acknowledged the shootdown request
     pub fn is_shootdown_completed(&self, target_cpu: CpuId, expected_ack: u64) -> bool {
         let target = target_cpu as usize;
         if target < MAX_CPUS {
@@ -148,9 +322,6 @@ impl IpiBroker {
         }
     }
 
-    /// Target core execution handler for cross-core TLB shootdown:
-    /// Consumes the pending TlbFlush IPI, executes local TLBI invalidation with memory barriers,
-    /// and records an architectural completion acknowledgment.
     pub fn handle_tlb_shootdown(&mut self, target_cpu: CpuId) -> bool {
         if let Some(msg) = self.receive_ipi(target_cpu) {
             if msg.kind == IpiKind::TlbFlush {
