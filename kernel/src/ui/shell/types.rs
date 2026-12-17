@@ -22,8 +22,9 @@ pub const TOUCH_TRACE_CAP: usize = 48;
 pub const UX_SWIPE_THRESHOLD_PX: u32 = 96;
 pub const PANEL_DISMISS_THRESHOLD_PX: u32 = 112;
 pub const EDGE_SWIPE_ZONE_PX: u32 = 36;
+pub const CURVED_EDGE_DEADBAND_PX: u32 = 0;
 pub const GESTURE_HOLD_RECENTS_MS: u64 = 240;
-pub const TAP_DRAG_SLOP_PX: u32 = 24;
+pub const TAP_DRAG_SLOP_PX: u32 = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActiveGestureKind {
@@ -277,6 +278,7 @@ pub enum UiAction {
     CycleTheme,
     SelectTheme(ThemeId),
     CycleTextScale,
+    CycleRefreshRate,
     CycleLocale,
     ToggleReticle,
     ToggleReducedMotion,
@@ -313,6 +315,7 @@ pub enum UiAction {
     NextDisplayPattern,
     PrevDisplayPattern,
     ClearTouchPad,
+    ToggleTouchDebugOverlay,
     TouchCanvasSample,
     CycleTimezone,
     ToggleClock24h,
@@ -405,6 +408,13 @@ pub enum UiAction {
     BtDisconnect(u32),
     BtPairScanned(usize),
     BtUnpairDevice(u32),
+    BtSetView(crate::ui::connectivity::BtSettingsView),
+    BtOpenSendPicker,
+    BtSendPickedFile(usize),
+    BtAcceptIncomingTransfer,
+    BtDeclineIncomingTransfer,
+    BtCancelTransfer,
+    BtDismissTransferBanner,
     StepStreamVolume(AudioStreamKind, i8),
     SetSoundMode(SoundMode),
     SelectAudioRoute(AudioOutputRoute),
@@ -829,6 +839,13 @@ impl UiTarget {
         px >= self.x && px < self.x + self.w && py >= self.y && py < self.y + self.h
     }
 
+    pub const fn contains_padded(self, px: u32, py: u32, pad: u32) -> bool {
+        px >= self.x.saturating_sub(pad)
+            && px < self.x.saturating_add(self.w).saturating_add(pad)
+            && py >= self.y.saturating_sub(pad)
+            && py < self.y.saturating_add(self.h).saturating_add(pad)
+    }
+
     pub const fn center(self) -> (u32, u32) {
         (self.x + self.w / 2, self.y + self.h / 2)
     }
@@ -903,6 +920,10 @@ pub struct SystemSnapshot {
     pub gic_live: bool,
     pub display_verified: bool,
     pub dsi_mode: &'static str,
+    pub display_hw_hz: u16,
+    pub display_vsync_us: u32,
+    pub display_v_total: u16,
+    pub display_dfps_capable: bool,
     pub ufs_probed_ok: bool,
     pub ufs_data_live: bool,
     pub ufs_ro_guard: bool,
@@ -1086,6 +1107,54 @@ pub struct SystemSnapshot {
     pub modem_sim_ready: bool,
     pub modem_signal_dbm: Option<i16>,
     pub modem_status_label: &'static str,
+    pub modem_rat_label: &'static str,
+    pub modem_imei: [u8; 20],
+    pub modem_imei_len: u8,
+    pub perf_last_frame_us: u32,
+    pub perf_max_frame_us: u32,
+    pub perf_touch_hz: u32,
+    pub perf_touch_irq_hz: u32,
+    pub perf_touch_report_hz: u32,
+    pub perf_touch_ui_hz: u32,
+    pub perf_touch_spi_us: u32,
+    pub perf_touch_max_spi_us: u32,
+    pub perf_touch_q_depth: u32,
+    pub perf_touch_q_max: u32,
+    pub perf_touch_q_drops: u32,
+    pub perf_touch_coalesced: u32,
+    pub perf_touch_in_to_render_us: u32,
+    pub perf_touch_max_in_to_render_us: u32,
+    pub perf_touch_cadence_us: u32,
+    pub perf_loop_last_us: u32,
+    pub perf_loop_max_us: u32,
+    pub perf_longest_block_us: u32,
+    pub perf_longest_block_tag: u32,
+    pub perf_render_fps: u32,
+    pub perf_missed_frames: u32,
+    pub perf_vsync_period_us: u32,
+    pub perf_pacing_buckets: [u32; 4],
+    pub perf_panel_hw_hz: u32,
+    pub perf_target_hz: u32,
+    pub perf_dfps_switched: bool,
+    pub perf_vsync_timeouts: u32,
+    pub perf_double_buf: bool,
+    pub boot_m1_handoff_ms: u32,
+    pub boot_m2_disp_ctrl_ms: u32,
+    pub boot_m3_panel_bl_ms: u32,
+    pub boot_m4_fb_map_ms: u32,
+    pub boot_m5_splash_own_ms: u32,
+    pub boot_m6_first_frame_ms: u32,
+    pub boot_m7_dbl_buf_ms: u32,
+    pub boot_m8_scanout_ms: u32,
+    pub boot_touch_init_ms: u32,
+    pub boot_persist_ms: u32,
+    pub boot_shadow_is_cached: bool,
+    pub boot_bl_pct: u8,
+    pub boot_theme_dark: bool,
+    pub ramoops_boot_seq: u32,
+    pub ramoops_prev_panic: bool,
+    pub ramoops_tail: [u8; 64],
+    pub ramoops_tail_len: u8,
     pub alarm_wake_cap: crate::ui::alarm::AlarmWakeCapability,
     pub pm6150_alarm_ctl_raw: u8,
     pub haptics_dtb_present: bool,
@@ -1095,12 +1164,25 @@ pub struct SystemSnapshot {
     pub disp_shadow_active: bool,
     pub disp_vig0_addr: u32,
     pub disp_vig0_out: u32,
+    pub disp_vig1_out: u32,
     pub disp_dma0_addr: u32,
     pub disp_dma0_out: u32,
+    pub disp_dma1_out: u32,
     pub disp_lm0_out: u32,
+    pub disp_lm1_out: u32,
     pub disp_stride_bytes: u16,
     pub disp_src_format: u32,
     pub free_ram_kib: u32,
+    pub m9_loop_hb: u64,
+    pub m9_smp_online: u8,
+    pub m9_smp_discovered: u8,
+    pub m9_el0_stage: u8,
+    pub m9_tp_tag: &'static str,
+    pub m9_irq240_on: bool,
+    pub m9_irq240_masked: bool,
+    pub m9_irq240_cnt: u32,
+    pub m9_bus_recov: u32,
+    pub m9_ux_pushes: u32,
 }
 
 pub const DMA_FLAG_ALIGNED_1K: u8 = 1 << 0;
@@ -1132,6 +1214,20 @@ pub const fn pack_dma_flags(
         | (if memreserve { DMA_FLAG_RSV_MEMRESERVE } else { 0 })
 }
 
+pub const fn block_stage_label(tag: u32) -> &'static str {
+    match tag {
+        1 => "TouchSpi",
+        2 => "Snapshot",
+        3 => "PmicSpmi",
+        4 => "UiRender",
+        5 => "ShadowFlush",
+        6 => "VblankWait",
+        7 => "IdleSlice",
+        8 => "BootInit",
+        _ => "None",
+    }
+}
+
 impl SystemSnapshot {
     pub const fn empty() -> Self {
         Self {
@@ -1145,6 +1241,10 @@ impl SystemSnapshot {
             gic_live: false,
             display_verified: false,
             dsi_mode: "Unavailable",
+            display_hw_hz: 0,
+            display_vsync_us: 0,
+            display_v_total: 0,
+            display_dfps_capable: false,
             ufs_probed_ok: false,
             ufs_data_live: false,
             ufs_ro_guard: true,
@@ -1328,6 +1428,54 @@ impl SystemSnapshot {
             modem_sim_ready: false,
             modem_signal_dbm: None,
             modem_status_label: "Modem Offline / No Carrier",
+            modem_rat_label: "",
+            modem_imei: [0; 20],
+            modem_imei_len: 0,
+            perf_last_frame_us: 0,
+            perf_max_frame_us: 0,
+            perf_touch_hz: 0,
+            perf_touch_irq_hz: 0,
+            perf_touch_report_hz: 0,
+            perf_touch_ui_hz: 0,
+            perf_touch_spi_us: 0,
+            perf_touch_max_spi_us: 0,
+            perf_touch_q_depth: 0,
+            perf_touch_q_max: 0,
+            perf_touch_q_drops: 0,
+            perf_touch_coalesced: 0,
+            perf_touch_in_to_render_us: 0,
+            perf_touch_max_in_to_render_us: 0,
+            perf_touch_cadence_us: 0,
+            perf_loop_last_us: 0,
+            perf_loop_max_us: 0,
+            perf_longest_block_us: 0,
+            perf_longest_block_tag: 0,
+            perf_render_fps: 0,
+            perf_missed_frames: 0,
+            perf_vsync_period_us: 0,
+            perf_pacing_buckets: [0; 4],
+            perf_panel_hw_hz: 0,
+            perf_target_hz: 120,
+            perf_dfps_switched: false,
+            perf_vsync_timeouts: 0,
+            perf_double_buf: false,
+            boot_m1_handoff_ms: 0,
+            boot_m2_disp_ctrl_ms: 0,
+            boot_m3_panel_bl_ms: 0,
+            boot_m4_fb_map_ms: 0,
+            boot_m5_splash_own_ms: 0,
+            boot_m6_first_frame_ms: 0,
+            boot_m7_dbl_buf_ms: 0,
+            boot_m8_scanout_ms: 0,
+            boot_touch_init_ms: 0,
+            boot_persist_ms: 0,
+            boot_shadow_is_cached: false,
+            boot_bl_pct: 0,
+            boot_theme_dark: true,
+            ramoops_boot_seq: 0,
+            ramoops_prev_panic: false,
+            ramoops_tail: [0; 64],
+            ramoops_tail_len: 0,
             alarm_wake_cap: crate::ui::alarm::AlarmWakeCapability::OsRunningOnly,
             pm6150_alarm_ctl_raw: 0,
             haptics_dtb_present: false,
@@ -1337,12 +1485,25 @@ impl SystemSnapshot {
             disp_shadow_active: false,
             disp_vig0_addr: 0,
             disp_vig0_out: 0,
+            disp_vig1_out: 0,
             disp_dma0_addr: 0,
             disp_dma0_out: 0,
+            disp_dma1_out: 0,
             disp_lm0_out: 0,
+            disp_lm1_out: 0,
             disp_stride_bytes: 4320,
             disp_src_format: 0,
             free_ram_kib: 0,
+            m9_loop_hb: 0,
+            m9_smp_online: 1,
+            m9_smp_discovered: 1,
+            m9_el0_stage: 0,
+            m9_tp_tag: "NOT_RUN",
+            m9_irq240_on: false,
+            m9_irq240_masked: false,
+            m9_irq240_cnt: 0,
+            m9_bus_recov: 0,
+            m9_ux_pushes: 0,
         }
     }
 }

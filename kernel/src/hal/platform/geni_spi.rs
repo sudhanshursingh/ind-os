@@ -6,7 +6,17 @@
 
 #![allow(dead_code)]
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+pub const HANOIP_TLMM_SUMMARY_INTID: u32 = 240; // pinctrl@3400000: SPI 208 + 32
+pub const HANOIP_SE6_SPI_INTID: u32 = 385; // spi@0xa80000: SPI 353 + 32
+
+static GPIO9_IRQ_PENDING: AtomicBool = AtomicBool::new(false);
+static GPIO9_IRQ_COUNT: AtomicU32 = AtomicU32::new(0);
+static TLMM_NON_TOUCH_IRQ_STREAK: AtomicU32 = AtomicU32::new(0);
+static TLMM_SUMMARY_MASKED: AtomicBool = AtomicBool::new(false);
+static SE6_RECOVERY_COUNT: AtomicU32 = AtomicU32::new(0);
+static TOUCH_IRQ_REGISTERED: AtomicBool = AtomicBool::new(false);
 
 // SM7150 GCC Clock Controller base (`0x0010_0000`..`0x0016_0000` mapped in TTBR1)
 pub const SM7150_GCC_BASE: usize = 0x0010_0000;
@@ -237,6 +247,68 @@ pub fn pack_fifo_word_le(chunk: &[u8]) -> u32 {
     u32::from_le_bytes(b)
 }
 
+/// Pure helper: compute GENI SE clock source frequency (kHz) from DFSR/RCGR register value.
+#[inline]
+pub const fn compute_se_khz_from_rcg(rcg: u32) -> u32 {
+    let src_sel = (rcg >> 8) & 0x7;
+    let parent_khz = match src_sel {
+        0 => 19_200,
+        1 => 600_000,
+        6 => 300_000,
+        _ => 19_200,
+    };
+    let hid_div = rcg & 0x1F;
+    if hid_div <= 1 {
+        parent_khz
+    } else {
+        (parent_khz * 2) / (hid_div + 1)
+    }
+}
+
+/// Pure helper: select safe GENI clock index & SER divider keeping SCLK <= `max_sclk_khz`
+/// across both DFSR-enabled and non-DFSR (`GCC_WRAP1_S0_CFG_RCGR`) configurations.
+pub const fn select_safe_clk_cfg_with_rcgr(
+    dfsr_enabled: bool,
+    perf_regs: &[u32; 8],
+    cfg_rcgr: u32,
+    max_sclk_khz: u32,
+) -> (u32, u32) {
+    let cap_khz = if max_sclk_khz == 0 { 2_400 } else { max_sclk_khz };
+    let (sel_idx, se_khz) = if dfsr_enabled {
+        let mut tcxo_idx: Option<usize> = None;
+        let mut best_idx = 0usize;
+        let mut best_khz = u32::MAX;
+        let mut idx = 0usize;
+        while idx < 8 {
+            let reg = perf_regs[idx];
+            if ((reg >> 8) & 0x7) == 0 && tcxo_idx.is_none() {
+                tcxo_idx = Some(idx);
+            }
+            let k = compute_se_khz_from_rcg(reg);
+            if k < best_khz {
+                best_khz = k;
+                best_idx = idx;
+            }
+            idx += 1;
+        }
+        if let Some(ti) = tcxo_idx {
+            (ti as u32, compute_se_khz_from_rcg(perf_regs[ti]))
+        } else {
+            (best_idx as u32, best_khz)
+        }
+    } else {
+        (0, compute_se_khz_from_rcg(cfg_rcgr))
+    };
+
+    let mut div = se_khz.saturating_add(cap_khz.saturating_sub(1)) / cap_khz;
+    if div < 1 {
+        div = 1;
+    } else if div > 0xFFF {
+        div = 0xFFF;
+    }
+    (sel_idx, div)
+}
+
 /// Pure helper: select conservative DFSR index (prefer TCXO `src_sel == 0`) & SER divider.
 pub const fn select_conservative_clk_cfg(dfsr_enabled: bool, perf_regs: &[u32; 8]) -> (u32, u32) {
     if dfsr_enabled {
@@ -256,6 +328,24 @@ pub const fn select_conservative_clk_cfg(dfsr_enabled: bool, perf_regs: &[u32; 8
     }
 }
 
+/// Pure helper: extract up to 4 valid RX bytes from a 32-bit little-endian GENI RX FIFO word.
+#[inline]
+pub fn extract_fifo_rx_bytes(
+    word: u32,
+    is_final_word: bool,
+    last_valid: usize,
+    remaining: usize,
+) -> ([u8; 4], usize) {
+    let bytes = word.to_le_bytes();
+    let valid = if is_final_word && last_valid > 0 && last_valid < 4 {
+        last_valid
+    } else {
+        4
+    };
+    let take = core::cmp::min(valid, remaining);
+    (bytes, take)
+}
+
 /// Pure helper: compute nominal GENI SPI SCLK (kHz) from live DFSR/RCGR and `GENI_SER_M_CLK_CFG`.
 pub const fn compute_spi_sclk_khz(
     dfsr_cmd: u32,
@@ -264,19 +354,7 @@ pub const fn compute_spi_sclk_khz(
     ser_m_clk_cfg: u32,
 ) -> u32 {
     let rcg = if (dfsr_cmd & 1) != 0 { perf_dfsr_sel } else { cfg_rcgr };
-    let src_sel = (rcg >> 8) & 0x7;
-    let parent_khz = match src_sel {
-        0 => 19_200,
-        1 => 600_000,
-        6 => 300_000,
-        _ => 19_200,
-    };
-    let hid_div = rcg & 0x1F;
-    let se_khz = if hid_div <= 1 {
-        parent_khz
-    } else {
-        (parent_khz * 2) / (hid_div + 1)
-    };
+    let se_khz = compute_se_khz_from_rcg(rcg);
     let ser_div = (ser_m_clk_cfg >> 4) & 0xFFF;
     let eff_div = if ser_div == 0 { 1 } else { ser_div };
     se_khz / eff_div
@@ -378,22 +456,146 @@ pub fn configure_touch_and_spi_pins() {
         mmio_write(rst_io_addr, 1 << 1); // OUT = 1
         mmio_write(rst_ctl_addr, (1 << 9) | (3 << 6) | 3); // OE=1, drv=8mA(3), pull=UP(3), func=0
 
-        // Configure INT (GPIO 9) as input with pull-up, RAW_STATUS_ENABLE (bit 4), and restored SP-80C-3 dual-edge latch (`0x7F`)
+        // Configure INT (GPIO 9) as input with pull-up, RAW_STATUS_ENABLE (bit 4), and falling-edge latch
         let int_ctl_addr = TLMM_NORTH_BASE + GPIO_TP_INT * 0x1000;
         mmio_write(int_ctl_addr, (3 << 6) | 3); // OE=0, drv=8mA(3), pull=UP(3), func=0
-        // target=kpss(3)<<5, raw_status_en=1<<4, detect=dual-edge(3)<<2 (SP-80C-3 baseline), polarity=1<<1, enable=1
-        mmio_write(int_ctl_addr + 0x8, (3 << 5) | (1 << 4) | (3 << 2) | (1 << 1) | 1);
+        // target=kpss(3)<<5, raw_status_en=1<<4, detect=falling-edge(2)<<2, polarity=0<<1, enable=1
+        mmio_write(int_ctl_addr + 0x8, (3 << 5) | (1 << 4) | (2 << 2) | 1);
         // Qualcomm SM7150 TLMM INTR_STATUS clears bit 0 when written 0 (`val &= ~BIT(0)` per msm_gpio_irq_ack)
         let intr_st = mmio_read(int_ctl_addr + 0xC);
         mmio_write(int_ctl_addr + 0xC, intr_st & !1);
+        GPIO9_IRQ_PENDING.store(false, Ordering::Release);
+        TLMM_NON_TOUCH_IRQ_STREAK.store(0, Ordering::Release);
         core::arch::asm!("dsb sy", "isb", options(nostack));
     }
 }
 
-/// Read TP_INT (GPIO 9) level + edge status: returns `true` if INT is low OR edge-latched.
+/// Lock-free GICv3 SPI handler for TLMM summary (`INTID 240`, SPI 208) servicing `GPIO 9` (`TP_INT`).
+/// Includes an automatic storm guard so unrelated bootloader-enabled TLMM pins never lock Core 0.
+#[cfg(all(not(test), target_arch = "aarch64"))]
+fn handle_tlmm_touch_spi_irq(_intid: u32) {
+    unsafe {
+        let io_addr = TLMM_NORTH_BASE + GPIO_TP_INT * 0x1000 + 0x4;
+        let intr_st_addr = TLMM_NORTH_BASE + GPIO_TP_INT * 0x1000 + 0xC;
+        let intr_st = mmio_read(intr_st_addr);
+        let level_low = (mmio_read(io_addr) & 1) == 0;
+        let edge = (intr_st & 1) != 0;
+        if edge {
+            mmio_write(intr_st_addr, intr_st & !1);
+            core::arch::asm!("dsb sy", options(nostack));
+        }
+        if edge || level_low {
+            TLMM_NON_TOUCH_IRQ_STREAK.store(0, Ordering::Release);
+            GPIO9_IRQ_PENDING.store(true, Ordering::Release);
+            GPIO9_IRQ_COUNT.fetch_add(1, Ordering::Relaxed);
+        } else {
+            let streak = TLMM_NON_TOUCH_IRQ_STREAK.fetch_add(1, Ordering::Relaxed).saturating_add(1);
+            if streak >= 8 {
+                // Another TLMM pin is holding summary IRQ active; mask summary IRQ cleanly and use polling.
+                crate::drivers::gicv3::disable_irq_lockfree(HANOIP_TLMM_SUMMARY_INTID);
+                TLMM_SUMMARY_MASKED.store(true, Ordering::Release);
+                TOUCH_IRQ_REGISTERED.store(false, Ordering::Release);
+            }
+        }
+    }
+}
+
+/// Register the TLMM summary SPI handler (`INTID 240`) with GICv3 when active.
+pub fn register_touch_irq_handler() -> bool {
+    #[cfg(all(not(test), target_arch = "aarch64"))]
+    {
+        if TOUCH_IRQ_REGISTERED.load(Ordering::Acquire) {
+            return true;
+        }
+        TLMM_SUMMARY_MASKED.store(false, Ordering::Release);
+        TLMM_NON_TOUCH_IRQ_STREAK.store(0, Ordering::Release);
+        if crate::drivers::gicv3::register_spi_handler(
+            HANOIP_TLMM_SUMMARY_INTID,
+            true,
+            handle_tlmm_touch_spi_irq,
+        )
+        .is_ok()
+        {
+            TOUCH_IRQ_REGISTERED.store(true, Ordering::Release);
+            return true;
+        }
+    }
+    false
+}
+
+/// Unregister TLMM touch interrupt handler from GICv3 cleanly.
+pub fn unregister_touch_irq_handler() {
+    #[cfg(all(not(test), target_arch = "aarch64"))]
+    {
+        if TOUCH_IRQ_REGISTERED.swap(false, Ordering::AcqRel) {
+            crate::drivers::gicv3::unregister_spi_handler(HANOIP_TLMM_SUMMARY_INTID);
+        }
+    }
+    GPIO9_IRQ_PENDING.store(false, Ordering::Release);
+}
+
+#[inline]
+pub fn get_touch_irq_latch_count() -> u32 {
+    GPIO9_IRQ_COUNT.load(Ordering::Relaxed)
+}
+
+#[inline]
+pub fn is_touch_irq_registered() -> bool {
+    TOUCH_IRQ_REGISTERED.load(Ordering::Acquire)
+}
+
+#[inline]
+pub fn is_tlmm_summary_irq_masked() -> bool {
+    TLMM_SUMMARY_MASKED.load(Ordering::Acquire)
+}
+
+#[inline]
+pub fn get_touch_bus_recovery_count() -> u32 {
+    SE6_RECOVERY_COUNT.load(Ordering::Relaxed)
+}
+
+/// Non-destructively inspect `(irq_latched, level_low, tlmm_edge)` without clearing pending state.
+pub fn peek_touch_int_pending_detailed() -> (bool, bool, bool) {
+    #[cfg(all(not(test), target_arch = "aarch64"))]
+    unsafe {
+        let io_addr = TLMM_NORTH_BASE + GPIO_TP_INT * 0x1000 + 0x4;
+        let intr_st_addr = TLMM_NORTH_BASE + GPIO_TP_INT * 0x1000 + 0xC;
+        let irq_latched = GPIO9_IRQ_PENDING.load(Ordering::Acquire);
+        let level_low = (mmio_read(io_addr) & 1) == 0;
+        let edge = (mmio_read(intr_st_addr) & 1) != 0;
+        (irq_latched, level_low, edge)
+    }
+    #[cfg(any(test, not(target_arch = "aarch64")))]
+    {
+        (false, false, false)
+    }
+}
+
+/// Explicitly clear software IRQ latch and TLMM `INTR_STATUS` edge after an SPI read attempt.
+pub fn ack_touch_int_processed() {
+    GPIO9_IRQ_PENDING.store(false, Ordering::Release);
+    #[cfg(all(not(test), target_arch = "aarch64"))]
+    unsafe {
+        let intr_st_addr = TLMM_NORTH_BASE + GPIO_TP_INT * 0x1000 + 0xC;
+        let intr_st = mmio_read(intr_st_addr);
+        if (intr_st & 1) != 0 {
+            mmio_write(intr_st_addr, intr_st & !1);
+            core::arch::asm!("dsb sy", options(nostack));
+        }
+    }
+}
+
+/// Non-destructively check whether `TP_INT` (`GPIO 9`) is pending via IRQ latch or active-low level.
+pub fn peek_touch_int_pending() -> bool {
+    let (irq_latched, level_low, edge) = peek_touch_int_pending_detailed();
+    irq_latched || level_low || edge
+}
+
+/// Read TP_INT (GPIO 9) level + GICv3/TLMM edge latch: returns `true` if INT is low OR edge-latched.
 pub fn poll_touch_int_asserted() -> bool {
     #[cfg(all(not(test), target_arch = "aarch64"))]
     unsafe {
+        let irq_latched = GPIO9_IRQ_PENDING.swap(false, Ordering::AcqRel);
         let io_addr = TLMM_NORTH_BASE + GPIO_TP_INT * 0x1000 + 0x4;
         let intr_st_addr = TLMM_NORTH_BASE + GPIO_TP_INT * 0x1000 + 0xC;
         let level_low = (mmio_read(io_addr) & 1) == 0;
@@ -404,7 +606,7 @@ pub fn poll_touch_int_asserted() -> bool {
             mmio_write(intr_st_addr, intr_st & !1);
             core::arch::asm!("dsb sy", options(nostack));
         }
-        level_low || edge
+        irq_latched || level_low || edge
     }
     #[cfg(any(test, not(target_arch = "aarch64")))]
     {
@@ -418,6 +620,19 @@ pub fn read_touch_int_raw() -> u8 {
     unsafe {
         let io_addr = TLMM_NORTH_BASE + GPIO_TP_INT * 0x1000 + 0x4;
         (mmio_read(io_addr) & 1) as u8
+    }
+    #[cfg(any(test, not(target_arch = "aarch64")))]
+    {
+        1
+    }
+}
+
+/// Read raw GPIO 8 (`TP_RST`) output latch bit (`0` = low, `1` = high).
+pub fn read_tp_reset_out_raw() -> u8 {
+    #[cfg(all(not(test), target_arch = "aarch64"))]
+    unsafe {
+        let rst_io_addr = TLMM_NORTH_BASE + GPIO_TP_RST * 0x1000 + 0x4;
+        ((mmio_read(rst_io_addr) >> 1) & 1) as u8
     }
     #[cfg(any(test, not(target_arch = "aarch64")))]
     {
@@ -588,12 +803,13 @@ pub fn init_qupv3_se6_spi() -> GeniSpiDiagnostics {
         mmio_write(se + SE_GENI_BYTE_GRAN, gran);
         mmio_write(se + SE_SPI_WORD_LEN, compute_spi_word_len_reg(8));
 
-        // 7. Set conservative SPI clock (~2.4 MHz on TCXO)
+        // 7. Set conservative SPI clock (<= 2.4 MHz across DFSR and non-DFSR CFG_RCGR)
         let mut perf = [0u32; 8];
         for i in 0..8 {
             perf[i] = mmio_read(GCC_WRAP1_S0_PERF_DFSR0 + i * 4);
         }
-        let (clk_sel, clk_div) = select_conservative_clk_cfg((diag.dfsr_cmd & 1) != 0, &perf);
+        let (clk_sel, clk_div) =
+            select_safe_clk_cfg_with_rcgr((diag.dfsr_cmd & 1) != 0, &perf, diag.cfg_rcgr, 2_400);
         diag.clk_sel_used = clk_sel;
         diag.clk_div_used = clk_div;
         diag.perf_dfsr_sel = perf[(clk_sel as usize) & 0x7];
@@ -615,6 +831,38 @@ pub fn init_qupv3_se6_spi() -> GeniSpiDiagnostics {
     diag
 }
 
+/// Attempt bounded recovery of a wedged GENI SE6 SPI sequencer/FIFO without blocking.
+pub fn recover_se6_bus() -> bool {
+    SE6_RECOVERY_COUNT.fetch_add(1, Ordering::Relaxed);
+    #[cfg(all(not(test), target_arch = "aarch64"))]
+    unsafe {
+        if !SE6_READY.load(Ordering::Acquire) {
+            return init_qupv3_se6_spi().status == SpiInitStatus::Ready;
+        }
+        let se = QUPV3_SE6_SPI_BASE;
+        if (mmio_read(se + SE_GENI_STATUS) & M_CMD_ACTIVE) != 0 {
+            mmio_write(se + SE_GENI_M_CMD_CTRL_REG, 1 << 1); // M_GENI_CMD_ABORT
+            delay_us(500);
+            if (mmio_read(se + SE_GENI_STATUS) & M_CMD_ACTIVE) != 0 {
+                mmio_write(se + SE_GENI_M_CMD_CTRL_REG, 1 << 0); // M_GENI_CMD_CANCEL fallback
+                delay_us(500);
+            }
+        }
+        mmio_write(se + SE_GENI_M_IRQ_CLEAR, 0xFFFF_FFFF);
+        let rx_st = mmio_read(se + SE_GENI_RX_FIFO_STATUS);
+        let words = (rx_st & RX_FIFO_WC_MASK) as usize;
+        for _ in 0..core::cmp::min(words, 64) {
+            let _ = mmio_read(se + SE_GENI_RX_FIFO0);
+        }
+        core::arch::asm!("dsb sy", "isb", options(nostack));
+        (mmio_read(se + SE_GENI_STATUS) & M_CMD_ACTIVE) == 0
+    }
+    #[cfg(any(test, not(target_arch = "aarch64")))]
+    {
+        false
+    }
+}
+
 /// Execute synchronous polled GENI FIFO SPI transfer (`SPI_WRITE` when `rx_buf` is `None`,
 /// `SPI_TX_ONLY | SPI_RX_ONLY` full-duplex when `rx_buf` is `Some`).
 pub fn spi_transfer_fifo(tx_buf: &[u8], mut rx_buf: Option<&mut [u8]>) -> Result<(), GeniSpiError> {
@@ -633,7 +881,7 @@ pub fn spi_transfer_fifo(tx_buf: &[u8], mut rx_buf: Option<&mut [u8]>) -> Result
     #[cfg(all(not(test), target_arch = "aarch64"))]
     unsafe {
         let se = QUPV3_SE6_SPI_BASE;
-        if (mmio_read(se + SE_GENI_STATUS) & M_CMD_ACTIVE) != 0 {
+        if (mmio_read(se + SE_GENI_STATUS) & M_CMD_ACTIVE) != 0 && !recover_se6_bus() {
             return Err(GeniSpiError::Busy);
         }
 
@@ -705,13 +953,12 @@ pub fn spi_transfer_fifo(tx_buf: &[u8], mut rx_buf: Option<&mut [u8]>) -> Result
                 let mut w_idx = 0usize;
                 while w_idx < words && rx_off < rx.len() {
                     let word = mmio_read(se + SE_GENI_RX_FIFO0);
-                    let bytes = word.to_le_bytes();
-                    let valid = if w_idx + 1 == words && rx_last && last_valid > 0 && last_valid < 4 {
-                        last_valid
-                    } else {
-                        4
-                    };
-                    let take = core::cmp::min(valid, rx.len() - rx_off);
+                    let (bytes, take) = extract_fifo_rx_bytes(
+                        word,
+                        w_idx + 1 == words && rx_last,
+                        last_valid,
+                        rx.len() - rx_off,
+                    );
                     rx[rx_off..rx_off + take].copy_from_slice(&bytes[..take]);
                     rx_off += take;
                     w_idx += 1;
@@ -752,6 +999,28 @@ pub fn spi_transfer_fifo(tx_buf: &[u8], mut rx_buf: Option<&mut [u8]>) -> Result
 
             if (observed_irq & M_CMD_DONE) != 0 {
                 cmd_done = true;
+                // Drain any final RX FIFO word flushed simultaneously with M_CMD_DONE.
+                if let Some(ref mut rx) = rx_buf {
+                    if rx_off < rx.len() {
+                        let rx_st = mmio_read(se + SE_GENI_RX_FIFO_STATUS);
+                        let words = (rx_st & RX_FIFO_WC_MASK) as usize;
+                        let rx_last = (rx_st & RX_LAST_BIT) != 0;
+                        let last_valid = ((rx_st >> RX_LAST_VALID_SHIFT) & 0x7) as usize;
+                        let mut w_idx = 0usize;
+                        while w_idx < words && rx_off < rx.len() {
+                            let word = mmio_read(se + SE_GENI_RX_FIFO0);
+                            let (bytes, take) = extract_fifo_rx_bytes(
+                                word,
+                                w_idx + 1 == words && rx_last,
+                                last_valid,
+                                rx.len() - rx_off,
+                            );
+                            rx[rx_off..rx_off + take].copy_from_slice(&bytes[..take]);
+                            rx_off += take;
+                            w_idx += 1;
+                        }
+                    }
+                }
             }
 
             let rx_satisfied = match rx_buf {

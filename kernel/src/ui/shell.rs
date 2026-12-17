@@ -8,14 +8,14 @@ use crate::ui::a11y::{build_semantic_tree, SemanticTree};
 use crate::ui::components::{
     draw_confirm_modal, draw_navigation_bar, draw_pill_badge, draw_pointer_reticle,
     draw_rounded_ring, draw_status_bar, draw_string_aa, draw_string_centered_aa,
-    fill_rounded_rect, mix_rgb, ButtonRole, PixelSurface,
+    fill_rounded_rect, format_u64_buf, mix_rgb, ButtonRole, PixelSurface, StatusBarData,
 };
 use crate::ui::font::{draw_icon, IconKind};
 use crate::ui::settings_store::ConsentScope;
 pub use crate::ui::settings_store::ShellReticleMode;
 use crate::ui::tokens::{
     ThemePalette, HANOIP_HEIGHT, HANOIP_WIDTH, MAIN_CANVAS_Y, NAV_BAR_H, NAV_BAR_Y, RADIUS_M,
-    SCREEN_MARGIN_X,
+    SCREEN_MARGIN_X, STATUS_BAR_H,
 };
 
 mod actions;
@@ -154,6 +154,7 @@ struct TransitionSurface<'a, S: PixelSurface + ?Sized> {
     alpha_permille: u32,
     bg: u32,
     is_identity: bool,
+    is_translation: bool,
 }
 
 impl<'a, S: PixelSurface + ?Sized> TransitionSurface<'a, S> {
@@ -164,11 +165,12 @@ impl<'a, S: PixelSurface + ?Sized> TransitionSurface<'a, S> {
             off_x = 0;
             off_y = 0;
         }
-        if ui.screen == ShellScreen::Settings && ui.settings_scroll_y != 0 {
-            off_y = off_y.saturating_sub(ui.settings_scroll_y);
+        let active_scroll = ui.current_scroll_y();
+        if active_scroll != 0 {
+            off_y = off_y.saturating_sub(active_scroll);
         }
-        let is_identity =
-            scale_permille == 1000 && off_x == 0 && off_y == 0 && alpha_permille >= 995;
+        let is_translation = scale_permille == 1000 && alpha_permille >= 995;
+        let is_identity = is_translation && off_x == 0 && off_y == 0;
         Self {
             inner,
             scale_permille,
@@ -177,14 +179,16 @@ impl<'a, S: PixelSurface + ?Sized> TransitionSurface<'a, S> {
             alpha_permille,
             bg,
             is_identity,
+            is_translation,
         }
     }
 
     #[inline]
     fn map_rect(&self, x: usize, y: usize, w: usize, h: usize) -> Option<(usize, usize, usize, usize)> {
         let sc = self.scale_permille as i32;
-        let x0 = 540 + (((x as i32 - 540) * sc) / 1000) + self.off_x;
-        let y0 = 148 + (((y as i32 - 148) * sc) / 1000) + self.off_y;
+        let cy = ((MAIN_CANVAS_Y + NAV_BAR_Y) / 2) as i32;
+        let x0 = (HANOIP_WIDTH as i32 / 2) + (((x as i32 - (HANOIP_WIDTH as i32 / 2)) * sc) / 1000) + self.off_x;
+        let y0 = cy + (((y as i32 - cy) * sc) / 1000) + self.off_y;
         let mw = (((w as i32) * sc) / 1000).max(if w > 0 { 1 } else { 0 });
         let mh = (((h as i32) * sc) / 1000).max(if h > 0 { 1 } else { 0 });
         let cx0 = x0.clamp(0, HANOIP_WIDTH as i32);
@@ -219,7 +223,31 @@ impl<'a, S: PixelSurface + ?Sized> PixelSurface for TransitionSurface<'a, S> {
 
     fn fill_rect(&mut self, x: usize, y: usize, w: usize, h: usize, color: u32) {
         if self.is_identity {
-            self.inner.fill_rect(x, y, w, h, color);
+            let x0 = x.min(HANOIP_WIDTH);
+            let y0 = y.max(MAIN_CANVAS_Y).min(NAV_BAR_Y);
+            let x1 = x.saturating_add(w).min(HANOIP_WIDTH);
+            let y1 = y.saturating_add(h).min(NAV_BAR_Y);
+            if x0 < x1 && y0 < y1 {
+                self.inner.fill_rect(x0, y0, x1 - x0, y1 - y0, color);
+            }
+            return;
+        }
+        if self.is_translation {
+            let x0 = x as i32 + self.off_x;
+            let y0 = y as i32 + self.off_y;
+            let cx0 = x0.clamp(0, HANOIP_WIDTH as i32);
+            let cy0 = y0.clamp(MAIN_CANVAS_Y as i32, NAV_BAR_Y as i32);
+            let cx1 = x0.saturating_add(w as i32).clamp(0, HANOIP_WIDTH as i32);
+            let cy1 = y0.saturating_add(h as i32).clamp(MAIN_CANVAS_Y as i32, NAV_BAR_Y as i32);
+            if cx0 < cx1 && cy0 < cy1 {
+                self.inner.fill_rect(
+                    cx0 as usize,
+                    cy0 as usize,
+                    (cx1 - cx0) as usize,
+                    (cy1 - cy0) as usize,
+                    color,
+                );
+            }
             return;
         }
         if let Some((mx, my, mw, mh)) = self.map_rect(x, y, w, h) {
@@ -229,12 +257,23 @@ impl<'a, S: PixelSurface + ?Sized> PixelSurface for TransitionSurface<'a, S> {
 
     fn draw_char(&mut self, x: usize, y: usize, c: u8, color: u32, scale: usize) {
         if self.is_identity {
-            self.inner.draw_char(x, y, c, color, scale);
+            if x < HANOIP_WIDTH && y >= MAIN_CANVAS_Y && y.saturating_add(16 * scale) <= NAV_BAR_Y {
+                self.inner.draw_char(x, y, c, color, scale);
+            }
+            return;
+        }
+        if self.is_translation {
+            let mx = x as i32 + self.off_x;
+            let my = y as i32 + self.off_y;
+            if mx >= 0 && my >= MAIN_CANVAS_Y as i32 && (my as usize) + 16 * scale <= NAV_BAR_Y {
+                self.inner.draw_char(mx as usize, my as usize, c, color, scale);
+            }
             return;
         }
         let sc = self.scale_permille as i32;
-        let mx = 540 + (((x as i32 - 540) * sc) / 1000) + self.off_x;
-        let my = 148 + (((y as i32 - 148) * sc) / 1000) + self.off_y;
+        let cy = ((MAIN_CANVAS_Y + NAV_BAR_Y) / 2) as i32;
+        let mx = (HANOIP_WIDTH as i32 / 2) + (((x as i32 - (HANOIP_WIDTH as i32 / 2)) * sc) / 1000) + self.off_x;
+        let my = cy + (((y as i32 - cy) * sc) / 1000) + self.off_y;
         if mx >= 0 && my >= MAIN_CANVAS_Y as i32 && (my as usize) + 16 * scale <= NAV_BAR_Y {
             self.inner.draw_char(mx as usize, my as usize, c, self.blend(color), scale);
         }
@@ -242,18 +281,46 @@ impl<'a, S: PixelSurface + ?Sized> PixelSurface for TransitionSurface<'a, S> {
 
     fn blit_row(&mut self, x: usize, y: usize, row: &[u32]) {
         if self.is_identity {
-            self.inner.blit_row(x, y, row);
+            if !row.is_empty() && y >= MAIN_CANVAS_Y && y < NAV_BAR_Y && x < HANOIP_WIDTH {
+                let len = row.len().min(HANOIP_WIDTH - x);
+                if len > 0 {
+                    self.inner.blit_row(x, y, &row[..len]);
+                }
+            }
             return;
         }
         if row.is_empty() {
             return;
         }
+        if self.is_translation {
+            let my = y as i32 + self.off_y;
+            if my < MAIN_CANVAS_Y as i32 || my >= NAV_BAR_Y as i32 {
+                return;
+            }
+            let mx = x as i32 + self.off_x;
+            let x_end = mx.saturating_add(row.len() as i32);
+            if x_end <= 0 || mx >= HANOIP_WIDTH as i32 {
+                return;
+            }
+            let start = if mx < 0 { (-mx) as usize } else { 0 };
+            let dx = mx.max(0) as usize;
+            let avail = HANOIP_WIDTH.saturating_sub(dx);
+            let len = row.len().saturating_sub(start).min(avail);
+            if len > 0 {
+                self.inner.blit_row(dx, my as usize, &row[start..start + len]);
+            }
+            return;
+        }
         let sc = self.scale_permille as i32;
-        let mx = 540 + (((x as i32 - 540) * sc) / 1000) + self.off_x;
-        let my = 148 + (((y as i32 - 148) * sc) / 1000) + self.off_y;
+        let cy = ((MAIN_CANVAS_Y + NAV_BAR_Y) / 2) as i32;
+        let mx = (HANOIP_WIDTH as i32 / 2) + (((x as i32 - (HANOIP_WIDTH as i32 / 2)) * sc) / 1000) + self.off_x;
+        let my = cy + (((y as i32 - cy) * sc) / 1000) + self.off_y;
         if my < MAIN_CANVAS_Y as i32 || my >= NAV_BAR_Y as i32 || mx >= HANOIP_WIDTH as i32 {
             return;
         }
+        let mut out = [0u32; HANOIP_WIDTH];
+        let mut min_x = HANOIP_WIDTH;
+        let mut max_x = 0usize;
         let mut i = 0usize;
         while i < row.len() {
             let col = row[i];
@@ -264,11 +331,16 @@ impl<'a, S: PixelSurface + ?Sized> PixelSurface for TransitionSurface<'a, S> {
             }
             let rx = mx + ((st as i32 * sc) / 1000);
             let rw = (((i - st) as i32 * sc) / 1000).max(1);
-            let cx0 = rx.clamp(0, HANOIP_WIDTH as i32);
-            let cx1 = (rx + rw).clamp(0, HANOIP_WIDTH as i32);
+            let cx0 = rx.clamp(0, HANOIP_WIDTH as i32) as usize;
+            let cx1 = (rx + rw).clamp(0, HANOIP_WIDTH as i32) as usize;
             if cx0 < cx1 {
-                self.inner.fill_rect(cx0 as usize, my as usize, (cx1 - cx0) as usize, 1, self.blend(col));
+                out[cx0..cx1].fill(self.blend(col));
+                min_x = min_x.min(cx0);
+                max_x = max_x.max(cx1);
             }
+        }
+        if min_x < max_x {
+            self.inner.blit_row(min_x, my as usize, &out[min_x..max_x]);
         }
     }
 
@@ -277,7 +349,61 @@ impl<'a, S: PixelSurface + ?Sized> PixelSurface for TransitionSurface<'a, S> {
     }
 
     fn is_clipped(&self) -> bool {
-        self.inner.is_clipped()
+        self.inner.is_clipped() || !self.is_identity
+    }
+
+    fn clip_rect(&self) -> Option<(usize, usize, usize, usize)> {
+        if self.is_identity {
+            self.inner.clip_rect()
+        } else if self.is_translation {
+            let (mut vx0, mut vy0, mut vx1, mut vy1) = match self.inner.clip_rect() {
+                Some((cx, cy, cw, ch)) => (
+                    cx,
+                    cy.max(MAIN_CANVAS_Y),
+                    cx.saturating_add(cw).min(HANOIP_WIDTH),
+                    cy.saturating_add(ch).min(NAV_BAR_Y),
+                ),
+                None => (0, MAIN_CANVAS_Y, HANOIP_WIDTH, NAV_BAR_Y),
+            };
+            if vx0 >= vx1 || vy0 >= vy1 {
+                return Some((0, 0, 0, 0));
+            }
+            let ux0 = (vx0 as i32 - self.off_x).max(0) as usize;
+            let uy0 = (vy0 as i32 - self.off_y).max(0) as usize;
+            let ux1 = (vx1 as i32 - self.off_x).max(0) as usize;
+            let uy1 = (vy1 as i32 - self.off_y).max(0) as usize;
+            let _ = (&mut vx0, &mut vy0, &mut vx1, &mut vy1);
+            if ux0 >= ux1 || uy0 >= uy1 {
+                Some((0, 0, 0, 0))
+            } else {
+                Some((ux0, uy0, ux1 - ux0, uy1 - uy0))
+            }
+        } else {
+            match self.inner.clip_rect() {
+                Some((cx, cy, cw, ch)) => {
+                    let vx0 = cx as i32;
+                    let vy0 = cy.max(MAIN_CANVAS_Y) as i32;
+                    let vx1 = cx.saturating_add(cw).min(HANOIP_WIDTH) as i32;
+                    let vy1 = cy.saturating_add(ch).min(NAV_BAR_Y) as i32;
+                    if vx0 >= vx1 || vy0 >= vy1 {
+                        return Some((0, 0, 0, 0));
+                    }
+                    let sc = (self.scale_permille as i32).max(1);
+                    let cx_mid = (HANOIP_WIDTH / 2) as i32;
+                    let cy_mid = ((MAIN_CANVAS_Y + NAV_BAR_Y) / 2) as i32;
+                    let ux0 = (cx_mid + (((vx0 - self.off_x - cx_mid) * 1000) / sc) - 2).max(0) as usize;
+                    let uy0 = (cy_mid + (((vy0 - self.off_y - cy_mid) * 1000) / sc) - 2).max(0) as usize;
+                    let ux1 = (cx_mid + (((vx1 - self.off_x - cx_mid) * 1000 + sc - 1) / sc) + 2).max(0) as usize;
+                    let uy1 = (cy_mid + (((vy1 - self.off_y - cy_mid) * 1000 + sc - 1) / sc) + 2).max(0) as usize;
+                    if ux0 >= ux1 || uy0 >= uy1 {
+                        Some((0, 0, 0, 0))
+                    } else {
+                        Some((ux0, uy0, ux1 - ux0, uy1 - uy0))
+                    }
+                }
+                None => None,
+            }
+        }
     }
 }
 
@@ -288,30 +414,43 @@ pub fn render_shell_frame<S: PixelSurface + ?Sized>(
     snap: &SystemSnapshot,
 ) {
     let pal = ui.settings.effective_palette();
-    surf.fill_rect(0, 0, HANOIP_WIDTH, HANOIP_HEIGHT, pal.base0);
+    let clip = surf.clip_rect();
+    if let Some((cx, cy, cw, ch)) = clip {
+        surf.fill_rect(cx, cy, cw, ch, pal.base0);
+    } else if ui.screen == ShellScreen::DisplayTest
+        && ui.current_scroll_y() == 0
+        && {
+            let (sc, ox, oy, a) = ui.motion.container_transform();
+            sc == 1000 && ox == 0 && oy == 0 && a >= 995
+        }
+    {
+        surf.fill_rect(0, 0, HANOIP_WIDTH, MAIN_CANVAS_Y, pal.base0);
+        surf.fill_rect(0, NAV_BAR_Y, HANOIP_WIDTH, HANOIP_HEIGHT.saturating_sub(NAV_BAR_Y), pal.base0);
+    } else {
+        surf.fill_rect(0, 0, HANOIP_WIDTH, HANOIP_HEIGHT, pal.base0);
+    }
 
-    render_status_only(surf, ui, snap);
+    if crate::ui::components::clip_overlaps(clip, 0, 0, HANOIP_WIDTH, MAIN_CANVAS_Y) {
+        render_status_only(surf, ui, snap);
+    }
     let targets = layout_targets(ui);
     let t_slice = targets.slice();
-    let body_targets = if ui.screen == ShellScreen::Settings && ui.settings_scroll_y != 0 {
+    let body_targets = if ui.current_scroll_y() != 0 {
         Some(layout_targets_unscrolled(ui))
     } else {
         None
     };
     let bt_slice = body_targets.as_ref().map_or(t_slice, |b| b.slice());
 
-    if !matches!(
-        ui.screen,
-        ShellScreen::Home | ShellScreen::AppLauncher | ShellScreen::Settings
-    ) {
-        let phase = ((ui.last_mono_ms.max(snap.monotonic_ms) / 24) % 1000) as u32;
-        crate::ui::surfaces::capture_and_blur_quarter_backdrop(
-            surf,
-            &pal,
-            ui.current_local_hour(),
-            phase,
-            &[(0, crate::ui::surfaces::BACKDROP_H)],
-        );
+    let (tc_sc, tc_ox, tc_oy, tc_a) = ui.motion.container_transform();
+    let tc_active = tc_sc != 1000 || tc_ox != 0 || tc_oy != 0 || tc_a < 995;
+    if clip.is_none()
+        && (!matches!(
+            ui.screen,
+            ShellScreen::Home | ShellScreen::AppLauncher | ShellScreen::Settings
+        ) || tc_active)
+    {
+        crate::ui::surfaces::ensure_solid_backdrop(pal.base0);
     }
 
     {
@@ -324,20 +463,20 @@ pub fn render_shell_frame<S: PixelSurface + ?Sized>(
             ShellScreen::Settings => render_settings(&mut csurf, ui, snap, bt_slice, &pal),
             ShellScreen::Recents => render_recents(&mut csurf, ui, t_slice, &pal),
             ShellScreen::NotesApp => render_notes_app(&mut csurf, ui, t_slice, &pal),
-            ShellScreen::WhyExplorer => render_why_explorer(&mut csurf, ui, t_slice, &pal),
-            ShellScreen::AboutDevice => render_about(&mut csurf, ui, snap, t_slice, &pal),
-            ShellScreen::HardwareDiagnostics => render_diagnostics(&mut csurf, ui, snap, t_slice, &pal),
+            ShellScreen::WhyExplorer => render_why_explorer(&mut csurf, ui, bt_slice, &pal),
+            ShellScreen::AboutDevice => render_about(&mut csurf, ui, snap, bt_slice, &pal),
+            ShellScreen::HardwareDiagnostics => render_diagnostics(&mut csurf, ui, snap, bt_slice, &pal),
             ShellScreen::DisplayTest => render_display_test(&mut csurf, ui, snap, t_slice, &pal),
             ShellScreen::TouchTest => render_touch_test(&mut csurf, ui, t_slice, &pal),
             ShellScreen::ClockApp => render_clock_app(&mut csurf, ui, snap, t_slice, &pal),
             ShellScreen::CalculatorApp => render_calculator_app(&mut csurf, ui, t_slice, &pal),
             ShellScreen::CalendarApp => render_calendar_app(&mut csurf, ui, t_slice, &pal),
-            ShellScreen::ContactsApp => render_contacts_app(&mut csurf, ui, t_slice, &pal),
+            ShellScreen::ContactsApp => render_contacts_app(&mut csurf, ui, bt_slice, &pal),
             ShellScreen::Screenshots => render_screenshots(&mut csurf, ui, t_slice, &pal),
             ShellScreen::MusicApp => render_music_app(&mut csurf, ui, snap, t_slice, &pal),
             ShellScreen::PhoneApp => render_phone_app(&mut csurf, ui, snap, t_slice, &pal),
-            ShellScreen::MessagesApp => render_messages_app(&mut csurf, ui, snap, t_slice, &pal),
-            ShellScreen::StoreApp => render_store_app(&mut csurf, ui, snap, t_slice, &pal),
+            ShellScreen::MessagesApp => render_messages_app(&mut csurf, ui, snap, bt_slice, &pal),
+            ShellScreen::StoreApp => render_store_app(&mut csurf, ui, snap, bt_slice, &pal),
             ShellScreen::CameraApp => render_camera_app(&mut csurf, ui, snap, t_slice, &pal),
             ShellScreen::LockScreen => render_lock_screen(&mut csurf, ui, snap, t_slice, &pal),
             ShellScreen::PowerOptions => render_power_options(&mut csurf, ui, t_slice, &pal),
@@ -345,36 +484,38 @@ pub fn render_shell_frame<S: PixelSurface + ?Sized>(
         }
     }
 
-    if ui.screen == ShellScreen::LockScreen {
-        surf.fill_rect(0, NAV_BAR_Y, HANOIP_WIDTH, NAV_BAR_H, pal.nav_bar_bg);
-        fill_rounded_rect(surf, 390, NAV_BAR_Y + 26, 300, 10, 5, pal.text0);
-        draw_icon(surf, SCREEN_MARGIN_X + 32, NAV_BAR_Y + 54, 28, IconKind::Lock, pal.text1);
-        draw_string_centered_aa(
-            surf,
-            140,
-            NAV_BAR_Y + 56,
-            800,
-            44,
-            "Swipe up or tap Unlock",
-            pal.text1,
-            pal.nav_bar_bg,
-            2,
-        );
-    } else {
-        let captured_nav = match ui.captured_target_idx.and_then(|i| t_slice.get(i)).map(|t| t.action) {
-            Some(UiAction::NavBack) => Some(0),
-            Some(UiAction::NavHome) => Some(1),
-            Some(UiAction::ToggleLauncher) => Some(2),
-            _ => None,
-        };
-        draw_navigation_bar(
-            surf,
-            ui.nav_depth > 0 || ui.screen != ShellScreen::Home,
-            ui.screen == ShellScreen::Home,
-            ui.screen == ShellScreen::AppLauncher,
-            captured_nav,
-            &pal,
-        );
+    if crate::ui::components::clip_overlaps(clip, 0, NAV_BAR_Y, HANOIP_WIDTH, NAV_BAR_H) {
+        if ui.screen == ShellScreen::LockScreen {
+            surf.fill_rect(0, NAV_BAR_Y, HANOIP_WIDTH, NAV_BAR_H, pal.nav_bar_bg);
+            fill_rounded_rect(surf, 390, NAV_BAR_Y + 26, 300, 10, 5, pal.text0);
+            draw_icon(surf, SCREEN_MARGIN_X + 32, NAV_BAR_Y + 54, 28, IconKind::Lock, pal.text1);
+            draw_string_centered_aa(
+                surf,
+                140,
+                NAV_BAR_Y + 56,
+                800,
+                44,
+                "Swipe up or tap Unlock",
+                pal.text1,
+                pal.nav_bar_bg,
+                2,
+            );
+        } else {
+            let captured_nav = match ui.captured_target_idx.and_then(|i| t_slice.get(i)).map(|t| t.action) {
+                Some(UiAction::NavBack) => Some(0),
+                Some(UiAction::NavHome) => Some(1),
+                Some(UiAction::ToggleLauncher) => Some(2),
+                _ => None,
+            };
+            draw_navigation_bar(
+                surf,
+                ui.nav_depth > 0 || ui.screen != ShellScreen::Home,
+                ui.screen == ShellScreen::Home,
+                ui.screen == ShellScreen::AppLauncher,
+                captured_nav,
+                &pal,
+            );
+        }
     }
 
     if ui.screen == ShellScreen::DisplayTest {
@@ -437,6 +578,10 @@ pub fn render_shell_frame<S: PixelSurface + ?Sized>(
 
     render_motion_hud_overlay(surf, ui, &pal);
 
+    if ui.touch_debug_overlay {
+        render_touch_debug_overlay(surf, ui, t_slice, &pal);
+    }
+
     if ui.is_scope_enforced(ConsentScope::DisplayOverlay)
         && (ui.reticle_mode() == ShellReticleMode::Always || ui.pointer_down || ui.pointer_k58)
     {
@@ -451,6 +596,69 @@ pub fn render_shell_frame<S: PixelSurface + ?Sized>(
     }
 }
 
+pub fn derive_status_bar_data(ui: &IndosShellState, snap: &SystemSnapshot) -> StatusBarData {
+    use crate::ui::battery::BatteryChargingState;
+    use crate::ui::connectivity::{BtRadioPhase, WifiRadioPhase};
+    let wifi_connected =
+        matches!(ui.wifi.phase, WifiRadioPhase::Connected) || snap.wifi_dhcp_bound;
+    let wifi_on = wifi_connected
+        || ui.wifi.desired_enabled
+        || snap.wifi_power_on
+        || !matches!(
+            ui.wifi.phase,
+            WifiRadioPhase::Disabled | WifiRadioPhase::HardwareUnavailable | WifiRadioPhase::ErrorTimeout
+        );
+    let bt_connected = matches!(ui.bluetooth.phase, BtRadioPhase::Connected) || snap.bt_connected;
+    let bt_on = bt_connected
+        || ui.bluetooth.desired_enabled
+        || snap.bt_power_on
+        || !matches!(
+            ui.bluetooth.phase,
+            BtRadioPhase::Disabled | BtRadioPhase::HardwareUnavailable | BtRadioPhase::ErrorTimeout
+        );
+    let sim_present = snap.modem_sim_ready;
+    let signal_bars = if !sim_present {
+        0
+    } else if let Some(dbm) = snap.modem_signal_dbm {
+        if dbm > -85 {
+            4
+        } else if dbm > -95 {
+            3
+        } else if dbm > -105 {
+            2
+        } else {
+            1
+        }
+    } else if snap.modem_voice_online {
+        3
+    } else {
+        0
+    };
+    let rat_label = if !sim_present {
+        ""
+    } else if !snap.modem_rat_label.is_empty() {
+        snap.modem_rat_label
+    } else if snap.modem_voice_online {
+        "4G"
+    } else {
+        ""
+    };
+    let charging = matches!(
+        snap.battery.charging_state,
+        BatteryChargingState::Charging | BatteryChargingState::Full
+    ) || snap.battery.usb_present;
+    StatusBarData {
+        wifi_on,
+        wifi_connected,
+        bt_on,
+        bt_connected,
+        sim_present,
+        signal_bars,
+        rat_label,
+        charging,
+    }
+}
+
 pub fn render_status_only<S: PixelSurface + ?Sized>(
     surf: &mut S,
     ui: &IndosShellState,
@@ -458,6 +666,7 @@ pub fn render_status_only<S: PixelSurface + ?Sized>(
 ) {
     let pal = ui.settings.effective_palette();
     let (wall_epoch, _, wall_src) = ui.resolve_wall_time(snap);
+    let sb = derive_status_bar_data(ui, snap);
     draw_status_bar(
         surf,
         wall_epoch,
@@ -471,6 +680,7 @@ pub fn render_status_only<S: PixelSurface + ?Sized>(
         ui.notifications.dnd_enabled,
         ui.notifications.ais_mode,
         &snap.battery,
+        &sb,
         ui.location.enabled,
         &pal,
     );
@@ -550,4 +760,93 @@ fn render_motion_hud_overlay<S: PixelSurface + ?Sized>(
         let pct_s = core::str::from_utf8(&pb[..p]).unwrap_or("");
         draw_string_aa(surf, pill_x + 424, pill_y + 22, pct_s, fill_col, bg, 2);
     }
+}
+
+/// P0-2 Touch Debug Overlay: renders 12px curved-edge deadbands, clickable target hit-boxes,
+/// target centers, and live tap precision counters with zero heap allocation.
+fn render_touch_debug_overlay<S: PixelSurface + ?Sized>(
+    surf: &mut S,
+    ui: &IndosShellState,
+    targets: &[UiTarget],
+    pal: &ThemePalette,
+) {
+    let clip = surf.clip_rect();
+    let db = super::shell::types::CURVED_EDGE_DEADBAND_PX as usize;
+    if db > 0 && crate::ui::components::clip_overlaps(clip, 0, STATUS_BAR_H, db, HANOIP_HEIGHT - STATUS_BAR_H) {
+        surf.fill_rect(0, STATUS_BAR_H, db, HANOIP_HEIGHT - STATUS_BAR_H, pal.alert);
+    }
+    if db > 0
+        && crate::ui::components::clip_overlaps(
+            clip,
+            HANOIP_WIDTH - db,
+            STATUS_BAR_H,
+            db,
+            HANOIP_HEIGHT - STATUS_BAR_H,
+        )
+    {
+        surf.fill_rect(HANOIP_WIDTH - db, STATUS_BAR_H, db, HANOIP_HEIGHT - STATUS_BAR_H, pal.alert);
+    }
+
+    for tgt in targets {
+        let tx = tgt.x as usize;
+        let ty = tgt.y as usize;
+        let tw = tgt.w as usize;
+        let th = tgt.h as usize;
+        if !crate::ui::components::clip_overlaps(clip, tx, ty, tw, th) {
+            continue;
+        }
+        let col = if tgt.role == UiRole::CanvasSurface { pal.gold } else { pal.cyan };
+        draw_rounded_ring(surf, tx, ty, tw, th, 8, 2, col);
+        let cx = tx + tw / 2;
+        let cy = ty + th / 2;
+        if cx >= 6 && cx + 6 < HANOIP_WIDTH && cy >= 6 && cy + 6 < HANOIP_HEIGHT {
+            surf.fill_rect(cx - 5, cy, 11, 2, col);
+            surf.fill_rect(cx, cy - 5, 2, 11, col);
+        }
+    }
+
+    if ui.touch_dbg_total > 0 {
+        let lx = (ui.touch_dbg_last_x as usize).clamp(10, HANOIP_WIDTH - 11);
+        let ly = (ui.touch_dbg_last_y as usize).clamp(10, HANOIP_HEIGHT - 11);
+        if crate::ui::components::clip_overlaps(clip, lx - 10, ly - 10, 21, 21) {
+            let mark_col = if ui.touch_dbg_last_hit { pal.ok } else { pal.alert };
+            surf.fill_rect(lx - 10, ly - 1, 21, 3, mark_col);
+            surf.fill_rect(lx - 1, ly - 10, 3, 21, mark_col);
+        }
+    }
+
+    if !crate::ui::components::clip_overlaps(clip, 64, STATUS_BAR_H + 8, 952, 42) {
+        return;
+    }
+
+    let bg = pal.base0;
+    fill_rounded_rect(surf, 64, STATUS_BAR_H + 8, 952, 42, 14, bg);
+    draw_rounded_ring(surf, 64, STATUS_BAR_H + 8, 952, 42, 14, 1, pal.cyan);
+    let mut msg = [b' '; 64];
+    let mut pos = 0usize;
+    let push_s = |dst: &mut [u8], pos: &mut usize, s: &[u8]| {
+        for &b in s {
+            if *pos < dst.len() {
+                dst[*pos] = b;
+                *pos += 1;
+            }
+        }
+    };
+    let mut b1 = [0u8; 20];
+    let mut b2 = [0u8; 20];
+    let mut b3 = [0u8; 20];
+    let mut b4 = [0u8; 20];
+    let mut b5 = [0u8; 20];
+    push_s(&mut msg, &mut pos, b"TDBG X:");
+    push_s(&mut msg, &mut pos, format_u64_buf(ui.touch_dbg_last_x as u64, &mut b1).as_bytes());
+    push_s(&mut msg, &mut pos, b" Y:");
+    push_s(&mut msg, &mut pos, format_u64_buf(ui.touch_dbg_last_y as u64, &mut b2).as_bytes());
+    push_s(&mut msg, &mut pos, b" HIT:");
+    push_s(&mut msg, &mut pos, format_u64_buf(ui.touch_dbg_hits as u64, &mut b3).as_bytes());
+    push_s(&mut msg, &mut pos, b"/");
+    push_s(&mut msg, &mut pos, format_u64_buf(ui.touch_dbg_total as u64, &mut b4).as_bytes());
+    push_s(&mut msg, &mut pos, b" DB:");
+    push_s(&mut msg, &mut pos, format_u64_buf(ui.touch_dbg_deadband_rejects as u64, &mut b5).as_bytes());
+    let txt = core::str::from_utf8(&msg[..pos]).unwrap_or("TDBG");
+    draw_string_aa(surf, 84, STATUS_BAR_H + 17, txt, pal.cyan, bg, 2);
 }

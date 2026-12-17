@@ -756,14 +756,19 @@ fn draw_4bpp_glyph<S: PixelSurface + ?Sized>(
     if ox >= sw || oy >= sh {
         return;
     }
+    let clip = surf.clip_rect();
 
     if scale_num == scale_den {
         let draw_w = gw_src.min(sw - ox);
         let draw_h = gh_src.min(sh - oy);
+        if !super::components::clip_overlaps(clip, ox, oy, draw_w, draw_h) {
+            return;
+        }
+        let (r0, r1) = super::components::clip_y_range(clip, oy, draw_h);
         if let Some(bg) = bg_hint {
             let mut row_buf = [bg; 128];
             let safe_w = draw_w.min(row_buf.len());
-            for row in 0..draw_h {
+            for row in r0..r1 {
                 for col in 0..safe_w {
                     let a = sample_nibble(alpha_table, m, col, row);
                     row_buf[col] = if a >= 253 {
@@ -777,10 +782,18 @@ fn draw_4bpp_glyph<S: PixelSurface + ?Sized>(
                 surf.blit_row(ox, oy + row, &row_buf[..safe_w]);
             }
         } else {
-            for row in 0..draw_h {
-                for col in 0..draw_w {
+            for row in r0..r1 {
+                let mut col = 0usize;
+                while col < draw_w {
                     if sample_nibble(alpha_table, m, col, row) >= 120 {
-                        surf.fill_rect(ox + col, oy + row, 1, 1, fg);
+                        let rs = col;
+                        col += 1;
+                        while col < draw_w && sample_nibble(alpha_table, m, col, row) >= 120 {
+                            col += 1;
+                        }
+                        surf.fill_rect(ox + rs, oy + row, col - rs, 1, fg);
+                    } else {
+                        col += 1;
                     }
                 }
             }
@@ -790,13 +803,14 @@ fn draw_4bpp_glyph<S: PixelSurface + ?Sized>(
 
     let out_w = ((gw_src * scale_num + scale_den - 1) / scale_den).min(sw - ox).min(128);
     let out_h = ((gh_src * scale_num + scale_den - 1) / scale_den).min(sh - oy);
-    if out_w == 0 || out_h == 0 {
+    if out_w == 0 || out_h == 0 || !super::components::clip_overlaps(clip, ox, oy, out_w, out_h) {
         return;
     }
+    let (r0, r1) = super::components::clip_y_range(clip, oy, out_h);
 
     if let Some(bg) = bg_hint {
         let mut row_buf = [bg; 128];
-        for row in 0..out_h {
+        for row in r0..r1 {
             let fy_256 = (row * scale_den * 256) / scale_num;
             for col in 0..out_w {
                 let fx_256 = (col * scale_den * 256) / scale_num;
@@ -812,12 +826,27 @@ fn draw_4bpp_glyph<S: PixelSurface + ?Sized>(
             surf.blit_row(ox, oy + row, &row_buf[..out_w]);
         }
     } else {
-        for row in 0..out_h {
+        for row in r0..r1 {
             let fy_256 = (row * scale_den * 256) / scale_num;
-            for col in 0..out_w {
+            let mut col = 0usize;
+            while col < out_w {
                 let fx_256 = (col * scale_den * 256) / scale_num;
                 if sample_nibble_bilinear(alpha_table, m, fx_256, fy_256) >= 120 {
-                    surf.fill_rect(ox + col, oy + row, 1, 1, fg);
+                    let rs = col;
+                    col += 1;
+                    while col < out_w
+                        && sample_nibble_bilinear(
+                            alpha_table,
+                            m,
+                            (col * scale_den * 256) / scale_num,
+                            fy_256,
+                        ) >= 120
+                    {
+                        col += 1;
+                    }
+                    surf.fill_rect(ox + rs, oy + row, col - rs, 1, fg);
+                } else {
+                    col += 1;
                 }
             }
         }
@@ -938,47 +967,55 @@ pub fn draw_hero_digits_aa<S: PixelSurface + ?Sized>(
             raw_oy.saturating_sub(top_trim)
         };
 
+        let clip = surf.clip_rect();
         if out_w > 0 && out_h > 0 && ox < sw && oy < sh {
             let cw = out_w.min(sw - ox).min(192);
             let ch = out_h.min(sh - oy);
-            if let Some(bg) = bg_hint {
-                let mut row_buf = [bg; 192];
-                for r in 0..ch {
-                    let fy_256 = (r * 74 * 256) / dh.max(1);
-                    let mut any = false;
-                    for ci in 0..cw {
-                        let fx_256 = (ci * 74 * 256) / dh.max(1);
-                        let a = sample_nibble_bilinear(&HERO_FONT_ALPHA, m, fx_256, fy_256);
-                        if a <= 6 {
-                            row_buf[ci] = bg;
-                        } else {
-                            any = true;
-                            row_buf[ci] = if a >= 250 { col } else { mix_rgb(col, bg, a) };
+            if super::components::clip_overlaps(clip, ox, oy, cw, ch) {
+                let (r0, r1) = super::components::clip_y_range(clip, oy, ch);
+                if let Some(bg) = bg_hint {
+                    let mut row_buf = [bg; 192];
+                    for r in r0..r1 {
+                        let fy_256 = (r * 74 * 256) / dh.max(1);
+                        let mut any = false;
+                        for ci in 0..cw {
+                            let fx_256 = (ci * 74 * 256) / dh.max(1);
+                            let a = sample_nibble_bilinear(&HERO_FONT_ALPHA, m, fx_256, fy_256);
+                            if a <= 6 {
+                                row_buf[ci] = bg;
+                            } else {
+                                any = true;
+                                row_buf[ci] = if a >= 250 { col } else { mix_rgb(col, bg, a) };
+                            }
+                        }
+                        if any {
+                            surf.blit_row(ox, oy + r, &row_buf[..cw]);
                         }
                     }
-                    if any {
-                        surf.blit_row(ox, oy + r, &row_buf[..cw]);
-                    }
-                }
-            } else {
-                for r in 0..ch {
-                    let fy_256 = (r * 74 * 256) / dh.max(1);
-                    let mut c_idx = 0usize;
-                    while c_idx < cw {
-                        let fx_256 = (c_idx * 74 * 256) / dh.max(1);
-                        let a = sample_nibble_bilinear(&HERO_FONT_ALPHA, m, fx_256, fy_256);
-                        if a >= 140 {
-                            let rs = c_idx;
-                            c_idx += 1;
-                            while c_idx < cw
-                                && sample_nibble_bilinear(&HERO_FONT_ALPHA, m, (c_idx * 74 * 256) / dh.max(1), fy_256)
-                                    >= 140
-                            {
+                } else {
+                    for r in r0..r1 {
+                        let fy_256 = (r * 74 * 256) / dh.max(1);
+                        let mut c_idx = 0usize;
+                        while c_idx < cw {
+                            let fx_256 = (c_idx * 74 * 256) / dh.max(1);
+                            let a = sample_nibble_bilinear(&HERO_FONT_ALPHA, m, fx_256, fy_256);
+                            if a >= 140 {
+                                let rs = c_idx;
+                                c_idx += 1;
+                                while c_idx < cw
+                                    && sample_nibble_bilinear(
+                                        &HERO_FONT_ALPHA,
+                                        m,
+                                        (c_idx * 74 * 256) / dh.max(1),
+                                        fy_256,
+                                    ) >= 140
+                                {
+                                    c_idx += 1;
+                                }
+                                surf.fill_rect(ox + rs, oy + r, c_idx - rs, 1, col);
+                            } else {
                                 c_idx += 1;
                             }
-                            surf.fill_rect(ox + rs, oy + r, c_idx - rs, 1, col);
-                        } else {
-                            c_idx += 1;
                         }
                     }
                 }

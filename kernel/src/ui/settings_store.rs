@@ -47,6 +47,92 @@ impl ShellReticleMode {
     }
 }
 
+/// Target display & compositor refresh rate profile (`60 / 90 / 120 Hz` on Moto G60 ILI7807S).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DisplayRefreshRate {
+    Auto,
+    Hz120,
+    Hz90,
+    Hz60,
+}
+
+impl DisplayRefreshRate {
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Auto => Self::Hz120,
+            Self::Hz120 => Self::Hz90,
+            Self::Hz90 => Self::Hz60,
+            Self::Hz60 => Self::Auto,
+        }
+    }
+
+    pub const fn to_code(self) -> u8 {
+        match self {
+            Self::Auto => 0,
+            Self::Hz120 => 1,
+            Self::Hz90 => 2,
+            Self::Hz60 => 3,
+        }
+    }
+
+    pub const fn from_code(code: u8) -> Self {
+        match code {
+            0 => Self::Auto,
+            1 => Self::Hz120,
+            2 => Self::Hz90,
+            3 => Self::Hz60,
+            _ => Self::Hz120,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto (Up to 120 Hz)",
+            Self::Hz120 => "120 Hz Smooth",
+            Self::Hz90 => "90 Hz Balanced",
+            Self::Hz60 => "60 Hz Standard",
+        }
+    }
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto 120Hz",
+            Self::Hz120 => "120 Hz",
+            Self::Hz90 => "90 Hz",
+            Self::Hz60 => "60 Hz",
+        }
+    }
+
+    pub const fn banner(self) -> &'static str {
+        match self {
+            Self::Auto => "Refresh rate: Auto (up to 120 Hz)",
+            Self::Hz120 => "Refresh rate: 120 Hz Smooth",
+            Self::Hz90 => "Refresh rate: 90 Hz Balanced",
+            Self::Hz60 => "Refresh rate: 60 Hz Standard",
+        }
+    }
+
+    /// Resolves effective compositor target Hz given probed hardware panel Hz (`0` if unknown).
+    pub const fn effective_hz(self, detected_hw_hz: u16) -> u16 {
+        match self {
+            Self::Auto => {
+                if detected_hw_hz == 60 || detected_hw_hz == 90 || detected_hw_hz == 120 {
+                    detected_hw_hz
+                } else {
+                    120
+                }
+            }
+            Self::Hz120 => 120,
+            Self::Hz90 => 90,
+            Self::Hz60 => 60,
+        }
+    }
+
+    pub const fn frame_interval_ms(self, detected_hw_hz: u16) -> u64 {
+        crate::ui::motion::interval_ms_for_hz(self.effective_hz(detected_hw_hz))
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsCategory {
     Root,
@@ -90,7 +176,7 @@ impl SettingsCategory {
             Self::Battery => "Battery level, charging & power status",
             Self::Screenshots => "Format, save path & screenshot gallery",
             Self::Location => "Location services & app access",
-            Self::Appearance => "Theme, typography size & display contrast",
+            Self::Appearance => "Theme, refresh rate, typography & contrast",
             Self::Navigation => "Motion timing, touch ring & studio canvas",
             Self::Privacy => "Instant capability consent control (RAM session)",
             Self::Accessibility => "Legibility, contrast, motion & pointer aids",
@@ -381,6 +467,7 @@ pub struct SystemSettingsStore {
     sound_mode: SoundMode,
     audio_route: AudioOutputRoute,
     brightness_percent: u8,
+    refresh_rate: DisplayRefreshRate,
     consents: [ConsentRecord; 4],
     revision: u32,
     integrity_checksum: u64,
@@ -436,6 +523,7 @@ impl SystemSettingsStore {
             sound_mode: SoundMode::Sound,
             audio_route: AudioOutputRoute::Speaker,
             brightness_percent: 80,
+            refresh_rate: DisplayRefreshRate::Hz120,
             consents: Self::default_consents(),
             revision: 1,
             integrity_checksum: 0,
@@ -445,7 +533,12 @@ impl SystemSettingsStore {
         s
     }
 
-    pub const fn compute_checksum_with_tiers(&self, include_media: bool, include_audio_ext: bool) -> u64 {
+    pub const fn compute_checksum_with_tiers(
+        &self,
+        include_media: bool,
+        include_audio_ext: bool,
+        include_display_ext: bool,
+    ) -> u64 {
         let mut h = FNV_OFFSET_BASIS;
         h = fnv_mix_u64(h, 0x494E_444F_535F_5354); // "INDOS_ST"
         h = fnv_mix_u64(h, theme_code(self.theme));
@@ -469,6 +562,9 @@ impl SystemSettingsStore {
             h = fnv_mix_u64(h, self.sound_mode as u64);
             h = fnv_mix_u64(h, self.audio_route as u64);
         }
+        if include_display_ext {
+            h = fnv_mix_u64(h, self.refresh_rate.to_code() as u64);
+        }
         h = fnv_mix_u64(h, self.revision as u64);
         let mut i = 0;
         while i < 4 {
@@ -483,7 +579,7 @@ impl SystemSettingsStore {
     }
 
     pub const fn compute_checksum(&self) -> u64 {
-        self.compute_checksum_with_tiers(true, true)
+        self.compute_checksum_with_tiers(true, true, true)
     }
 
     pub const fn verify_integrity(&self) -> bool {
@@ -516,6 +612,10 @@ impl SystemSettingsStore {
 
     pub const fn brightness_percent(&self) -> u8 {
         self.brightness_percent
+    }
+
+    pub const fn refresh_rate(&self) -> DisplayRefreshRate {
+        self.refresh_rate
     }
 
     pub const fn checksum(&self) -> u64 {
@@ -845,6 +945,17 @@ impl SystemSettingsStore {
         self.set_brightness_percent(caps, next)
     }
 
+    pub fn set_refresh_rate(
+        &mut self,
+        caps: u64,
+        rate: DisplayRefreshRate,
+    ) -> Result<DisplayRefreshRate, StoreError> {
+        self.begin_write(caps, CAP_STORE_WRITE)?;
+        self.refresh_rate = rate;
+        self.commit();
+        Ok(rate)
+    }
+
     pub fn toggle_consent(
         &mut self,
         caps: u64,
@@ -935,7 +1046,8 @@ impl SystemSettingsStore {
         out[pos + 11] = self.alarm_volume_percent;
         out[pos + 12] = self.sound_mode as u8;
         out[pos + 13] = self.audio_route as u8;
-        pos += 14;
+        out[pos + 14] = self.refresh_rate.to_code();
+        pos += 15;
         seal_ui_block(
             SETTINGS_MAGIC,
             SETTINGS_FORMAT_VERSION,
@@ -957,6 +1069,7 @@ impl SystemSettingsStore {
         }
         let has_media_ext = p.len() >= 66;
         let has_audio_ext = p.len() >= 70;
+        let has_display_ext = p.len() >= 71;
         let rev = u32::from_le_bytes([p[0], p[1], p[2], p[3]]);
         let theme = theme_from_code(p[4]).ok_or(StoreError::IntegrityCorrupted)?;
         let scale = scale_from_code(p[5]).ok_or(StoreError::IntegrityCorrupted)?;
@@ -1001,6 +1114,11 @@ impl SystemSettingsStore {
         } else {
             AudioOutputRoute::Speaker
         };
+        let refresh_rate = if has_display_ext {
+            DisplayRefreshRate::from_code(p[off + 14])
+        } else {
+            DisplayRefreshRate::Hz120
+        };
         let mut candidate = Self {
             theme,
             text_scale: scale,
@@ -1019,12 +1137,15 @@ impl SystemSettingsStore {
             sound_mode,
             audio_route,
             brightness_percent,
+            refresh_rate,
             consents,
             revision: rev,
             integrity_checksum: stored_fnv,
             persistence_posture: self.persistence_posture,
         };
-        if candidate.compute_checksum_with_tiers(has_media_ext, has_audio_ext) != stored_fnv {
+        if candidate.compute_checksum_with_tiers(has_media_ext, has_audio_ext, has_display_ext)
+            != stored_fnv
+        {
             return Err(StoreError::IntegrityCorrupted);
         }
         candidate.integrity_checksum = candidate.compute_checksum();
@@ -1182,5 +1303,18 @@ mod tests {
         assert_eq!(restored.stream_volume(AudioStreamKind::Ring), 50);
         assert_eq!(restored.stream_volume(AudioStreamKind::Alarm), 100);
         assert_eq!(restored.audio_route(), AudioOutputRoute::BluetoothA2dp);
+
+        // Display refresh rate defaults to 120 Hz Smooth and persists across serialize/deserialize
+        assert_eq!(restored.refresh_rate(), DisplayRefreshRate::Hz120);
+        assert_eq!(restored.refresh_rate().effective_hz(60), 120);
+        assert_eq!(restored.refresh_rate().frame_interval_ms(60), 8);
+        assert_eq!(restored.set_refresh_rate(STORE_ALL_CAPS, DisplayRefreshRate::Hz60), Ok(DisplayRefreshRate::Hz60));
+        assert_eq!(restored.refresh_rate().frame_interval_ms(120), 16);
+        assert_eq!(restored.set_refresh_rate(STORE_ALL_CAPS, DisplayRefreshRate::Auto), Ok(DisplayRefreshRate::Auto));
+        assert_eq!(restored.refresh_rate().effective_hz(120), 120);
+        restored.serialize_block(&mut blk);
+        let mut r2 = SystemSettingsStore::new();
+        r2.deserialize_block(&blk).unwrap();
+        assert_eq!(r2.refresh_rate(), DisplayRefreshRate::Auto);
     }
 }

@@ -6,11 +6,13 @@
 use super::state::IndosShellState;
 use super::types::*;
 use super::widgets::{push_brightness_slider_targets, push_text_keyboard_targets};
-use crate::ui::connectivity::{WifiEditorField, WifiView};
+use crate::ui::connectivity::{
+    BtRadioPhase, BtSettingsView, BtTransferUiPhase, WifiEditorField, WifiView,
+};
 use crate::ui::settings_store::{
     AudioOutputRoute, AudioStreamKind, ConsentScope, SettingsCategory, SoundMode,
 };
-use crate::ui::tokens::{CARD_GAP_PX, CONTENT_W, NAV_BAR_Y, SCREEN_MARGIN_X, ThemeId};
+use crate::ui::tokens::{CARD_GAP_PX, CONTENT_W, SCREEN_MARGIN_X, ThemeId};
 
 /// Targets for all `SettingsCategory` subviews with optional vertical scroll clipping.
 pub(super) fn push_settings_targets(t: &mut TargetList, next_id_out: &mut u8, ui: &IndosShellState, apply_scroll: bool) {
@@ -264,106 +266,297 @@ pub(super) fn push_settings_targets(t: &mut TargetList, next_id_out: &mut u8, ui
                 next_id += 1;
             }
             SettingsCategory::Bluetooth => {
-                t.push(UiTarget {
-                    id: next_id,
-                    x: mx,
-                    y: 564,
-                    w: col_w,
-                    h: 88,
-                    label: "Bluetooth Radio",
-                    role: UiRole::PrimaryCard,
-                    action: UiAction::BtToggleRadio,
-                });
-                next_id += 1;
-                t.push(UiTarget {
-                    id: next_id,
-                    x: col2_x,
-                    y: 564,
-                    w: col_w,
-                    h: 88,
-                    label: "Scan LE Devices",
-                    role: UiRole::SecondaryCard,
-                    action: UiAction::BtScanNow,
-                });
-                next_id += 1;
-                t.push(UiTarget {
-                    id: next_id,
-                    x: mx,
-                    y: 668,
-                    w: col_w,
-                    h: 84,
-                    label: "Discoverable",
-                    role: UiRole::ActionBtn,
-                    action: UiAction::BtToggleDiscoverable,
-                });
-                next_id += 1;
-                t.push(UiTarget {
-                    id: next_id,
-                    x: col2_x,
-                    y: 668,
-                    w: col_w,
-                    h: 84,
-                    label: "Verify HCI Codec",
-                    role: UiRole::SecondaryCard,
-                    action: UiAction::BtVerifyHciCodec,
-                });
-                next_id += 1;
-                let mut row = 0u32;
-                for d in ui.bluetooth.devices.iter() {
-                    if !d.active {
-                        continue;
+                match ui.bluetooth.view {
+                    BtSettingsView::Main => {
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: mx,
+                            y: 564,
+                            w: col_w,
+                            h: 88,
+                            label: "Bluetooth Radio",
+                            role: UiRole::PrimaryCard,
+                            action: UiAction::BtToggleRadio,
+                        });
+                        next_id += 1;
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: col2_x,
+                            y: 564,
+                            w: col_w,
+                            h: 88,
+                            label: "Scan Nearby",
+                            role: UiRole::SecondaryCard,
+                            action: UiAction::BtScanNow,
+                        });
+                        next_id += 1;
+
+                        let tri_w = 320u32;
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: mx,
+                            y: 668,
+                            w: tri_w,
+                            h: 84,
+                            label: "Discoverable",
+                            role: UiRole::ActionBtn,
+                            action: UiAction::BtToggleDiscoverable,
+                        });
+                        next_id += 1;
+                        let tx_active_or_offer = ui.bluetooth.transfer_phase.is_active();
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: mx + 344,
+                            y: 668,
+                            w: tri_w,
+                            h: 84,
+                            label: if tx_active_or_offer { "Transfer" } else { "Send File" },
+                            role: UiRole::PrimaryCard,
+                            action: if tx_active_or_offer {
+                                UiAction::BtSetView(BtSettingsView::Transfer)
+                            } else {
+                                UiAction::BtOpenSendPicker
+                            },
+                        });
+                        next_id += 1;
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: mx + 688,
+                            y: 668,
+                            w: tri_w,
+                            h: 84,
+                            label: "Diagnostics",
+                            role: UiRole::SecondaryCard,
+                            action: UiAction::BtSetView(BtSettingsView::Diagnostics),
+                        });
+                        next_id += 1;
+
+                        let has_incoming = ui.bluetooth.transfer_phase == BtTransferUiPhase::IncomingOffer;
+                        if has_incoming {
+                            t.push(UiTarget {
+                                id: next_id,
+                                x: mx + 20,
+                                y: 904,
+                                w: col_w - 20,
+                                h: 88,
+                                label: "Accept File",
+                                role: UiRole::PrimaryCard,
+                                action: UiAction::BtAcceptIncomingTransfer,
+                            });
+                            next_id += 1;
+                            t.push(UiTarget {
+                                id: next_id,
+                                x: col2_x,
+                                y: 904,
+                                w: col_w - 20,
+                                h: 88,
+                                label: "Decline",
+                                role: UiRole::SecondaryCard,
+                                action: UiAction::BtDeclineIncomingTransfer,
+                            });
+                            next_id += 1;
+                        }
+
+                        let paired_hdr_y = if has_incoming { 1032u32 } else { 776u32 };
+                        let paired_list_y = paired_hdr_y + 58;
+                        let max_paired_rows = if has_incoming { 2usize } else { 3usize };
+                        let mut row = 0u32;
+                        for d in ui.bluetooth.devices.iter() {
+                            if !d.active || (row as usize) >= max_paired_rows {
+                                continue;
+                            }
+                            let ry = paired_list_y + row * 136;
+                            let is_conn = ui.bluetooth.phase == BtRadioPhase::Connected
+                                && ui.bluetooth.selected_device_id == Some(d.id);
+                            t.push(UiTarget {
+                                id: next_id,
+                                x: 596,
+                                y: ry + 20,
+                                w: 212,
+                                h: 84,
+                                label: if is_conn { "Disconnect" } else { "Connect" },
+                                role: UiRole::SecondaryCard,
+                                action: if is_conn {
+                                    UiAction::BtDisconnect(d.id)
+                                } else {
+                                    UiAction::BtAttemptConnect(d.id)
+                                },
+                            });
+                            next_id += 1;
+                            t.push(UiTarget {
+                                id: next_id,
+                                x: 824,
+                                y: ry + 20,
+                                w: 200,
+                                h: 84,
+                                label: "Forget",
+                                role: UiRole::ActionBtn,
+                                action: UiAction::BtUnpairDevice(d.id),
+                            });
+                            next_id += 1;
+                            row += 1;
+                        }
+
+                        let scan_card_y = paired_list_y + (row.max(1)) * 136 + 20;
+                        let mut srow = 0u32;
+                        for (raw_idx, sr) in ui.bluetooth.scan_results.iter().enumerate() {
+                            if !sr.active || srow >= 3 {
+                                continue;
+                            }
+                            t.push(UiTarget {
+                                id: next_id,
+                                x: mx + 20,
+                                y: scan_card_y + 126 + srow * 120,
+                                w: cw - 40,
+                                h: 104,
+                                label: "Connect Scanned BT Device",
+                                role: UiRole::ActionBtn,
+                                action: UiAction::BtPairScanned(raw_idx),
+                            });
+                            next_id += 1;
+                            srow += 1;
+                        }
                     }
-                    if row >= 4 {
-                        break;
+                    BtSettingsView::FilePicker => {
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: mx,
+                            y: 300,
+                            w: 280,
+                            h: 88,
+                            label: "Back",
+                            role: UiRole::SecondaryCard,
+                            action: UiAction::BtSetView(BtSettingsView::Main),
+                        });
+                        next_id += 1;
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: mx + cw - 300,
+                            y: 300,
+                            w: 300,
+                            h: 88,
+                            label: "Transfers",
+                            role: UiRole::SecondaryCard,
+                            action: UiAction::BtSetView(BtSettingsView::Transfer),
+                        });
+                        next_id += 1;
+
+                        let mut frow = 0u32;
+                        for (i, entry) in ui.bluetooth.picker_files.iter().enumerate() {
+                            if !entry.active || frow >= 6 {
+                                continue;
+                            }
+                            t.push(UiTarget {
+                                id: next_id,
+                                x: mx,
+                                y: 564 + frow * 132,
+                                w: cw,
+                                h: 112,
+                                label: "Send Picked File",
+                                role: UiRole::ActionBtn,
+                                action: UiAction::BtSendPickedFile(i),
+                            });
+                            next_id += 1;
+                            frow += 1;
+                        }
                     }
-                    let ry = 840 + row * 140;
-                    let is_conn = ui.bluetooth.phase == crate::ui::connectivity::BtRadioPhase::Connected
-                        && ui.bluetooth.selected_device_id == Some(d.id);
-                    t.push(UiTarget {
-                        id: next_id,
-                        x: 596,
-                        y: ry + 20,
-                        w: 212,
-                        h: 84,
-                        label: if is_conn { "Disconnect" } else { "Connect" },
-                        role: UiRole::SecondaryCard,
-                        action: if is_conn {
-                            UiAction::BtDisconnect(d.id)
-                        } else {
-                            UiAction::BtAttemptConnect(d.id)
-                        },
-                    });
-                    next_id += 1;
-                    t.push(UiTarget {
-                        id: next_id,
-                        x: 824,
-                        y: ry + 20,
-                        w: 200,
-                        h: 84,
-                        label: "Unpair",
-                        role: UiRole::ActionBtn,
-                        action: UiAction::BtUnpairDevice(d.id),
-                    });
-                    next_id += 1;
-                    row += 1;
-                }
-                let mut srow = 0u32;
-                for (raw_idx, sr) in ui.bluetooth.scan_results.iter().enumerate() {
-                    if !sr.active || srow >= 3 {
-                        continue;
+                    BtSettingsView::Transfer => {
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: mx,
+                            y: 300,
+                            w: 280,
+                            h: 88,
+                            label: "Back",
+                            role: UiRole::SecondaryCard,
+                            action: UiAction::BtSetView(BtSettingsView::Main),
+                        });
+                        next_id += 1;
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: mx + cw - 300,
+                            y: 300,
+                            w: 300,
+                            h: 88,
+                            label: "Send File",
+                            role: UiRole::PrimaryCard,
+                            action: UiAction::BtOpenSendPicker,
+                        });
+                        next_id += 1;
+
+                        if ui.bluetooth.transfer_phase == BtTransferUiPhase::IncomingOffer {
+                            t.push(UiTarget {
+                                id: next_id,
+                                x: mx + 24,
+                                y: 780,
+                                w: col_w - 24,
+                                h: 92,
+                                label: "Accept",
+                                role: UiRole::PrimaryCard,
+                                action: UiAction::BtAcceptIncomingTransfer,
+                            });
+                            next_id += 1;
+                            t.push(UiTarget {
+                                id: next_id,
+                                x: col2_x,
+                                y: 780,
+                                w: col_w - 24,
+                                h: 92,
+                                label: "Decline",
+                                role: UiRole::SecondaryCard,
+                                action: UiAction::BtDeclineIncomingTransfer,
+                            });
+                            next_id += 1;
+                        } else if ui.bluetooth.transfer_phase.is_active() {
+                            t.push(UiTarget {
+                                id: next_id,
+                                x: mx + 24,
+                                y: 780,
+                                w: cw - 48,
+                                h: 92,
+                                label: "Cancel Transfer",
+                                role: UiRole::ActionBtn,
+                                action: UiAction::BtCancelTransfer,
+                            });
+                            next_id += 1;
+                        } else if ui.bluetooth.active_transfer.active {
+                            t.push(UiTarget {
+                                id: next_id,
+                                x: mx + 24,
+                                y: 780,
+                                w: cw - 48,
+                                h: 92,
+                                label: "Done",
+                                role: UiRole::SecondaryCard,
+                                action: UiAction::BtDismissTransferBanner,
+                            });
+                            next_id += 1;
+                        }
                     }
-                    t.push(UiTarget {
-                        id: next_id,
-                        x: mx + 20,
-                        y: 1554 + srow * 120,
-                        w: cw - 40,
-                        h: 104,
-                        label: "Connect Scanned BT Device",
-                        role: UiRole::ActionBtn,
-                        action: UiAction::BtPairScanned(raw_idx),
-                    });
-                    next_id += 1;
-                    srow += 1;
+                    BtSettingsView::Diagnostics => {
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: mx,
+                            y: 300,
+                            w: 300,
+                            h: 88,
+                            label: "Back",
+                            role: UiRole::SecondaryCard,
+                            action: UiAction::BtSetView(BtSettingsView::Main),
+                        });
+                        next_id += 1;
+                        t.push(UiTarget {
+                            id: next_id,
+                            x: mx + cw - 380,
+                            y: 300,
+                            w: 380,
+                            h: 88,
+                            label: "Verify HCI Codec",
+                            role: UiRole::SecondaryCard,
+                            action: UiAction::BtVerifyHciCodec,
+                        });
+                        next_id += 1;
+                    }
                 }
             }
             SettingsCategory::Network => {
@@ -560,7 +753,8 @@ pub(super) fn push_settings_targets(t: &mut TargetList, next_id_out: &mut u8, ui
                 let app_rows = [
                     (592u32, "Text Size", UiAction::CycleTextScale),
                     (708u32, "High Contrast Mode", UiAction::ToggleHighContrast),
-                    (824u32, "Display Calibration", UiAction::OpenScreen(ShellScreen::DisplayTest)),
+                    (824u32, "Refresh Rate", UiAction::CycleRefreshRate),
+                    (940u32, "Display Calibration", UiAction::OpenScreen(ShellScreen::DisplayTest)),
                 ];
                 for &(ry, lbl, act) in app_rows.iter() {
                     t.push(UiTarget {
@@ -575,7 +769,7 @@ pub(super) fn push_settings_targets(t: &mut TargetList, next_id_out: &mut u8, ui
                     });
                     next_id += 1;
                 }
-                push_brightness_slider_targets(t, &mut next_id, mx, 1028, 68);
+                push_brightness_slider_targets(t, &mut next_id, mx, 1144, 68);
             }
             SettingsCategory::Navigation => {
                 let nav_rows = [
@@ -727,26 +921,7 @@ pub(super) fn push_settings_targets(t: &mut TargetList, next_id_out: &mut u8, ui
                 next_id += 1;
             }
         }
-        if apply_scroll && ui.settings_scroll_y != 0 {
-            let scroll_y = ui.settings_scroll_y;
-            let top_y = crate::ui::tokens::MAIN_CANVAS_Y as i32;
-            let bot_y = NAV_BAR_Y as i32;
-            let mut i = 4usize; // Preserve Zone 1 Status Bar (0) + Zone 3 Nav Bar (1..=3)
-            while i < t.count {
-                let ny0 = t.items[i].y as i32 - scroll_y;
-                let ny1 = ny0 + t.items[i].h as i32;
-                let cy0 = ny0.max(top_y);
-                let cy1 = ny1.min(bot_y);
-                if cy0 >= cy1 {
-                    t.items[i].w = 0;
-                    t.items[i].h = 0;
-                } else {
-                    t.items[i].y = cy0 as u32;
-                    t.items[i].h = (cy1 - cy0) as u32;
-                }
-                i += 1;
-            }
-        }
+        let _ = apply_scroll;
         let _ = next_id;
     *next_id_out = next_id;
 }

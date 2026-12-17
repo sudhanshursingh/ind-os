@@ -37,9 +37,11 @@ const DSI_REG_CTRL: usize = 0x0004;
 #[cfg(not(test))]
 const DSI_REG_STATUS: usize = 0x0008;
 #[cfg(not(test))]
-const DSI_REG_CMD_DMA_CTRL: usize = 0x003C;
+const DSI_REG_VID_ACTIVE_V_OFF: usize = 0x0024;
 #[cfg(not(test))]
-const DSI_REG_DMA_BASE: usize = 0x0048;
+const DSI_REG_VID_TOTAL_OFF: usize = 0x002C;
+#[cfg(not(test))]
+const DSI_REG_CMD_DMA_CTRL: usize = 0x003C;
 #[cfg(not(test))]
 const DSI_REG_DMA_LEN: usize = 0x004C;
 #[cfg(not(test))]
@@ -47,7 +49,17 @@ const DSI_REG_TRIG_CTRL: usize = 0x0084;
 #[cfg(not(test))]
 const DSI_REG_TRIG_DMA: usize = 0x0090;
 #[cfg(not(test))]
+const DSI_REG_DMA_SCHEDULE_CTRL: usize = 0x0100;
+#[cfg(not(test))]
 const DSI_REG_INTR_CTRL: usize = 0x0110;
+#[cfg(not(test))]
+const DSI_REG_CLK_CTRL: usize = 0x011C;
+#[cfg(not(test))]
+const DSI_REG_TEST_PATTERN_GEN_CTRL: usize = 0x015C;
+#[cfg(not(test))]
+const DSI_REG_TEST_PATTERN_GEN_CMD_DMA_INIT_VAL: usize = 0x017C;
+#[cfg(not(test))]
+const DSI_REG_TPG_DMA_FIFO_RESET: usize = 0x01EC;
 
 #[cfg(not(test))]
 const DSI_CTRL_ENABLE_BIT: u32 = 1 << 0;
@@ -57,14 +69,22 @@ const DSI_CTRL_VID_MODE_EN_BIT: u32 = 1 << 1;
 const DSI_CTRL_CMD_MODE_EN_BIT: u32 = 1 << 2;
 #[cfg(not(test))]
 const DSI_STATUS_CMD_DMA_BUSY_BIT: u32 = 1 << 1;
-#[cfg(not(test))]
+const DSI_CMD_DMA_CTRL_BROADCAST_BIT: u32 = 1 << 31;
+const DSI_CMD_DMA_CTRL_MASTER_BIT: u32 = 1 << 30;
+const DSI_CMD_DMA_CTRL_WC_SEL_BIT: u32 = 1 << 29;
 const DSI_CMD_DMA_CTRL_FROM_FB_BIT: u32 = 1 << 28;
-#[cfg(not(test))]
 const DSI_CMD_DMA_CTRL_LOW_POWER_BIT: u32 = 1 << 26;
+const DSI_CMD_DMA_CTRL_PKT_TYPE_BIT: u32 = 1 << 24;
 #[cfg(not(test))]
 const DSI_TRIG_DMA_SW: u32 = 4;
 #[cfg(not(test))]
+const DSI_DMA_SCHEDULE_EN_BIT: u32 = 1 << 28;
 const DSI_INTR_CMD_DMA_DONE_BIT: u32 = 1 << 0;
+const DSI_INTR_ERROR_ACK_BIT: u32 = 1 << 24;
+#[cfg(not(test))]
+const DSI_CLK_CTRL_FORCE_ON: u32 = 0x23F | (1 << 8) | (1 << 9) | (1 << 11) | (1 << 21);
+#[cfg(not(test))]
+const DSI_CMD_DMA_TPG_FIFO_EN: u32 = (1 << 1) | (1 << 2) | (0x3 << 16);
 #[cfg(not(test))]
 const DSI_DMA_MAX_POLL_ITERS: usize = 25_000;
 
@@ -95,10 +115,16 @@ const WLED5_SINK_MOD_SYNC_BIT_REG: u8 = 0x65;
 const WLED5_SINK_MOD_A_SYNC_BIT: u8 = 1 << 0;
 #[cfg(not(test))]
 const WLED5_SINK_MOD_B_SYNC_BIT: u8 = 1 << 1;
+const WLED5_SINK_MOD_SRC_SEL_MASK: u8 = 0x03;
+const WLED5_SINK_MOD_SYNC_MASK: u8 = 0x03;
+#[cfg(not(test))]
+const WLED4_SINK_CABC_BASE_REG: u8 = 0x56;
+#[cfg(not(test))]
+const WLED4_SINK_CABC_EN_BIT: u8 = 1 << 7;
 #[cfg(not(test))]
 const WLED4_SINK_SYNC_REG: u8 = 0x47;
 
-// SM7150 MDSS DPU SDE v5 (`hanoip.dts`: vig=0x5000/0x7000, dma=0x25000/0x27000, lm=0x45000, intf1=0x6b800)
+// SM7150 MDSS DPU SDE v5 (`hanoip.dts`: vig=0x5000/0x7000, dma=0x25000/0x27000, lm=0x45000/0x46000, intf1=0x6b800)
 #[cfg(not(test))]
 const MDP_SSPP_VIG0_BASE: usize = 0x0AE0_5000;
 #[cfg(not(test))]
@@ -109,6 +135,8 @@ const MDP_SSPP_DMA0_BASE: usize = 0x0AE2_5000;
 const MDP_SSPP_DMA1_BASE: usize = 0x0AE2_7000;
 #[cfg(not(test))]
 const MDP_LM0_BASE: usize = 0x0AE4_5000;
+#[cfg(not(test))]
+const MDP_LM1_BASE: usize = 0x0AE4_6000;
 #[cfg(not(test))]
 const MDP_INTF1_BASE: usize = 0x0AE6_B800;
 
@@ -131,6 +159,10 @@ const SSPP_SRC_FORMAT_OFF: usize = 0x30;
 #[cfg(not(test))]
 const LM_OUT_SIZE_OFF: usize = 0x04;
 #[cfg(not(test))]
+const INTF_HSYNC_CTL_OFF: usize = 0x08;
+#[cfg(not(test))]
+const INTF_VSYNC_PERIOD_F0_OFF: usize = 0x0C;
+#[cfg(not(test))]
 const INTF_DISPLAY_V_START_OFF: usize = 0x1C;
 #[cfg(not(test))]
 const INTF_DISPLAY_V_END_OFF: usize = 0x20;
@@ -138,11 +170,10 @@ const INTF_DISPLAY_V_END_OFF: usize = 0x20;
 const INTF_DISPLAY_HCTL_OFF: usize = 0x28;
 #[cfg(not(test))]
 const INTF_ACTIVE_HCTL_OFF: usize = 0x2C;
-
 #[cfg(not(test))]
-const MDP_SSPP_VIG0_SRC0_ADDR: usize = MDP_SSPP_VIG0_BASE + SSPP_SRC0_ADDR_OFF;
+const INTF_FRAME_COUNT_OFF: usize = 0xAC;
 #[cfg(not(test))]
-const MDP_SSPP_DMA0_SRC0_ADDR: usize = MDP_SSPP_DMA0_BASE + SSPP_SRC0_ADDR_OFF;
+const INTF_LINE_COUNT_OFF: usize = 0xB0;
 
 /// Disambiguated panel backlight electrical/protocol control path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -277,9 +308,55 @@ pub const fn build_dsi_dcs_51_packet(pct: u8) -> [u8; 4] {
 }
 
 /// Encodes Qualcomm MSM DSI 6G Command DMA 4-byte descriptor layout for a short DCS write.
-/// Matches `dsi_host.c::dsi_cmd_dma_tx`: `[header1(reg), header2(val), header0(di), flags=0x80(LAST)]`.
+/// Matches `dsi_ctrl.c::dsi_ctrl_copy_and_pad_cmd`: `[header0(reg), header1(val), header2(di), BIT(7)=LAST]`.
 pub const fn build_msm_dsi_short_write_dma(di: u8, reg: u8, val: u8) -> [u8; 4] {
     [reg, val, di, 0x80]
+}
+
+/// Packs a 4-byte short DCS write + required trailing zero DWORD for SM7150 TPG DMA FIFO (`dsi_ctrl_hw_cmn.c`).
+pub const fn pack_dsi_tpg_short_cmd_words(di: u8, reg: u8, val: u8) -> [u32; 2] {
+    let hdr = build_msm_dsi_short_write_dma(di, reg, val);
+    [u32::from_le_bytes(hdr), 0]
+}
+
+/// Returns `Some(cur & !0x03)` when WLED5 `MOD_{A,B}_SRC_SEL[1:0]` selects CABC/external modulation (`!= 0`),
+/// forcing `WLED5_SINK_MOD_SRC_SEL_HIGH (0)` while preserving bits `[7:2]`.
+#[inline]
+pub const fn clear_wled5_cabc_src_bits(cur: u8) -> Option<u8> {
+    if (cur & WLED5_SINK_MOD_SRC_SEL_MASK) != 0 {
+        Some(cur & !WLED5_SINK_MOD_SRC_SEL_MASK)
+    } else {
+        None
+    }
+}
+
+/// Builds the WLED5 `MOD_SYNC_BIT` (`0x65`) assert->clear strobe pair (`1 -> 0`) preserving bits `[7:2]`.
+#[inline]
+pub const fn wled5_sync_pulse_pair(cur: u8, sync_mask: u8) -> (u8, u8) {
+    let base = cur & !WLED5_SINK_MOD_SYNC_MASK;
+    (base | (sync_mask & WLED5_SINK_MOD_SYNC_MASK), base)
+}
+
+/// Updates `DSI_COMMAND_MODE_DMA_CTRL` (`0x003C`) for embedded master TX (`BIT(30) | BIT(28)`),
+/// preserving reserved bits and configuring LP (`BIT(26)`) vs HS mode cleanly.
+#[inline]
+pub const fn build_dsi_dma_ctrl_rmw(cur: u32, use_lpm: bool) -> u32 {
+    let mask_clr = DSI_CMD_DMA_CTRL_BROADCAST_BIT
+        | DSI_CMD_DMA_CTRL_WC_SEL_BIT
+        | DSI_CMD_DMA_CTRL_LOW_POWER_BIT
+        | DSI_CMD_DMA_CTRL_PKT_TYPE_BIT;
+    let mut next = (cur & !mask_clr) | DSI_CMD_DMA_CTRL_MASTER_BIT | DSI_CMD_DMA_CTRL_FROM_FB_BIT;
+    if use_lpm {
+        next |= DSI_CMD_DMA_CTRL_LOW_POWER_BIT;
+    }
+    next
+}
+
+/// Computes W1C value for `DSI_INT_CTRL` (`0x0110`) to clear `CMD_MODE_DMA_DONE (BIT(0))`
+/// without clearing `ERROR_ACK (BIT(24))` or clobbering interrupt enable masks.
+#[inline]
+pub const fn build_dsi_int_ctrl_w1c_dma_done(cur: u32) -> u32 {
+    (cur & !DSI_INTR_ERROR_ACK_BIT) | DSI_INTR_CMD_DMA_DONE_BIT
 }
 
 pub const fn classify_backlight_from_dtb(
@@ -339,6 +416,111 @@ impl DsiOperatingMode {
     }
 }
 
+/// Verified Moto G60 (`hanoip` / `dsi_ili7807s_tm_678_vid_display`) SM7150 Video Mode DFPS timings.
+pub const HANOIP_PANEL_H_TOTAL: u16 = 1136;
+pub const HANOIP_PANEL_V_ACTIVE: u16 = 2460;
+pub const HANOIP_PANEL_VBP: u16 = 12;
+pub const HANOIP_PANEL_VPW: u16 = 2;
+pub const HANOIP_PANEL_V_TOTAL_120HZ: u16 = 2520;
+pub const HANOIP_PANEL_V_TOTAL_90HZ: u16 = 3360;
+pub const HANOIP_PANEL_V_TOTAL_60HZ: u16 = 5040;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DfpsHwStatus {
+    Unprobed,
+    MatchedBootTiming,
+    DfpsSwitched,
+    CadenceOnly,
+    Unavailable,
+}
+
+impl DfpsHwStatus {
+    pub const fn as_label(self) -> &'static str {
+        match self {
+            Self::Unprobed => "Host / Unprobed",
+            Self::MatchedBootTiming => "HW Matched (MDSS Video)",
+            Self::DfpsSwitched => "HW DFPS Switched",
+            Self::CadenceOnly => "UI Cadence (DFPS Guarded)",
+            Self::Unavailable => "Unavailable (Clocks Gated)",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DisplayRefreshTiming {
+    pub refresh_hz: u16,
+    pub h_total: u16,
+    pub v_total: u16,
+    pub v_front_porch: u16,
+    pub vsync_period_us: u32,
+}
+
+pub const fn dfps_timing_for_hz(hz: u16) -> Option<DisplayRefreshTiming> {
+    match hz {
+        120 => Some(DisplayRefreshTiming {
+            refresh_hz: 120,
+            h_total: HANOIP_PANEL_H_TOTAL,
+            v_total: HANOIP_PANEL_V_TOTAL_120HZ,
+            v_front_porch: HANOIP_PANEL_V_TOTAL_120HZ
+                - HANOIP_PANEL_V_ACTIVE
+                - HANOIP_PANEL_VBP
+                - HANOIP_PANEL_VPW,
+            vsync_period_us: 8_333,
+        }),
+        90 => Some(DisplayRefreshTiming {
+            refresh_hz: 90,
+            h_total: HANOIP_PANEL_H_TOTAL,
+            v_total: HANOIP_PANEL_V_TOTAL_90HZ,
+            v_front_porch: HANOIP_PANEL_V_TOTAL_90HZ
+                - HANOIP_PANEL_V_ACTIVE
+                - HANOIP_PANEL_VBP
+                - HANOIP_PANEL_VPW,
+            vsync_period_us: 11_111,
+        }),
+        60 => Some(DisplayRefreshTiming {
+            refresh_hz: 60,
+            h_total: HANOIP_PANEL_H_TOTAL,
+            v_total: HANOIP_PANEL_V_TOTAL_60HZ,
+            v_front_porch: HANOIP_PANEL_V_TOTAL_60HZ
+                - HANOIP_PANEL_V_ACTIVE
+                - HANOIP_PANEL_VBP
+                - HANOIP_PANEL_VPW,
+            vsync_period_us: 16_667,
+        }),
+        _ => None,
+    }
+}
+
+/// Decodes active panel refresh rate (`60` / `90` / `120` Hz) from SM7150 INTF/DSI timing totals.
+pub const fn classify_panel_refresh_hz(h_total: u32, v_total: u32) -> u16 {
+    if h_total < 1080 || h_total > 2048 || v_total < 2460 {
+        return 0;
+    }
+    // At constant 302.4 kHz line clock (`h_total = 1136`): 2520 => 120 Hz, 3360 => 90 Hz, 5040 => 60 Hz.
+    if v_total <= 2750 {
+        120
+    } else if v_total <= 4000 {
+        90
+    } else if v_total <= 5600 {
+        60
+    } else {
+        0
+    }
+}
+
+/// Classifies actual measured VBlank period in microseconds into nominal panel Hz.
+pub const fn classify_measured_vsync_us(period_us: u32) -> u16 {
+    if period_us >= 7_200 && period_us <= 9_600 {
+        120
+    } else if period_us >= 9_800 && period_us <= 12_800 {
+        90
+    } else if period_us >= 14_500 && period_us <= 19_000 {
+        60
+    } else {
+        0
+    }
+}
+
 pub const fn decode_dsi_ctrl_mode(dsi_ctrl: u32) -> DsiOperatingMode {
     let en = (dsi_ctrl & 1) != 0;
     let vid = (dsi_ctrl & (1 << 1)) != 0;
@@ -389,6 +571,13 @@ pub struct DisplayPanelReport {
     pub wled_write_ee: u8,
     pub shadow_fb_active: bool,
     pub active_scanout_fb: usize,
+    pub panel_h_total: u16,
+    pub panel_v_total: u16,
+    pub detected_hw_hz: u16,
+    pub measured_vsync_us: u32,
+    pub dfps_capable: bool,
+    pub target_refresh_hz: u16,
+    pub dfps_hw_status: DfpsHwStatus,
 }
 
 impl DisplayPanelReport {
@@ -426,6 +615,13 @@ impl DisplayPanelReport {
             wled_write_ee: 0xFF,
             shadow_fb_active: false,
             active_scanout_fb: 0x9c00_0000,
+            panel_h_total: 0,
+            panel_v_total: 0,
+            detected_hw_hz: 0,
+            measured_vsync_us: 0,
+            dfps_capable: false,
+            target_refresh_hz: 120,
+            dfps_hw_status: DfpsHwStatus::Unprobed,
         }
     }
 }
@@ -433,7 +629,17 @@ impl DisplayPanelReport {
 pub static mut DISPLAY_PANEL_REPORT: DisplayPanelReport = DisplayPanelReport::empty();
 
 #[cfg(not(test))]
-static DSI0_CMD_DMA_PADDR: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+#[cfg(not(test))]
+static DSI0_CABC_DIS_CONFIRMED: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+#[cfg(not(test))]
+static DSI0_CABC_DIS_ATTEMPTS: core::sync::atomic::AtomicU8 =
+    core::sync::atomic::AtomicU8::new(0);
+
+#[inline]
+pub const fn should_attempt_panel_cabc_disable(confirmed: bool, attempts: u8) -> bool {
+    !confirmed && attempts < 8
+}
 
 /// Read-only SM7150 MDSS SDE v5 scanout pipe / Layer Mixer / INTF geometry telemetry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -447,6 +653,8 @@ pub struct MdssScanoutGeometry {
     pub vig0_out_xy: u32,
     pub vig0_ystride0: u32,
     pub vig0_format: u32,
+    pub vig1_addr: u32,
+    pub vig1_out_size: u32,
     pub dma0_addr: u32,
     pub dma0_src_size: u32,
     pub dma0_img_size: u32,
@@ -455,11 +663,18 @@ pub struct MdssScanoutGeometry {
     pub dma0_out_xy: u32,
     pub dma0_ystride0: u32,
     pub dma0_format: u32,
+    pub dma1_addr: u32,
+    pub dma1_out_size: u32,
     pub lm0_out_size: u32,
+    pub lm1_out_size: u32,
     pub intf1_display_hctl: u32,
     pub intf1_active_hctl: u32,
     pub intf1_display_v_start: u32,
     pub intf1_display_v_end: u32,
+    pub intf1_hsync_ctl: u32,
+    pub intf1_vsync_period_f0: u32,
+    pub dsi0_vid_active_v: u32,
+    pub dsi0_vid_total: u32,
     pub active_scanout_fb: usize,
     pub shadow_fb_active: bool,
     pub active_pipe_w: u16,
@@ -480,6 +695,8 @@ impl MdssScanoutGeometry {
             vig0_out_xy: 0,
             vig0_ystride0: 0,
             vig0_format: 0,
+            vig1_addr: 0,
+            vig1_out_size: 0,
             dma0_addr: 0,
             dma0_src_size: 0,
             dma0_img_size: 0,
@@ -488,11 +705,18 @@ impl MdssScanoutGeometry {
             dma0_out_xy: 0,
             dma0_ystride0: 0,
             dma0_format: 0,
+            dma1_addr: 0,
+            dma1_out_size: 0,
             lm0_out_size: 0,
+            lm1_out_size: 0,
             intf1_display_hctl: 0,
             intf1_active_hctl: 0,
             intf1_display_v_start: 0,
             intf1_display_v_end: 0,
+            intf1_hsync_ctl: 0,
+            intf1_vsync_period_f0: 0,
+            dsi0_vid_active_v: 0,
+            dsi0_vid_total: 0,
             active_scanout_fb: 0x9c00_0000,
             shadow_fb_active: false,
             active_pipe_w: 1080,
@@ -547,6 +771,8 @@ pub fn probe_mdss_scanout_geometry() -> MdssScanoutGeometry {
         g.vig0_addr = mmio_read(MDP_SSPP_VIG0_BASE + SSPP_SRC0_ADDR_OFF);
         g.vig0_ystride0 = mmio_read(MDP_SSPP_VIG0_BASE + SSPP_SRC_YSTRIDE0_OFF);
         g.vig0_format = mmio_read(MDP_SSPP_VIG0_BASE + SSPP_SRC_FORMAT_OFF);
+        g.vig1_out_size = mmio_read(MDP_SSPP_VIG1_BASE + SSPP_OUT_SIZE_OFF);
+        g.vig1_addr = mmio_read(MDP_SSPP_VIG1_BASE + SSPP_SRC0_ADDR_OFF);
 
         g.dma0_src_size = mmio_read(MDP_SSPP_DMA0_BASE + SSPP_SRC_SIZE_OFF);
         g.dma0_img_size = mmio_read(MDP_SSPP_DMA0_BASE + SSPP_IMG_SIZE_OFF);
@@ -556,21 +782,40 @@ pub fn probe_mdss_scanout_geometry() -> MdssScanoutGeometry {
         g.dma0_addr = mmio_read(MDP_SSPP_DMA0_BASE + SSPP_SRC0_ADDR_OFF);
         g.dma0_ystride0 = mmio_read(MDP_SSPP_DMA0_BASE + SSPP_SRC_YSTRIDE0_OFF);
         g.dma0_format = mmio_read(MDP_SSPP_DMA0_BASE + SSPP_SRC_FORMAT_OFF);
+        g.dma1_out_size = mmio_read(MDP_SSPP_DMA1_BASE + SSPP_OUT_SIZE_OFF);
+        g.dma1_addr = mmio_read(MDP_SSPP_DMA1_BASE + SSPP_SRC0_ADDR_OFF);
 
         g.lm0_out_size = mmio_read(MDP_LM0_BASE + LM_OUT_SIZE_OFF);
+        g.lm1_out_size = mmio_read(MDP_LM1_BASE + LM_OUT_SIZE_OFF);
+        g.intf1_hsync_ctl = mmio_read(MDP_INTF1_BASE + INTF_HSYNC_CTL_OFF);
+        g.intf1_vsync_period_f0 = mmio_read(MDP_INTF1_BASE + INTF_VSYNC_PERIOD_F0_OFF);
         g.intf1_display_hctl = mmio_read(MDP_INTF1_BASE + INTF_DISPLAY_HCTL_OFF);
         g.intf1_active_hctl = mmio_read(MDP_INTF1_BASE + INTF_ACTIVE_HCTL_OFF);
         g.intf1_display_v_start = mmio_read(MDP_INTF1_BASE + INTF_DISPLAY_V_START_OFF);
         g.intf1_display_v_end = mmio_read(MDP_INTF1_BASE + INTF_DISPLAY_V_END_OFF);
+        g.dsi0_vid_active_v = mmio_read(HANOIP_DSI0_CTRL_BASE + DSI_REG_VID_ACTIVE_V_OFF);
+        g.dsi0_vid_total = mmio_read(HANOIP_DSI0_CTRL_BASE + DSI_REG_VID_TOTAL_OFF);
 
         let is_fb = |a: u32| (0x9c00_0000..0x9e00_0000).contains(&a);
         if g.vig0_out_size != 0 && is_fb(g.vig0_addr) {
-            g.active_pipe_w = (g.vig0_out_size & 0xFFFF) as u16;
+            let v0_w = (g.vig0_out_size & 0xFFFF) as u16;
+            let v1_w = if g.vig1_out_size != 0 && is_fb(g.vig1_addr) {
+                (g.vig1_out_size & 0xFFFF) as u16
+            } else {
+                0
+            };
+            g.active_pipe_w = v0_w.saturating_add(v1_w);
             g.active_pipe_h = (g.vig0_out_size >> 16) as u16;
             g.active_stride_bytes = (g.vig0_ystride0 & 0xFFFF) as u16;
             g.active_src_format = g.vig0_format;
         } else if g.dma0_out_size != 0 && is_fb(g.dma0_addr) {
-            g.active_pipe_w = (g.dma0_out_size & 0xFFFF) as u16;
+            let d0_w = (g.dma0_out_size & 0xFFFF) as u16;
+            let d1_w = if g.dma1_out_size != 0 && is_fb(g.dma1_addr) {
+                (g.dma1_out_size & 0xFFFF) as u16
+            } else {
+                0
+            };
+            g.active_pipe_w = d0_w.saturating_add(d1_w);
             g.active_pipe_h = (g.dma0_out_size >> 16) as u16;
             g.active_stride_bytes = (g.dma0_ystride0 & 0xFFFF) as u16;
             g.active_src_format = g.dma0_format;
@@ -580,6 +825,52 @@ pub fn probe_mdss_scanout_geometry() -> MdssScanoutGeometry {
     }
 }
 
+/// Determine active scanout framebuffer base from probed MDSS SSPP pipes (`out_size != 0`).
+pub const fn resolve_active_scanout_fb(g: &MdssScanoutGeometry) -> usize {
+    let vig0_active = g.vig0_out_size != 0 && g.vig0_addr >= 0x9c00_0000 && g.vig0_addr < 0x9e00_0000;
+    let dma0_active = g.dma0_out_size != 0 && g.dma0_addr >= 0x9c00_0000 && g.dma0_addr < 0x9e00_0000;
+    let vig1_active = g.vig1_out_size != 0 && g.vig1_addr >= 0x9c00_0000 && g.vig1_addr < 0x9e00_0000;
+    let dma1_active = g.dma1_out_size != 0 && g.dma1_addr >= 0x9c00_0000 && g.dma1_addr < 0x9e00_0000;
+
+    if vig0_active && g.vig0_addr >= 0x9d00_0000 {
+        return 0x9d00_0000;
+    }
+    if dma0_active && g.dma0_addr >= 0x9d00_0000 {
+        return 0x9d00_0000;
+    }
+    if vig0_active {
+        return g.vig0_addr as usize;
+    }
+    if dma0_active {
+        return g.dma0_addr as usize;
+    }
+    if vig1_active && (g.vig1_addr & 0x0FFF) == 0 {
+        return if g.vig1_addr >= 0x9d00_0000 { 0x9d00_0000 } else { g.vig1_addr as usize };
+    }
+    if dma1_active && (g.dma1_addr & 0x0FFF) == 0 {
+        return if g.dma1_addr >= 0x9d00_0000 { 0x9d00_0000 } else { g.dma1_addr as usize };
+    }
+    0x9c00_0000
+}
+
+/// Convert probed MDSS SSPP `ystride0` bytes to pixel stride, clamping cleanly to sane bounds.
+pub const fn resolve_scanout_stride_px(stride_bytes: u16, panel_w: usize) -> usize {
+    let sb = stride_bytes as usize;
+    let min_b = panel_w * 4;
+    let max_b = 2048 * 4;
+    if sb >= min_b && sb <= max_b && (sb & 3) == 0 {
+        sb / 4
+    } else {
+        panel_w
+    }
+}
+
+#[cfg(not(test))]
+pub fn active_scanout_stride_px() -> usize {
+    let sb = unsafe { MDSS_SCANOUT_GEOMETRY.active_stride_bytes };
+    resolve_scanout_stride_px(sb, 1080)
+}
+
 /// Detect which physical splash framebuffer (`0x9c00_0000` vs `0x9d00_0000`) DPU SSPP scans.
 #[cfg(not(test))]
 pub fn detect_active_scanout_fb() -> usize {
@@ -587,28 +878,97 @@ pub fn detect_active_scanout_fb() -> usize {
         return 0x9c00_0000;
     }
     let g = probe_mdss_scanout_geometry();
-    // SAFETY: `is_mdss_full_mapped()` verifies `0x0AE0_0000..0x0AE8_8000` is mapped DEVICE_MMIO.
-    let (vig1, dma1) = unsafe {
-        (
-            mmio_read(MDP_SSPP_VIG1_BASE + SSPP_SRC0_ADDR_OFF) as usize,
-            mmio_read(MDP_SSPP_DMA1_BASE + SSPP_SRC0_ADDR_OFF) as usize,
-        )
-    };
-    let vig0 = g.vig0_addr as usize;
-    let dma0 = g.dma0_addr as usize;
-    let detected = if vig0 == 0x9d00_0000 || dma0 == 0x9d00_0000 || vig1 == 0x9d00_0000 || dma1 == 0x9d00_0000 {
-        0x9d00_0000
-    } else if (0x9c00_0000..0x9d00_0000).contains(&dma0) && g.dma0_out_size != 0 {
-        dma0
-    } else if (0x9c00_0000..0x9d00_0000).contains(&vig0) && g.vig0_out_size != 0 {
-        vig0
-    } else {
-        0x9c00_0000
-    };
+    let detected = resolve_active_scanout_fb(&g);
     unsafe {
         MDSS_SCANOUT_GEOMETRY.active_scanout_fb = detected;
     }
     detected
+}
+
+#[cfg(not(test))]
+#[inline]
+pub fn read_mdss_intf1_line_count() -> Option<(u32, u32, u32)> {
+    if !super::hanoip_resources::is_mdss_full_mapped() {
+        return None;
+    }
+    // SAFETY: `is_mdss_full_mapped()` confirms `0x0AE0_0000..0x0AE8_8000` is mapped DEVICE_MMIO
+    // and we verify GCC_DISP_HF_AXI_CBCR active bit before reading MDP INTF1 registers.
+    unsafe {
+        let hf_axi = mmio_read(GCC_DISP_HF_AXI_CBCR);
+        if hf_axi == 0xFFFF_FFFF || (hf_axi & 0x8000_0000) != 0 {
+            return None;
+        }
+        let line = mmio_read(MDP_INTF1_BASE + INTF_LINE_COUNT_OFF) & 0xFFFF;
+        let v_start = MDSS_SCANOUT_GEOMETRY.intf1_display_v_start & 0xFFFF;
+        let v_end = MDSS_SCANOUT_GEOMETRY.intf1_display_v_end & 0xFFFF;
+        let _ = mmio_read(MDP_INTF1_BASE + INTF_FRAME_COUNT_OFF);
+        Some((line, v_start, v_end))
+    }
+}
+
+/// Synchronize with MDSS INTF1 vertical blanking interval (vsync window) using a strictly bounded
+/// `CNTPCT_EL0` wait (`<= max_wait_us`, e.g. `16_800 us`) so tearing is prevented without stalling boot.
+/// Returns `(waited_us, vsync_locked_ok)`.
+#[cfg(not(test))]
+pub fn wait_for_mdss_vblank(max_wait_us: u32) -> (u32, bool) {
+    if !super::hanoip::hanoip_hw_flags().vsync_double_buf {
+        return (0, false);
+    }
+    let Some((line0, v_start, v_end)) = read_mdss_intf1_line_count() else {
+        return (0, false);
+    };
+    let active_valid = v_end > v_start && v_end <= 4096;
+    if active_valid && (line0 < v_start || line0 >= v_end) {
+        // Already inside vertical blanking porch!
+        return (0, true);
+    }
+    let freq = crate::time::snapshot_now().cntfrq_hz;
+    if freq < 1_000_000 {
+        return (0, false);
+    }
+    let t0 = unsafe {
+        let c: u64;
+        // SAFETY: `cntpct_el0` is unprivileged readable timer counter at EL1.
+        core::arch::asm!("mrs {}, cntpct_el0", out(reg) c, options(nomem, nostack));
+        c
+    };
+    let max_ticks = (max_wait_us as u64).saturating_mul(freq) / 1_000_000;
+    let probe_stall_ticks = 2_500u64.saturating_mul(freq) / 1_000_000;
+    let mut prev_line = line0;
+    let mut saw_change = false;
+
+    loop {
+        super::qcom_watchdog::pet();
+        let cur = unsafe {
+            let c: u64;
+            // SAFETY: `cntpct_el0` read for bounded vsync spin timeout.
+            core::arch::asm!("mrs {}, cntpct_el0", out(reg) c, options(nomem, nostack));
+            c
+        };
+        let elapsed_ticks = cur.wrapping_sub(t0);
+        let elapsed_us = (elapsed_ticks.saturating_mul(1_000_000) / freq) as u32;
+        if let Some((line, _, _)) = read_mdss_intf1_line_count() {
+            if line != prev_line {
+                saw_change = true;
+            }
+            if active_valid {
+                if line < v_start || line >= v_end {
+                    return (elapsed_us, true);
+                }
+            } else if saw_change && line < prev_line {
+                return (elapsed_us, true);
+            }
+            prev_line = line;
+        }
+        if !saw_change && elapsed_ticks >= probe_stall_ticks {
+            // Static INTF_LINE_COUNT (command mode or halted pipe): bail cleanly in 2.5 ms.
+            return (elapsed_us, false);
+        }
+        if elapsed_ticks >= max_ticks {
+            return (elapsed_us, false);
+        }
+        core::hint::spin_loop();
+    }
 }
 
 #[cfg(not(test))]
@@ -620,6 +980,71 @@ pub fn set_shadow_buffer_active(active: bool, scanout_fb: usize) {
         DISPLAY_PANEL_REPORT.active_scanout_fb = scanout_fb;
         MDSS_SCANOUT_GEOMETRY.shadow_fb_active = active;
         MDSS_SCANOUT_GEOMETRY.active_scanout_fb = scanout_fb;
+    }
+}
+
+/// Measures actual frame period across two `INTF_FRAME_COUNT` / `INTF_LINE_COUNT` wraps (`<= 24 ms`).
+#[cfg(not(test))]
+fn measure_mdss_vsync_period_us() -> u32 {
+    if !super::hanoip_resources::is_mdss_full_mapped() {
+        return 0;
+    }
+    let freq = crate::time::snapshot_now().cntfrq_hz;
+    if freq < 1_000_000 {
+        return 0;
+    }
+    // SAFETY: `is_mdss_full_mapped()` confirms `0x0AE0_0000..0x0AE8_8000` is mapped DEVICE_MMIO
+    // and we verify GCC_DISP_HF_AXI_CBCR active bit before polling INTF1 frame count.
+    unsafe {
+        let hf_axi = mmio_read(GCC_DISP_HF_AXI_CBCR);
+        if hf_axi == 0xFFFF_FFFF || (hf_axi & 0x8000_0000) != 0 {
+            return 0;
+        }
+        let max_ticks = 26_000u64.saturating_mul(freq) / 1_000_000;
+        let stall_ticks = 4_000u64.saturating_mul(freq) / 1_000_000;
+        let read_cntpct = || -> u64 {
+            let c: u64;
+            // SAFETY: `cntpct_el0` is unprivileged readable timer counter at EL1.
+            core::arch::asm!("mrs {}, cntpct_el0", out(reg) c, options(nomem, nostack));
+            c
+        };
+        let t_start = read_cntpct();
+        let f0 = mmio_read(MDP_INTF1_BASE + INTF_FRAME_COUNT_OFF);
+        let l0 = mmio_read(MDP_INTF1_BASE + INTF_LINE_COUNT_OFF) & 0xFFFF;
+        let mut saw_line_change = false;
+        let t_edge1: u64;
+        loop {
+            super::qcom_watchdog::pet();
+            let now = read_cntpct();
+            let l = mmio_read(MDP_INTF1_BASE + INTF_LINE_COUNT_OFF) & 0xFFFF;
+            if l != l0 {
+                saw_line_change = true;
+            }
+            let f = mmio_read(MDP_INTF1_BASE + INTF_FRAME_COUNT_OFF);
+            if f != f0 {
+                t_edge1 = now;
+                break;
+            }
+            let elapsed = now.wrapping_sub(t_start);
+            if (!saw_line_change && elapsed >= stall_ticks) || elapsed >= max_ticks {
+                return 0;
+            }
+            core::hint::spin_loop();
+        }
+        let f1 = mmio_read(MDP_INTF1_BASE + INTF_FRAME_COUNT_OFF);
+        loop {
+            super::qcom_watchdog::pet();
+            let now = read_cntpct();
+            let f = mmio_read(MDP_INTF1_BASE + INTF_FRAME_COUNT_OFF);
+            if f != f1 {
+                let delta_ticks = now.wrapping_sub(t_edge1);
+                return (delta_ticks.saturating_mul(1_000_000) / freq) as u32;
+            }
+            if now.wrapping_sub(t_edge1) >= max_ticks {
+                return 0;
+            }
+            core::hint::spin_loop();
+        }
     }
 }
 
@@ -680,7 +1105,58 @@ pub fn probe_display_panel() -> DisplayPanelReport {
         && rep.panel_w == 1080
         && rep.panel_h == 2460;
 
+    if rep.disp_clocks_active {
+        let g = probe_mdss_scanout_geometry();
+        let h_intf = (g.intf1_hsync_ctl >> 16) & 0xFFFF;
+        let v_intf = if h_intf >= 1080 && g.intf1_vsync_period_f0 >= h_intf {
+            g.intf1_vsync_period_f0 / h_intf
+        } else {
+            0
+        };
+        let dsi_h = g.dsi0_vid_total & 0xFFFF;
+        let dsi_v = (g.dsi0_vid_total >> 16) & 0xFFFF;
+        let (ht, vt) = if h_intf == HANOIP_PANEL_H_TOTAL as u32 && v_intf >= 2460 {
+            (h_intf as u16, v_intf as u16)
+        } else if (dsi_h == HANOIP_PANEL_H_TOTAL as u32 || dsi_h + 1 == HANOIP_PANEL_H_TOTAL as u32)
+            && dsi_v >= 2460
+        {
+            (HANOIP_PANEL_H_TOTAL, if dsi_v == 2519 || dsi_v == 3359 || dsi_v == 5039 { (dsi_v + 1) as u16 } else { dsi_v as u16 })
+        } else {
+            (h_intf as u16, v_intf as u16)
+        };
+        rep.panel_h_total = ht;
+        rep.panel_v_total = vt;
+        let vsync_us = measure_mdss_vsync_period_us();
+        rep.measured_vsync_us = vsync_us;
+        let reg_hz = classify_panel_refresh_hz(ht as u32, vt as u32);
+        let meas_hz = classify_measured_vsync_us(vsync_us);
+        rep.detected_hw_hz = if meas_hz != 0 { meas_hz } else { reg_hz };
+        rep.dfps_capable = matches!(rep.dsi_mode, DsiOperatingMode::VideoMode)
+            && rep.panel_w == 1080
+            && rep.panel_h == 2460
+            && (rep.detected_hw_hz == 60 || rep.detected_hw_hz == 90 || rep.detected_hw_hz == 120);
+        rep.dfps_hw_status = if rep.detected_hw_hz != 0 {
+            DfpsHwStatus::MatchedBootTiming
+        } else {
+            DfpsHwStatus::CadenceOnly
+        };
+    } else {
+        rep.dfps_hw_status = DfpsHwStatus::Unavailable;
+    }
+    super::ramoops::PROC_COUNTERS
+        .panel_hw_hz
+        .store(rep.detected_hw_hz as u32, core::sync::atomic::Ordering::Relaxed);
+    super::ramoops::PROC_COUNTERS
+        .disp_measured_vsync_us
+        .store(rep.measured_vsync_us, core::sync::atomic::Ordering::Relaxed);
+
     unsafe {
+        DISPLAY_PANEL_REPORT.panel_h_total = rep.panel_h_total;
+        DISPLAY_PANEL_REPORT.panel_v_total = rep.panel_v_total;
+        DISPLAY_PANEL_REPORT.detected_hw_hz = rep.detected_hw_hz;
+        DISPLAY_PANEL_REPORT.measured_vsync_us = rep.measured_vsync_us;
+        DISPLAY_PANEL_REPORT.dfps_capable = rep.dfps_capable;
+        DISPLAY_PANEL_REPORT.dfps_hw_status = rep.dfps_hw_status;
         DISPLAY_PANEL_REPORT.dt_mdp_found = rep.dt_mdp_found;
         DISPLAY_PANEL_REPORT.dt_dsi0_found = rep.dt_dsi0_found;
         DISPLAY_PANEL_REPORT.hf_axi_cbcr = rep.hf_axi_cbcr;
@@ -708,78 +1184,166 @@ pub fn probe_display_panel() -> DisplayPanelReport {
     rep
 }
 
-/// Send MIPI DSI Short Write 1-Parameter (`DCS 0x51 WRDISBV`) through DSI0 Command DMA engine.
+/// Send MIPI DSI Short Write (`0x15` 1-parameter) via SM7150 DSI0 TPG Command FIFO (`0x015C/0x017C`).
+/// Uses register FIFO (zero RAM DMA / zero SMMU fault risk) and VBlank scheduling (`DSI_DMA_SCHEDULE_CTRL`)
+/// so Video Mode scanout is uninterrupted (`dsi_ctrl_hw_cmn.c` + `dsi_ctrl_hw_2_2.c`).
 #[cfg(not(test))]
-fn send_dsi0_dcs_51(dcs_val: u8) -> Result<(), BacklightHwStatus> {
+fn send_dsi0_dcs_short_fifo(
+    di: u8,
+    reg: u8,
+    val: u8,
+    use_lpm: bool,
+) -> Result<(), BacklightHwStatus> {
     if !super::hanoip_resources::is_dsi0_mapped() {
         return Err(BacklightHwStatus::ClockGatedUnavailable);
     }
-    // Ensure a cached 64B coherent DMA descriptor exists for DSI command TX.
-    let mut dma_pa = DSI0_CMD_DMA_PADDR.load(core::sync::atomic::Ordering::Acquire);
-    if dma_pa == 0 {
-        let (pa, _) = super::hanoip_resources::alloc_coherent_dma(64, 64)
-            .map_err(|_| BacklightHwStatus::DmaTransferTimeout)?;
-        DSI0_CMD_DMA_PADDR.store(pa, core::sync::atomic::Ordering::Release);
-        dma_pa = pa;
-    }
-    let pkt = build_msm_dsi_short_write_dma(0x15, 0x51, dcs_val);
-    let dma_va = (crate::mm::PHYS_DIRECT_MAP as u64).wrapping_add(dma_pa) as *mut u8;
-    // SAFETY: `dma_pa` is a valid 64-byte DMA frame in PHYS_DIRECT_MAP.
-    unsafe {
-        core::ptr::copy_nonoverlapping(pkt.as_ptr(), dma_va, 4);
-    }
-    let _ = super::hanoip_resources::clean_dcache_phys_range(dma_pa, 64);
+    let words = pack_dsi_tpg_short_cmd_words(di, reg, val);
 
     // SAFETY: `is_dsi0_mapped()` confirms `0x0AE9_4000..0x0AE9_8000` is mapped DEVICE_MMIO.
     unsafe {
-        let ctrl = mmio_read(HANOIP_DSI0_CTRL_BASE + DSI_REG_CTRL);
-        if (ctrl & DSI_CTRL_ENABLE_BIT) == 0 {
+        let orig_ctrl = mmio_read(HANOIP_DSI0_CTRL_BASE + DSI_REG_CTRL);
+        if (orig_ctrl & DSI_CTRL_ENABLE_BIT) == 0 {
             return Err(BacklightHwStatus::ClockGatedUnavailable);
         }
-        if (ctrl & DSI_CTRL_CMD_MODE_EN_BIT) == 0 {
+        let orig_clk_ctrl = mmio_read(HANOIP_DSI0_CTRL_BASE + DSI_REG_CLK_CTRL);
+        let orig_sched = mmio_read(HANOIP_DSI0_CTRL_BASE + DSI_REG_DMA_SCHEDULE_CTRL);
+        let orig_dma_ctrl = mmio_read(HANOIP_DSI0_CTRL_BASE + DSI_REG_CMD_DMA_CTRL);
+        let orig_trig_ctrl = mmio_read(HANOIP_DSI0_CTRL_BASE + DSI_REG_TRIG_CTRL);
+
+        if (orig_ctrl & DSI_CTRL_CMD_MODE_EN_BIT) == 0 {
+            mmio_write(
+                HANOIP_DSI0_CTRL_BASE + DSI_REG_CLK_CTRL,
+                orig_clk_ctrl | DSI_CLK_CTRL_FORCE_ON,
+            );
+            core::arch::asm!("dsb sy", options(nostack, preserves_flags));
             mmio_write(
                 HANOIP_DSI0_CTRL_BASE + DSI_REG_CTRL,
-                ctrl | DSI_CTRL_CMD_MODE_EN_BIT | DSI_CTRL_VID_MODE_EN_BIT,
+                orig_ctrl | DSI_CTRL_CMD_MODE_EN_BIT,
             );
+            core::arch::asm!("dsb sy", options(nostack, preserves_flags));
+            mmio_write(HANOIP_DSI0_CTRL_BASE + DSI_REG_CLK_CTRL, orig_clk_ctrl);
         }
-        // Poll until any prior command DMA transaction finishes
+
+        // Wait briefly for any prior command DMA transaction to go idle.
         for _ in 0..DSI_DMA_MAX_POLL_ITERS {
-            if (mmio_read(HANOIP_DSI0_CTRL_BASE + DSI_REG_STATUS) & DSI_STATUS_CMD_DMA_BUSY_BIT) == 0 {
+            if (mmio_read(HANOIP_DSI0_CTRL_BASE + DSI_REG_STATUS) & DSI_STATUS_CMD_DMA_BUSY_BIT)
+                == 0
+            {
                 break;
             }
             core::hint::spin_loop();
         }
-        // Enable DMA fetch from TX memory in Low-Power mode (safe inside Video BLLP)
+
+        // Schedule command transmission inside Video Mode vertical blanking porch (`VBP + VPW + VACT`).
+        if (orig_ctrl & DSI_CTRL_VID_MODE_EN_BIT) != 0 {
+            let vblank_line =
+                (HANOIP_PANEL_VBP as u32) + (HANOIP_PANEL_VPW as u32) + (HANOIP_PANEL_V_ACTIVE as u32);
+            mmio_write(
+                HANOIP_DSI0_CTRL_BASE + DSI_REG_DMA_SCHEDULE_CTRL,
+                (orig_sched & !0xFFFF) | DSI_DMA_SCHEDULE_EN_BIT | (vblank_line & 0xFFFF),
+            );
+        }
+
+        // Reset TPG FIFO cleanly before pushing 2 DWORDs (`packet` + required zero pad).
+        mmio_write(HANOIP_DSI0_CTRL_BASE + DSI_REG_TEST_PATTERN_GEN_CTRL, 0);
+        mmio_write(HANOIP_DSI0_CTRL_BASE + DSI_REG_TPG_DMA_FIFO_RESET, 1);
+        core::arch::asm!("dsb sy", options(nostack, preserves_flags));
+        for _ in 0..64 {
+            core::hint::spin_loop();
+        }
+        mmio_write(HANOIP_DSI0_CTRL_BASE + DSI_REG_TPG_DMA_FIFO_RESET, 0);
+        mmio_write(
+            HANOIP_DSI0_CTRL_BASE + DSI_REG_TEST_PATTERN_GEN_CTRL,
+            DSI_CMD_DMA_TPG_FIFO_EN,
+        );
+        mmio_write(
+            HANOIP_DSI0_CTRL_BASE + DSI_REG_TEST_PATTERN_GEN_CMD_DMA_INIT_VAL,
+            words[0],
+        );
+        mmio_write(
+            HANOIP_DSI0_CTRL_BASE + DSI_REG_TEST_PATTERN_GEN_CMD_DMA_INIT_VAL,
+            words[1],
+        );
+
         mmio_write(
             HANOIP_DSI0_CTRL_BASE + DSI_REG_CMD_DMA_CTRL,
-            DSI_CMD_DMA_CTRL_FROM_FB_BIT | DSI_CMD_DMA_CTRL_LOW_POWER_BIT,
+            build_dsi_dma_ctrl_rmw(orig_dma_ctrl, use_lpm),
         );
-        let trig_cur = mmio_read(HANOIP_DSI0_CTRL_BASE + DSI_REG_TRIG_CTRL);
         mmio_write(
             HANOIP_DSI0_CTRL_BASE + DSI_REG_TRIG_CTRL,
-            (trig_cur & !0x7) | DSI_TRIG_DMA_SW,
+            (orig_trig_ctrl & !0x7) | DSI_TRIG_DMA_SW,
         );
-        // Clear pending CMD_DMA_DONE status bit
-        mmio_write(HANOIP_DSI0_CTRL_BASE + DSI_REG_INTR_CTRL, DSI_INTR_CMD_DMA_DONE_BIT);
-        // Program DMA physical address + 4-byte short command packet and trigger
-        mmio_write(HANOIP_DSI0_CTRL_BASE + DSI_REG_DMA_BASE, dma_pa as u32);
+        let cur_intr = mmio_read(HANOIP_DSI0_CTRL_BASE + DSI_REG_INTR_CTRL);
+        mmio_write(
+            HANOIP_DSI0_CTRL_BASE + DSI_REG_INTR_CTRL,
+            build_dsi_int_ctrl_w1c_dma_done(cur_intr),
+        );
         mmio_write(HANOIP_DSI0_CTRL_BASE + DSI_REG_DMA_LEN, 4);
-        #[cfg(target_arch = "aarch64")]
         core::arch::asm!("dsb sy", options(nostack, preserves_flags));
         mmio_write(HANOIP_DSI0_CTRL_BASE + DSI_REG_TRIG_DMA, 1);
 
+        let freq = crate::time::snapshot_now().cntfrq_hz;
         let mut done = false;
-        for _ in 0..DSI_DMA_MAX_POLL_ITERS {
-            let intr = mmio_read(HANOIP_DSI0_CTRL_BASE + DSI_REG_INTR_CTRL);
-            let st = mmio_read(HANOIP_DSI0_CTRL_BASE + DSI_REG_STATUS);
-            if (intr & DSI_INTR_CMD_DMA_DONE_BIT) != 0 || (st & DSI_STATUS_CMD_DMA_BUSY_BIT) == 0 {
-                mmio_write(HANOIP_DSI0_CTRL_BASE + DSI_REG_INTR_CTRL, DSI_INTR_CMD_DMA_DONE_BIT);
-                done = true;
-                break;
+        if freq >= 1_000_000 {
+            let t0: u64;
+            core::arch::asm!("mrs {}, cntpct_el0", out(reg) t0, options(nomem, nostack));
+            let max_ticks = 22_000u64.saturating_mul(freq) / 1_000_000;
+            loop {
+                let intr = mmio_read(HANOIP_DSI0_CTRL_BASE + DSI_REG_INTR_CTRL);
+                if (intr & DSI_INTR_CMD_DMA_DONE_BIT) != 0 {
+                    mmio_write(
+                        HANOIP_DSI0_CTRL_BASE + DSI_REG_INTR_CTRL,
+                        build_dsi_int_ctrl_w1c_dma_done(intr),
+                    );
+                    done = true;
+                    break;
+                }
+                let now: u64;
+                core::arch::asm!("mrs {}, cntpct_el0", out(reg) now, options(nomem, nostack));
+                if now.wrapping_sub(t0) >= max_ticks {
+                    break;
+                }
+                super::qcom_watchdog::pet();
+                core::hint::spin_loop();
             }
-            super::qcom_watchdog::pet();
+        } else {
+            for _ in 0..DSI_DMA_MAX_POLL_ITERS {
+                let intr = mmio_read(HANOIP_DSI0_CTRL_BASE + DSI_REG_INTR_CTRL);
+                if (intr & DSI_INTR_CMD_DMA_DONE_BIT) != 0 {
+                    mmio_write(
+                        HANOIP_DSI0_CTRL_BASE + DSI_REG_INTR_CTRL,
+                        build_dsi_int_ctrl_w1c_dma_done(intr),
+                    );
+                    done = true;
+                    break;
+                }
+                super::qcom_watchdog::pet();
+                core::hint::spin_loop();
+            }
+        }
+
+        // Unconditionally reset TPG FIFO & restore pre-TX DSI0 state (`dsi_ctrl.c:1358`).
+        mmio_write(HANOIP_DSI0_CTRL_BASE + DSI_REG_TEST_PATTERN_GEN_CTRL, 0);
+        mmio_write(HANOIP_DSI0_CTRL_BASE + DSI_REG_TPG_DMA_FIFO_RESET, 1);
+        core::arch::asm!("dsb sy", options(nostack, preserves_flags));
+        for _ in 0..64 {
             core::hint::spin_loop();
         }
+        mmio_write(HANOIP_DSI0_CTRL_BASE + DSI_REG_TPG_DMA_FIFO_RESET, 0);
+        mmio_write(HANOIP_DSI0_CTRL_BASE + DSI_REG_DMA_SCHEDULE_CTRL, orig_sched);
+        mmio_write(HANOIP_DSI0_CTRL_BASE + DSI_REG_CMD_DMA_CTRL, orig_dma_ctrl);
+        mmio_write(HANOIP_DSI0_CTRL_BASE + DSI_REG_TRIG_CTRL, orig_trig_ctrl);
+        if (orig_ctrl & DSI_CTRL_CMD_MODE_EN_BIT) == 0 {
+            mmio_write(
+                HANOIP_DSI0_CTRL_BASE + DSI_REG_CLK_CTRL,
+                orig_clk_ctrl | DSI_CLK_CTRL_FORCE_ON,
+            );
+            core::arch::asm!("dsb sy", options(nostack, preserves_flags));
+            mmio_write(HANOIP_DSI0_CTRL_BASE + DSI_REG_CTRL, orig_ctrl);
+            core::arch::asm!("dsb sy", options(nostack, preserves_flags));
+            mmio_write(HANOIP_DSI0_CTRL_BASE + DSI_REG_CLK_CTRL, orig_clk_ctrl);
+        }
+
         if !done {
             return Err(BacklightHwStatus::DmaTransferTimeout);
         }
@@ -787,15 +1351,79 @@ fn send_dsi0_dcs_51(dcs_val: u8) -> Result<(), BacklightHwStatus> {
     Ok(())
 }
 
+/// Send MIPI DSI Short Write 1-Parameter (`DCS 0x51 WRDISBV`) through SM7150 DSI0 TPG FIFO.
+#[cfg(not(test))]
+fn send_dsi0_dcs_51(dcs_val: u8) -> Result<(), BacklightHwStatus> {
+    send_dsi0_dcs_short_fifo(0x15, 0x51, dcs_val, false)
+}
+
+/// Disable panel-side CABC (`qcom,mdss-dsi-cabc-dis-command = [15 ... 55 00]` in `dsi_hs_mode`,
+/// with safe LP fallback) on Moto G60 `ILI7807S` so bootloader/panel init CABC (`55 01`) cannot
+/// adaptively dim the display ~2s after clicks/content changes. Retries cleanly if an early
+/// splash-handoff TX fails, instead of suppressing retries after one failed attempt.
+#[cfg(not(test))]
+fn ensure_panel_cabc_disabled(rep: &DisplayPanelReport) {
+    if !rep.disp_clocks_active
+        || !(rep.dt_dsi0_found || (rep.dsi0_ctrl & DSI_CTRL_ENABLE_BIT) != 0)
+    {
+        return;
+    }
+    let confirmed = DSI0_CABC_DIS_CONFIRMED.load(core::sync::atomic::Ordering::Acquire);
+    let attempts = DSI0_CABC_DIS_ATTEMPTS.load(core::sync::atomic::Ordering::Acquire);
+    if !should_attempt_panel_cabc_disable(confirmed, attempts) {
+        return;
+    }
+    DSI0_CABC_DIS_ATTEMPTS.store(attempts.saturating_add(1), core::sync::atomic::Ordering::Release);
+    if send_dsi0_dcs_short_fifo(0x15, 0x55, 0x00, false).is_ok()
+        || send_dsi0_dcs_short_fifo(0x15, 0x55, 0x00, true).is_ok()
+    {
+        DSI0_CABC_DIS_CONFIRMED.store(true, core::sync::atomic::Ordering::Release);
+    }
+}
+
+/// Clear PM6150L WLED5 `MOD_{A,B}_SRC_SEL[1:0]` CABC1 routing back to `MOD_SRC_SEL_HIGH (0)`
+/// (`qcom-spmi-wled.c::wled5_cabc_config(wled, false)`) whenever non-zero.
+#[cfg(not(test))]
+fn disable_wled5_mod_cabc(use_mod_b: bool) {
+    let reg = if use_mod_b {
+        WLED5_SINK_MOD_B_SRC_SEL_REG
+    } else {
+        WLED5_SINK_MOD_A_SRC_SEL_REG
+    };
+    if let Ok(cur) = crate::drivers::spmi::spmi_obsrvr_read_u8(
+        HANOIP_PM6150L_WLED_SID,
+        HANOIP_PM6150L_WLED_SINK_PID as u8,
+        reg,
+    ) {
+        if let Some(next) = clear_wled5_cabc_src_bits(cur) {
+            let _ = crate::drivers::spmi::spmi_chnl_write_u8(
+                HANOIP_PM6150L_WLED_SID,
+                HANOIP_PM6150L_WLED_SINK_PID as u8,
+                reg,
+                next,
+            );
+            let _ = WLED5_SINK_MOD_SRC_SEL_MASK;
+        }
+    }
+}
+
+#[cfg(not(test))]
+static WLED_CONFIG_CACHE: core::sync::atomic::AtomicU32 =
+    core::sync::atomic::AtomicU32::new(0);
+
 /// Update physical panel brightness via PM6150L SPMI WLED5 and/or DSI0 DCS `0x51 WRDISBV`.
 #[cfg(not(test))]
 pub fn apply_display_brightness(target_pct: u8) -> BacklightHwStatus {
     let pct = clamp_backlight_percent(target_pct);
-    let rep = if unsafe { DISPLAY_PANEL_REPORT.verified } {
-        display_panel_report()
-    } else {
-        probe_display_panel()
-    };
+    let cached = WLED_CONFIG_CACHE.load(core::sync::atomic::Ordering::Relaxed);
+    let mut rep = unsafe { DISPLAY_PANEL_REPORT };
+    if (cached & 1) == 0 {
+        rep = if rep.verified {
+            display_panel_report()
+        } else {
+            probe_display_panel()
+        };
+    }
 
     let dcs8 = brightness_percent_to_dcs8(pct);
     let mut wled_raw = brightness_percent_to_wled12(pct, 0x0FFF);
@@ -805,9 +1433,20 @@ pub fn apply_display_brightness(target_pct: u8) -> BacklightHwStatus {
     let mut wled_denied = false;
 
     // Path A: PM6150L SPMI WLED5/WLED4 direct sink control (SID 5, PID 0xD8/0xD9) — works over SPMI
-    // independently of MDSS display clock gates.
+    // independently of MDSS display clock gates. Uses cached probe bits after first init so slider
+    // drags complete in `< 25 us` without redundant SPMI observer reads.
     if super::hanoip_resources::is_spmi_chnls_mapped() {
-        if let Ok(apid_sink) = crate::drivers::spmi::spmi_lookup_ppid_info(
+        let (ee0, use_a, use_b, a_12bit, b_12bit) = if (cached & 1) != 0 {
+            wled_ee = if (cached & (1 << 1)) != 0 { 0 } else { 1 };
+            wled_subtype = ((cached >> 2) & 0xFF) as u8;
+            (
+                wled_ee == 0,
+                (cached & (1 << 10)) != 0,
+                (cached & (1 << 11)) != 0,
+                (cached & (1 << 12)) != 0,
+                (cached & (1 << 13)) != 0,
+            )
+        } else if let Ok(apid_sink) = crate::drivers::spmi::spmi_lookup_ppid_info(
             HANOIP_PM6150L_WLED_SID,
             HANOIP_PM6150L_WLED_SINK_PID as u8,
         ) {
@@ -834,8 +1473,7 @@ pub fn apply_display_brightness(target_pct: u8) -> BacklightHwStatus {
                         ctrl_en | 0x80,
                     );
                 }
-                if wled_subtype >= 0x04 || wled_subtype == 0 {
-                    // WLED5 dual modulators (`MOD_A` / `MOD_B`)
+                let (ua, ub, a12, b12) = if wled_subtype >= 0x04 || wled_subtype == 0 {
                     let mod_a_en = crate::drivers::spmi::spmi_obsrvr_read_u8(
                         HANOIP_PM6150L_WLED_SID,
                         HANOIP_PM6150L_WLED_SINK_PID as u8,
@@ -850,107 +1488,171 @@ pub fn apply_display_brightness(target_pct: u8) -> BacklightHwStatus {
                     .unwrap_or(0);
                     let use_b = (mod_b_en & 0x80) != 0;
                     let use_a = (mod_a_en & 0x80) != 0 || !use_b;
-                    let mut sync_mask = 0u8;
-
-                    if use_a {
-                        let w_sel = crate::drivers::spmi::spmi_obsrvr_read_u8(
+                    if use_a && (mod_a_en & 0x80) == 0 {
+                        let _ = crate::drivers::spmi::spmi_chnl_write_u8(
+                            HANOIP_PM6150L_WLED_SID,
+                            HANOIP_PM6150L_WLED_SINK_PID as u8,
+                            WLED5_SINK_MOD_A_EN_REG,
+                            mod_a_en | 0x80,
+                        );
+                    }
+                    let a_sel = if use_a {
+                        crate::drivers::spmi::spmi_obsrvr_read_u8(
                             HANOIP_PM6150L_WLED_SID,
                             HANOIP_PM6150L_WLED_SINK_PID as u8,
                             WLED5_SINK_MOD_A_WIDTH_SEL_REG,
                         )
-                        .unwrap_or(0);
-                        wled_raw = brightness_percent_to_wled_raw(pct, (w_sel & 1) != 0);
-                        let le = wled_raw.to_le_bytes();
-                        if crate::drivers::spmi::spmi_chnl_write(
-                            HANOIP_PM6150L_WLED_SID,
-                            HANOIP_PM6150L_WLED_SINK_PID as u8,
-                            WLED5_SINK_MOD_A_BRIGHT_LSB,
-                            &le,
-                        )
-                        .is_ok()
-                        {
-                            sync_mask |= WLED5_SINK_MOD_A_SYNC_BIT;
-                        }
-                    }
-                    if use_b {
-                        let w_sel = crate::drivers::spmi::spmi_obsrvr_read_u8(
+                        .unwrap_or(0)
+                    } else {
+                        0
+                    };
+                    let b_sel = if use_b {
+                        crate::drivers::spmi::spmi_obsrvr_read_u8(
                             HANOIP_PM6150L_WLED_SID,
                             HANOIP_PM6150L_WLED_SINK_PID as u8,
                             WLED5_SINK_MOD_B_WIDTH_SEL_REG,
                         )
-                        .unwrap_or(0);
-                        wled_raw = brightness_percent_to_wled_raw(pct, (w_sel & 1) != 0);
-                        let le = wled_raw.to_le_bytes();
-                        if crate::drivers::spmi::spmi_chnl_write(
-                            HANOIP_PM6150L_WLED_SID,
-                            HANOIP_PM6150L_WLED_SINK_PID as u8,
-                            WLED5_SINK_MOD_B_BRIGHT_LSB,
-                            &le,
-                        )
-                        .is_ok()
-                        {
-                            sync_mask |= WLED5_SINK_MOD_B_SYNC_BIT;
-                        }
-                    }
-                    let _ = use_b;
-                    let _ = WLED5_SINK_MOD_A_SRC_SEL_REG;
-                    let _ = WLED5_SINK_MOD_B_SRC_SEL_REG;
-                    if sync_mask != 0 {
-                        let _ = crate::drivers::spmi::spmi_chnl_write_u8(
-                            HANOIP_PM6150L_WLED_SID,
-                            HANOIP_PM6150L_WLED_SINK_PID as u8,
-                            WLED5_SINK_MOD_SYNC_BIT_REG,
-                            0x00,
-                        );
-                        if crate::drivers::spmi::spmi_chnl_write_u8(
-                            HANOIP_PM6150L_WLED_SID,
-                            HANOIP_PM6150L_WLED_SINK_PID as u8,
-                            WLED5_SINK_MOD_SYNC_BIT_REG,
-                            sync_mask,
-                        )
-                        .is_ok()
-                        {
-                            wled_ok = true;
-                        }
-                    }
+                        .unwrap_or(0)
+                    } else {
+                        0
+                    };
+                    (use_a, use_b, (a_sel & 1) != 0, (b_sel & 1) != 0)
                 } else {
-                    // WLED4 legacy fallback (strings 0..3 @ 0x57 + s*0x10, sync @ 0x47)
+                    (false, false, false, false)
+                };
+                let bits = 1u32
+                    | (1u32 << 1)
+                    | ((wled_subtype as u32) << 2)
+                    | (if ua { 1 << 10 } else { 0 })
+                    | (if ub { 1 << 11 } else { 0 })
+                    | (if a12 { 1 << 12 } else { 0 })
+                    | (if b12 { 1 << 13 } else { 0 });
+                WLED_CONFIG_CACHE.store(bits, core::sync::atomic::Ordering::Relaxed);
+                (true, ua, ub, a12, b12)
+            } else {
+                let bits = 1u32 | ((wled_subtype as u32) << 2);
+                WLED_CONFIG_CACHE.store(bits, core::sync::atomic::Ordering::Relaxed);
+                (false, false, false, false, false)
+            }
+        } else {
+            (false, false, false, false, false)
+        };
+
+        if ee0 {
+            if wled_subtype >= 0x04 || wled_subtype == 0 {
+                // WLED5 dual modulators (`MOD_A` / `MOD_B`)
+                let mut sync_mask = 0u8;
+                if use_a {
+                    disable_wled5_mod_cabc(false);
+                    wled_raw = brightness_percent_to_wled_raw(pct, a_12bit);
                     let le = wled_raw.to_le_bytes();
-                    for s in 0..4u8 {
-                        let _ = crate::drivers::spmi::spmi_chnl_write(
-                            HANOIP_PM6150L_WLED_SID,
-                            HANOIP_PM6150L_WLED_SINK_PID as u8,
-                            0x57 + s * 0x10,
-                            &le,
-                        );
-                    }
-                    let _ = crate::drivers::spmi::spmi_chnl_write_u8(
+                    if crate::drivers::spmi::spmi_chnl_write(
                         HANOIP_PM6150L_WLED_SID,
                         HANOIP_PM6150L_WLED_SINK_PID as u8,
-                        WLED4_SINK_SYNC_REG,
-                        0x0F,
-                    );
+                        WLED5_SINK_MOD_A_BRIGHT_LSB,
+                        &le,
+                    )
+                    .is_ok()
+                    {
+                        sync_mask |= WLED5_SINK_MOD_A_SYNC_BIT;
+                    }
+                }
+                if use_b {
+                    disable_wled5_mod_cabc(true);
+                    wled_raw = brightness_percent_to_wled_raw(pct, b_12bit);
+                    let le = wled_raw.to_le_bytes();
+                    if crate::drivers::spmi::spmi_chnl_write(
+                        HANOIP_PM6150L_WLED_SID,
+                        HANOIP_PM6150L_WLED_SINK_PID as u8,
+                        WLED5_SINK_MOD_B_BRIGHT_LSB,
+                        &le,
+                    )
+                    .is_ok()
+                    {
+                        sync_mask |= WLED5_SINK_MOD_B_SYNC_BIT;
+                    }
+                }
+                if sync_mask != 0 {
+                    let cur_sync = crate::drivers::spmi::spmi_obsrvr_read_u8(
+                        HANOIP_PM6150L_WLED_SID,
+                        HANOIP_PM6150L_WLED_SINK_PID as u8,
+                        WLED5_SINK_MOD_SYNC_BIT_REG,
+                    )
+                    .unwrap_or(0);
+                    let (sync_set, sync_clr) = wled5_sync_pulse_pair(cur_sync, sync_mask);
+                    let _ = WLED5_SINK_MOD_SYNC_MASK;
+                    let set_ok = crate::drivers::spmi::spmi_chnl_write_u8(
+                        HANOIP_PM6150L_WLED_SID,
+                        HANOIP_PM6150L_WLED_SINK_PID as u8,
+                        WLED5_SINK_MOD_SYNC_BIT_REG,
+                        sync_set,
+                    )
+                    .is_ok();
                     if crate::drivers::spmi::spmi_chnl_write_u8(
                         HANOIP_PM6150L_WLED_SID,
                         HANOIP_PM6150L_WLED_SINK_PID as u8,
-                        WLED4_SINK_SYNC_REG,
-                        0x00,
+                        WLED5_SINK_MOD_SYNC_BIT_REG,
+                        sync_clr,
                     )
                     .is_ok()
+                        && set_ok
                     {
                         wled_ok = true;
                     }
                 }
             } else {
-                wled_denied = true;
+                // WLED4 legacy fallback (strings 0..3 @ 0x57 + s*0x10, CABC @ 0x56 + s*0x10, sync @ 0x47)
+                let le = wled_raw.to_le_bytes();
+                for s in 0..4u8 {
+                    if let Ok(cabc_cur) = crate::drivers::spmi::spmi_obsrvr_read_u8(
+                        HANOIP_PM6150L_WLED_SID,
+                        HANOIP_PM6150L_WLED_SINK_PID as u8,
+                        WLED4_SINK_CABC_BASE_REG + s * 0x10,
+                    ) {
+                        if (cabc_cur & WLED4_SINK_CABC_EN_BIT) != 0 {
+                            let _ = crate::drivers::spmi::spmi_chnl_write_u8(
+                                HANOIP_PM6150L_WLED_SID,
+                                HANOIP_PM6150L_WLED_SINK_PID as u8,
+                                WLED4_SINK_CABC_BASE_REG + s * 0x10,
+                                cabc_cur & !WLED4_SINK_CABC_EN_BIT,
+                            );
+                        }
+                    }
+                    let _ = crate::drivers::spmi::spmi_chnl_write(
+                        HANOIP_PM6150L_WLED_SID,
+                        HANOIP_PM6150L_WLED_SINK_PID as u8,
+                        0x57 + s * 0x10,
+                        &le,
+                    );
+                }
+                let _ = crate::drivers::spmi::spmi_chnl_write_u8(
+                    HANOIP_PM6150L_WLED_SID,
+                    HANOIP_PM6150L_WLED_SINK_PID as u8,
+                    WLED4_SINK_SYNC_REG,
+                    0x0F,
+                );
+                if crate::drivers::spmi::spmi_chnl_write_u8(
+                    HANOIP_PM6150L_WLED_SID,
+                    HANOIP_PM6150L_WLED_SINK_PID as u8,
+                    WLED4_SINK_SYNC_REG,
+                    0x00,
+                )
+                .is_ok()
+                {
+                    wled_ok = true;
+                }
             }
+        } else if wled_ee != 0xFF {
+            wled_denied = true;
         }
     }
 
-    // Path B: MIPI DSI0 DCS `0x51 WRDISBV` short packet — ONLY run if PM6150L WLED failed/unavailable
-    // and DTBO explicitly specifies DCS brightness (`dt_dsi_bl_dcs`). On ILI7807S Video Mode where WLED5
-    // drives the backlight, firing unsolicited DSI Command DMA using unmapped physical `dma_pa` mid-scanout
-    // risks an MDSS/SMMU fault.
+    // Disable panel-side ILI7807S CABC (`DCS 0x55 0x00` in HS mode) once via safe TPG FIFO so
+    // ABL panel init (`55 01` UI CABC) cannot attenuate DDIC image gamma or drive CABC1.
+    ensure_panel_cabc_disabled(&rep);
+
+    // Path B: MIPI DSI0 DCS `0x51 WRDISBV` short packet — runs via safe SM7150 TPG FIFO if WLED
+    // is unavailable/denied and DTBO specifies DCS brightness (`dt_dsi_bl_dcs`).
     let dcs_res = if !wled_ok
         && rep.dt_dsi_bl_dcs
         && rep.disp_clocks_active
@@ -995,6 +1697,50 @@ pub fn apply_display_brightness(target_pct: u8) -> BacklightHwStatus {
         ((pct as u32) << 16) | ((dcs8 as u32) << 8) | (wled_subtype as u32),
     );
     status
+}
+
+/// Applies target refresh rate (`60` / `90` / `120` Hz) across OS cadence counters and validates
+/// whether hardware DFPS register switch (`hanoip_hw_flags().dfps_hw_switch`) is enabled & safe.
+#[cfg(not(test))]
+pub fn apply_display_refresh_rate(target_hz: u16) -> DfpsHwStatus {
+    let clamped_hz = match target_hz {
+        110..=144 => 120,
+        80..=109 => 90,
+        _ => 60,
+    };
+    let rep = if unsafe { DISPLAY_PANEL_REPORT.verified } {
+        display_panel_report()
+    } else {
+        probe_display_panel()
+    };
+    super::ramoops::PROC_COUNTERS
+        .target_refresh_hz
+        .store(clamped_hz as u32, core::sync::atomic::Ordering::Relaxed);
+    super::ramoops::PROC_COUNTERS
+        .panel_hw_hz
+        .store(rep.detected_hw_hz as u32, core::sync::atomic::Ordering::Relaxed);
+    super::ramoops::PROC_COUNTERS
+        .disp_dfps_switched
+        .store(false, core::sync::atomic::Ordering::Relaxed);
+
+    let next_status = if !rep.disp_clocks_active {
+        DfpsHwStatus::Unavailable
+    } else if rep.detected_hw_hz == clamped_hz {
+        DfpsHwStatus::MatchedBootTiming
+    } else if !super::hanoip::hanoip_hw_flags().dfps_hw_switch {
+        DfpsHwStatus::CadenceOnly
+    } else if rep.dfps_capable && dfps_timing_for_hz(clamped_hz).is_some() {
+        // Explicit DFPS hardware timing switch remains guarded behind `dfps_hw_switch` until
+        // direct MDSS CTL0_FLUSH + DSI_VID_TIMING_DB sequence is confirmed on attached Moto G60.
+        DfpsHwStatus::CadenceOnly
+    } else {
+        DfpsHwStatus::CadenceOnly
+    };
+    unsafe {
+        DISPLAY_PANEL_REPORT.target_refresh_hz = clamped_hz;
+        DISPLAY_PANEL_REPORT.dfps_hw_status = next_status;
+    }
+    next_status
 }
 
 #[cfg(test)]
@@ -1049,5 +1795,78 @@ mod tests {
             classify_backlight_from_dtb(false, false, false, false, false, false, DsiOperatingMode::Disabled),
             (BacklightControlMode::UnknownPending, BacklightHwStatus::ClockGatedUnavailable)
         );
+    }
+
+    #[test]
+    fn test_hanoip_dfps_timing_and_refresh_classification() {
+        assert_eq!(classify_panel_refresh_hz(1136, 2520), 120);
+        assert_eq!(classify_panel_refresh_hz(1136, 3360), 90);
+        assert_eq!(classify_panel_refresh_hz(1136, 5040), 60);
+        assert_eq!(classify_panel_refresh_hz(800, 2520), 0);
+
+        assert_eq!(classify_measured_vsync_us(8_333), 120);
+        assert_eq!(classify_measured_vsync_us(11_111), 90);
+        assert_eq!(classify_measured_vsync_us(16_667), 60);
+        assert_eq!(classify_measured_vsync_us(0), 0);
+
+        let t120 = dfps_timing_for_hz(120).unwrap();
+        assert_eq!(t120.v_total, 2520);
+        assert_eq!(t120.v_front_porch, 46);
+        let t90 = dfps_timing_for_hz(90).unwrap();
+        assert_eq!(t90.v_total, 3360);
+        assert_eq!(t90.v_front_porch, 886);
+        let t60 = dfps_timing_for_hz(60).unwrap();
+        assert_eq!(t60.v_total, 5040);
+        assert_eq!(t60.v_front_porch, 2566);
+        // Constant horizontal line rate identity: 2520*120 == 3360*90 == 5040*60
+        assert_eq!(t120.v_total as u32 * 120, t90.v_total as u32 * 90);
+        assert_eq!(t90.v_total as u32 * 90, t60.v_total as u32 * 60);
+    }
+
+    #[test]
+    fn test_wled5_cabc_clear_sync_pulse_and_dsi_tpg_fifo() {
+        assert_eq!(clear_wled5_cabc_src_bits(0x01), Some(0x00));
+        assert_eq!(clear_wled5_cabc_src_bits(0xA3), Some(0xA0));
+        assert_eq!(clear_wled5_cabc_src_bits(0xA0), None);
+        assert_eq!(clear_wled5_cabc_src_bits(0x00), None);
+
+        assert!(should_attempt_panel_cabc_disable(false, 0));
+        assert!(should_attempt_panel_cabc_disable(false, 7));
+        assert!(!should_attempt_panel_cabc_disable(false, 8));
+        assert!(!should_attempt_panel_cabc_disable(true, 0));
+
+        assert_eq!(wled5_sync_pulse_pair(0x80, 0x01), (0x81, 0x80));
+        assert_eq!(wled5_sync_pulse_pair(0x83, 0x02), (0x82, 0x80));
+
+        // ILI7807S CABC Disable DCS command (`55 00`) in SM7150 TPG FIFO order
+        let cabc_dis = pack_dsi_tpg_short_cmd_words(0x15, 0x55, 0x00);
+        assert_eq!(cabc_dis, [0x8015_0055, 0]);
+
+        let dma_hs = build_dsi_dma_ctrl_rmw(0x8400_0000, false);
+        assert_eq!(dma_hs & (1 << 30), 1 << 30);
+        assert_eq!(dma_hs & (1 << 28), 1 << 28);
+        assert_eq!(dma_hs & ((1 << 31) | (1 << 29) | (1 << 26) | (1 << 24)), 0);
+        let dma_lp = build_dsi_dma_ctrl_rmw(0x0000_0000, true);
+        assert_eq!(dma_lp & (1 << 26), 1 << 26);
+
+        assert_eq!(build_dsi_int_ctrl_w1c_dma_done(0x0100_0002), 0x0000_0003);
+    }
+
+    #[test]
+    fn test_scanout_fb_and_stride_resolution() {
+        let mut g = MdssScanoutGeometry::empty();
+        g.vig0_addr = 0x9c00_0000;
+        g.vig0_out_size = (2460 << 16) | 540;
+        g.vig1_addr = 0x9d00_0000;
+        g.vig1_out_size = 0; // inactive pipe must not hijack scanout FB
+        assert_eq!(resolve_active_scanout_fb(&g), 0x9c00_0000);
+
+        g.vig0_addr = 0x9d00_0000;
+        assert_eq!(resolve_active_scanout_fb(&g), 0x9d00_0000);
+
+        assert_eq!(resolve_scanout_stride_px(4320, 1080), 1080);
+        assert_eq!(resolve_scanout_stride_px(4352, 1080), 1088);
+        assert_eq!(resolve_scanout_stride_px(0, 1080), 1080);
+        assert_eq!(resolve_scanout_stride_px(2000, 1080), 1080);
     }
 }

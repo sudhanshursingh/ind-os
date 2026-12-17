@@ -50,6 +50,10 @@ pub fn collect_system_snapshot(uptime_sec: u32, timer_live: bool) -> crate::ui::
         gic_live,
         display_verified: disp_ok,
         dsi_mode,
+        display_hw_hz: super::super::display_panel::display_panel_report().detected_hw_hz,
+        display_vsync_us: super::super::display_panel::display_panel_report().measured_vsync_us,
+        display_v_total: super::super::display_panel::display_panel_report().panel_v_total,
+        display_dfps_capable: super::super::display_panel::display_panel_report().dfps_capable,
         ufs_probed_ok: telemetry_ufs_ready(),
         ufs_data_live: ufs_rep.status == super::super::ufs_hanoip::UfsProbeStatus::ReadOnlyVerified,
         ufs_ro_guard: !ufs_rep.persistent_rw_active,
@@ -277,6 +281,9 @@ pub fn collect_system_snapshot(uptime_sec: u32, timer_live: bool) -> crate::ui::
         modem_sim_ready: crate::services::telephony::snapshot().sim_status == crate::services::telephony::SimSlotStatus::Present,
         modem_signal_dbm: crate::services::telephony::snapshot().signal_dbm,
         modem_status_label: crate::services::telephony::snapshot().reg_status.label(),
+        modem_rat_label: crate::services::telephony::snapshot().rat_label,
+        modem_imei: crate::services::telephony::snapshot().imei,
+        modem_imei_len: crate::services::telephony::snapshot().imei_len,
         alarm_wake_cap: crate::services::alarm::report().wake_capability,
         pm6150_alarm_ctl_raw: crate::services::alarm::report().pm6150_alarm_en_ctl,
         haptics_dtb_present: probes.audio.vibrator_dtb,
@@ -290,13 +297,209 @@ pub fn collect_system_snapshot(uptime_sec: u32, timer_live: bool) -> crate::ui::
         disp_shadow_active: super::super::display_panel::mdss_scanout_geometry().shadow_fb_active,
         disp_vig0_addr: super::super::display_panel::mdss_scanout_geometry().vig0_addr,
         disp_vig0_out: super::super::display_panel::mdss_scanout_geometry().vig0_out_size,
+        disp_vig1_out: super::super::display_panel::mdss_scanout_geometry().vig1_out_size,
         disp_dma0_addr: super::super::display_panel::mdss_scanout_geometry().dma0_addr,
         disp_dma0_out: super::super::display_panel::mdss_scanout_geometry().dma0_out_size,
+        disp_dma1_out: super::super::display_panel::mdss_scanout_geometry().dma1_out_size,
         disp_lm0_out: super::super::display_panel::mdss_scanout_geometry().lm0_out_size,
+        disp_lm1_out: super::super::display_panel::mdss_scanout_geometry().lm1_out_size,
         disp_stride_bytes: super::super::display_panel::mdss_scanout_geometry().active_stride_bytes,
         disp_src_format: super::super::display_panel::mdss_scanout_geometry().active_src_format,
         free_ram_kib: ((crate::mm::FRAME_ALLOCATOR.lock().free_frames() * crate::mm::PAGE_SIZE) / 1024)
             .min(u32::MAX as usize) as u32,
+        m9_loop_hb: super::super::ramoops::PROC_COUNTERS
+            .m9_loop_hb
+            .load(core::sync::atomic::Ordering::Relaxed),
+        m9_smp_online: crate::smp::hw_online_cpu_count().min(u8::MAX as usize) as u8,
+        m9_smp_discovered: crate::smp::hw_discovered_cpu_count().min(u8::MAX as usize) as u8,
+        m9_el0_stage: super::super::ramoops::PROC_COUNTERS
+            .m9_el0_stage
+            .load(core::sync::atomic::Ordering::Relaxed)
+            .min(u8::MAX as u32) as u8,
+        m9_tp_tag: tp.checkpoint.tag(),
+        m9_irq240_on: super::super::geni_spi::is_touch_irq_registered(),
+        m9_irq240_masked: super::super::geni_spi::is_tlmm_summary_irq_masked(),
+        m9_irq240_cnt: super::super::geni_spi::get_touch_irq_latch_count(),
+        m9_bus_recov: super::super::geni_spi::get_touch_bus_recovery_count(),
+        m9_ux_pushes: super::super::ramoops::PROC_COUNTERS
+            .m9_ux_pushes
+            .load(core::sync::atomic::Ordering::Relaxed),
+        perf_last_frame_us: super::super::ramoops::PROC_COUNTERS
+            .last_frame_us
+            .load(core::sync::atomic::Ordering::Relaxed),
+        perf_max_frame_us: super::super::ramoops::PROC_COUNTERS
+            .max_frame_us
+            .load(core::sync::atomic::Ordering::Relaxed),
+        perf_touch_hz: super::super::ramoops::PROC_COUNTERS
+            .touch_rate_hz
+            .load(core::sync::atomic::Ordering::Relaxed),
+        perf_touch_irq_hz: super::super::ramoops::PROC_COUNTERS
+            .touch_irq_per_sec
+            .load(core::sync::atomic::Ordering::Relaxed),
+        perf_touch_report_hz: super::super::ramoops::PROC_COUNTERS
+            .touch_report_per_sec
+            .load(core::sync::atomic::Ordering::Relaxed),
+        perf_touch_ui_hz: super::super::ramoops::PROC_COUNTERS
+            .touch_ui_consume_per_sec
+            .load(core::sync::atomic::Ordering::Relaxed),
+        perf_touch_spi_us: super::super::ramoops::PROC_COUNTERS
+            .touch_last_spi_us
+            .load(core::sync::atomic::Ordering::Relaxed),
+        perf_touch_max_spi_us: super::super::ramoops::PROC_COUNTERS
+            .touch_max_spi_us
+            .load(core::sync::atomic::Ordering::Relaxed),
+        perf_touch_q_depth: super::super::ramoops::PROC_COUNTERS
+            .touch_queue_depth
+            .load(core::sync::atomic::Ordering::Relaxed),
+        perf_touch_q_max: super::super::ramoops::PROC_COUNTERS
+            .touch_queue_max_depth
+            .load(core::sync::atomic::Ordering::Relaxed),
+        perf_touch_q_drops: super::super::ramoops::PROC_COUNTERS
+            .touch_queue_drops
+            .load(core::sync::atomic::Ordering::Relaxed),
+        perf_touch_coalesced: super::super::ramoops::PROC_COUNTERS
+            .touch_moves_coalesced
+            .load(core::sync::atomic::Ordering::Relaxed),
+        perf_touch_in_to_render_us: super::super::ramoops::PROC_COUNTERS
+            .touch_input_to_render_us
+            .load(core::sync::atomic::Ordering::Relaxed),
+        perf_touch_max_in_to_render_us: super::super::ramoops::PROC_COUNTERS
+            .touch_max_input_to_render_us
+            .load(core::sync::atomic::Ordering::Relaxed),
+        perf_touch_cadence_us: super::super::ramoops::PROC_COUNTERS
+            .touch_cadence_us
+            .load(core::sync::atomic::Ordering::Relaxed),
+        perf_loop_last_us: super::super::ramoops::PROC_COUNTERS
+            .loop_last_us
+            .load(core::sync::atomic::Ordering::Relaxed),
+        perf_loop_max_us: super::super::ramoops::PROC_COUNTERS
+            .loop_max_us
+            .load(core::sync::atomic::Ordering::Relaxed),
+        perf_longest_block_us: super::super::ramoops::PROC_COUNTERS
+            .longest_block_us
+            .load(core::sync::atomic::Ordering::Relaxed),
+        perf_longest_block_tag: super::super::ramoops::PROC_COUNTERS
+            .longest_block_tag
+            .load(core::sync::atomic::Ordering::Relaxed),
+        perf_render_fps: super::super::ramoops::PROC_COUNTERS
+            .disp_render_fps
+            .load(core::sync::atomic::Ordering::Relaxed),
+        perf_missed_frames: super::super::ramoops::PROC_COUNTERS
+            .disp_missed_frames
+            .load(core::sync::atomic::Ordering::Relaxed),
+        perf_vsync_period_us: super::super::ramoops::PROC_COUNTERS
+            .disp_measured_vsync_us
+            .load(core::sync::atomic::Ordering::Relaxed),
+        perf_pacing_buckets: [
+            super::super::ramoops::PROC_COUNTERS
+                .disp_pacing_le8ms
+                .load(core::sync::atomic::Ordering::Relaxed),
+            super::super::ramoops::PROC_COUNTERS
+                .disp_pacing_8_12ms
+                .load(core::sync::atomic::Ordering::Relaxed),
+            super::super::ramoops::PROC_COUNTERS
+                .disp_pacing_12_20ms
+                .load(core::sync::atomic::Ordering::Relaxed),
+            super::super::ramoops::PROC_COUNTERS
+                .disp_pacing_gt20ms
+                .load(core::sync::atomic::Ordering::Relaxed),
+        ],
+        perf_panel_hw_hz: super::super::ramoops::PROC_COUNTERS
+            .panel_hw_hz
+            .load(core::sync::atomic::Ordering::Relaxed),
+        perf_target_hz: super::super::ramoops::PROC_COUNTERS
+            .target_refresh_hz
+            .load(core::sync::atomic::Ordering::Relaxed),
+        perf_dfps_switched: super::super::ramoops::PROC_COUNTERS
+            .disp_dfps_switched
+            .load(core::sync::atomic::Ordering::Relaxed),
+        perf_vsync_timeouts: super::super::ramoops::PROC_COUNTERS
+            .vsync_timeouts
+            .load(core::sync::atomic::Ordering::Relaxed),
+        perf_double_buf: super::super::ramoops::PROC_COUNTERS
+            .double_buffered
+            .load(core::sync::atomic::Ordering::Relaxed),
+        boot_m1_handoff_ms: super::super::ramoops::PROC_COUNTERS
+            .boot_m1_handoff_ms
+            .load(core::sync::atomic::Ordering::Relaxed),
+        boot_m2_disp_ctrl_ms: super::super::ramoops::PROC_COUNTERS
+            .boot_m2_disp_ctrl_ms
+            .load(core::sync::atomic::Ordering::Relaxed),
+        boot_m3_panel_bl_ms: super::super::ramoops::PROC_COUNTERS
+            .boot_m3_panel_bl_ms
+            .load(core::sync::atomic::Ordering::Relaxed),
+        boot_m4_fb_map_ms: super::super::ramoops::PROC_COUNTERS
+            .boot_m4_fb_map_ms
+            .load(core::sync::atomic::Ordering::Relaxed),
+        boot_m5_splash_own_ms: super::super::ramoops::PROC_COUNTERS
+            .boot_m5_splash_own_ms
+            .load(core::sync::atomic::Ordering::Relaxed),
+        boot_m6_first_frame_ms: super::super::ramoops::PROC_COUNTERS
+            .boot_m6_first_frame_ms
+            .load(core::sync::atomic::Ordering::Relaxed),
+        boot_m7_dbl_buf_ms: super::super::ramoops::PROC_COUNTERS
+            .boot_m7_dbl_buf_ms
+            .load(core::sync::atomic::Ordering::Relaxed),
+        boot_m8_scanout_ms: super::super::ramoops::PROC_COUNTERS
+            .boot_m8_scanout_ms
+            .load(core::sync::atomic::Ordering::Relaxed),
+        boot_touch_init_ms: super::super::ramoops::PROC_COUNTERS
+            .boot_touch_init_ms
+            .load(core::sync::atomic::Ordering::Relaxed),
+        boot_persist_ms: super::super::ramoops::PROC_COUNTERS
+            .boot_persist_ms
+            .load(core::sync::atomic::Ordering::Relaxed),
+        boot_shadow_is_cached: super::super::ramoops::PROC_COUNTERS
+            .boot_shadow_is_cached
+            .load(core::sync::atomic::Ordering::Relaxed),
+        boot_bl_pct: super::super::ramoops::PROC_COUNTERS
+            .boot_bl_pct
+            .load(core::sync::atomic::Ordering::Relaxed)
+            .min(100) as u8,
+        boot_theme_dark: super::super::ramoops::PROC_COUNTERS
+            .boot_theme_code
+            .load(core::sync::atomic::Ordering::Relaxed)
+            == 0,
+        ramoops_boot_seq: super::super::ramoops::status().boot_seq,
+        ramoops_prev_panic: super::super::ramoops::status().prev_panic,
+        ramoops_tail: {
+            let mut raw = [0u8; 256];
+            let (_, n) = super::super::ramoops::copy_last_kmsg(&mut raw);
+            let mut out = [0u8; 64];
+            let slice = &raw[..n];
+            // Pick the last non-empty printable ASCII segment for the single-line Diagnostics strip.
+            let mut end = slice.len();
+            while end > 0 && (slice[end - 1] == b'\n' || slice[end - 1] == b'\r' || slice[end - 1] == 0) {
+                end -= 1;
+            }
+            let mut start = end;
+            while start > 0 && slice[start - 1] != b'\n' {
+                start -= 1;
+            }
+            let mut k = 0usize;
+            for &b in &slice[start..end] {
+                if k >= out.len() {
+                    break;
+                }
+                out[k] = if (0x20..=0x7E).contains(&b) { b } else { b' ' };
+                k += 1;
+            }
+            out
+        },
+        ramoops_tail_len: {
+            let mut raw = [0u8; 256];
+            let (_, n) = super::super::ramoops::copy_last_kmsg(&mut raw);
+            let slice = &raw[..n];
+            let mut end = slice.len();
+            while end > 0 && (slice[end - 1] == b'\n' || slice[end - 1] == b'\r' || slice[end - 1] == 0) {
+                end -= 1;
+            }
+            let mut start = end;
+            while start > 0 && slice[start - 1] != b'\n' {
+                start -= 1;
+            }
+            end.saturating_sub(start).min(64) as u8
+        },
     }
 }
 
@@ -381,6 +584,7 @@ pub fn collect_system_snapshot(uptime_sec: u32, timer_live: bool) -> crate::ui::
         ufs_cap: 0,
         ufs_utrlba: 0,
         ufs_utrlrsr: 0,
+        m9_tp_tag: tp.checkpoint.tag(),
         ..crate::ui::SystemSnapshot::empty()
     }
 }
@@ -398,7 +602,7 @@ pub fn dispatch_shell_harness_event(ui: &mut crate::ui::IndosShellState, ev: Ker
                 KernelTouchAction::Up => crate::ui::shell::PointerInputKind::Up,
                 KernelTouchAction::Cancel => crate::ui::shell::PointerInputKind::Cancel,
             };
-            let moved_enough = ev.x.abs_diff(ui.pointer_x) >= 3 || ev.y.abs_diff(ui.pointer_y) >= 3;
+            let moved_enough = ev.x != ui.pointer_x || ev.y != ui.pointer_y;
             if kind != crate::ui::shell::PointerInputKind::Move || moved_enough {
                 crate::ui::shell::handle_pointer_input(ui, ev.x, ev.y, kind, true, false, &mut reprobe);
                 return true;
@@ -416,7 +620,7 @@ pub fn dispatch_shell_harness_event(ui: &mut crate::ui::IndosShellState, ev: Ker
                 KernelTouchAction::Up => crate::ui::shell::PointerInputKind::Up,
                 KernelTouchAction::Cancel => crate::ui::shell::PointerInputKind::Cancel,
             };
-            let moved_enough = ev.x.abs_diff(ui.pointer_x) >= 3 || ev.y.abs_diff(ui.pointer_y) >= 3;
+            let moved_enough = ev.x != ui.pointer_x || ev.y != ui.pointer_y;
             if kind != crate::ui::shell::PointerInputKind::Move || moved_enough {
                 crate::ui::shell::handle_pointer_input(ui, ev.x, ev.y, kind, false, false, &mut reprobe);
                 return true;

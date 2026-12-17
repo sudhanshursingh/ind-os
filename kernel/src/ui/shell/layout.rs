@@ -276,6 +276,28 @@ fn layout_targets_internal(ui: &IndosShellState, apply_scroll: bool) -> TargetLi
             super::layout_apps_media::push_camera_targets(&mut t, &mut next_id, ui);
         }
     }
+    if apply_scroll {
+        let scroll_y = ui.current_scroll_y();
+        if scroll_y != 0 && ui.active_modal.is_none() && !ui.locked {
+            let top_y = crate::ui::tokens::MAIN_CANVAS_Y as i32;
+            let bot_y = NAV_BAR_Y as i32;
+            let mut i = 4usize; // Preserve Zone 1 Status Bar (0) + Zone 3 Nav Bar (1..=3)
+            while i < t.count {
+                let ny0 = t.items[i].y as i32 - scroll_y;
+                let ny1 = ny0 + t.items[i].h as i32;
+                let cy0 = ny0.max(top_y);
+                let cy1 = ny1.min(bot_y);
+                if cy0 >= cy1 {
+                    t.items[i].w = 0;
+                    t.items[i].h = 0;
+                } else {
+                    t.items[i].y = cy0 as u32;
+                    t.items[i].h = (cy1 - cy0) as u32;
+                }
+                i += 1;
+            }
+        }
+    }
     debug_assert!(!t.has_overflow(), "UiTarget capacity MAX_UI_TARGETS exceeded");
     t
 }

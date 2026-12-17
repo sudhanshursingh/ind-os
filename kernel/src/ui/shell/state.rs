@@ -105,6 +105,11 @@ pub struct IndosShellState {
     pub pending_bt_hw_connect: Option<u32>,
     pub pending_wifi_hw_disconnect: bool,
     pub pending_bt_hw_disconnect: bool,
+    pub pending_bt_discoverable_sync: Option<bool>,
+    pub pending_bt_refresh_files: bool,
+    pub pending_bt_send_file: Option<([u8; 24], u8, u64)>,
+    pub pending_bt_rx_decision: Option<bool>,
+    pub pending_bt_transfer_cancel: bool,
     pub pending_haptic_pulse: bool,
     pub audio_svc: AudioServiceState,
     pub pending_audio_policy_sync: bool,
@@ -119,6 +124,7 @@ pub struct IndosShellState {
     pub store: crate::ui::store::IndStoreState,
     pub camera: crate::ui::camera::CameraState,
     pub pending_battery_refresh: bool,
+    pub pending_refresh_rate_sync: bool,
     pub pending_location_probe: bool,
     pub pending_music_scan: bool,
     pub pending_phone_dial: bool,
@@ -154,7 +160,18 @@ pub struct IndosShellState {
     pub drag_vel_x: i32,
     pub drag_vel_y: i32,
     pub settings_scroll_y: i32,
+    pub screen_scroll_y: i32,
     pub drag_scroll_start_y: i32,
+    pub scroll_vel_y_q8: i32,
+    pub scroll_last_tick_ms: u64,
+    pub drag_scrolling: bool,
+    pub touch_debug_overlay: bool,
+    pub touch_dbg_hits: u32,
+    pub touch_dbg_total: u32,
+    pub touch_dbg_deadband_rejects: u32,
+    pub touch_dbg_last_x: u32,
+    pub touch_dbg_last_y: u32,
+    pub touch_dbg_last_hit: bool,
 }
 
 impl IndosShellState {
@@ -263,6 +280,11 @@ impl IndosShellState {
             pending_bt_hw_connect: None,
             pending_wifi_hw_disconnect: false,
             pending_bt_hw_disconnect: false,
+            pending_bt_discoverable_sync: None,
+            pending_bt_refresh_files: false,
+            pending_bt_send_file: None,
+            pending_bt_rx_decision: None,
+            pending_bt_transfer_cancel: false,
             pending_haptic_pulse: false,
             audio_svc: AudioServiceState::new(),
             pending_audio_policy_sync: false,
@@ -277,6 +299,7 @@ impl IndosShellState {
             store: crate::ui::store::IndStoreState::new(),
             camera: crate::ui::camera::CameraState::new(),
             pending_battery_refresh: false,
+            pending_refresh_rate_sync: false,
             pending_location_probe: false,
             pending_music_scan: false,
             pending_phone_dial: false,
@@ -312,7 +335,18 @@ impl IndosShellState {
             drag_vel_x: 0,
             drag_vel_y: 0,
             settings_scroll_y: 0,
+            screen_scroll_y: 0,
             drag_scroll_start_y: 0,
+            scroll_vel_y_q8: 0,
+            scroll_last_tick_ms: 0,
+            drag_scrolling: false,
+            touch_debug_overlay: false,
+            touch_dbg_hits: 0,
+            touch_dbg_total: 0,
+            touch_dbg_deadband_rejects: 0,
+            touch_dbg_last_x: 0,
+            touch_dbg_last_y: 0,
+            touch_dbg_last_hit: false,
         }
     }
 
@@ -346,7 +380,10 @@ impl IndosShellState {
         self.runtime.move_foreground_to_background();
         self.focus_idx = 0;
         self.settings_scroll_y = 0;
+        self.screen_scroll_y = 0;
         self.drag_scroll_start_y = 0;
+        self.scroll_vel_y_q8 = 0;
+        self.drag_scrolling = false;
         self.captured_target_idx = None;
         self.status_banner = "Device locked";
         self.full_dirty = true;
@@ -364,7 +401,10 @@ impl IndosShellState {
         self.sync_runtime_screen();
         self.focus_idx = 0;
         self.settings_scroll_y = 0;
+        self.screen_scroll_y = 0;
         self.drag_scroll_start_y = 0;
+        self.scroll_vel_y_q8 = 0;
+        self.drag_scrolling = false;
         self.captured_target_idx = None;
         self.transition_frames = if self.settings.reduced_motion() { 0 } else { 1 };
         self.motion.on_lock_transition(self.last_mono_ms, self.settings.reduced_motion());
@@ -377,7 +417,10 @@ impl IndosShellState {
         self.active_modal = Some(kind);
         self.focus_idx = 0;
         self.settings_scroll_y = 0;
+        self.screen_scroll_y = 0;
         self.drag_scroll_start_y = 0;
+        self.scroll_vel_y_q8 = 0;
+        self.drag_scrolling = false;
         self.captured_target_idx = None;
         self.status_banner = kind.badge();
         self.full_dirty = true;
@@ -387,7 +430,10 @@ impl IndosShellState {
         self.active_modal = None;
         self.focus_idx = 0;
         self.settings_scroll_y = 0;
+        self.screen_scroll_y = 0;
         self.drag_scroll_start_y = 0;
+        self.scroll_vel_y_q8 = 0;
+        self.drag_scrolling = false;
         self.captured_target_idx = None;
         self.status_banner = "Cancelled";
         self.full_dirty = true;
@@ -832,10 +878,108 @@ impl IndosShellState {
         self.sync_runtime_screen();
         self.focus_idx = 0;
         self.settings_scroll_y = 0;
+        self.screen_scroll_y = 0;
         self.drag_scroll_start_y = 0;
+        self.scroll_vel_y_q8 = 0;
+        self.drag_scrolling = false;
         self.captured_target_idx = None;
         self.transition_frames = if self.settings.reduced_motion() { 0 } else { 1 };
         self.full_dirty = true;
+    }
+
+    /// Maximum vertical scroll extent in logical pixels for the active screen/view (`0` if unscrollable).
+    pub const fn max_scroll_y(&self) -> i32 {
+        if self.locked || self.active_modal.is_some() {
+            return 0;
+        }
+        match self.screen {
+            ShellScreen::Settings => {
+                if matches!(self.wifi.view, crate::ui::connectivity::WifiView::AddProfile) {
+                    0
+                } else {
+                    match self.settings_category {
+                        SettingsCategory::Root => 320,
+                        _ => 0,
+                    }
+                }
+            }
+            ShellScreen::HardwareDiagnostics => 0,
+            ShellScreen::AppLauncher => 0,
+            ShellScreen::StoreApp => {
+                if !self.store_search_open
+                    && matches!(
+                        self.store.tab,
+                        crate::ui::store::StoreTab::Catalog | crate::ui::store::StoreTab::Installed
+                    )
+                {
+                    400
+                } else {
+                    0
+                }
+            }
+            ShellScreen::MessagesApp
+            | ShellScreen::ContactsApp
+            | ShellScreen::WhyExplorer
+            | ShellScreen::AboutDevice => 0,
+            _ => 0,
+        }
+    }
+
+    /// Active clamped vertical scroll offset (`px`) for the current screen.
+    pub fn current_scroll_y(&self) -> i32 {
+        let max_y = self.max_scroll_y();
+        if max_y <= 0 {
+            return 0;
+        }
+        let raw = if matches!(self.screen, ShellScreen::Settings) {
+            self.settings_scroll_y
+        } else {
+            self.screen_scroll_y
+        };
+        raw.clamp(0, max_y)
+    }
+
+    /// Updates clamped vertical scroll offset for the active screen.
+    pub fn set_current_scroll_y(&mut self, val: i32) {
+        let max_y = self.max_scroll_y();
+        let clamped = if max_y > 0 { val.clamp(0, max_y) } else { 0 };
+        if matches!(self.screen, ShellScreen::Settings) {
+            self.settings_scroll_y = clamped;
+        } else {
+            self.screen_scroll_y = clamped;
+        }
+    }
+
+    /// Advances kinetic momentum scroll by fixed-point exponential decay; returns `true` if offset changed.
+    pub fn tick_scroll_physics(&mut self, now_ms: u64, frame_interval_ms: u64) -> bool {
+        if self.pointer_down || self.scroll_vel_y_q8 == 0 {
+            return false;
+        }
+        let max_y = self.max_scroll_y();
+        if max_y <= 0 || self.settings.reduced_motion() {
+            self.scroll_vel_y_q8 = 0;
+            return false;
+        }
+        let min_dt = if frame_interval_ms <= 10 { 7 } else { 14 };
+        let dt = now_ms.saturating_sub(self.scroll_last_tick_ms);
+        if self.scroll_last_tick_ms != 0 && dt < min_dt {
+            return false;
+        }
+        let eff_dt = dt.clamp(min_dt, 48) as i32;
+        self.scroll_last_tick_ms = now_ms;
+
+        let cur_y = self.current_scroll_y();
+        let delta_px = (self.scroll_vel_y_q8 * eff_dt) / 256;
+        let next_y = (cur_y + delta_px).clamp(0, max_y);
+
+        // Smooth exponential deceleration (`~5%` per 10ms) invariant across 60/90/120 Hz.
+        let decay_permille = (1000i32 - eff_dt * 5).clamp(800, 985);
+        self.scroll_vel_y_q8 = (self.scroll_vel_y_q8 * decay_permille) / 1000;
+        if next_y == cur_y || self.scroll_vel_y_q8.abs() < 36 {
+            self.scroll_vel_y_q8 = 0;
+        }
+        self.set_current_scroll_y(next_y);
+        next_y != cur_y
     }
 
     pub fn current_local_hour(&self) -> u8 {
@@ -995,7 +1139,10 @@ impl IndosShellState {
         self.sync_runtime_screen();
         self.focus_idx = 0;
         self.settings_scroll_y = 0;
+        self.screen_scroll_y = 0;
         self.drag_scroll_start_y = 0;
+        self.scroll_vel_y_q8 = 0;
+        self.drag_scrolling = false;
         self.captured_target_idx = None;
         self.transition_frames = if self.settings.reduced_motion() { 0 } else { 1 };
         self.motion.on_screen_pop(self.last_mono_ms, self.settings.reduced_motion());
@@ -1017,7 +1164,10 @@ impl IndosShellState {
         self.screen = ShellScreen::Home;
         self.settings_category = SettingsCategory::Root;
         self.settings_scroll_y = 0;
+        self.screen_scroll_y = 0;
         self.drag_scroll_start_y = 0;
+        self.scroll_vel_y_q8 = 0;
+        self.drag_scrolling = false;
         self.launcher_search_open = false;
         self.shade_expanded = false;
         self.sync_runtime_screen();

@@ -130,6 +130,12 @@ fn classify_gesture_on_down(
     if in_bottom_zone {
         return ActiveGestureKind::BottomNav;
     }
+    if ui.screen == ShellScreen::LockScreen
+        && py >= 1640
+        && cap_tgt.is_none_or(|t| t.action == UiAction::UnlockDevice)
+    {
+        return ActiveGestureKind::BottomNav;
+    }
     if ui.screen == ShellScreen::QuickSettings && !ui.shade_expanded && py <= 480 {
         return ActiveGestureKind::TopShade;
     }
@@ -273,13 +279,41 @@ pub fn handle_pointer_input(
             ui.drag_prev_ms = ui.last_mono_ms;
             ui.drag_vel_x = 0;
             ui.drag_vel_y = 0;
-            ui.drag_scroll_start_y = ui.settings_scroll_y;
+            ui.scroll_vel_y_q8 = 0;
+            ui.drag_scrolling = false;
+            ui.drag_scroll_start_y = ui.current_scroll_y();
             ui.gesture_down_ms = ui.last_mono_ms;
             ui.gesture_hold_start_ms = None;
             ui.gesture_hold_anchor_x = px;
             ui.gesture_hold_anchor_y = py;
             ui.gesture_committed = false;
-            ui.captured_target_idx = hit_test_targets(t_slice, px, py);
+
+            let in_edge_deadband = is_real_finger
+                && !is_k58
+                && super::types::CURVED_EDGE_DEADBAND_PX > 0
+                && (px < super::types::CURVED_EDGE_DEADBAND_PX
+                    || px >= (HANOIP_WIDTH as u32).saturating_sub(super::types::CURVED_EDGE_DEADBAND_PX));
+            if in_edge_deadband {
+                ui.captured_target_idx = None;
+                ui.touch_dbg_deadband_rejects = ui.touch_dbg_deadband_rejects.saturating_add(1);
+            } else {
+                ui.captured_target_idx = hit_test_targets(t_slice, px, py);
+            }
+            ui.touch_dbg_last_x = px;
+            ui.touch_dbg_last_y = py;
+            ui.touch_dbg_total = ui.touch_dbg_total.saturating_add(1);
+            ui.touch_dbg_last_hit = ui.captured_target_idx.is_some();
+            if ui.touch_dbg_last_hit {
+                ui.touch_dbg_hits = ui.touch_dbg_hits.saturating_add(1);
+            }
+            if ui.touch_debug_overlay {
+                ui.mark_region_dirty(DirtyRect {
+                    x: 0,
+                    y: 0,
+                    w: HANOIP_WIDTH,
+                    h: 170,
+                });
+            }
 
             let cap_tgt = ui.captured_target_idx.and_then(|i| t_slice.get(i).copied());
             ui.active_gesture = classify_gesture_on_down(ui, px, py, cap_tgt);
@@ -335,8 +369,39 @@ pub fn handle_pointer_input(
                 let canvas_tgt = t_slice.iter().find(|t| t.role == UiRole::CanvasSurface).copied();
                 if let Some(c) = canvas_tgt {
                     if c.contains(px, py) {
+                        let prev_pt = if ui.trace_count > 0 {
+                            Some(ui.trace_pts[ui.trace_count - 1])
+                        } else {
+                            None
+                        };
                         ui.record_trace_point(px, py, is_real_finger, true);
-                        ui.mark_region_dirty(target_dirty_rect(c));
+                        let (rx0, ry0, rx1, ry1) = if let Some(prev) = prev_pt {
+                            (
+                                prev.x.min(px).saturating_sub(18) as usize,
+                                prev.y.min(py).saturating_sub(18) as usize,
+                                prev.x.max(px).saturating_add(18) as usize,
+                                prev.y.max(py).saturating_add(18) as usize,
+                            )
+                        } else {
+                            (
+                                px.saturating_sub(18) as usize,
+                                py.saturating_sub(18) as usize,
+                                px.saturating_add(18) as usize,
+                                py.saturating_add(18) as usize,
+                            )
+                        };
+                        let cx0 = rx0.max(c.x as usize);
+                        let cy0 = ry0.max(c.y as usize);
+                        let cx1 = rx1.min((c.x + c.w) as usize);
+                        let cy1 = ry1.min((c.y + c.h) as usize);
+                        if cx1 > cx0 && cy1 > cy0 {
+                            ui.mark_region_dirty(DirtyRect {
+                                x: cx0,
+                                y: cy0,
+                                w: cx1 - cx0,
+                                h: cy1 - cy0,
+                            });
+                        }
                         return;
                     }
                 }
@@ -350,13 +415,13 @@ pub fn handle_pointer_input(
                         apply_brightness_bar_x(ui, cap_tgt, px);
                         return;
                     }
-                    if moved_far
-                        && (!cap_tgt.contains(px, py)
-                            || !matches!(
-                                ui.active_gesture,
-                                ActiveGestureKind::None | ActiveGestureKind::SurfaceControl
-                            ))
-                    {
+                    let bottom_nav_swiping_up = ui.active_gesture == ActiveGestureKind::BottomNav
+                        && ui.down_start_y.saturating_sub(py) >= UX_SWIPE_THRESHOLD_PX / 2;
+                    let gesture_keeps_cap = matches!(
+                        ui.active_gesture,
+                        ActiveGestureKind::None | ActiveGestureKind::SurfaceControl
+                    ) || (ui.active_gesture == ActiveGestureKind::BottomNav && !bottom_nav_swiping_up);
+                    if moved_far && (!cap_tgt.contains_padded(px, py, 16) || !gesture_keeps_cap) {
                         ui.captured_target_idx = None;
                         if matches!(ui.active_gesture, ActiveGestureKind::None) {
                             ui.status_banner = "Cancelled";
@@ -401,26 +466,39 @@ pub fn handle_pointer_input(
                 };
                 ui.motion
                     .set_drag_follow(off_x, off_y, ui.drag_vel_x, ui.drag_vel_y, now_ms);
-            } else if ui.screen == ShellScreen::Settings
+                ui.mark_region_dirty(DirtyRect {
+                    x: 0,
+                    y: MAIN_CANVAS_Y,
+                    w: HANOIP_WIDTH,
+                    h: NAV_BAR_Y - MAIN_CANVAS_Y,
+                });
+            } else if ui.max_scroll_y() > 0
                 && ui.active_gesture == ActiveGestureKind::None
                 && moved_far
                 && py.abs_diff(ui.down_start_y) >= px.abs_diff(ui.down_start_x)
             {
-                let dy = ui.down_start_y as i32 - py as i32;
-                let next_scroll = (ui.drag_scroll_start_y + dy).clamp(0, 680);
+                let raw_dy = ui.down_start_y as i32 - py as i32;
+                let slop = TAP_DRAG_SLOP_PX as i32;
+                let eff_dy = if raw_dy > slop {
+                    raw_dy - slop
+                } else if raw_dy < -slop {
+                    raw_dy + slop
+                } else {
+                    0
+                };
+                let prev_scroll = ui.current_scroll_y();
+                ui.set_current_scroll_y(ui.drag_scroll_start_y + eff_dy);
+                let next_scroll = ui.current_scroll_y();
+                ui.drag_scrolling = true;
                 ui.captured_target_idx = None;
                 ui.motion.on_press_release(now_ms, ui.settings.reduced_motion());
-                if next_scroll != ui.settings_scroll_y {
-                    ui.settings_scroll_y = next_scroll;
-                    ui.full_dirty = true;
-                } else {
-                    ui.mark_region_dirty(DirtyRect {
-                        x: crate::ui::tokens::SCREEN_MARGIN_X,
-                        y: crate::ui::tokens::MAIN_CANVAS_Y,
-                        w: crate::ui::tokens::CONTENT_W,
-                        h: crate::ui::tokens::NAV_BAR_Y - crate::ui::tokens::MAIN_CANVAS_Y,
-                    });
-                }
+                let _ = next_scroll != prev_scroll;
+                ui.mark_region_dirty(DirtyRect {
+                    x: 0,
+                    y: MAIN_CANVAS_Y,
+                    w: HANOIP_WIDTH,
+                    h: NAV_BAR_Y - MAIN_CANVAS_Y,
+                });
             }
 
             update_bottom_hold_state(ui, now_ms, on_reprobe_touch);
@@ -442,6 +520,8 @@ pub fn handle_pointer_input(
             ui.pointer_down = false;
             ui.captured_target_idx = None;
             ui.active_stroke_open = false;
+            ui.scroll_vel_y_q8 = 0;
+            ui.drag_scrolling = false;
             ui.motion.on_press_release(ui.last_mono_ms, ui.settings.reduced_motion());
             ui.motion.release_drag_follow(ui.last_mono_ms, ui.settings.reduced_motion());
             ui.reset_active_gesture();
@@ -450,6 +530,7 @@ pub fn handle_pointer_input(
         }
         PointerInputKind::Up => {
             let was_down = ui.pointer_down;
+            let was_scrolling = ui.drag_scrolling;
             let gesture_kind = ui.active_gesture;
             let was_committed = ui.gesture_committed;
             let cap_opt = ui.captured_target_idx;
@@ -458,6 +539,7 @@ pub fn handle_pointer_input(
                 ui.mark_region_dirty(gesture_feedback_rect(prev_gesture_kind, prev_py));
             }
             ui.pointer_down = false;
+            ui.drag_scrolling = false;
             ui.captured_target_idx = None;
             ui.motion.on_press_release(ui.last_mono_ms, ui.settings.reduced_motion());
             ui.motion.release_drag_follow(ui.last_mono_ms, ui.settings.reduced_motion());
@@ -475,7 +557,13 @@ pub fn handle_pointer_input(
                     if c.contains(px, py) {
                         ui.record_trace_point(px, py, is_real_finger, true);
                         ui.status_banner = "Stroke captured";
-                        ui.mark_region_dirty(target_dirty_rect(c));
+                        let pill = DirtyRect {
+                            x: crate::ui::tokens::SCREEN_MARGIN_X,
+                            y: 248,
+                            w: crate::ui::tokens::CONTENT_W,
+                            h: 70,
+                        };
+                        ui.mark_region_dirty(target_dirty_rect(c).union(pill));
                         return;
                     }
                 }
@@ -592,8 +680,18 @@ pub fn handle_pointer_input(
                 ActiveGestureKind::None => {}
             }
 
+            if was_scrolling {
+                let stale = ui.last_mono_ms.saturating_sub(ui.drag_prev_ms) > 64;
+                if !stale && !ui.settings.reduced_motion() && ui.drag_vel_y.abs() >= 180 {
+                    ui.scroll_vel_y_q8 = ((-ui.drag_vel_y * 256) / 1000).clamp(-1536, 1536);
+                    ui.scroll_last_tick_ms = ui.last_mono_ms;
+                }
+                return;
+            }
+
+            let moved_far = gesture_drag_distance(ui) > TAP_DRAG_SLOP_PX;
             if let Some(tgt) = cap_opt.and_then(|i| t_slice.get(i).copied()) {
-                if tgt.contains(px, py) {
+                if tgt.contains(px, py) || (!moved_far && tgt.contains_padded(px, py, 20)) {
                     execute_ui_action(ui, tgt.action, is_real_finger, on_reprobe_touch);
                 } else {
                     ui.status_banner = "Released outside";
@@ -649,8 +747,22 @@ pub fn evaluate_shell_refresh(
 ) -> ShellRefreshKind {
     let active_music_viz = ui.music.is_playing
         && matches!(ui.screen, ShellScreen::MusicApp | ShellScreen::Home | ShellScreen::LockScreen);
-    let (motion_any, motion_full, motion_dirty) =
-        ui.motion.step_with_dirty(ui.last_mono_ms, ui.settings.reduced_motion(), active_music_viz);
+    let target_hz = ui.settings.refresh_rate().effective_hz(120) as u32;
+    let scroll_interval_ms = if target_hz >= 90 { 8 } else { 16 };
+    if ui.tick_scroll_physics(ui.last_mono_ms, scroll_interval_ms) {
+        ui.mark_region_dirty(DirtyRect {
+            x: 0,
+            y: crate::ui::tokens::MAIN_CANVAS_Y,
+            w: HANOIP_WIDTH,
+            h: crate::ui::tokens::NAV_BAR_Y - crate::ui::tokens::MAIN_CANVAS_Y,
+        });
+    }
+    let (motion_any, motion_full, motion_dirty) = ui.motion.step_with_dirty_at_hz(
+        ui.last_mono_ms,
+        ui.settings.reduced_motion(),
+        active_music_viz,
+        target_hz,
+    );
     if motion_full {
         ui.full_dirty = true;
     } else if motion_any {
@@ -669,6 +781,8 @@ pub fn evaluate_shell_refresh(
             h: 788,
         });
     }
+    let (tc_sc, tc_ox, tc_oy, tc_a) = ui.motion.container_transform();
+    let tc_active = tc_sc != 1000 || tc_ox != 0 || tc_oy != 0 || tc_a < 995;
     if first_frame
         || ui.full_dirty
         || timer_changed
@@ -680,14 +794,16 @@ pub fn evaluate_shell_refresh(
         ui.dirty_rect = None;
         return ShellRefreshKind::FullFrame;
     }
+    if tc_active && ui.dirty_rect.is_some() {
+        ui.mark_region_dirty(DirtyRect {
+            x: 0,
+            y: MAIN_CANVAS_Y,
+            w: HANOIP_WIDTH,
+            h: NAV_BAR_Y - MAIN_CANVAS_Y,
+        });
+    }
     if ui.transition_frames > 0 {
         ui.transition_frames = 0;
-        ui.mark_region_dirty(DirtyRect {
-            x: SCREEN_MARGIN_X,
-            y: MAIN_CANVAS_Y + 8,
-            w: 140,
-            h: 12,
-        });
     }
     if second_changed && !clock_live {
         if ui.screen == ShellScreen::Home {

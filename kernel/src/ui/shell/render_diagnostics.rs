@@ -324,6 +324,34 @@ pub(super) fn render_diagnostics<S: PixelSurface + ?Sized>(
     draw_mono_string(surf, 180, 1148, format_bytes_hex_buf(&snap.rx_f3, &mut b_f3), pal.accent, 2);
     draw_mono_string(surf, 480, 1148, "RX 24 :", pal.text1, 2);
     draw_mono_string(surf, 610, 1148, format_bytes_hex_buf(&snap.rx_24[..4], &mut b_r24), pal.text0, 2);
+    draw_mono_string(surf, 60, 1178, "M9 CHK:", pal.text1, 2);
+    {
+        let mut m9b = [0u8; 64];
+        let mut f = FixedDiagBuf::new(&mut m9b);
+        f.push_str(snap.m9_tp_tag);
+        f.push_str(" IRQ240:");
+        f.push_str(if snap.m9_irq240_masked {
+            "MASK"
+        } else if snap.m9_irq240_on {
+            "ON"
+        } else {
+            "OFF"
+        });
+        f.push_byte(b'/');
+        f.push_u64(snap.m9_irq240_cnt as u64);
+        f.push_str(" REC:");
+        f.push_u64(snap.m9_bus_recov as u64);
+        f.push_str(" HB:");
+        f.push_u64(snap.m9_loop_hb);
+        draw_mono_string(
+            surf,
+            180,
+            1178,
+            f.finish(),
+            if snap.touch_ap_ready { pal.ok } else { pal.warn },
+            2,
+        );
+    }
 
     // Panel 3 (`y = 1220..1744`, h=524): SoC Resources, Interrupts & Sensors
     draw_elevated_card(surf, SCREEN_MARGIN_X, 1220, CONTENT_W, 524, RADIUS_L, pal.base1, false, false, pal);
@@ -435,8 +463,8 @@ pub(super) fn render_diagnostics<S: PixelSurface + ?Sized>(
         );
     }
 
-    // Panel 4 (`y = 1760..2266`, h=506): UFS Register Snapshot & Wireless Radio Probes
-    draw_elevated_card(surf, SCREEN_MARGIN_X, 1760, CONTENT_W, 506, RADIUS_L, pal.base1, false, false, pal);
+    // Panel 4 (`y = 1760..2250`, h=490): UFS Register Snapshot & Wireless Radio Probes
+    draw_elevated_card(surf, SCREEN_MARGIN_X, 1760, CONTENT_W, 490, RADIUS_L, pal.base1, false, false, pal);
     let ufs_p4_title = if snap.ufs_rw_persistent {
         "UFS Registers (Scoped RW) & Wireless"
     } else if snap.ufs_data_live {
@@ -468,10 +496,10 @@ pub(super) fn render_diagnostics<S: PixelSurface + ?Sized>(
     );
 
     let reg_rows = [
-        (1868usize, "GDSC:", snap.ufs_gdsc_reg, "CLKS:", snap.ufs_clk_mask as u32, "RST:", snap.ufs_tlmm_rst),
-        (1912usize, "HCE:", snap.ufs_hce, "HCS:", snap.ufs_hcs, "VER:", snap.ufs_ver),
-        (1956usize, "CAP:", snap.ufs_cap, "UTL:", snap.ufs_utrlba, "RSR:", snap.ufs_utrlrsr),
-        (2000usize, "IS :", snap.ufs_is, "DME:", snap.ufs_uecdme, "TM :", snap.ufs_utmrlrsr),
+        (1860usize, "GDSC:", snap.ufs_gdsc_reg, "CLKS:", snap.ufs_clk_mask as u32, "RST:", snap.ufs_tlmm_rst),
+        (1894usize, "HCE:", snap.ufs_hce, "HCS:", snap.ufs_hcs, "VER:", snap.ufs_ver),
+        (1928usize, "CAP:", snap.ufs_cap, "UTL:", snap.ufs_utrlba, "RSR:", snap.ufs_utrlrsr),
+        (1962usize, "IS :", snap.ufs_is, "DME:", snap.ufs_uecdme, "TM :", snap.ufs_utmrlrsr),
     ];
     let mut b_hx = [0u8; 10];
     for &(ry, l1, v1, l2, v2, l3, v3) in reg_rows.iter() {
@@ -483,19 +511,23 @@ pub(super) fn render_diagnostics<S: PixelSurface + ?Sized>(
         draw_mono_string(surf, 804, ry, format_hex32_buf(v3 as u64, &mut b_hx), pal.text0, 2);
     }
 
-    surf.fill_rect(60, 2052, CONTENT_W - 48, 1, pal.border_subtle);
-    draw_mono_string(surf, 60, 2064, "WIFI  :", pal.text1, 2);
+    surf.fill_rect(60, 2000, CONTENT_W - 48, 1, pal.border_subtle);
+    draw_mono_string(surf, 60, 2012, "WIFI  :", pal.text1, 2);
     draw_mono_string(
         surf,
         196,
-        2064,
+        2012,
         snap.wifi_status_label,
         if snap.wifi_driver_ready { pal.ok } else { pal.warn },
         2,
     );
     let mut mac_w = [0u8; 17];
     let mut mac_b = [0u8; 17];
-    draw_mono_string(surf, 60, 2096, "W-IPC :", pal.text1, 2);
+    draw_mono_string(surf, 60, 2044, "W-IPC :", pal.text1, 2);
+    let (ipc_rx, ipc_tx, ipc_flags, ipc_ns) = snap.w_ipc_diag_tuple;
+    let ipc_svcs = (ipc_flags >> 8) & 0xFF;
+    let ipc_hello = ipc_flags & 1;
+    let ipc_ri = (ipc_flags >> 16) & 0xFF;
     if !snap.wifi_driver_ready
         && (snap.pil_diag_tuple.0 != 0 || snap.pil_diag_tuple.1 != 0 || snap.pil_ipc_diag != 0)
     {
@@ -545,20 +577,68 @@ pub(super) fn render_diagnostics<S: PixelSurface + ?Sized>(
             wb.push_str(" H:");
             wb.push_hex_raw32(hash_w0);
         }
-        draw_mono_string(surf, 196, 2096, wb.finish(), pal.warn, 2);
+        draw_mono_string(surf, 196, 2044, wb.finish(), pal.warn, 2);
+    } else if snap.w_ipc_diag_tuple != (0, 0, 0, 0) {
+        let mut wbuf = [0u8; 72];
+        let mut wb = FixedDiagBuf::new(&mut wbuf);
+        wb.push_str(snap.wifi_stage_detail);
+        wb.push_str(" R:");
+        wb.push_u64(ipc_rx as u64);
+        wb.push_str(" T:");
+        wb.push_u64(ipc_tx as u64);
+        wb.push_str(" H:");
+        wb.push_u64(ipc_hello as u64);
+        wb.push_str(" S:");
+        wb.push_u64(ipc_svcs as u64);
+        wb.push_str("/");
+        wb.push_u64(ipc_ns as u64);
+        wb.push_str(" RI:");
+        wb.push_u64(ipc_ri as u64);
+        draw_mono_string(surf, 196, 2044, wb.finish(), pal.text0, 2);
     } else {
-        draw_mono_string(surf, 196, 2096, snap.wifi_stage_detail, pal.text0, 2);
+        draw_mono_string(surf, 196, 2044, snap.wifi_stage_detail, pal.text0, 2);
     }
-    draw_mono_string(surf, 60, 2128, "BT    :", pal.text1, 2);
+    draw_mono_string(surf, 60, 2076, "MODEM :", pal.text1, 2);
+    {
+        let mut mbuf = [0u8; 72];
+        let mut mb = FixedDiagBuf::new(&mut mbuf);
+        mb.push_str(snap.modem_status_label);
+        mb.push_str(" SIM:");
+        mb.push_u64(snap.modem_sim_ready as u64);
+        mb.push_str(" V:");
+        mb.push_u64(snap.modem_voice_online as u64);
+        mb.push_str(" W:");
+        mb.push_u64(snap.modem_wms_online as u64);
+        mb.push_str(" S:");
+        mb.push_u64(ipc_svcs as u64);
+        if let Some(dbm) = snap.modem_signal_dbm {
+            mb.push_str(" SIG:");
+            if dbm < 0 {
+                mb.push_byte(b'-');
+                mb.push_u64(dbm.unsigned_abs() as u64);
+            } else {
+                mb.push_u64(dbm as u64);
+            }
+        }
+        draw_mono_string(
+            surf,
+            196,
+            2076,
+            mb.finish(),
+            if snap.modem_voice_online || snap.modem_sim_ready { pal.ok } else { pal.text0 },
+            2,
+        );
+    }
+    draw_mono_string(surf, 60, 2108, "BT    :", pal.text1, 2);
     draw_mono_string(
         surf,
         196,
-        2128,
+        2108,
         snap.bt_status_label,
         if snap.bt_driver_ready { pal.ok } else { pal.warn },
         2,
     );
-    draw_mono_string(surf, 60, 2160, "BT-HW :", pal.text1, 2);
+    draw_mono_string(surf, 60, 2140, "BT-HW :", pal.text1, 2);
     if !snap.bt_driver_ready && snap.bt_diag_tuple != (0, 0, 0, 0) {
         let mut bbuf = [0u8; 64];
         let mut bb = FixedDiagBuf::new(&mut bbuf);
@@ -589,20 +669,20 @@ pub(super) fn render_diagnostics<S: PixelSurface + ?Sized>(
             bb.push_str(" T:");
             bb.push_u64(((st_flags >> 8) & 0xFFFF) as u64);
         }
-        draw_mono_string(surf, 196, 2160, bb.finish(), pal.warn, 2);
+        draw_mono_string(surf, 196, 2140, bb.finish(), pal.warn, 2);
     } else {
-        draw_mono_string(surf, 196, 2160, snap.bt_stage_detail, pal.text0, 2);
+        draw_mono_string(surf, 196, 2140, snap.bt_stage_detail, pal.text0, 2);
     }
-    draw_mono_string(surf, 60, 2192, "RPMH  :", pal.text1, 2);
+    draw_mono_string(surf, 60, 2172, "RPMH  :", pal.text1, 2);
     draw_mono_string(
         surf,
         196,
-        2192,
+        2172,
         snap.wireless_power_summary,
         if snap.wifi_power_on || snap.bt_power_on { pal.ok } else { pal.warn },
         2,
     );
-    draw_mono_string(surf, 60, 2224, "RPMH2 :", pal.text1, 2);
+    draw_mono_string(surf, 60, 2204, "RPMH2 :", pal.text1, 2);
     if snap.rpmh_diag_tuple != (0, 0, 0, 0) {
         let mut rbuf = [0u8; 64];
         let mut rb = FixedDiagBuf::new(&mut rbuf);
@@ -615,11 +695,42 @@ pub(super) fn render_diagnostics<S: PixelSurface + ?Sized>(
         rb.push_hex_raw32(dm);
         rb.push_str(" E:");
         rb.push_hex_raw32(exec_d);
-        draw_mono_string(surf, 196, 2224, rb.finish(), pal.text0, 2);
+        draw_mono_string(surf, 196, 2204, rb.finish(), pal.text0, 2);
     } else {
-        draw_mono_string(surf, 196, 2224, "HOST/UNPROBED", pal.text1, 2);
+        draw_mono_string(surf, 196, 2204, "HOST/UNPROBED", pal.text1, 2);
     }
     let _ = (&mut mac_w, &mut mac_b);
+    // Panel 5 (`y = 2258..2324`, h=66): `/proc` Performance, Touch/Pacing & Ramoops Persistence Bar
+    draw_elevated_card(surf, SCREEN_MARGIN_X, 2258, CONTENT_W, 66, RADIUS_M, pal.base1, false, false, pal);
+    {
+        let mut pbuf = [0u8; 88];
+        let mut pb = FixedDiagBuf::new(&mut pbuf);
+        pb.push_str("FR:");
+        pb.push_u64(snap.perf_last_frame_us as u64);
+        pb.push_byte(b'/');
+        pb.push_u64(snap.perf_max_frame_us as u64);
+        pb.push_str("us FPS:");
+        pb.push_u64(snap.perf_render_fps as u64);
+        pb.push_str(" M8:");
+        pb.push_u64(snap.boot_m8_scanout_ms as u64);
+        pb.push_str("ms TP(R/U):");
+        pb.push_u64(snap.perf_touch_report_hz as u64);
+        pb.push_byte(b'/');
+        pb.push_u64(snap.perf_touch_ui_hz as u64);
+        pb.push_str(" B#");
+        pb.push_u64(snap.ramoops_boot_seq as u64);
+        if snap.ramoops_prev_panic {
+            pb.push_str(" PANIC!");
+        }
+        draw_mono_string(surf, 60, 2266, pb.finish(), pal.cyan, 2);
+    }
+    let tail_s = if snap.ramoops_tail_len > 0 {
+        core::str::from_utf8(&snap.ramoops_tail[..(snap.ramoops_tail_len as usize).min(snap.ramoops_tail.len())])
+            .unwrap_or("kmsg: <binary>")
+    } else {
+        "ramoops kmsg clean (warm reboot log ring armed)"
+    };
+    draw_mono_string(surf, 60, 2296, tail_s, if snap.ramoops_prev_panic { pal.alert } else { pal.text1 }, 2);
     let _ = sc;
 }
 

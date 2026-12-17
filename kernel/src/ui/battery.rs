@@ -138,6 +138,11 @@ pub struct BatteryStatusSnapshot {
 }
 
 impl BatteryStatusSnapshot {
+    /// True when SoC comes from VBAT-OCV fallback rather than the PM6150 QGauge hardware counter.
+    pub const fn is_soc_estimated(&self) -> bool {
+        self.telemetry_valid && self.qg_status1 == 0
+    }
+
     pub const fn unavailable() -> Self {
         Self {
             telemetry_valid: false,

@@ -8,14 +8,18 @@
 
 #[cfg(not(test))]
 use super::geni_spi::{
-    compute_measured_kbps, compute_spi_sclk_khz, delay_ms, get_diagnostics, init_qupv3_se6_spi,
+    ack_touch_int_processed, compute_measured_kbps, compute_spi_sclk_khz, delay_ms,
+    get_diagnostics, init_qupv3_se6_spi, peek_touch_int_pending_detailed,
     poll_touch_int_asserted, pulse_tp_hardware_reset, read_cntfrq_raw, read_cntpct_raw,
-    read_touch_int_raw, spi_transfer_fifo, SpiInitStatus,
+    read_touch_int_raw, read_tp_reset_out_raw, recover_se6_bus, register_touch_irq_handler,
+    spi_transfer_fifo, SpiInitStatus,
 };
 use super::geni_spi::GeniSpiDiagnostics;
-use super::touch_controller_core::clamp_touch_to_panel;
-#[cfg(not(test))]
-use super::touch_controller_core::{KernelTouchAction, KernelTouchPoint};
+use super::touch_controller_core::{
+    clamp_touch_to_panel, compute_panel_coord_12bit, KernelTouchAction, KernelTouchPoint,
+    TouchContactSlot, MAX_TOUCH_CONTACTS,
+};
+use core::sync::atomic::{AtomicU32, Ordering};
 
 // Embedded verified blocked TDDI firmware container built from stock FW_ILITEK_TDDI_TM.bin
 static FW_ILITEK_BLOCKED: &[u8] =
@@ -128,6 +132,43 @@ impl TouchBringupStage {
     }
 }
 
+/// Granular hardware checkpoint along the Moto G60 touch bring-up & runtime path (M9 §3.B/§4).
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TouchHwCheckpoint {
+    NotRun = 0,
+    ClkTimeout = 1,
+    NonSpiProto = 2,
+    ResetPinMismatch = 3,
+    FwInvalid = 4,
+    DummyCheckFailed = 5,
+    ChipIdMismatch = 6,
+    IramCrcFailed = 7,
+    ApHandshakeFailed = 8,
+    ReadyIdleNoIrq = 9,
+    ReadyIrqActive = 10,
+    ReadyPacketsFlowing = 11,
+}
+
+impl TouchHwCheckpoint {
+    pub const fn tag(self) -> &'static str {
+        match self {
+            Self::NotRun => "NOT_RUN",
+            Self::ClkTimeout => "CLK_TMO",
+            Self::NonSpiProto => "NO_SPI_FW",
+            Self::ResetPinMismatch => "RST_FAIL",
+            Self::FwInvalid => "FW_BAD",
+            Self::DummyCheckFailed => "DUMMY_FAIL",
+            Self::ChipIdMismatch => "PID_ERR",
+            Self::IramCrcFailed => "IRAM_CRC",
+            Self::ApHandshakeFailed => "AP_FAIL",
+            Self::ReadyIdleNoIrq => "RDY_POLL",
+            Self::ReadyIrqActive => "RDY_IRQ",
+            Self::ReadyPacketsFlowing => "LIVE_PKTS",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct FwBlockDesc {
     pub block_id: u32,
@@ -139,6 +180,8 @@ pub struct FwBlockDesc {
 #[derive(Debug, Clone, Copy)]
 pub struct IlitekBringupReport {
     pub stage: TouchBringupStage,
+    pub checkpoint: TouchHwCheckpoint,
+    pub rst_verify_ok: bool,
     pub spi_diag: GeniSpiDiagnostics,
     pub dummy_expected: u32,
     pub dummy_readback: u32,
@@ -230,6 +273,8 @@ impl IlitekBringupReport {
     pub const fn empty() -> Self {
         Self {
             stage: TouchBringupStage::NotRun,
+            checkpoint: TouchHwCheckpoint::NotRun,
+            rst_verify_ok: false,
             spi_diag: GeniSpiDiagnostics::empty(),
             dummy_expected: 0xA55A_5AA5,
             dummy_readback: 0,
@@ -320,13 +365,31 @@ impl IlitekBringupReport {
 }
 
 static mut TOUCH_REPORT: IlitekBringupReport = IlitekBringupReport::empty();
-static mut PREV_TOUCH_DOWN: bool = false;
 static mut LAST_AP_RAW_RX: [u8; 8] = [0; 8];
 static mut LAST_AP_RAW_16: [u8; 16] = [0; 16];
 static mut LAST_POLL_CNTPCT: u64 = 0;
+static mut MULTI_TOUCH_TRACKER: MultiTouchTracker = MultiTouchTracker::new();
+static CONSECUTIVE_SPI_ERRS: AtomicU32 = AtomicU32::new(0);
+static RECOVERY_COUNT: AtomicU32 = AtomicU32::new(0);
 
+#[inline]
 pub fn get_report() -> IlitekBringupReport {
     unsafe { TOUCH_REPORT }
+}
+
+#[inline]
+pub fn is_touch_ready() -> bool {
+    unsafe { TOUCH_REPORT.stage == TouchBringupStage::ReadyLiveTouch && TOUCH_REPORT.ap_ready }
+}
+
+#[inline]
+pub fn consecutive_spi_error_count() -> u32 {
+    CONSECUTIVE_SPI_ERRS.load(Ordering::Relaxed)
+}
+
+#[inline]
+pub fn get_recovery_count() -> u32 {
+    RECOVERY_COUNT.load(Ordering::Relaxed)
 }
 
 /// Streaming CRC-32/MPEG-2 update (Poly `0x04C11DB7`, MSB-first, no reflect/xor).
@@ -407,6 +470,187 @@ pub struct DecodedDemoPacket {
     pub primary_y: u32,
 }
 
+/// Complete 10-finger decoded frame from a validated 43-byte `0x5A` Ilitek Demo packet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DecodedMultiTouchFrame {
+    pub active_mask: u16,
+    pub finger_count: u8,
+    pub primary_id: u8,
+    pub contacts: [TouchContactSlot; MAX_TOUCH_CONTACTS],
+}
+
+/// Emitted contact transition tagged with `is_primary_shell` for single-pointer UI routing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrackedTouchTransition {
+    pub point: KernelTouchPoint,
+    pub is_primary_shell: bool,
+}
+
+/// Stateful 10-contact tracker turning `DecodedMultiTouchFrame` snapshots into deterministic
+/// `Down`/`Move`/`Up`/`Cancel` streams for both kernel UI and EL0 userspace.
+pub struct MultiTouchTracker {
+    slots: [TouchContactSlot; MAX_TOUCH_CONTACTS],
+    shell_primary_id: Option<u8>,
+}
+
+impl MultiTouchTracker {
+    pub const fn new() -> Self {
+        Self {
+            slots: [
+                TouchContactSlot::empty(0),
+                TouchContactSlot::empty(1),
+                TouchContactSlot::empty(2),
+                TouchContactSlot::empty(3),
+                TouchContactSlot::empty(4),
+                TouchContactSlot::empty(5),
+                TouchContactSlot::empty(6),
+                TouchContactSlot::empty(7),
+                TouchContactSlot::empty(8),
+                TouchContactSlot::empty(9),
+            ],
+            shell_primary_id: None,
+        }
+    }
+
+    #[inline]
+    pub fn active_count(&self) -> usize {
+        self.slots.iter().filter(|s| s.active).count()
+    }
+
+    #[inline]
+    pub fn primary_contact_id(&self) -> Option<u8> {
+        self.shell_primary_id
+    }
+
+    #[inline]
+    pub fn is_any_down(&self) -> bool {
+        self.shell_primary_id.is_some()
+    }
+
+    pub fn last_primary_coords(&self) -> (u32, u32) {
+        if let Some(pid) = self.shell_primary_id {
+            let s = self.slots[pid as usize];
+            return (s.x, s.y);
+        }
+        (0, 0)
+    }
+
+    /// Release all currently pressed contacts as `KernelTouchAction::Cancel` (e.g. during bus reset).
+    pub fn cancel_all(&mut self, out: &mut [TrackedTouchTransition]) -> usize {
+        let mut n = 0usize;
+        let prev_primary = self.shell_primary_id;
+        for i in 0..MAX_TOUCH_CONTACTS {
+            if self.slots[i].active && n < out.len() {
+                out[n] = TrackedTouchTransition {
+                    point: KernelTouchPoint {
+                        id: i as u32,
+                        x: self.slots[i].x,
+                        y: self.slots[i].y,
+                        pressure: 0,
+                        action: KernelTouchAction::Cancel,
+                    },
+                    is_primary_shell: prev_primary == Some(i as u8),
+                };
+                n += 1;
+            }
+            self.slots[i].active = false;
+            self.slots[i].pressure = 0;
+        }
+        self.shell_primary_id = None;
+        n
+    }
+
+    /// Reconcile a full decoded 10-contact snapshot into ordered `Down`/`Move`/`Up` events.
+    pub fn process_frame(
+        &mut self,
+        frame: &DecodedMultiTouchFrame,
+        out: &mut [TrackedTouchTransition],
+    ) -> usize {
+        let mut n = 0usize;
+
+        let prev_primary = self.shell_primary_id;
+        // Maintain primary pointer continuity if still down; otherwise promote lowest active finger,
+        // or clear when all fingers lift (Wait: if primary lifted while another stays down, promote
+        // smoothly via Move so single-pointer UI doesn't spuriously fire an Up click mid-pinch!).
+        let next_primary = if let Some(pid) = prev_primary {
+            if frame.contacts[pid as usize].active {
+                Some(pid)
+            } else if frame.finger_count > 0 {
+                Some(frame.primary_id)
+            } else {
+                None
+            }
+        } else if frame.finger_count > 0 {
+            Some(frame.primary_id)
+        } else {
+            None
+        };
+
+        // 1. Emit active contacts (`Down` if new, `Move` if moved or newly promoted primary)
+        for i in 0..MAX_TOUCH_CONTACTS {
+            let next_c = frame.contacts[i];
+            let prev_c = self.slots[i];
+            if next_c.active {
+                let is_primary = next_primary == Some(i as u8);
+                let action = if !prev_c.active {
+                    KernelTouchAction::Down
+                } else {
+                    KernelTouchAction::Move
+                };
+                // Always emit Down, Move if coords changed, or primary Move/promotion
+                if action == KernelTouchAction::Down
+                    || next_c.x != prev_c.x
+                    || next_c.y != prev_c.y
+                    || (is_primary && prev_primary != Some(i as u8))
+                {
+                    if n < out.len() {
+                        out[n] = TrackedTouchTransition {
+                            point: KernelTouchPoint {
+                                id: i as u32,
+                                x: next_c.x,
+                                y: next_c.y,
+                                pressure: next_c.pressure,
+                                action,
+                            },
+                            is_primary_shell: is_primary,
+                        };
+                        n += 1;
+                    }
+                }
+                self.slots[i] = next_c;
+            }
+        }
+
+        // 2. Emit released contacts (`Up`), routing single-pointer `Up` only on final finger lift
+        // or when this released slot was primary and no secondary finger took over.
+        for i in 0..MAX_TOUCH_CONTACTS {
+            let next_c = frame.contacts[i];
+            let prev_c = self.slots[i];
+            if !next_c.active && prev_c.active {
+                let shell_up = prev_primary == Some(i as u8) && next_primary.is_none();
+                if n < out.len() {
+                    out[n] = TrackedTouchTransition {
+                        point: KernelTouchPoint {
+                            id: i as u32,
+                            x: prev_c.x,
+                            y: prev_c.y,
+                            pressure: 0,
+                            action: KernelTouchAction::Up,
+                        },
+                        is_primary_shell: shell_up,
+                    };
+                    n += 1;
+                }
+                self.slots[i].active = false;
+                self.slots[i].pressure = 0;
+            }
+        }
+
+        self.shell_primary_id = next_primary;
+        n
+    }
+}
+
 /// Extract stock Moto G60 panel/version metadata from verified Block 1 `fw_info @ 0x13FB0`
 /// (`ilitek_v3_ic.c` `info_from_hex = ENABLE` in stock SPI driver).
 pub fn parse_hex_fw_info(b1_slice: &[u8]) -> Option<(u32, u32, u32, u16, u16)> {
@@ -422,13 +666,14 @@ pub fn parse_hex_fw_info(b1_slice: &[u8]) -> Option<(u32, u32, u32, u16, u16)> {
     Some((core, proto, fw, pw, ph))
 }
 
-/// Decode a validated 43-byte `0x5A` Ilitek Demo packet with contact ID (`0..9`).
-pub fn decode_demo_ap_packet_with_id(
+/// Decode a validated 43-byte `0x5A` Ilitek Demo packet with all `0..10` contacts and
+/// exact full-panel `0..=(panel_w-1)` x `0..=(panel_h-1)` mapping.
+pub fn decode_demo_ap_frame_full(
     pkt: &[u8],
     panel_w: u32,
     panel_h: u32,
     trans_xy: bool,
-) -> Option<DecodedDemoPacket> {
+) -> Option<DecodedMultiTouchFrame> {
     if pkt.len() < P5_X_DEMO_PACKET_LEN || pkt[0] != P5_X_DEMO_PACKET_ID {
         return None;
     }
@@ -437,15 +682,32 @@ pub fn decode_demo_ap_packet_with_id(
         return None;
     }
 
+    let eff_w = if panel_w == 0 { 1080 } else { panel_w };
+    let eff_h = if panel_h == 0 { 2460 } else { panel_h };
+    let max_x = eff_w.saturating_sub(1);
+    let max_y = eff_h.saturating_sub(1);
+
+    let mut contacts = [
+        TouchContactSlot::empty(0),
+        TouchContactSlot::empty(1),
+        TouchContactSlot::empty(2),
+        TouchContactSlot::empty(3),
+        TouchContactSlot::empty(4),
+        TouchContactSlot::empty(5),
+        TouchContactSlot::empty(6),
+        TouchContactSlot::empty(7),
+        TouchContactSlot::empty(8),
+        TouchContactSlot::empty(9),
+    ];
+    let mut active_mask = 0u16;
     let mut fingers = 0u8;
     let mut first_id = 0u8;
-    let mut first_x = 0u32;
-    let mut first_y = 0u32;
 
     for i in 0..MAX_TOUCH_FINGERS {
         let b1 = pkt[4 * i + 1];
         let b2 = pkt[4 * i + 2];
         let b3 = pkt[4 * i + 3];
+        let b4 = pkt[4 * i + 4];
         if b1 == 0xFF && b2 == 0xFF && b3 == 0xFF {
             continue;
         }
@@ -455,24 +717,53 @@ pub fn decode_demo_ap_packet_with_id(
             (xop, yop)
         } else {
             (
-                (xop.saturating_mul(panel_w)) / TPD_COORD_MAX,
-                (yop.saturating_mul(panel_h)) / TPD_COORD_MAX,
+                compute_panel_coord_12bit(xop, max_x),
+                compute_panel_coord_12bit(yop, max_y),
             )
         };
         let (cx, cy) = clamp_touch_to_panel(sx, sy);
+        let pressure = if b4 == 0 || b4 == 0xFF { 128 } else { b4 as u32 };
+        contacts[i] = TouchContactSlot {
+            id: i as u8,
+            active: true,
+            x: cx,
+            y: cy,
+            pressure,
+        };
+        active_mask |= 1u16 << i;
         if fingers == 0 {
             first_id = i as u8;
-            first_x = cx;
-            first_y = cy;
         }
         fingers += 1;
     }
 
-    Some(DecodedDemoPacket {
+    Some(DecodedMultiTouchFrame {
+        active_mask,
         finger_count: fingers,
         primary_id: first_id,
-        primary_x: first_x,
-        primary_y: first_y,
+        contacts,
+    })
+}
+
+/// Decode a validated 43-byte `0x5A` Ilitek Demo packet with primary contact ID (`0..9`).
+pub fn decode_demo_ap_packet_with_id(
+    pkt: &[u8],
+    panel_w: u32,
+    panel_h: u32,
+    trans_xy: bool,
+) -> Option<DecodedDemoPacket> {
+    let full = decode_demo_ap_frame_full(pkt, panel_w, panel_h, trans_xy)?;
+    let (primary_x, primary_y) = if full.finger_count > 0 {
+        let c = full.contacts[full.primary_id as usize];
+        (c.x, c.y)
+    } else {
+        (0, 0)
+    };
+    Some(DecodedDemoPacket {
+        finger_count: full.finger_count,
+        primary_id: full.primary_id,
+        primary_x,
+        primary_y,
     })
 }
 
@@ -723,6 +1014,10 @@ pub fn probe_and_init_touch() -> IlitekBringupReport {
     );
     if spi_diag.status != SpiInitStatus::Ready {
         rep.stage = TouchBringupStage::SpiBlocked;
+        rep.checkpoint = match spi_diag.status {
+            SpiInitStatus::ClockHaltTimeout => TouchHwCheckpoint::ClkTimeout,
+            _ => TouchHwCheckpoint::NonSpiProto,
+        };
         rep.note = spi_diag.note;
         unsafe { TOUCH_REPORT = rep; }
         return rep;
@@ -731,6 +1026,7 @@ pub fn probe_and_init_touch() -> IlitekBringupReport {
     // 1. Verify embedded blocked FW container before touching IC memory
     let Some((expected_ap_crc, _total_len, descs, num_blocks)) = parse_blocked_fw(FW_ILITEK_BLOCKED) else {
         rep.stage = TouchBringupStage::FwContainerInvalid;
+        rep.checkpoint = TouchHwCheckpoint::FwInvalid;
         rep.note = "EMBEDDED FW CONTAINER INVALID";
         unsafe { TOUCH_REPORT = rep; }
         return rep;
@@ -741,14 +1037,16 @@ pub fn probe_and_init_touch() -> IlitekBringupReport {
     let b1_slice = &payload_base[b1.data_offset as usize..(b1.data_offset as usize + b1.length as usize)];
     if b1_slice.len() < 0x14000 || crc32_mpeg2(&b1_slice[..0x13FFC]) != expected_ap_crc {
         rep.stage = TouchBringupStage::FwContainerInvalid;
+        rep.checkpoint = TouchHwCheckpoint::FwInvalid;
         rep.note = "FW LOCAL AP CRC MISMATCH";
         unsafe { TOUCH_REPORT = rep; }
         return rep;
     }
     rep.fw_container_ok = true;
 
-    // 2. Pulse hardware reset (`GPIO 8`) and enter ICE mode (`0x25`)
+    // 2. Pulse hardware reset (`GPIO 8`) and verify reset pin readback HIGH before ICE entry
     pulse_tp_hardware_reset(55);
+    rep.rst_verify_ok = read_tp_reset_out_raw() == 1;
     let _ = spi_ice_enter();
     delay_ms(2);
 
@@ -758,6 +1056,7 @@ pub fn probe_and_init_touch() -> IlitekBringupReport {
     for attempt in 0..3 {
         if attempt > 0 {
             pulse_tp_hardware_reset(55);
+            rep.rst_verify_ok = read_tp_reset_out_raw() == 1;
             let _ = spi_ice_enter();
             delay_ms(2);
         }
@@ -774,6 +1073,11 @@ pub fn probe_and_init_touch() -> IlitekBringupReport {
     rep.dummy_readback = last_dummy;
     if !dummy_ok {
         rep.stage = TouchBringupStage::DummyCheckFailed;
+        rep.checkpoint = if !rep.rst_verify_ok {
+            TouchHwCheckpoint::ResetPinMismatch
+        } else {
+            TouchHwCheckpoint::DummyCheckFailed
+        };
         rep.note = "ICE DUMMY 0XA55A5AA5 MISMATCH (CHECK SPI/PWR)";
         let _ = spi_ice_exit();
         unsafe { TOUCH_REPORT = rep; }
@@ -790,6 +1094,7 @@ pub fn probe_and_init_touch() -> IlitekBringupReport {
 
     if rep.chip_id != 0x7807 {
         rep.stage = TouchBringupStage::ChipIdMismatch;
+        rep.checkpoint = TouchHwCheckpoint::ChipIdMismatch;
         rep.note = "UNEXPECTED ILITEK CHIP PID (EXPECTED 0X7807)";
         let _ = spi_ice_exit();
         unsafe { TOUCH_REPORT = rep; }
@@ -823,6 +1128,7 @@ pub fn probe_and_init_touch() -> IlitekBringupReport {
                 rep.blocks_uploaded = uploaded_blocks;
                 rep.bytes_uploaded = total_bytes;
                 rep.stage = TouchBringupStage::IramUploadFailed;
+                rep.checkpoint = TouchHwCheckpoint::IramCrcFailed;
                 rep.note = "SPI WRITE FAILED DURING IRAM/DLM DOWNLOAD";
                 let _ = spi_ice_exit();
                 unsafe { TOUCH_REPORT = rep; }
@@ -870,6 +1176,7 @@ pub fn probe_and_init_touch() -> IlitekBringupReport {
         || !hw_dma_all_ok
     {
         rep.stage = TouchBringupStage::TrailerCrcMismatch;
+        rep.checkpoint = TouchHwCheckpoint::IramCrcFailed;
         rep.note = failed_block_note.unwrap_or("IRAM/DLM TRAILER CRC MISMATCH");
         let _ = spi_ice_exit();
         unsafe { TOUCH_REPORT = rep; }
@@ -898,6 +1205,7 @@ pub fn probe_and_init_touch() -> IlitekBringupReport {
         let take = core::cmp::min(32, 0x13FFC - rd_off);
         if spi_ice_read_bytes(rd_off as u32, &mut rd_buf[..take]).is_err() {
             rep.stage = TouchBringupStage::IramUploadFailed;
+            rep.checkpoint = TouchHwCheckpoint::IramCrcFailed;
             rep.note = "IRAM READBACK SPI ERROR";
             rep.spi_diag = get_diagnostics();
             let _ = spi_ice_exit();
@@ -952,6 +1260,7 @@ pub fn probe_and_init_touch() -> IlitekBringupReport {
             rep.crc_bypassed = true;
         } else {
             rep.stage = TouchBringupStage::TrailerCrcMismatch;
+            rep.checkpoint = TouchHwCheckpoint::IramCrcFailed;
             rep.note = "IRAM FULL CRC-32 READBACK MISMATCH";
             rep.spi_diag = get_diagnostics();
             let _ = spi_ice_exit();
@@ -964,6 +1273,7 @@ pub fn probe_and_init_touch() -> IlitekBringupReport {
     rep.tx_xfer_before = get_diagnostics().xfer_count;
     if spi_ice_write_u32(TDDI_CODE_RESET_ADDR, TDDI_CODE_RESET_VAL, 1).is_err() {
         rep.stage = TouchBringupStage::ApHandshakeTimeout;
+        rep.checkpoint = TouchHwCheckpoint::ApHandshakeFailed;
         rep.note = "FAILED CODE RESET WRITE";
         unsafe { TOUCH_REPORT = rep; }
         return rep;
@@ -1096,9 +1406,16 @@ pub fn probe_and_init_touch() -> IlitekBringupReport {
 
     if rep.ap_ready {
         rep.stage = TouchBringupStage::ReadyLiveTouch;
+        let irq_ok = register_touch_irq_handler();
+        rep.checkpoint = if irq_ok {
+            TouchHwCheckpoint::ReadyIrqActive
+        } else {
+            TouchHwCheckpoint::ReadyIdleNoIrq
+        };
         rep.note = "ILI7807S AP LIVE (DEMO 0X5A ACQ ARMED)";
+        CONSECUTIVE_SPI_ERRS.store(0, Ordering::Release);
     } else {
-        // Capture controller PC / latch / WDT at T0, wait 5s in AP mode, then sample PC_T5
+        // Bounded fast failure diagnostic read (never stall Core 0 for 5 seconds during boot/recovery)
         if spi_ice_enter().is_ok() {
             delay_ms(1);
             rep.pc_diag = spi_ice_read_u32(TDDI_PC_COUNTER_ADDR, 4).unwrap_or(0);
@@ -1106,16 +1423,14 @@ pub fn probe_and_init_touch() -> IlitekBringupReport {
             rep.wdt_diag = spi_ice_read_u32(TDDI_WDT_ADDR, 4).unwrap_or(0);
             let _ = spi_ice_exit();
         }
-        for _ in 0..50 {
-            super::qcom_watchdog::pet();
-            delay_ms(100);
-        }
+        delay_ms(20);
         if spi_ice_enter().is_ok() {
             delay_ms(1);
             rep.pc_diag_t5 = spi_ice_read_u32(TDDI_PC_COUNTER_ADDR, 4).unwrap_or(0);
             let _ = spi_ice_exit();
         }
         rep.stage = TouchBringupStage::ApHandshakeTimeout;
+        rep.checkpoint = TouchHwCheckpoint::ApHandshakeFailed;
         rep.note = if rep.crc_bypassed {
             "AP TIMEOUT AFTER PROCEED_PAST_CRC"
         } else {
@@ -1126,50 +1441,74 @@ pub fn probe_and_init_touch() -> IlitekBringupReport {
     rep.spi_diag = get_diagnostics();
     unsafe {
         LAST_POLL_CNTPCT = read_cntpct_raw();
+        MULTI_TOUCH_TRACKER = MultiTouchTracker::new();
         TOUCH_REPORT = rep;
     }
     rep
 }
 
-/// Acquire real capacitive finger packets (`GPIO 9` edge/level first, plus 32 ms protocol-safe
-/// `[0x83]` Demo polling fallback when idle/unlatched). Emits `(KernelTouchPoint, via_irq)`.
+/// Recover GENI SE6 bus and re-initialize `ILI7807S` firmware/AP mode without leaving contacts stuck.
 #[cfg(not(test))]
-pub fn poll_capacitive_touch() -> Option<(KernelTouchPoint, bool)> {
+pub fn recover_touch_controller() -> IlitekBringupReport {
+    RECOVERY_COUNT.fetch_add(1, Ordering::Relaxed);
+    let _ = recover_se6_bus();
+    probe_and_init_touch()
+}
+
+/// Acquire up to `out.len()` multi-touch transitions (`(KernelTouchPoint, via_irq, is_primary_shell)`)
+/// from a single validated 43-byte `0x5A` SPI Demo packet (`GPIO 9` GICv3 IRQ / level-low first, plus
+/// 24 ms polling fallback). Clears `GPIO 9` / `IRQ240` latches ONLY after the SPI transfer completes so
+/// fast edges are never lost before a ready ACK (`0xA3`).
+#[cfg(not(test))]
+pub fn poll_capacitive_touch_events(out: &mut [(KernelTouchPoint, bool, bool)]) -> usize {
     unsafe {
         if TOUCH_REPORT.stage != TouchBringupStage::ReadyLiveTouch {
-            return None;
+            return 0;
         }
 
-        let irq_hit = poll_touch_int_asserted();
+        let (irq_latched, level_low, tlmm_edge) = peek_touch_int_pending_detailed();
+        let irq_hit = irq_latched || level_low || tlmm_edge;
         let now = read_cntpct_raw();
-        let poll_due = now.wrapping_sub(LAST_POLL_CNTPCT) >= (32 * 19_200);
+        let poll_due = now.wrapping_sub(LAST_POLL_CNTPCT) >= (24 * 19_200);
         if !irq_hit && !poll_due {
-            return None;
+            return 0;
         }
         LAST_POLL_CNTPCT = now;
 
         if irq_hit {
             TOUCH_REPORT.int9_touch_edges = TOUCH_REPORT.int9_touch_edges.wrapping_add(1);
             TOUCH_REPORT.irq_count = TOUCH_REPORT.irq_count.wrapping_add(1);
+            if TOUCH_REPORT.checkpoint == TouchHwCheckpoint::ReadyIdleNoIrq {
+                TOUCH_REPORT.checkpoint = TouchHwCheckpoint::ReadyIrqActive;
+            }
         }
 
         let mut pkt = [0u8; P5_X_DEMO_PACKET_LEN];
         let mut raw16 = [0u8; 16];
         let mut ack = 0u8;
-        if spi_ap_read_raw16(&mut pkt, &mut raw16, &mut ack).is_err() {
+        let spi_res = spi_ap_read_raw16(&mut pkt, &mut raw16, &mut ack);
+        if spi_res.is_ok() {
+            // Clear edge latch only after controller answered with valid `0xA3` SPI ACK.
+            ack_touch_int_processed();
+        } else if !level_low {
+            // Line is already high and transfer failed (likely no packet or bus glitch); ack stale edge latch.
+            ack_touch_int_processed();
+        }
+        if spi_res.is_err() {
             if TOUCH_REPORT.fail_non_a3_head == [0; 4] || raw16[1] != 0 {
                 TOUCH_REPORT.fail_non_a3_head.copy_from_slice(&raw16[..4]);
             }
-            // Preserve any previously captured IRQ/ACK bytes rather than overwriting from idle poll
             if irq_hit || TOUCH_REPORT.last_touch_raw16 == [0; 16] {
                 TOUCH_REPORT.last_touch_ack = ack;
                 TOUCH_REPORT.last_touch_raw16 = raw16;
             }
             if irq_hit {
                 TOUCH_REPORT.pkt_err_count = TOUCH_REPORT.pkt_err_count.wrapping_add(1);
+                CONSECUTIVE_SPI_ERRS.fetch_add(1, Ordering::Relaxed);
             }
-            return None;
+            return 0;
         }
+
         TOUCH_REPORT.last_touch_ack = ack;
         TOUCH_REPORT.last_touch_raw16 = raw16;
         TOUCH_REPORT.last_touch_via_irq = irq_hit;
@@ -1185,56 +1524,75 @@ pub fn poll_capacitive_touch() -> Option<(KernelTouchPoint, bool)> {
         let panel_h = TOUCH_REPORT.panel_h as u32;
         let trans_xy = TOUCH_REPORT.trans_xy;
 
-        if let Some(decoded) = decode_demo_ap_packet_with_id(&pkt, panel_w, panel_h, trans_xy) {
+        if let Some(frame) = decode_demo_ap_frame_full(&pkt, panel_w, panel_h, trans_xy) {
+            CONSECUTIVE_SPI_ERRS.store(0, Ordering::Release);
             TOUCH_REPORT.pkt_ok_count = TOUCH_REPORT.pkt_ok_count.wrapping_add(1);
+            TOUCH_REPORT.checkpoint = TouchHwCheckpoint::ReadyPacketsFlowing;
             if irq_hit {
                 TOUCH_REPORT.irq_touch_pkts = TOUCH_REPORT.irq_touch_pkts.wrapping_add(1);
             } else {
                 TOUCH_REPORT.poll_touch_pkts = TOUCH_REPORT.poll_touch_pkts.wrapping_add(1);
             }
-            TOUCH_REPORT.finger_count = decoded.finger_count;
-            TOUCH_REPORT.last_contact_id = decoded.primary_id;
+            TOUCH_REPORT.finger_count = frame.finger_count;
+            TOUCH_REPORT.last_contact_id = frame.primary_id;
 
-            if decoded.finger_count > 0 {
-                let was_down = PREV_TOUCH_DOWN;
-                PREV_TOUCH_DOWN = true;
-                TOUCH_REPORT.touch_down = true;
-                TOUCH_REPORT.last_x = decoded.primary_x;
-                TOUCH_REPORT.last_y = decoded.primary_y;
-                Some((
-                    KernelTouchPoint {
-                        id: 0x10,
-                        x: decoded.primary_x,
-                        y: decoded.primary_y,
-                        pressure: 128,
-                        action: if was_down { KernelTouchAction::Move } else { KernelTouchAction::Down },
-                    },
-                    irq_hit,
-                ))
-            } else if PREV_TOUCH_DOWN {
-                PREV_TOUCH_DOWN = false;
-                TOUCH_REPORT.touch_down = false;
-                Some((
-                    KernelTouchPoint {
-                        id: 0x10,
-                        x: TOUCH_REPORT.last_x,
-                        y: TOUCH_REPORT.last_y,
-                        pressure: 0,
-                        action: KernelTouchAction::Up,
-                    },
-                    irq_hit,
-                ))
-            } else {
-                None
+            let mut transitions = [TrackedTouchTransition {
+                point: KernelTouchPoint {
+                    id: 0,
+                    x: 0,
+                    y: 0,
+                    pressure: 0,
+                    action: KernelTouchAction::Cancel,
+                },
+                is_primary_shell: false,
+            }; 20];
+            let cnt = MULTI_TOUCH_TRACKER.process_frame(&frame, &mut transitions);
+            TOUCH_REPORT.touch_down = MULTI_TOUCH_TRACKER.is_any_down();
+            if frame.finger_count > 0 {
+                let pc = frame.contacts[MULTI_TOUCH_TRACKER.primary_contact_id().unwrap_or(frame.primary_id) as usize];
+                TOUCH_REPORT.last_x = pc.x;
+                TOUCH_REPORT.last_y = pc.y;
             }
+            let emit_n = core::cmp::min(cnt, out.len());
+            for i in 0..emit_n {
+                out[i] = (transitions[i].point, irq_hit, transitions[i].is_primary_shell);
+            }
+            emit_n
         } else {
-            // Only count checksum/ID error when controller asserted IRQ or non-zero packet returned
             if irq_hit || (pkt[0] != 0x00 && pkt[0] != 0xFF) {
                 TOUCH_REPORT.pkt_err_count = TOUCH_REPORT.pkt_err_count.wrapping_add(1);
+                CONSECUTIVE_SPI_ERRS.fetch_add(1, Ordering::Relaxed);
             }
-            None
+            0
         }
     }
+}
+
+/// Backward-compatible single-event touch polling wrapper returning primary transitions.
+#[cfg(not(test))]
+pub fn poll_capacitive_touch() -> Option<(KernelTouchPoint, bool)> {
+    let mut batch = [(
+        KernelTouchPoint {
+            id: 0,
+            x: 0,
+            y: 0,
+            pressure: 0,
+            action: KernelTouchAction::Cancel,
+        },
+        false,
+        false,
+    ); 20];
+    let n = poll_capacitive_touch_events(&mut batch);
+    for &(pt, via_irq, is_primary) in &batch[..n] {
+        if is_primary {
+            return Some((pt, via_irq));
+        }
+    }
+    if n > 0 {
+        let (pt, via_irq, _) = batch[0];
+        return Some((pt, via_irq));
+    }
+    None
 }
 
 #[cfg(test)]

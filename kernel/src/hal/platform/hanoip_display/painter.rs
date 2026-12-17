@@ -88,6 +88,7 @@ pub struct HardwareScreenPainter {
     fb_base: *mut u32,
     width: usize,
     height: usize,
+    stride_pixels: usize,
     clip: Option<(usize, usize, usize, usize)>,
     zoom_percent: u16,
     view_ox: usize,
@@ -102,10 +103,12 @@ pub struct HardwareScreenPainter {
 impl HardwareScreenPainter {
     #[cfg(not(test))]
     pub fn new(fb_base: usize) -> Self {
+        let stride_pixels = super::super::display_panel::active_scanout_stride_px();
         Self {
             fb_base: crate::mm::page_table::phys_to_kernel_ptr::<u32>(fb_base),
             width: HANOIP_PANEL_WIDTH,
             height: HANOIP_PANEL_HEIGHT,
+            stride_pixels: stride_pixels.max(HANOIP_PANEL_WIDTH),
             clip: None,
             zoom_percent: 100,
             view_ox: 0,
@@ -121,6 +124,7 @@ impl HardwareScreenPainter {
             fb_base: fb_ptr,
             width: HANOIP_PANEL_WIDTH,
             height: HANOIP_PANEL_HEIGHT,
+            stride_pixels: HANOIP_PANEL_WIDTH,
             clip: None,
             zoom_percent: 100,
             view_ox: 0,
@@ -136,6 +140,7 @@ impl HardwareScreenPainter {
             fb_base: buf.as_mut_ptr(),
             width,
             height,
+            stride_pixels: width,
             clip: None,
             zoom_percent: 100,
             view_ox: 0,
@@ -203,11 +208,45 @@ impl HardwareScreenPainter {
             return;
         }
 
+        let span = x_end - sx;
+        let color64 = (color as u64) | ((color as u64) << 32);
+        let color128 = (color64 as u128) | ((color64 as u128) << 64);
         for row in sy..y_end {
-            let offset = row * self.width + sx;
-            let span = x_end - sx;
-            let row_slice = core::slice::from_raw_parts_mut(self.fb_base.add(offset), span);
-            row_slice.fill(color);
+            let offset = row * self.stride_pixels + sx;
+            let mut ptr = self.fb_base.add(offset);
+            let mut rem = span;
+            // Align destination to 16 bytes so `u128` stores issue aligned `STP` bursts safely on VRAM/WB.
+            while rem > 0 && ((ptr as usize) & 15) != 0 {
+                core::ptr::write(ptr, color);
+                ptr = ptr.add(1);
+                rem -= 1;
+            }
+            let chunks16 = rem / 4;
+            if chunks16 > 0 {
+                let p128 = ptr as *mut u128;
+                let mut i = 0usize;
+                while i + 4 <= chunks16 {
+                    core::ptr::write(p128.add(i), color128);
+                    core::ptr::write(p128.add(i + 1), color128);
+                    core::ptr::write(p128.add(i + 2), color128);
+                    core::ptr::write(p128.add(i + 3), color128);
+                    i += 4;
+                }
+                while i < chunks16 {
+                    core::ptr::write(p128.add(i), color128);
+                    i += 1;
+                }
+                ptr = ptr.add(chunks16 * 4);
+                rem &= 3;
+            }
+            if rem >= 2 {
+                core::ptr::write(ptr as *mut u64, color64);
+                ptr = ptr.add(2);
+                rem -= 2;
+            }
+            if rem > 0 {
+                core::ptr::write(ptr, color);
+            }
             #[cfg(test)]
             {
                 self.writes = self.writes.saturating_add(span);
@@ -231,8 +270,21 @@ impl HardwareScreenPainter {
     }
 
     pub unsafe fn draw_char(&mut self, x: usize, y: usize, c: u8, color: u32, scale: usize) {
-        if x >= self.width || y >= self.height {
+        if scale == 0 || x >= self.width || y >= self.height {
             return;
+        }
+        if self.zoom_percent <= 100 {
+            if let Some((cx, cy, cw, ch)) = self.clip {
+                let gw = 8usize.saturating_mul(scale);
+                let gh = 16usize.saturating_mul(scale);
+                if x.saturating_add(gw) <= cx
+                    || x >= cx.saturating_add(cw)
+                    || y.saturating_add(gh) <= cy
+                    || y >= cy.saturating_add(ch)
+                {
+                    return;
+                }
+            }
         }
         let glyph_idx = match c {
             b' ' => 0,
@@ -358,13 +410,18 @@ impl crate::ui::PixelSurface for HardwareScreenPainter {
             return None;
         }
         // SAFETY: `self.readable` guarantees cached RAM backing and `x < self.width && y < self.height`.
-        let val = unsafe { core::ptr::read(self.fb_base.add(y * self.width + x)) };
+        let val = unsafe { core::ptr::read(self.fb_base.add(y * self.stride_pixels + x)) };
         Some(val)
     }
 
     #[inline]
     fn is_clipped(&self) -> bool {
         self.clip.is_some()
+    }
+
+    #[inline]
+    fn clip_rect(&self) -> Option<(usize, usize, usize, usize)> {
+        self.clip
     }
 
     fn fill_rect(&mut self, x: usize, y: usize, w: usize, h: usize, color: u32) {
@@ -408,7 +465,7 @@ impl crate::ui::PixelSurface for HardwareScreenPainter {
         }
         let span = x_end - sx;
         let src_off = sx - x;
-        let fb_off = y * self.width + sx;
+        let fb_off = y * self.stride_pixels + sx;
         // SAFETY: `sx < x_end <= self.width` and `y < self.height`, so `fb_off..fb_off + span` stays inside the mapped framebuffer.
         unsafe {
             let dst = core::slice::from_raw_parts_mut(self.fb_base.add(fb_off), span);
@@ -424,20 +481,61 @@ impl crate::ui::PixelSurface for HardwareScreenPainter {
         if x >= self.width || y >= self.height || scale == 0 {
             return;
         }
-        if let Some((cx, cy, cw, ch)) = self.clip {
-            let gw = 8usize.saturating_mul(scale);
-            let gh = 16usize.saturating_mul(scale);
-            if x.saturating_add(gw) <= cx
-                || x >= cx.saturating_add(cw)
-                || y.saturating_add(gh) <= cy
-                || y >= cy.saturating_add(ch)
-            {
-                return;
+        if self.zoom_percent > 100 {
+            let glyph = crate::ui::font::glyph_bitmap(c);
+            for (row, &byte) in glyph.iter().enumerate() {
+                if byte == 0 {
+                    continue;
+                }
+                let mut col = 0usize;
+                while col < 8 {
+                    if (byte & (0x80 >> col)) != 0 {
+                        let run_start = col;
+                        while col < 8 && (byte & (0x80 >> col)) != 0 {
+                            col += 1;
+                        }
+                        let span = (col - run_start) * scale;
+                        // SAFETY: Coordinates are bounds-checked inside `HardwareScreenPainter::fill_rect`.
+                        unsafe {
+                            HardwareScreenPainter::fill_rect(
+                                self,
+                                x + run_start * scale,
+                                y + row * scale,
+                                span,
+                                scale,
+                                color,
+                            );
+                        }
+                    } else {
+                        col += 1;
+                    }
+                }
             }
+            return;
+        }
+        let (cx0, cy0, cx1, cy1) = match self.clip {
+            Some((cx, cy, cw, ch)) => (
+                cx,
+                cy,
+                core::cmp::min(cx.saturating_add(cw), self.width),
+                core::cmp::min(cy.saturating_add(ch), self.height),
+            ),
+            None => (0, 0, self.width, self.height),
+        };
+        let gw = 8usize.saturating_mul(scale);
+        let gh = 16usize.saturating_mul(scale);
+        if x >= cx1 || y >= cy1 || x.saturating_add(gw) <= cx0 || y.saturating_add(gh) <= cy0 {
+            return;
         }
         let glyph = crate::ui::font::glyph_bitmap(c);
+        let color64 = (color as u64) | ((color as u64) << 32);
         for (row, &byte) in glyph.iter().enumerate() {
             if byte == 0 {
+                continue;
+            }
+            let sy = core::cmp::max(y + row * scale, cy0);
+            let ey = core::cmp::min(y + (row + 1) * scale, cy1);
+            if sy >= ey {
                 continue;
             }
             let mut col = 0usize;
@@ -447,16 +545,33 @@ impl crate::ui::PixelSurface for HardwareScreenPainter {
                     while col < 8 && (byte & (0x80 >> col)) != 0 {
                         col += 1;
                     }
-                    let span = (col - run_start) * scale;
-                    unsafe {
-                        HardwareScreenPainter::fill_rect(
-                            self,
-                            x + run_start * scale,
-                            y + row * scale,
-                            span,
-                            scale,
-                            color,
-                        );
+                    let sx = core::cmp::max(x + run_start * scale, cx0);
+                    let ex = core::cmp::min(x + col * scale, cx1);
+                    if sx < ex {
+                        let span = ex - sx;
+                        for py in sy..ey {
+                            // SAFETY: `sx < ex <= self.width` and `py < self.height`, strictly inside mapped FB.
+                            unsafe {
+                                let mut ptr = self.fb_base.add(py * self.stride_pixels + sx);
+                                let mut rem = span;
+                                if rem >= 2 && ((ptr as usize) & 7) == 0 {
+                                    while rem >= 2 {
+                                        core::ptr::write(ptr as *mut u64, color64);
+                                        ptr = ptr.add(2);
+                                        rem -= 2;
+                                    }
+                                }
+                                while rem > 0 {
+                                    core::ptr::write(ptr, color);
+                                    ptr = ptr.add(1);
+                                    rem -= 1;
+                                }
+                            }
+                            #[cfg(test)]
+                            {
+                                self.writes = self.writes.saturating_add(span);
+                            }
+                        }
                     }
                 } else {
                     col += 1;

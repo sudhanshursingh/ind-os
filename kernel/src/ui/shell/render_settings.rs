@@ -13,7 +13,10 @@ use crate::ui::components::{
     draw_status_state_card, draw_string_aa, draw_string_centered_aa, fill_rounded_rect,
     format_deci_c_buf, format_u64_buf, mix_rgb, ButtonRole, PixelSurface, UiConditionKind,
 };
-use crate::ui::connectivity::{format_mac_colon, WifiView};
+use crate::ui::connectivity::{
+    format_bytes_compact, format_mac_colon, BtRadioPhase, BtSettingsView, BtTransferDirection,
+    BtTransferOutcome, BtTransferUiPhase, WifiView,
+};
 use crate::ui::font::{draw_icon, measure_str_px, IconKind};
 use crate::ui::settings_store::{
     AudioOutputRoute, AudioPcmRingSpec, AudioStreamKind, ConsentScope, PersistencePosture,
@@ -167,12 +170,13 @@ pub(super) fn render_settings<S: PixelSurface + ?Sized>(
         draw_pill_badge(surf, int_x, 118, 48, int_lbl, int_bg, int_fg, 2);
     }
 
-    let phase = ((ui.last_mono_ms.max(snap.monotonic_ms) / 24) % 1000) as u32;
+    // Cache quarter-res backdrop with static phase=0 on Settings so hour/theme transitions
+    // blur once and cache-hit at 0 cost on subsequent interactions.
     crate::ui::surfaces::capture_and_blur_quarter_backdrop(
         surf,
         pal,
         ui.current_local_hour(),
-        phase,
+        0,
         &[(0, crate::ui::surfaces::BACKDROP_H)],
     );
 
@@ -180,7 +184,11 @@ pub(super) fn render_settings<S: PixelSurface + ?Sized>(
         SettingsCategory::Root => {
             let root_bg = draw_glass_card(surf, ui, SCREEN_MARGIN_X, 256, CONTENT_W, 1144, RADIUS_L, 0, false, false, pal);
             let mut app_buf = [0u8; 40];
-            let app_val = if ui.settings.high_contrast() { "High Contrast" } else { ui.theme().short_label() };
+            let app_val = if ui.settings.high_contrast() {
+                "High Contrast"
+            } else {
+                ui.settings.refresh_rate().short_label()
+            };
             let priv_cnt = ui.settings.granted_consent_count();
             let priv_val = format_count_label("", priv_cnt, "/4 Active", &mut app_buf);
             let mut w_buf = [0u8; 40];
@@ -261,8 +269,8 @@ pub(super) fn render_settings<S: PixelSurface + ?Sized>(
                 render_glass_grouped_row(surf, t, "Inspect Logs", cap == Some(idx), k_focus == Some(idx), false, sc, adv_bg, pal);
             }
 
-            // Fullscreen Lower Overview Card (`1732..2460` scrollable smoothly into chrome band)
-            let ov_bg = draw_glass_card(surf, ui, SCREEN_MARGIN_X, 1732, CONTENT_W, viewport_span_h(1732), RADIUS_L, 1, false, false, pal);
+            // Fullscreen Lower Overview Card (`1732..2564` aligned with `max_scroll_y = 320`)
+            let ov_bg = draw_glass_card(surf, ui, SCREEN_MARGIN_X, 1732, CONTENT_W, viewport_span_h(1732) + 320, RADIUS_L, 1, false, false, pal);
             draw_string_aa(surf, SCREEN_MARGIN_X + 32, 1772, "System Preferences & Integrity", pal.text0, ov_bg, sc);
             draw_string_aa(surf, SCREEN_MARGIN_X + 32, 1834, ui.settings.persistence_posture().detail_label(), pal.cyan, ov_bg, 2);
             draw_string_aa(surf, SCREEN_MARGIN_X + 32, 1894, "Changes persist automatically with checksum protection and capability enforcement.", pal.text1, ov_bg, 2);
@@ -270,6 +278,10 @@ pub(super) fn render_settings<S: PixelSurface + ?Sized>(
             let chip_fg = if ((pal.base0 >> 8) & 0xFF) > 0xA0 { pal.accent } else { pal.cyan };
             draw_pill_badge(surf, SCREEN_MARGIN_X + 32, 1972, 44, ui.theme().label(), pal.base1, chip_fg, 2);
             draw_pill_badge(surf, SCREEN_MARGIN_X + 280, 1972, 44, format_count_label("", priv_cnt, " permissions active", &mut st_b), pal.base1, pal.text0, 2);
+            draw_string_aa(surf, SCREEN_MARGIN_X + 32, 2064, "Panel Geometry: 1080 x 2460 Native Portrait | Full-Edge Touch", pal.text0, ov_bg, 2);
+            draw_string_aa(surf, SCREEN_MARGIN_X + 32, 2120, "Render Pipeline: Zero-Heap Composition | Capability-Gated Actions", pal.text1, ov_bg, 2);
+            draw_pill_badge(surf, SCREEN_MARGIN_X + 32, 2190, 44, "1080 x 2460", pal.surface_alt, chip_fg, 2);
+            draw_pill_badge(surf, SCREEN_MARGIN_X + 260, 2190, 44, "Touch: Full Area", pal.surface_alt, pal.ok, 2);
         }
         SettingsCategory::Network => render_settings_network(surf, ui, snap, targets, sc, pal),
         SettingsCategory::Bluetooth => render_settings_bluetooth(surf, ui, snap, targets, sc, pal),
@@ -293,27 +305,40 @@ pub(super) fn render_settings<S: PixelSurface + ?Sized>(
                     );
                 }
             }
-            let app_bg = draw_glass_card(surf, ui, SCREEN_MARGIN_X, 592, CONTENT_W, 348, RADIUS_L, 0, false, false, pal);
+            let app_bg = draw_glass_card(surf, ui, SCREEN_MARGIN_X, 592, CONTENT_W, 464, RADIUS_L, 0, false, false, pal);
             if let Some((idx, t)) = find_target_by_action(targets, UiAction::CycleTextScale) {
                 render_glass_grouped_row(surf, t, ui.text_scale().label(), cap == Some(idx), k_focus == Some(idx), true, sc, app_bg, pal);
             }
             if let Some((idx, t)) = find_target_by_action(targets, UiAction::ToggleHighContrast) {
                 render_glass_toggle_row(surf, ui, t, 1, ui.settings.high_contrast(), cap == Some(idx), k_focus == Some(idx), true, sc, app_bg, pal);
             }
+            if let Some((idx, t)) = find_target_by_action(targets, UiAction::CycleRefreshRate) {
+                render_glass_grouped_row(surf, t, ui.settings.refresh_rate().label(), cap == Some(idx), k_focus == Some(idx), true, sc, app_bg, pal);
+            }
             if let Some((idx, t)) = find_target_by_action(targets, UiAction::OpenScreen(ShellScreen::DisplayTest)) {
                 render_glass_grouped_row(surf, t, "Pattern grid", cap == Some(idx), k_focus == Some(idx), false, sc, app_bg, pal);
             }
-            render_brightness_slider_card(surf, ui, snap, targets, 964, false, pal);
+            render_brightness_slider_card(surf, ui, snap, targets, 1080, false, pal);
 
-            let prev_bg = draw_glass_card(surf, ui, SCREEN_MARGIN_X, 1172, CONTENT_W, viewport_span_h(1172), RADIUS_L, 1, false, false, pal);
-            draw_string_aa(surf, SCREEN_MARGIN_X + 32, 1212, "Live Theme & Readability Preview", pal.text0, prev_bg, sc);
-            let sample_bg = draw_glass_card(surf, ui, SCREEN_MARGIN_X + 32, 1288, CONTENT_W - 64, 340, RADIUS_L, 2, false, false, pal);
-            draw_string_aa(surf, SCREEN_MARGIN_X + 64, 1332, "Ind OS Headline Sample", pal.text0, sample_bg, sc.max(3));
-            draw_string_aa(surf, SCREEN_MARGIN_X + 64, 1408, "Proportional anti-aliased text scales dynamically across all apps.", pal.text1, sample_bg, ui.text_scale().body_scale());
-            draw_pill_badge(surf, SCREEN_MARGIN_X + 64, 1524, 48, ui.theme().label(), pal.accent, pal.on_accent, 2);
-            draw_pill_badge(surf, SCREEN_MARGIN_X + 320, 1524, 48, ui.text_scale().label(), pal.saffron_soft, pal.saffron, 2);
-            draw_string_aa(surf, SCREEN_MARGIN_X + 32, 1684, "Display Panel: 1080 x 2460 (20.5:9 Full Screen)", pal.cyan, prev_bg, 2);
-            draw_string_aa(surf, SCREEN_MARGIN_X + 32, 1744, "Contrast & brightness preferences remain active across every app.", pal.text1, prev_bg, 2);
+            let prev_bg = draw_glass_card(surf, ui, SCREEN_MARGIN_X, 1288, CONTENT_W, viewport_span_h(1288), RADIUS_L, 1, false, false, pal);
+            draw_string_aa(surf, SCREEN_MARGIN_X + 32, 1328, "Live Theme & Readability Preview", pal.text0, prev_bg, sc);
+            let sample_bg = draw_glass_card(surf, ui, SCREEN_MARGIN_X + 32, 1404, CONTENT_W - 64, 340, RADIUS_L, 2, false, false, pal);
+            draw_string_aa(surf, SCREEN_MARGIN_X + 64, 1448, "Ind OS Headline Sample", pal.text0, sample_bg, sc.max(3));
+            draw_string_aa(surf, SCREEN_MARGIN_X + 64, 1524, "Proportional anti-aliased text scales dynamically across all apps.", pal.text1, sample_bg, ui.text_scale().body_scale());
+            draw_pill_badge(surf, SCREEN_MARGIN_X + 64, 1640, 48, ui.theme().label(), pal.accent, pal.on_accent, 2);
+            draw_pill_badge(surf, SCREEN_MARGIN_X + 320, 1640, 48, ui.text_scale().label(), pal.saffron_soft, pal.saffron, 2);
+            draw_pill_badge(surf, SCREEN_MARGIN_X + 560, 1640, 48, ui.settings.refresh_rate().short_label(), pal.accent_soft, pal.cyan, 2);
+            let mut hzb = [0u8; 40];
+            let eff_hz = ui.settings.refresh_rate().effective_hz(snap.display_hw_hz) as usize;
+            let hz_line = format_count_label("Display Panel: 1080 x 2460 @ ", eff_hz, " Hz", &mut hzb);
+            draw_string_aa(surf, SCREEN_MARGIN_X + 32, 1796, hz_line, pal.cyan, prev_bg, 2);
+            let mut hwb = [0u8; 40];
+            let hw_line = if snap.display_hw_hz != 0 {
+                format_count_label("MDSS Active Scanout: ", snap.display_hw_hz as usize, " Hz Video", &mut hwb)
+            } else {
+                "60 / 90 / 120 Hz motion & brightness remain active across apps."
+            };
+            draw_string_aa(surf, SCREEN_MARGIN_X + 32, 1852, hw_line, pal.text1, prev_bg, 2);
         }
         SettingsCategory::Navigation => {
             let nav_bg = draw_glass_card(surf, ui, SCREEN_MARGIN_X, 316, CONTENT_W, 348, RADIUS_L, 0, false, false, pal);
@@ -900,8 +925,10 @@ fn render_settings_battery<S: PixelSurface + ?Sized>(
         "Unavailable"
     };
     let mut rbuf = [0u8; 40];
-    let hw_str = if bat.pmic_probed {
-        format_count_label("Active (samples: ", bat.refresh_count as usize, ")", &mut rbuf)
+    let hw_str = if bat.is_soc_estimated() {
+        "Estimated (VBAT OCV)"
+    } else if bat.pmic_probed {
+        format_count_label("QGauge Active (", bat.refresh_count as usize, ")", &mut rbuf)
     } else {
         "Unavailable"
     };
@@ -1072,224 +1099,434 @@ fn render_settings_bluetooth<S: PixelSurface + ?Sized>(
     let cap = ui.captured_target_idx;
     let k_focus = if ui.pointer_k58 { Some(ui.focus_idx) } else { None };
 
-    // 1. WCN3990 H4/HSUART Hardware Discovery Card (`y = 300..540`)
-    draw_elevated_card(surf, SCREEN_MARGIN_X, 300, CONTENT_W, 240, RADIUS_L, pal.base1, false, false, pal);
-    draw_string_aa(surf, SCREEN_MARGIN_X + 28, 326, "Bluetooth Connectivity", pal.text0, pal.base1, sc);
-    let badge_bg = if snap.bt_driver_ready {
-        pal.accent_soft
-    } else {
-        pal.saffron_soft
-    };
-    let badge_fg = if snap.bt_driver_ready {
-        pal.accent
-    } else {
-        pal.saffron
-    };
-    let mut bbuf = [0u8; 40];
-    let bt_badge_lbl = wireless_lifecycle_label(
-        snap.bt_driver_ready,
-        snap.bt_hw_initializing,
-        ui.bluetooth.desired_enabled,
-        ui.bluetooth.phase.label(),
-        snap.bt_stage_detail,
-        0,
-        "",
-        &mut bbuf,
-    );
-    let bt_bw = crate::ui::font::measure_str_px(bt_badge_lbl, 2) + 32;
-    let bt_bx = (SCREEN_MARGIN_X + CONTENT_W).saturating_sub(bt_bw + 24);
-    draw_pill_badge(surf, bt_bx, 324, 42, bt_badge_lbl, badge_bg, badge_fg, 2);
-    let bt_sub_msg = if snap.bt_driver_ready {
-        "Bluetooth ready to pair"
-    } else if snap.bt_hw_initializing {
-        "Starting Bluetooth..."
-    } else {
-        "Bluetooth hardware unavailable"
-    };
-    draw_string_aa(surf, SCREEN_MARGIN_X + 28, 386, bt_sub_msg, pal.text1, pal.base1, 2);
+    match ui.bluetooth.view {
+        BtSettingsView::Main => {
+            // 1. Consumer Bluetooth Status Hero Card (`y = 300..540`)
+            draw_elevated_card(surf, SCREEN_MARGIN_X, 300, CONTENT_W, 240, RADIUS_L, pal.base1, false, false, pal);
+            let connected_peer = ui.bluetooth.connected_device();
+            let hero_title = if let Some(peer) = connected_peer {
+                peer.name_str()
+            } else {
+                "Bluetooth"
+            };
+            let mut hbuf = [0u8; 44];
+            draw_string_aa(
+                surf,
+                SCREEN_MARGIN_X + 28,
+                326,
+                truncate_ascii_preview(hero_title, 22, &mut hbuf),
+                pal.text0,
+                pal.base1,
+                sc,
+            );
 
-    let mut mac_buf = [0u8; 17];
-    let mac_lbl = if snap.bt_mac_valid {
-        format_mac_colon(&snap.bt_mac, &mut mac_buf)
-    } else {
-        "Unavailable"
-    };
-    draw_string_aa(surf, SCREEN_MARGIN_X + 28, 444, "Bluetooth Address", pal.text1, pal.base1, 2);
-    draw_right_aligned_str(surf, SCREEN_MARGIN_X + CONTENT_W - 28, 444, 620, mac_lbl, pal.text0, pal.base1, 2);
+            let is_conn = ui.bluetooth.phase == BtRadioPhase::Connected;
+            let (badge_bg, badge_fg, badge_lbl) = if !ui.bluetooth.desired_enabled && !snap.bt_driver_ready {
+                (pal.surface_alt, pal.text1, "Off")
+            } else if is_conn {
+                (pal.accent_soft, pal.ok, "Connected")
+            } else if snap.bt_driver_ready {
+                (pal.accent_soft, pal.accent, ui.bluetooth.phase.label())
+            } else if snap.bt_hw_initializing {
+                (pal.saffron_soft, pal.saffron, "Starting")
+            } else {
+                (pal.saffron_soft, pal.saffron, ui.bluetooth.phase.label())
+            };
+            let bt_bw = measure_str_px(badge_lbl, 2) + 32;
+            let bt_bx = (SCREEN_MARGIN_X + CONTENT_W).saturating_sub(bt_bw + 24);
+            draw_pill_badge(surf, bt_bx, 324, 42, badge_lbl, badge_bg, badge_fg, 2);
 
-    let uart_lbl = if snap.bt_driver_ready {
-        "Ready"
-    } else if snap.bt_fw_loaded || snap.bt_power_on {
-        "Powered"
-    } else {
-        "Offline"
-    };
-    draw_string_aa(surf, SCREEN_MARGIN_X + 28, 488, "Radio State", pal.text1, pal.base1, 2);
-    draw_right_aligned_str(surf, SCREEN_MARGIN_X + CONTENT_W - 28, 488, 620, uart_lbl, pal.text1, pal.base1, 2);
-
-    // 2. Radio & Protocol Actions (`y = 564` & `y = 668`)
-    if let Some((idx, tg)) = find_target_by_action(targets, UiAction::BtToggleRadio) {
-        let lbl = if ui.bluetooth.desired_enabled {
-            "Bluetooth: On"
-        } else {
-            "Bluetooth: Off"
-        };
-        draw_pill_button(
-            surf, tg.x as usize, tg.y as usize, tg.w as usize, tg.h as usize, RADIUS_M, lbl,
-            if ui.bluetooth.desired_enabled { ButtonRole::Primary } else { ButtonRole::Secondary },
-            cap == Some(idx), k_focus == Some(idx), 2, pal,
-        );
-    }
-    if let Some((idx, sc_b)) = find_target_by_action(targets, UiAction::BtScanNow) {
-        draw_pill_button(
-            surf, sc_b.x as usize, sc_b.y as usize, sc_b.w as usize, sc_b.h as usize, RADIUS_M,
-            sc_b.label, ButtonRole::Secondary, cap == Some(idx), k_focus == Some(idx), 2, pal,
-        );
-    }
-    if let Some((idx, disc_b)) = find_target_by_action(targets, UiAction::BtToggleDiscoverable) {
-        let lbl = if ui.bluetooth.discoverable { "Discoverable: On" } else { "Discoverable: Off" };
-        draw_pill_button(
-            surf, disc_b.x as usize, disc_b.y as usize, disc_b.w as usize, disc_b.h as usize, RADIUS_M,
-            lbl, if ui.bluetooth.discoverable { ButtonRole::Primary } else { ButtonRole::Secondary },
-            cap == Some(idx), k_focus == Some(idx), 2, pal,
-        );
-    }
-    if let Some((idx, hci_b)) = find_target_by_action(targets, UiAction::BtVerifyHciCodec) {
-        let lbl = if ui.bluetooth.hci_codec_verified { "H4/HCI Codec OK" } else { hci_b.label };
-        draw_pill_button(
-            surf, hci_b.x as usize, hci_b.y as usize, hci_b.w as usize, hci_b.h as usize, RADIUS_M,
-            lbl, ButtonRole::Secondary, cap == Some(idx), k_focus == Some(idx), 2, pal,
-        );
-    }
-
-    // 3. Paired Devices (`y = 776..1420`)
-    let mut pbuf = [0u8; 40];
-    let p_hdr = format_count_label("Paired Devices (", ui.bluetooth.paired_count(), ")", &mut pbuf);
-    draw_string_aa(surf, SCREEN_MARGIN_X + 8, 782, p_hdr, pal.text0, pal.base0, sc);
-
-    if ui.bluetooth.paired_count() == 0 {
-        draw_status_state_card(
-            surf,
-            SCREEN_MARGIN_X,
-            840,
-            CONTENT_W,
-            560,
-            UiConditionKind::Empty,
-            "No paired Bluetooth devices",
-            "Pair a Bluetooth device to manage connections here",
-            Some("Tap Scan Devices to search for nearby devices"),
-            sc,
-            pal,
-        );
-    } else {
-        let mut row = 0usize;
-        for d in ui.bluetooth.devices.iter() {
-            if !d.active || row >= 4 {
-                continue;
-            }
-            let ry = 840 + row * 140;
-            draw_elevated_card(surf, SCREEN_MARGIN_X, ry, CONTENT_W, 124, RADIUS_L, pal.base1, false, false, pal);
-            let mut nbuf = [0u8; 44];
-            draw_string_aa(surf, SCREEN_MARGIN_X + 28, ry + 22, truncate_ascii_preview(d.name_str(), 22, &mut nbuf), pal.text0, pal.base1, sc);
-            let mut dbuf = [0u8; 17];
-            let m_s = format_mac_colon(&d.addr, &mut dbuf);
-            draw_string_aa(surf, SCREEN_MARGIN_X + 28, ry + 72, m_s, pal.text1, pal.base1, 2);
-            draw_pill_badge(surf, SCREEN_MARGIN_X + 340, ry + 68, 36, d.class.label(), pal.surface_alt, pal.text1, 2);
-
-            if let Some((idx, c_b)) = find_target_by_action(targets, UiAction::BtAttemptConnect(d.id))
-                .or_else(|| find_target_by_action(targets, UiAction::BtDisconnect(d.id)))
-            {
-                let role = if c_b.action == UiAction::BtDisconnect(d.id) {
-                    ButtonRole::Primary
+            let sub_msg = if is_conn {
+                "Connected and ready to send or receive files"
+            } else if ui.bluetooth.last_error.is_some() {
+                ui.bluetooth.last_error.unwrap_or("Bluetooth unavailable")
+            } else if snap.bt_driver_ready {
+                if ui.bluetooth.discoverable {
+                    "Visible to nearby phones and accessories"
                 } else {
-                    ButtonRole::Secondary
-                };
-                draw_pill_button(surf, c_b.x as usize, c_b.y as usize, c_b.w as usize, c_b.h as usize, RADIUS_M, c_b.label, role, cap == Some(idx), k_focus == Some(idx), 2, pal);
-            }
-            if let Some((idx, u_b)) = find_target_by_action(targets, UiAction::BtUnpairDevice(d.id)) {
-                draw_pill_button(surf, u_b.x as usize, u_b.y as usize, u_b.w as usize, u_b.h as usize, RADIUS_M, u_b.label, ButtonRole::Destructive, cap == Some(idx), k_focus == Some(idx), 2, pal);
-            }
-            row += 1;
-        }
-    }
+                    "Ready to connect and share files"
+                }
+            } else if snap.bt_hw_initializing {
+                "Starting Bluetooth wireless..."
+            } else {
+                "Turn on Bluetooth to connect and share files"
+            };
+            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 386, sub_msg, pal.text1, pal.base1, 2);
 
-    // 4. Honest LE Scan Card (`y = 1428..`) with full 104px ROW_ITEM_MIN_H tap rows
-    let bt_shown = ui.bluetooth.last_scan_count.min(3);
-    let bt_card_h = if bt_shown > 0 { 130 + bt_shown * 120 } else { 192 };
-    draw_elevated_card(surf, SCREEN_MARGIN_X, 1428, CONTENT_W, bt_card_h, RADIUS_L, pal.surface_alt, false, false, pal);
-    let mut sb = [0u8; 40];
-    let s_lbl = format_count_label("Live BT Scan: ", ui.bluetooth.last_scan_count, " devices discovered", &mut sb);
-    draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1452, s_lbl, pal.text0, pal.surface_alt, sc);
-    let bt_det = ui
-        .bluetooth
-        .last_error
-        .or(ui.bluetooth.last_notice)
-        .unwrap_or(if snap.bt_driver_ready {
-            "Bluetooth radio ready to scan"
-        } else if snap.bt_hw_initializing {
-            "Starting Bluetooth..."
-        } else {
-            "Bluetooth unavailable"
-        });
-    draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1502, bt_det, pal.text1, pal.surface_alt, 2);
-    if bt_shown > 0 {
-        let mut srow = 0usize;
-        for (raw_idx, d) in ui.bluetooth.scan_results.iter().enumerate() {
-            if !d.active || srow >= 3 {
-                continue;
+            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 444, "Visibility", pal.text1, pal.base1, 2);
+            let vis_lbl = if !ui.bluetooth.desired_enabled {
+                "Hidden (Bluetooth Off)"
+            } else if ui.bluetooth.discoverable {
+                "Visible to nearby devices"
+            } else {
+                "Hidden to new scans"
+            };
+            draw_right_aligned_str(surf, SCREEN_MARGIN_X + CONTENT_W - 28, 444, 600, vis_lbl, pal.text0, pal.base1, 2);
+
+            let mut pcnt_buf = [0u8; 40];
+            let paired_summary = format_count_label("Paired devices: ", ui.bluetooth.paired_count(), "", &mut pcnt_buf);
+            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 488, paired_summary, pal.text1, pal.base1, 2);
+            let share_state = if ui.bluetooth.transfer_phase.is_active() {
+                ui.bluetooth.transfer_phase.label()
+            } else {
+                "File Share Ready"
+            };
+            draw_right_aligned_str(surf, SCREEN_MARGIN_X + CONTENT_W - 28, 488, 520, share_state, pal.cyan, pal.base1, 2);
+
+            // 2. Primary Consumer Actions (`y = 564`, `y = 668`)
+            if let Some((idx, tg)) = find_target_by_action(targets, UiAction::BtToggleRadio) {
+                let lbl = if ui.bluetooth.desired_enabled { "Bluetooth: On" } else { "Bluetooth: Off" };
+                draw_pill_button(
+                    surf, tg.x as usize, tg.y as usize, tg.w as usize, tg.h as usize, RADIUS_M, lbl,
+                    if ui.bluetooth.desired_enabled { ButtonRole::Primary } else { ButtonRole::Secondary },
+                    cap == Some(idx), k_focus == Some(idx), 2, pal,
+                );
             }
-            if let Some((idx, t)) = find_target_by_action(targets, UiAction::BtPairScanned(raw_idx)) {
-                let mut dbuf = [0u8; 17];
-                let m_s = format_mac_colon(&d.addr, &mut dbuf);
-                let nm = if d.name_len > 0 { d.name_str() } else { m_s };
-                let mut nb = [0u8; 44];
-                render_scan_row_card(
+            if let Some((idx, sc_b)) = find_target_by_action(targets, UiAction::BtScanNow) {
+                draw_pill_button(
+                    surf, sc_b.x as usize, sc_b.y as usize, sc_b.w as usize, sc_b.h as usize, RADIUS_M,
+                    sc_b.label, ButtonRole::Secondary, cap == Some(idx), k_focus == Some(idx), 2, pal,
+                );
+            }
+            if let Some((idx, disc_b)) = find_target_by_action(targets, UiAction::BtToggleDiscoverable) {
+                let lbl = if ui.bluetooth.discoverable { "Visible: On" } else { "Visible: Off" };
+                draw_pill_button(
+                    surf, disc_b.x as usize, disc_b.y as usize, disc_b.w as usize, disc_b.h as usize, RADIUS_M,
+                    lbl, if ui.bluetooth.discoverable { ButtonRole::Primary } else { ButtonRole::Secondary },
+                    cap == Some(idx), k_focus == Some(idx), 2, pal,
+                );
+            }
+            if let Some((idx, send_b)) = find_target_by_action(targets, UiAction::BtOpenSendPicker)
+                .or_else(|| find_target_by_action(targets, UiAction::BtSetView(BtSettingsView::Transfer)))
+            {
+                draw_pill_button(
+                    surf, send_b.x as usize, send_b.y as usize, send_b.w as usize, send_b.h as usize, RADIUS_M,
+                    send_b.label, ButtonRole::Primary, cap == Some(idx), k_focus == Some(idx), 2, pal,
+                );
+            }
+            if let Some((idx, diag_b)) = find_target_by_action(targets, UiAction::BtSetView(BtSettingsView::Diagnostics)) {
+                draw_pill_button(
+                    surf, diag_b.x as usize, diag_b.y as usize, diag_b.w as usize, diag_b.h as usize, RADIUS_M,
+                    diag_b.label, ButtonRole::Secondary, cap == Some(idx), k_focus == Some(idx), 2, pal,
+                );
+            }
+
+            // 3. Incoming File Request Banner (`y = 776..1010`)
+            let has_incoming = ui.bluetooth.transfer_phase == BtTransferUiPhase::IncomingOffer;
+            if has_incoming {
+                draw_elevated_card(surf, SCREEN_MARGIN_X, 776, CONTENT_W, 232, RADIUS_L, pal.accent_soft, true, false, pal);
+                draw_string_aa(surf, SCREEN_MARGIN_X + 28, 796, "Incoming Bluetooth File", pal.text0, pal.accent_soft, sc);
+                let mut fbuf = [0u8; 44];
+                let fname = truncate_ascii_preview(ui.bluetooth.active_transfer.filename_str(), 22, &mut fbuf);
+                let mut szb = [0u8; 20];
+                let sz = format_bytes_compact(ui.bluetooth.active_transfer.total_bytes, &mut szb);
+                draw_pill_badge(
                     surf,
-                    t,
-                    truncate_ascii_preview(nm, 20, &mut nb),
-                    m_s,
-                    cap == Some(idx),
-                    k_focus == Some(idx),
+                    SCREEN_MARGIN_X + CONTENT_W - 148,
+                    796,
+                    38,
+                    ui.bluetooth.active_transfer.kind.badge(),
+                    pal.base1,
+                    pal.cyan,
+                    2,
+                );
+                draw_string_aa(surf, SCREEN_MARGIN_X + 28, 846, fname, pal.text0, pal.accent_soft, 2);
+                draw_right_aligned_str(surf, SCREEN_MARGIN_X + CONTENT_W - 28, 846, 300, sz, pal.text1, pal.accent_soft, 2);
+
+                if let Some((idx, acc)) = find_target_by_action(targets, UiAction::BtAcceptIncomingTransfer) {
+                    draw_pill_button(surf, acc.x as usize, acc.y as usize, acc.w as usize, acc.h as usize, RADIUS_M, "Accept", ButtonRole::Primary, cap == Some(idx), k_focus == Some(idx), 2, pal);
+                }
+                if let Some((idx, dec)) = find_target_by_action(targets, UiAction::BtDeclineIncomingTransfer) {
+                    draw_pill_button(surf, dec.x as usize, dec.y as usize, dec.w as usize, dec.h as usize, RADIUS_M, "Decline", ButtonRole::Destructive, cap == Some(idx), k_focus == Some(idx), 2, pal);
+                }
+            }
+
+            // 4. Paired Devices List
+            let paired_hdr_y = if has_incoming { 1032usize } else { 776usize };
+            let paired_list_y = paired_hdr_y + 58;
+            let max_paired_rows = if has_incoming { 2usize } else { 3usize };
+            let mut pbuf = [0u8; 40];
+            let p_hdr = format_count_label("Paired Devices (", ui.bluetooth.paired_count(), ")", &mut pbuf);
+            draw_string_aa(surf, SCREEN_MARGIN_X + 8, paired_hdr_y + 4, p_hdr, pal.text0, pal.base0, sc);
+
+            let mut row = 0usize;
+            if ui.bluetooth.paired_count() == 0 {
+                draw_elevated_card(surf, SCREEN_MARGIN_X, paired_list_y, CONTENT_W, 124, RADIUS_L, pal.surface_alt, false, false, pal);
+                draw_string_aa(surf, SCREEN_MARGIN_X + 28, paired_list_y + 24, "No paired Bluetooth devices", pal.text0, pal.surface_alt, 2);
+                draw_string_aa(surf, SCREEN_MARGIN_X + 28, paired_list_y + 68, "Tap Scan Nearby above to discover another phone", pal.text1, pal.surface_alt, 2);
+            } else {
+                for d in ui.bluetooth.devices.iter() {
+                    if !d.active || row >= max_paired_rows {
+                        continue;
+                    }
+                    let ry = paired_list_y + row * 136;
+                    let is_this_conn = ui.bluetooth.phase == BtRadioPhase::Connected && ui.bluetooth.selected_device_id == Some(d.id);
+                    draw_elevated_card(surf, SCREEN_MARGIN_X, ry, CONTENT_W, 120, RADIUS_L, pal.base1, is_this_conn, false, pal);
+                    let mut nbuf = [0u8; 44];
+                    draw_string_aa(surf, SCREEN_MARGIN_X + 28, ry + 22, truncate_ascii_preview(d.name_str(), 22, &mut nbuf), pal.text0, pal.base1, sc);
+                    let status_txt = if is_this_conn { "Connected" } else { d.class.label() };
+                    let (sbg, sfg) = if is_this_conn { (pal.accent_soft, pal.ok) } else { (pal.surface_alt, pal.text1) };
+                    draw_pill_badge(surf, SCREEN_MARGIN_X + 28, ry + 68, 36, status_txt, sbg, sfg, 2);
+
+                    if let Some((idx, c_b)) = find_target_by_action(targets, UiAction::BtAttemptConnect(d.id))
+                        .or_else(|| find_target_by_action(targets, UiAction::BtDisconnect(d.id)))
+                    {
+                        let role = if c_b.action == UiAction::BtDisconnect(d.id) { ButtonRole::Primary } else { ButtonRole::Secondary };
+                        draw_pill_button(surf, c_b.x as usize, c_b.y as usize, c_b.w as usize, c_b.h as usize, RADIUS_M, c_b.label, role, cap == Some(idx), k_focus == Some(idx), 2, pal);
+                    }
+                    if let Some((idx, u_b)) = find_target_by_action(targets, UiAction::BtUnpairDevice(d.id)) {
+                        draw_pill_button(surf, u_b.x as usize, u_b.y as usize, u_b.w as usize, u_b.h as usize, RADIUS_M, u_b.label, ButtonRole::Destructive, cap == Some(idx), k_focus == Some(idx), 2, pal);
+                    }
+                    row += 1;
+                }
+            }
+
+            // 5. Nearby Discovered Devices (`scan_card_y`)
+            let scan_card_y = paired_list_y + (row.max(1)) * 136 + 20;
+            let bt_shown = ui.bluetooth.last_scan_count.min(3);
+            let bt_card_h = if bt_shown > 0 { 130 + bt_shown * 120 } else { 196 };
+            if scan_card_y + bt_card_h <= VIEWPORT_BODY_BOTTOM_Y {
+                draw_elevated_card(surf, SCREEN_MARGIN_X, scan_card_y, CONTENT_W, bt_card_h, RADIUS_L, pal.surface_alt, false, false, pal);
+                let mut sb = [0u8; 40];
+                let s_lbl = format_count_label("Nearby Devices (", ui.bluetooth.last_scan_count, ")", &mut sb);
+                draw_string_aa(surf, SCREEN_MARGIN_X + 28, scan_card_y + 24, s_lbl, pal.text0, pal.surface_alt, sc);
+                let scan_sub = ui.bluetooth.last_error.or(ui.bluetooth.last_notice).unwrap_or("Tap Scan Nearby to find phones");
+                draw_string_aa(surf, SCREEN_MARGIN_X + 28, scan_card_y + 72, scan_sub, pal.text1, pal.surface_alt, 2);
+
+                if bt_shown > 0 {
+                    let mut srow = 0usize;
+                    for (raw_idx, d) in ui.bluetooth.scan_results.iter().enumerate() {
+                        if !d.active || srow >= 3 {
+                            continue;
+                        }
+                        if let Some((idx, t)) = find_target_by_action(targets, UiAction::BtPairScanned(raw_idx)) {
+                            let mut dbuf = [0u8; 17];
+                            let m_s = format_mac_colon(&d.addr, &mut dbuf);
+                            let nm = if d.name_len > 0 { d.name_str() } else { "Unnamed Device" };
+                            let mut nb = [0u8; 44];
+                            render_scan_row_card(
+                                surf,
+                                t,
+                                truncate_ascii_preview(nm, 20, &mut nb),
+                                if d.name_len > 0 { "Tap to pair & connect" } else { m_s },
+                                cap == Some(idx),
+                                k_focus == Some(idx),
+                                sc,
+                                pal,
+                            );
+                        }
+                        srow += 1;
+                    }
+                } else {
+                    draw_string_aa(surf, SCREEN_MARGIN_X + 28, scan_card_y + 128, "No nearby devices found yet. Ensure other phone is discoverable.", pal.text1, pal.surface_alt, 2);
+                }
+            }
+
+            let footer_y = scan_card_y + bt_card_h + 20;
+            if footer_y + 128 <= VIEWPORT_BODY_BOTTOM_Y {
+                draw_elevated_card(surf, SCREEN_MARGIN_X, footer_y, CONTENT_W, viewport_span_h(footer_y), RADIUS_L, pal.base1, false, false, pal);
+                if ui.bluetooth.active_transfer.active {
+                    let mut fb = [0u8; 44];
+                    let fn_s = truncate_ascii_preview(ui.bluetooth.active_transfer.filename_str(), 22, &mut fb);
+                    draw_string_aa(surf, SCREEN_MARGIN_X + 28, footer_y + 28, fn_s, pal.text0, pal.base1, sc);
+                    draw_string_aa(surf, SCREEN_MARGIN_X + 28, footer_y + 84, ui.bluetooth.active_transfer.status_msg, pal.cyan, pal.base1, 2);
+                } else {
+                    draw_string_aa(surf, SCREEN_MARGIN_X + 28, footer_y + 28, "Bluetooth File Sharing (OPP)", pal.text0, pal.base1, sc);
+                    draw_string_aa(surf, SCREEN_MARGIN_X + 28, footer_y + 84, "Connect to a peer and tap Send File to share screenshots, photos, or PDFs.", pal.text1, pal.base1, 2);
+                }
+            }
+        }
+
+        BtSettingsView::FilePicker => {
+            if let Some((idx, bk)) = find_target_by_action(targets, UiAction::BtSetView(BtSettingsView::Main)) {
+                draw_pill_button(surf, bk.x as usize, bk.y as usize, bk.w as usize, bk.h as usize, RADIUS_M, "< Back", ButtonRole::Secondary, cap == Some(idx), k_focus == Some(idx), 2, pal);
+            }
+            if let Some((idx, tr)) = find_target_by_action(targets, UiAction::BtSetView(BtSettingsView::Transfer)) {
+                draw_pill_button(surf, tr.x as usize, tr.y as usize, tr.w as usize, tr.h as usize, RADIUS_M, tr.label, ButtonRole::Secondary, cap == Some(idx), k_focus == Some(idx), 2, pal);
+            }
+
+            draw_elevated_card(surf, SCREEN_MARGIN_X, 408, CONTENT_W, 132, RADIUS_L, pal.base1, false, false, pal);
+            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 430, "Choose a File to Send", pal.text0, pal.base1, sc);
+            if let Some(peer) = ui.bluetooth.connected_device() {
+                let mut nb = [0u8; 44];
+                draw_string_aa(surf, SCREEN_MARGIN_X + 28, 484, truncate_ascii_preview(peer.name_str(), 26, &mut nb), pal.ok, pal.base1, 2);
+            } else {
+                draw_string_aa(surf, SCREEN_MARGIN_X + 28, 484, "Not connected to a phone yet — connect first to send", pal.saffron, pal.base1, 2);
+            }
+
+            let mut shown = 0usize;
+            for (i, entry) in ui.bluetooth.picker_files.iter().enumerate() {
+                if !entry.active || shown >= 6 {
+                    continue;
+                }
+                if let Some((idx, t)) = find_target_by_action(targets, UiAction::BtSendPickedFile(i)) {
+                    let is_cap = cap == Some(idx);
+                    let is_foc = k_focus == Some(idx);
+                    let bg = if is_cap { pal.accent_soft } else { pal.base1 };
+                    draw_elevated_card(surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_L, bg, is_cap, is_foc, pal);
+                    draw_pill_badge(surf, t.x as usize + 24, t.y as usize + 34, 40, entry.kind.badge(), pal.surface_alt, pal.cyan, 2);
+                    let mut fb = [0u8; 44];
+                    draw_string_aa(surf, t.x as usize + 136, t.y as usize + 22, truncate_ascii_preview(entry.name_str(), 22, &mut fb), pal.text0, bg, sc);
+                    let mut szb = [0u8; 20];
+                    let sz = format_bytes_compact(entry.size_bytes, &mut szb);
+                    draw_string_aa(surf, t.x as usize + 136, t.y as usize + 68, sz, pal.text1, bg, 2);
+                    draw_pill_badge(surf, t.x as usize + t.w as usize - 140, t.y as usize + 34, 42, "Send", pal.accent_soft, pal.accent, 2);
+                }
+                shown += 1;
+            }
+            if shown == 0 {
+                draw_status_state_card(
+                    surf,
+                    SCREEN_MARGIN_X,
+                    564,
+                    CONTENT_W,
+                    440,
+                    UiConditionKind::Empty,
+                    "No files ready to send",
+                    "Capture a screenshot or save a document in IndOS first",
+                    Some("Received Bluetooth files will also appear here"),
                     sc,
                     pal,
                 );
             }
-            srow += 1;
         }
-    } else {
-        let mut ab = [0u8; 40];
-        draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1554, format_count_label("Scan requests: ", ui.bluetooth.scan_attempts as usize, "", &mut ab), pal.text1, pal.surface_alt, 2);
-    }
 
-    let bt_end_y = 1428 + bt_card_h + 24;
-    if bt_shown == 0 {
-        render_wireless_scan_condition(
-            surf,
-            bt_end_y,
-            snap.bt_driver_ready,
-            snap.bt_hw_initializing,
-            ui.bluetooth.desired_enabled,
-            ui.bluetooth.last_error,
-            if snap.bt_driver_ready {
-                "Bluetooth ready"
-            } else if snap.bt_hw_initializing {
-                "Starting Bluetooth"
+        BtSettingsView::Transfer => {
+            if let Some((idx, bk)) = find_target_by_action(targets, UiAction::BtSetView(BtSettingsView::Main)) {
+                draw_pill_button(surf, bk.x as usize, bk.y as usize, bk.w as usize, bk.h as usize, RADIUS_M, "< Back", ButtonRole::Secondary, cap == Some(idx), k_focus == Some(idx), 2, pal);
+            }
+            if let Some((idx, snd)) = find_target_by_action(targets, UiAction::BtOpenSendPicker) {
+                draw_pill_button(surf, snd.x as usize, snd.y as usize, snd.w as usize, snd.h as usize, RADIUS_M, snd.label, ButtonRole::Primary, cap == Some(idx), k_focus == Some(idx), 2, pal);
+            }
+
+            draw_elevated_card(surf, SCREEN_MARGIN_X, 412, CONTENT_W, 488, RADIUS_L, pal.base1, false, false, pal);
+            if !ui.bluetooth.active_transfer.active {
+                draw_string_aa(surf, SCREEN_MARGIN_X + 28, 444, "No Active File Transfer", pal.text0, pal.base1, sc);
+                draw_string_aa(surf, SCREEN_MARGIN_X + 28, 504, "Tap Send File above to push a file to a connected device.", pal.text1, pal.base1, 2);
             } else {
-                "Bluetooth radio unavailable"
-            },
-            "No discovered Bluetooth devices in range",
-            sc,
-            pal,
-        );
-        let fill_y = bt_end_y + 204;
-        if fill_y + 120 <= VIEWPORT_BODY_BOTTOM_Y {
-            draw_elevated_card(surf, SCREEN_MARGIN_X, fill_y, CONTENT_W, viewport_span_h(fill_y), RADIUS_L, pal.base1, false, false, pal);
-            draw_string_aa(surf, SCREEN_MARGIN_X + 28, fill_y + 32, "Pairing & Security", pal.text0, pal.base1, sc);
-            draw_string_aa(surf, SCREEN_MARGIN_X + 28, fill_y + 92, "Pairings stay saved encrypted on device and connect when nearby.", pal.text1, pal.base1, 2);
+                let tr = &ui.bluetooth.active_transfer;
+                let dir_lbl = match tr.direction {
+                    BtTransferDirection::Send => "Sending File",
+                    BtTransferDirection::Receive => "Receiving File",
+                };
+                draw_string_aa(surf, SCREEN_MARGIN_X + 28, 440, dir_lbl, pal.text0, pal.base1, sc);
+                draw_pill_badge(surf, SCREEN_MARGIN_X + CONTENT_W - 220, 438, 40, tr.kind.badge(), pal.surface_alt, pal.cyan, 2);
+
+                let mut nb = [0u8; 44];
+                draw_string_aa(surf, SCREEN_MARGIN_X + 28, 500, truncate_ascii_preview(tr.filename_str(), 24, &mut nb), pal.text0, pal.base1, 2);
+                draw_string_aa(surf, SCREEN_MARGIN_X + 28, 548, tr.peer_str(), pal.text1, pal.base1, 2);
+
+                let pct = tr.percent_u8() as usize;
+                let bar_x = SCREEN_MARGIN_X + 28;
+                let bar_y = 612usize;
+                let bar_w = CONTENT_W - 56;
+                fill_rounded_rect(surf, bar_x, bar_y, bar_w, 28, 14, pal.surface_alt);
+                let fill_w = (bar_w * pct) / 100;
+                if fill_w >= 12 {
+                    let fill_col = match ui.bluetooth.transfer_phase {
+                        BtTransferUiPhase::Failed => pal.saffron,
+                        BtTransferUiPhase::Completed => pal.ok,
+                        _ => pal.accent,
+                    };
+                    fill_rounded_rect(surf, bar_x, bar_y, fill_w, 28, 14, fill_col);
+                }
+
+                let mut done_b = [0u8; 20];
+                let mut tot_b = [0u8; 20];
+                let done_s = format_bytes_compact(tr.bytes_done, &mut done_b);
+                let tot_s = format_bytes_compact(tr.total_bytes, &mut tot_b);
+                draw_string_aa(surf, SCREEN_MARGIN_X + 28, 660, done_s, pal.text1, pal.base1, 2);
+                draw_right_aligned_str(surf, SCREEN_MARGIN_X + CONTENT_W - 28, 660, 260, tot_s, pal.text0, pal.base1, 2);
+                draw_string_aa(surf, SCREEN_MARGIN_X + 28, 708, tr.status_msg, pal.cyan, pal.base1, 2);
+
+                if let Some((idx, acc)) = find_target_by_action(targets, UiAction::BtAcceptIncomingTransfer) {
+                    draw_pill_button(surf, acc.x as usize, acc.y as usize, acc.w as usize, acc.h as usize, RADIUS_M, "Accept", ButtonRole::Primary, cap == Some(idx), k_focus == Some(idx), 2, pal);
+                }
+                if let Some((idx, dec)) = find_target_by_action(targets, UiAction::BtDeclineIncomingTransfer) {
+                    draw_pill_button(surf, dec.x as usize, dec.y as usize, dec.w as usize, dec.h as usize, RADIUS_M, "Decline", ButtonRole::Destructive, cap == Some(idx), k_focus == Some(idx), 2, pal);
+                }
+                if let Some((idx, can)) = find_target_by_action(targets, UiAction::BtCancelTransfer)
+                    .or_else(|| find_target_by_action(targets, UiAction::BtDismissTransferBanner))
+                {
+                    let role = if can.action == UiAction::BtCancelTransfer { ButtonRole::Destructive } else { ButtonRole::Secondary };
+                    draw_pill_button(surf, can.x as usize, can.y as usize, can.w as usize, can.h as usize, RADIUS_M, can.label, role, cap == Some(idx), k_focus == Some(idx), 2, pal);
+                }
+            }
+
+            draw_string_aa(surf, SCREEN_MARGIN_X + 8, 928, "Recent Transfers", pal.text0, pal.base0, sc);
+            if ui.bluetooth.history_count == 0 {
+                draw_elevated_card(surf, SCREEN_MARGIN_X, 984, CONTENT_W, 140, RADIUS_L, pal.surface_alt, false, false, pal);
+                draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1028, "No completed transfers yet", pal.text1, pal.surface_alt, 2);
+            } else {
+                for (i, h) in ui.bluetooth.history.iter().take(ui.bluetooth.history_count).enumerate() {
+                    let hy = 984 + i * 126;
+                    draw_elevated_card(surf, SCREEN_MARGIN_X, hy, CONTENT_W, 112, RADIUS_L, pal.base1, false, false, pal);
+                    let mut fb = [0u8; 44];
+                    draw_string_aa(surf, SCREEN_MARGIN_X + 28, hy + 20, truncate_ascii_preview(h.filename_str(), 22, &mut fb), pal.text0, pal.base1, 2);
+                    let mut szb = [0u8; 20];
+                    let sz = format_bytes_compact(h.total_bytes, &mut szb);
+                    draw_string_aa(surf, SCREEN_MARGIN_X + 28, hy + 64, sz, pal.text1, pal.base1, 2);
+                    let out_lbl = h.outcome.map_or("Done", BtTransferOutcome::label);
+                    let (obg, ofg) = if matches!(h.outcome, Some(BtTransferOutcome::Sent | BtTransferOutcome::Received)) {
+                        (pal.accent_soft, pal.ok)
+                    } else {
+                        (pal.saffron_soft, pal.saffron)
+                    };
+                    draw_pill_badge(surf, SCREEN_MARGIN_X + CONTENT_W - 184, hy + 34, 40, out_lbl, obg, ofg, 2);
+                }
+            }
         }
-    } else if bt_end_y + 120 <= VIEWPORT_BODY_BOTTOM_Y {
-        draw_elevated_card(surf, SCREEN_MARGIN_X, bt_end_y, CONTENT_W, viewport_span_h(bt_end_y), RADIUS_L, pal.surface_alt, false, false, pal);
-        draw_string_aa(surf, SCREEN_MARGIN_X + 28, bt_end_y + 32, "Tap any discovered device above to pair", pal.text0, pal.surface_alt, sc);
+
+        BtSettingsView::Diagnostics => {
+            if let Some((idx, bk)) = find_target_by_action(targets, UiAction::BtSetView(BtSettingsView::Main)) {
+                draw_pill_button(surf, bk.x as usize, bk.y as usize, bk.w as usize, bk.h as usize, RADIUS_M, "< Bluetooth", ButtonRole::Secondary, cap == Some(idx), k_focus == Some(idx), 2, pal);
+            }
+            if let Some((idx, hci_b)) = find_target_by_action(targets, UiAction::BtVerifyHciCodec) {
+                let lbl = if ui.bluetooth.hci_codec_verified { "H4/HCI Codec OK" } else { hci_b.label };
+                draw_pill_button(surf, hci_b.x as usize, hci_b.y as usize, hci_b.w as usize, hci_b.h as usize, RADIUS_M, lbl, ButtonRole::Secondary, cap == Some(idx), k_focus == Some(idx), 2, pal);
+            }
+
+            draw_elevated_card(surf, SCREEN_MARGIN_X, 412, CONTENT_W, 480, RADIUS_L, pal.base1, false, false, pal);
+            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 440, "Bluetooth Hardware & Protocol Diagnostics", pal.text0, pal.base1, sc);
+            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 500, "Controller", pal.text1, pal.base1, 2);
+            draw_right_aligned_str(surf, SCREEN_MARGIN_X + CONTENT_W - 28, 500, 560, "WCN3990 SE3 HSUART @ 0x88C000", pal.text0, pal.base1, 2);
+
+            let mut mac_buf = [0u8; 17];
+            let mac_lbl = if snap.bt_mac_valid { format_mac_colon(&snap.bt_mac, &mut mac_buf) } else { "Unavailable" };
+            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 556, "Local BD_ADDR", pal.text1, pal.base1, 2);
+            draw_right_aligned_str(surf, SCREEN_MARGIN_X + CONTENT_W - 28, 556, 500, mac_lbl, pal.cyan, pal.base1, 2);
+
+            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 612, "Driver State", pal.text1, pal.base1, 2);
+            draw_right_aligned_str(surf, SCREEN_MARGIN_X + CONTENT_W - 28, 612, 560, snap.bt_status_label, pal.text0, pal.base1, 2);
+
+            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 668, "HCI / Bringup Stage", pal.text1, pal.base1, 2);
+            draw_right_aligned_str(surf, SCREEN_MARGIN_X + CONTENT_W - 28, 668, 560, snap.bt_stage_detail, pal.text1, pal.base1, 2);
+
+            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 724, "OBEX / OPP Profile", pal.text1, pal.base1, 2);
+            draw_right_aligned_str(surf, SCREEN_MARGIN_X + CONTENT_W - 28, 724, 560, "SDP 0x1105 | RFCOMM Ch 12 | MTU 1024", pal.ok, pal.base1, 2);
+
+            let mut sb = [0u8; 40];
+            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 780, "Scan Requests", pal.text1, pal.base1, 2);
+            draw_right_aligned_str(surf, SCREEN_MARGIN_X + CONTENT_W - 28, 780, 300, format_count_label("", ui.bluetooth.scan_attempts as usize, "", &mut sb), pal.text0, pal.base1, 2);
+
+            draw_elevated_card(surf, SCREEN_MARGIN_X, 920, CONTENT_W, 560, RADIUS_L, pal.surface_alt, false, false, pal);
+            draw_string_aa(surf, SCREEN_MARGIN_X + 28, 948, "Paired Raw Device Addresses", pal.text0, pal.surface_alt, sc);
+            let mut drow = 0usize;
+            for d in ui.bluetooth.devices.iter() {
+                if !d.active || drow >= 4 {
+                    continue;
+                }
+                let ry = 1012 + drow * 88;
+                let mut nb = [0u8; 44];
+                let mut mb = [0u8; 17];
+                draw_string_aa(surf, SCREEN_MARGIN_X + 28, ry, truncate_ascii_preview(d.name_str(), 18, &mut nb), pal.text0, pal.surface_alt, 2);
+                draw_right_aligned_str(surf, SCREEN_MARGIN_X + CONTENT_W - 28, ry, 420, format_mac_colon(&d.addr, &mut mb), pal.cyan, pal.surface_alt, 2);
+                drow += 1;
+            }
+            if drow == 0 {
+                draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1012, "No paired MAC records stored in netcfg.db", pal.text1, pal.surface_alt, 2);
+            }
+        }
     }
     render_viewport_footer(surf, ui.status_banner, pal);
 }

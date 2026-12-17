@@ -48,6 +48,11 @@ pub trait PixelSurface {
         false
     }
 
+    /// Optional active clip rectangle `(x, y, w, h)` for early widget culling.
+    fn clip_rect(&self) -> Option<(usize, usize, usize, usize)> {
+        None
+    }
+
     /// Contiguous horizontal span blit (`0xAARRGGBB` words).
     /// Implementations targeting uncached scanout memory should override this for write-combining throughput.
     fn blit_row(&mut self, x: usize, y: usize, row: &[u32]) {
@@ -102,6 +107,46 @@ fn corner_dx(dy_from_center: usize, r: usize) -> usize {
     r.saturating_sub(x)
 }
 
+/// Returns `true` when `clip` is `None` or intersects rectangle `(x, y, w, h)`.
+#[inline]
+pub const fn clip_overlaps(
+    clip: Option<(usize, usize, usize, usize)>,
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+) -> bool {
+    let Some((cx, cy, cw, ch)) = clip else {
+        return true;
+    };
+    if w == 0 || h == 0 || cw == 0 || ch == 0 {
+        return false;
+    }
+    let x1 = x.saturating_add(w);
+    let y1 = y.saturating_add(h);
+    let cx1 = cx.saturating_add(cw);
+    let cy1 = cy.saturating_add(ch);
+    x < cx1 && cx < x1 && y < cy1 && cy < y1
+}
+
+/// Returns local row bounds `(row_start, row_end)` inside `0..h` intersecting `clip`.
+#[inline]
+pub fn clip_y_range(
+    clip: Option<(usize, usize, usize, usize)>,
+    y: usize,
+    h: usize,
+) -> (usize, usize) {
+    let Some((_, cy, _, ch)) = clip else {
+        return (0, h);
+    };
+    if h == 0 || ch == 0 {
+        return (0, 0);
+    }
+    let y0 = cy.saturating_sub(y).min(h);
+    let y1 = cy.saturating_add(ch).saturating_sub(y).min(h);
+    (y0, y1)
+}
+
 /// Renders a true rounded rectangle via fast horizontal spans (`zero heap, zero FB read`).
 pub fn fill_rounded_rect<S: PixelSurface + ?Sized>(
     surf: &mut S,
@@ -112,7 +157,7 @@ pub fn fill_rounded_rect<S: PixelSurface + ?Sized>(
     radius: usize,
     color: u32,
 ) {
-    if w == 0 || h == 0 {
+    if w == 0 || h == 0 || !clip_overlaps(surf.clip_rect(), x, y, w, h) {
         return;
     }
     let r = radius.min(w / 2).min(h / 2);
@@ -120,20 +165,23 @@ pub fn fill_rounded_rect<S: PixelSurface + ?Sized>(
         surf.fill_rect(x, y, w, h, color);
         return;
     }
+    let clip = surf.clip_rect();
     for row in 0..r {
         let dy = r - 1 - row;
         let dx = corner_dx(dy, r);
         let span = w.saturating_sub(dx * 2);
         if span > 0 {
-            surf.fill_rect(x + dx, y + row, span, 1, color);
+            if clip_overlaps(clip, x + dx, y + row, span, 1) {
+                surf.fill_rect(x + dx, y + row, span, 1, color);
+            }
             let bot_y = y + h - 1 - row;
-            if bot_y >= y + r {
+            if bot_y >= y + r && clip_overlaps(clip, x + dx, bot_y, span, 1) {
                 surf.fill_rect(x + dx, bot_y, span, 1, color);
             }
         }
     }
     let mid_h = h.saturating_sub(r * 2);
-    if mid_h > 0 {
+    if mid_h > 0 && clip_overlaps(clip, x, y + r, w, mid_h) {
         surf.fill_rect(x, y + r, w, mid_h, color);
     }
 }
@@ -321,9 +369,18 @@ pub fn draw_string_aa<S: PixelSurface + ?Sized>(
         return;
     }
     let max_w = surf.width();
+    let clip = surf.clip_rect();
+    let gh = crate::ui::font::prop_cell_height_px(scale);
+    if !clip_overlaps(clip, x, y, max_w.saturating_sub(x), gh) {
+        return;
+    }
+    let x_limit = match clip {
+        Some((cx0, _, cw, _)) => max_w.min(cx0.saturating_add(cw)),
+        None => max_w,
+    };
     let mut cx = x;
     for &b in text.as_bytes() {
-        if cx >= max_w {
+        if cx >= x_limit {
             break;
         }
         let adv = draw_prop_char_aa(surf, cx, y, b, fg, Some(bg_hint), scale);
@@ -364,9 +421,18 @@ pub fn draw_mono_string<S: PixelSurface + ?Sized>(
     }
     let adv = char_advance_px(scale);
     let max_w = surf.width();
+    let clip = surf.clip_rect();
+    let gh = 16usize.saturating_mul(scale.max(1));
+    if !clip_overlaps(clip, x, y, text.len().saturating_mul(adv), gh) {
+        return;
+    }
+    let x_limit = match clip {
+        Some((cx0, _, cw, _)) => max_w.min(cx0.saturating_add(cw)),
+        None => max_w,
+    };
     let mut cx = x;
     for &b in text.as_bytes() {
-        if cx >= max_w {
+        if cx >= x_limit {
             break;
         }
         surf.draw_char(cx, y, b, color, scale);
@@ -590,6 +656,33 @@ pub fn format_bytes_hex_buf<'a>(bytes: &[u8], buf: &'a mut [u8; 24]) -> &'a str 
     core::str::from_utf8(&buf[..pos]).unwrap_or("")
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StatusBarData {
+    pub wifi_on: bool,
+    pub wifi_connected: bool,
+    pub bt_on: bool,
+    pub bt_connected: bool,
+    pub sim_present: bool,
+    pub signal_bars: u8,
+    pub rat_label: &'static str,
+    pub charging: bool,
+}
+
+impl StatusBarData {
+    pub const fn empty() -> Self {
+        Self {
+            wifi_on: false,
+            wifi_connected: false,
+            bt_on: false,
+            bt_connected: false,
+            sim_present: false,
+            signal_bars: 0,
+            rat_label: "",
+            charging: false,
+        }
+    }
+}
+
 /// Seamless Zone 1 Status Bar: blends directly with background, clear across punch-hole (`460..620`).
 pub fn draw_status_bar<S: PixelSurface + ?Sized>(
     surf: &mut S,
@@ -604,6 +697,7 @@ pub fn draw_status_bar<S: PixelSurface + ?Sized>(
     dnd_enabled: bool,
     ais_mode: AisSafetyMode,
     battery: &crate::ui::battery::BatteryStatusSnapshot,
+    sb: &StatusBarData,
     loc_active: bool,
     pal: &ThemePalette,
 ) {
@@ -648,20 +742,11 @@ pub fn draw_status_bar<S: PixelSurface + ?Sized>(
     // Center camera cutout clearance (`460..620`) explicitly clean
     let _ = (PUNCH_HOLE_X0, PUNCH_HOLE_X1);
 
-    // Right of punch-hole (`x = 624..1016`, clear of cutout & R=103 top-right corner)
-    match ais_mode {
-        AisSafetyMode::Killed => {
-            let _ = draw_pill_badge(surf, 646, 54, 34, "AI Off", pal.alert, pal.on_accent, 2);
-        }
-        AisSafetyMode::Restricted => {
-            let _ = draw_pill_badge(surf, 646, 54, 34, "Safe", pal.saffron_soft, pal.saffron, 2);
-        }
-        AisSafetyMode::Active => {
-            if !touch_ready && !on_home {
-                fill_rounded_rect(surf, 960, 66, 10, 10, 5, pal.warn);
-            }
-        }
-    }
+    // Right of punch-hole (`x = 624..1016`, strictly clear of cutout `460..620` & R=103 bezel).
+    // Packed right-to-left deterministically so icons never collide or bounce.
+    draw_icon(surf, 976, 56, 30, IconKind::ChevronDown, pal.text1);
+    let mut rx = 970usize;
+
     let mut bbuf = [0u8; 12];
     let bat_lbl = crate::ui::battery::format_battery_badge(battery, &mut bbuf);
     let (bat_bg, bat_fg) = if !battery.telemetry_valid {
@@ -670,22 +755,98 @@ pub fn draw_status_bar<S: PixelSurface + ?Sized>(
         (pal.alert, pal.on_accent)
     } else if battery.alert_level == crate::ui::battery::BatteryAlertLevel::Low {
         (pal.saffron_soft, pal.saffron)
-    } else if battery.charging_state == crate::ui::battery::BatteryChargingState::Charging
-        || battery.charging_state == crate::ui::battery::BatteryChargingState::Full
-    {
+    } else if sb.charging {
         (pal.accent_soft, pal.ok)
     } else {
         (pal.surface_alt, pal.text0)
     };
-    let bat_w = crate::ui::font::measure_str_px(bat_lbl, 2) + 24;
-    let bat_x = 956usize.saturating_sub(bat_w);
-    if loc_active {
-        let loc_w = crate::ui::font::measure_str_px("LOC", 2) + 22;
-        let loc_x = bat_x.saturating_sub(loc_w + 8).max(756);
-        let _ = draw_pill_badge(surf, loc_x, 54, 34, "LOC", pal.accent_soft, pal.cyan, 2);
+    let bolt_pad = if sb.charging { 18usize } else { 0usize };
+    let bat_txt_w = crate::ui::font::measure_str_px(bat_lbl, 2);
+    let bat_w = bat_txt_w + 20 + bolt_pad;
+    let bat_x = rx.saturating_sub(bat_w);
+    fill_rounded_rect(surf, bat_x, 54, bat_w, 34, 17, bat_bg);
+    if sb.charging {
+        let bx = bat_x + 11;
+        let by = 60;
+        // Static geometric lightning bolt (`8x22`)
+        surf.fill_rect(bx + 3, by, 4, 2, pal.ok);
+        surf.fill_rect(bx + 1, by + 2, 5, 4, pal.ok);
+        surf.fill_rect(bx, by + 6, 8, 4, pal.ok);
+        surf.fill_rect(bx + 2, by + 10, 5, 5, pal.ok);
+        surf.fill_rect(bx + 1, by + 15, 4, 4, pal.ok);
     }
-    let _ = draw_pill_badge(surf, bat_x, 54, 34, bat_lbl, bat_bg, bat_fg, 2);
-    draw_icon(surf, 976, 55, 32, IconKind::ChevronDown, pal.text1);
+    draw_string_aa(surf, bat_x + 10 + bolt_pad, 57, bat_lbl, bat_fg, bat_bg, 2);
+    rx = bat_x.saturating_sub(8);
+
+    // Optional RAT label ("4G") + 4-bar cellular signal strength + SIM presence icon
+    if sb.sim_present && sb.signal_bars > 0 && !sb.rat_label.is_empty() {
+        let rw = crate::ui::font::measure_str_px(sb.rat_label, 1) + 4;
+        let rtx = rx.saturating_sub(rw);
+        if rtx >= PUNCH_HOLE_X1 + 4 {
+            draw_string_aa(surf, rtx, 64, sb.rat_label, pal.text0, pal.status_bar_bg, 1);
+            rx = rtx.saturating_sub(4);
+        }
+    }
+    if rx >= PUNCH_HOLE_X1 + 48 {
+        let bars_x = rx.saturating_sub(24);
+        for bi in 0..4usize {
+            let bh = 6 + bi * 4;
+            let bx = bars_x + bi * 6;
+            let by = 81usize.saturating_sub(bh);
+            let lit = sb.sim_present && (bi as u8) < sb.signal_bars.min(4);
+            surf.fill_rect(bx, by, 4, bh, if lit { pal.text0 } else { pal.border_subtle });
+        }
+        let sim_x = bars_x.saturating_sub(18);
+        let sim_col = if sb.sim_present { pal.ok } else { pal.text1 };
+        // Chamfered 12x16 SIM card outline (`+diagonal slash` when no SIM)
+        surf.fill_rect(sim_x, 65, 9, 2, sim_col);
+        surf.fill_rect(sim_x, 65, 2, 16, sim_col);
+        surf.fill_rect(sim_x, 79, 12, 2, sim_col);
+        surf.fill_rect(sim_x + 10, 68, 2, 13, sim_col);
+        surf.fill_rect(sim_x + 8, 66, 3, 3, sim_col);
+        if !sb.sim_present {
+            for k in 0..10usize {
+                surf.fill_rect(sim_x + 1 + k, 77usize.saturating_sub(k), 2, 2, pal.saffron);
+            }
+        }
+        rx = sim_x.saturating_sub(8);
+    }
+
+    if sb.bt_on && rx >= PUNCH_HOLE_X1 + 28 {
+        let btx = rx.saturating_sub(22);
+        let bt_col = if sb.bt_connected { pal.cyan } else { pal.text1 };
+        draw_icon(surf, btx, 59, 24, IconKind::Bluetooth, bt_col);
+        rx = btx.saturating_sub(6);
+    }
+    if sb.wifi_on && rx >= PUNCH_HOLE_X1 + 30 {
+        let wfx = rx.saturating_sub(26);
+        let wf_col = if sb.wifi_connected { pal.cyan } else { pal.text1 };
+        draw_icon(surf, wfx, 58, 26, IconKind::Wifi, wf_col);
+        rx = wfx.saturating_sub(8);
+    }
+    if !touch_ready && !on_home && rx >= PUNCH_HOLE_X1 + 16 {
+        let tx = rx.saturating_sub(10);
+        fill_rounded_rect(surf, tx, 66, 10, 10, 5, pal.warn);
+        rx = tx.saturating_sub(8);
+    }
+    let min_x = match ais_mode {
+        AisSafetyMode::Killed => {
+            let _ = draw_pill_badge(surf, 644, 54, 34, "AI Off", pal.alert, pal.on_accent, 2);
+            732usize
+        }
+        AisSafetyMode::Restricted => {
+            let _ = draw_pill_badge(surf, 644, 54, 34, "Safe", pal.saffron_soft, pal.saffron, 2);
+            726usize
+        }
+        AisSafetyMode::Active => PUNCH_HOLE_X1 + 4,
+    };
+    if loc_active && rx >= min_x + 56 {
+        let loc_w = crate::ui::font::measure_str_px("LOC", 2) + 18;
+        let loc_x = rx.saturating_sub(loc_w);
+        if loc_x >= min_x {
+            let _ = draw_pill_badge(surf, loc_x, 54, 34, "LOC", pal.accent_soft, pal.cyan, 2);
+        }
+    }
 }
 
 /// Sleek Zone 3 Navigation Bar (`y = 2332..2460`): whisper-clean gesture chrome with press highlights.

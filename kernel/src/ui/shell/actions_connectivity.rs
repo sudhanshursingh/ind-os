@@ -176,11 +176,12 @@ pub(super) fn handle_connectivity_action(ui: &mut IndosShellState, action: UiAct
         }
         UiAction::BtToggleDiscoverable => {
             ui.bluetooth.discoverable = !ui.bluetooth.discoverable;
+            ui.pending_bt_discoverable_sync = Some(ui.bluetooth.discoverable);
             ui.persist_dirty_flags |= PERSIST_DIRTY_NETCFG;
             ui.status_banner = if ui.bluetooth.discoverable {
-                "Discoverable On"
+                "Visible to nearby Bluetooth devices"
             } else {
-                "Discoverable Off"
+                "Hidden from nearby Bluetooth searches"
             };
             ui.full_dirty = true;
         }
@@ -252,6 +253,103 @@ pub(super) fn handle_connectivity_action(ui: &mut IndosShellState, action: UiAct
             if ui.bluetooth.unpair_device(id).is_ok() {
                 ui.persist_dirty_flags |= PERSIST_DIRTY_NETCFG;
                 ui.status_banner = "Unpaired Bluetooth device";
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::BtSetView(view) => {
+            ui.bluetooth.view = view;
+            ui.full_dirty = true;
+        }
+        UiAction::BtOpenSendPicker => {
+            // Seed from persisted screenshots synchronously if present, and ask hardware event loop to merge IndFS files
+            let mut tmp = [([0u8; 24], 0u8, 0u64); crate::ui::connectivity::MAX_BT_PICKER_FILES];
+            let mut cnt = 0usize;
+            for entry in ui.screenshots.entries.iter().rev() {
+                if cnt >= tmp.len() {
+                    break;
+                }
+                if entry.active && entry.filename_len > 0 && entry.byte_len > 0 {
+                    tmp[cnt] = (entry.filename, entry.filename_len, entry.byte_len as u64);
+                    cnt += 1;
+                }
+            }
+            if cnt > 0 {
+                ui.bluetooth.refresh_picker_files(&tmp[..cnt]);
+            }
+            ui.pending_bt_refresh_files = true;
+            ui.bluetooth.view = crate::ui::connectivity::BtSettingsView::FilePicker;
+            ui.status_banner = "Select a file to send";
+            ui.full_dirty = true;
+        }
+        UiAction::BtSendPickedFile(idx) => {
+            if ui.bluetooth.phase != crate::ui::connectivity::BtRadioPhase::Connected {
+                ui.bluetooth.last_error = Some("Connect to a paired device first");
+                ui.status_banner = "Connect to a paired device first";
+                ui.full_dirty = true;
+                return;
+            }
+            if let Some(f) = ui.bluetooth.picker_files.get(idx).copied().filter(|e| e.active) {
+                let mut peer_buf = [0u8; 24];
+                let mut peer_len = 0usize;
+                if let Some(dev) = ui.bluetooth.connected_device() {
+                    let nb = dev.name_str().as_bytes();
+                    let nl = nb.len().min(peer_buf.len());
+                    peer_buf[..nl].copy_from_slice(&nb[..nl]);
+                    peer_len = nl;
+                }
+                let peer_name = core::str::from_utf8(&peer_buf[..peer_len]).unwrap_or("Phone");
+                let mut fn_buf = [0u8; 24];
+                let fl = (f.name_len as usize).min(24);
+                fn_buf[..fl].copy_from_slice(&f.name[..fl]);
+                let fname = core::str::from_utf8(&fn_buf[..fl]).unwrap_or("file.bin");
+                ui.bluetooth.begin_outgoing_transfer_ui(peer_name, fname, f.size_bytes, f.kind);
+                ui.pending_bt_send_file = Some((f.name, f.name_len, f.size_bytes));
+                ui.status_banner = "Starting Bluetooth file transfer...";
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::BtAcceptIncomingTransfer => {
+            if ui.bluetooth.transfer_phase == crate::ui::connectivity::BtTransferUiPhase::IncomingOffer {
+                let total = ui.bluetooth.active_transfer.total_bytes;
+                ui.bluetooth.update_transfer_progress_ui(
+                    crate::ui::connectivity::BtTransferUiPhase::Receiving,
+                    0,
+                    total,
+                    "Receiving file...",
+                );
+                ui.bluetooth.view = crate::ui::connectivity::BtSettingsView::Transfer;
+                ui.pending_bt_rx_decision = Some(true);
+                ui.status_banner = "Accepting incoming Bluetooth file...";
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::BtDeclineIncomingTransfer => {
+            if ui.bluetooth.transfer_phase == crate::ui::connectivity::BtTransferUiPhase::IncomingOffer {
+                ui.bluetooth.finish_transfer_ui(
+                    crate::ui::connectivity::BtTransferOutcome::Declined,
+                    "Incoming transfer declined",
+                );
+                ui.pending_bt_rx_decision = Some(false);
+                ui.status_banner = "Incoming Bluetooth file declined";
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::BtCancelTransfer => {
+            if ui.bluetooth.transfer_phase.is_active() {
+                ui.pending_bt_transfer_cancel = true;
+                ui.bluetooth.finish_transfer_ui(
+                    crate::ui::connectivity::BtTransferOutcome::Cancelled,
+                    "File transfer cancelled",
+                );
+                ui.status_banner = "Bluetooth transfer cancelled";
+            }
+            ui.full_dirty = true;
+        }
+        UiAction::BtDismissTransferBanner => {
+            if !ui.bluetooth.transfer_phase.is_active() {
+                ui.bluetooth.transfer_phase = crate::ui::connectivity::BtTransferUiPhase::Idle;
+                ui.bluetooth.active_transfer.active = false;
+                ui.bluetooth.view = crate::ui::connectivity::BtSettingsView::Main;
             }
             ui.full_dirty = true;
         }

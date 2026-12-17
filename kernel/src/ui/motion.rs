@@ -18,6 +18,20 @@ use super::tokens::{
 
 pub const SPRING_UNIT: i32 = 1000;
 pub const SPRING_FIXED_DT_MS: u64 = 8;
+pub const MOTION_MIN_FRAME_INTERVAL_MS: u64 = 8;
+pub const MAX_CONCURRENT_SPRINGS: usize = 12;
+
+/// Maps an active display refresh rate (Hz) to its compositor frame interval (ms).
+#[inline]
+pub const fn interval_ms_for_hz(target_hz: u16) -> u64 {
+    if target_hz >= 110 {
+        8
+    } else if target_hz >= 80 {
+        11
+    } else {
+        16
+    }
+}
 pub const REDUCE_MOTION_FADE_MS: u64 = 120;
 pub const SPRING_POOL_CAP: usize = 32;
 pub const STAGGER_STEP_MS: u16 = 20;
@@ -267,6 +281,43 @@ impl SpringPool {
         0
     }
 
+    /// Ensures active spring count stays strictly `<= MAX_CONCURRENT_SPRINGS` (`12`) on device
+    /// by settling oldest non-critical staggered/gentle slots first without dropping core motion.
+    fn enforce_active_cap(&mut self, incoming_tag: u32) {
+        let mut active = self.active_count();
+        while active >= MAX_CONCURRENT_SPRINGS {
+            let mut drop_idx: Option<usize> = None;
+            for (i, s) in self.slots.iter().enumerate() {
+                if s.occupied && s.active && s.tag != incoming_tag && s.tag >= SPRING_TAG_STAGGER_BASE {
+                    drop_idx = Some(i);
+                    break;
+                }
+            }
+            if drop_idx.is_none() {
+                for (i, s) in self.slots.iter().enumerate() {
+                    if s.occupied
+                        && s.active
+                        && s.tag != incoming_tag
+                        && s.tag != SPRING_TAG_PRESS_SCALE
+                        && s.tag != SPRING_TAG_DRAG_X
+                        && s.tag != SPRING_TAG_DRAG_Y
+                    {
+                        drop_idx = Some(i);
+                        break;
+                    }
+                }
+            }
+            if let Some(di) = drop_idx {
+                self.slots[di].value = self.slots[di].target;
+                self.slots[di].velocity = 0;
+                self.slots[di].active = false;
+                active = active.saturating_sub(1);
+            } else {
+                break;
+            }
+        }
+    }
+
     /// Starts or interruptibly retargets `tag` to `target`.
     /// When `tag` already exists in pool, keeps current live `value` and `velocity` intact (zero jump!).
     pub fn retarget(
@@ -308,6 +359,9 @@ impl SpringPool {
         }
 
         let needs_anim = cur_val != target || cur_vel.abs() > 15;
+        if needs_anim && !(existing_same && self.slots[idx].active) {
+            self.enforce_active_cap(tag);
+        }
         self.slots[idx] = SpringSlot {
             occupied: true,
             active: needs_anim,
@@ -359,6 +413,9 @@ impl SpringPool {
                 dirty,
             };
             return;
+        }
+        if start_val != target {
+            self.enforce_active_cap(tag);
         }
         self.slots[idx] = SpringSlot {
             occupied: true,
@@ -1124,23 +1181,49 @@ impl MotionState {
     }
 
     /// Advances active animations and returns `(changed, needs_full_frame, opt_dirty_rect)`.
-    pub fn step_with_dirty(
+    /// Dirty region covering floating Brightness / Volume / Sound HUD pill across slide range.
+    const HUD_DIRTY_RECT: (usize, usize, usize, usize) = (276, 112, 528, 100);
+
+    #[inline]
+    fn merge_opt_rect(
+        a: Option<(usize, usize, usize, usize)>,
+        b: (usize, usize, usize, usize),
+    ) -> Option<(usize, usize, usize, usize)> {
+        if b.2 == 0 || b.3 == 0 {
+            return a;
+        }
+        Some(match a {
+            None => b,
+            Some(r) => {
+                let x0 = r.0.min(b.0);
+                let y0 = r.1.min(b.1);
+                let x1 = r.0.saturating_add(r.2).max(b.0.saturating_add(b.2));
+                let y1 = r.1.saturating_add(r.3).max(b.1.saturating_add(b.3));
+                (x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0))
+            }
+        })
+    }
+
+    /// Advances active animations at target display cadence (`60/90/120 Hz`), returning
+    /// `(changed, full_frame_needed, merged_dirty_rect)` for fast partial scanout updates.
+    pub fn step_with_dirty_at_hz(
         &mut self,
         now_ms: u64,
         reduced_motion: bool,
         active_audio_playing: bool,
+        target_hz: u32,
     ) -> (bool, bool, Option<(usize, usize, usize, usize)>) {
         if reduced_motion {
-            let had_tween = self.screen.active
+            let had_full_tween = self.screen.active
                 || self.tab.active
                 || self.sheet.active
                 || self.panel.active
                 || self.lock.active
-                || self.press.active
                 || self.media_art.active
                 || self.shutter_flash.active
-                || self.notif_arrival.active
-                || self.hud_fade.active;
+                || self.notif_arrival.active;
+            let had_press = self.press.active;
+            let had_hud = self.hud_fade.active;
             let _ = self.screen.step(now_ms, true);
             let _ = self.tab.step(now_ms, true);
             let _ = self.sheet.step(now_ms, true);
@@ -1151,22 +1234,36 @@ impl MotionState {
             let _ = self.shutter_flash.step(now_ms, true);
             let _ = self.notif_arrival.step(now_ms, true);
             let _ = self.hud_fade.step(now_ms, true);
-            let (sp_ch, sp_full, sp_dirty) = self.springs.step_all(now_ms, true);
-            let mut expired = false;
+            let (sp_ch, sp_full, mut sp_dirty) = self.springs.step_all(now_ms, true);
+            if had_press {
+                sp_dirty = Self::merge_opt_rect(sp_dirty, self.press_rect);
+            }
+            let mut hud_expired = false;
             if self.hud_kind != HudKind::None && now_ms >= self.hud_until_ms {
                 self.hud_kind = HudKind::None;
-                expired = true;
+                hud_expired = true;
             }
+            if had_hud || hud_expired {
+                sp_dirty = Self::merge_opt_rect(sp_dirty, Self::HUD_DIRTY_RECT);
+            }
+            let mut notif_expired = false;
             if self.notif_banner_until_ms != 0 && now_ms >= self.notif_banner_until_ms {
                 self.notif_banner_until_ms = 0;
-                expired = true;
+                notif_expired = true;
             }
-            let any = had_tween || sp_ch || expired;
-            return (any, had_tween || sp_full || expired, sp_dirty);
+            let any = had_full_tween || had_press || had_hud || hud_expired || notif_expired || sp_ch;
+            return (any, had_full_tween || sp_full || notif_expired, sp_dirty);
         }
 
-        // Throttle active continuous frame redraws (~60fps / 16ms cadence)
-        if now_ms.saturating_sub(self.last_step_ms) < 16 && self.is_animating(now_ms) {
+        // Pace continuous frame redraws to the active display target (`~7ms` 120Hz / `~10ms` 90Hz / `~14ms` 60Hz)
+        let min_step_ms: u64 = if target_hz >= 110 {
+            7
+        } else if target_hz >= 85 {
+            10
+        } else {
+            14
+        };
+        if now_ms.saturating_sub(self.last_step_ms) < min_step_ms && self.is_animating(now_ms) {
             return (false, false, None);
         }
         self.last_step_ms = now_ms;
@@ -1197,22 +1294,18 @@ impl MotionState {
         let (sp_ch, sp_full, mut dirty_rect) = self.springs.step_all(now_ms, false);
         full |= sp_full;
 
-        if pr_ch && self.press_rect.2 > 0 && self.press_rect.3 > 0 {
-            dirty_rect = Some(match dirty_rect {
-                None => self.press_rect,
-                Some(a) => {
-                    let x0 = a.0.min(self.press_rect.0);
-                    let y0 = a.1.min(self.press_rect.1);
-                    let x1 = a.0.saturating_add(a.2).max(self.press_rect.0.saturating_add(self.press_rect.2));
-                    let y1 = a.1.saturating_add(a.3).max(self.press_rect.1.saturating_add(self.press_rect.3));
-                    (x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0))
-                }
-            });
+        if pr_ch || press_was_active {
+            dirty_rect = Self::merge_opt_rect(dirty_rect, self.press_rect);
         }
 
+        let mut hud_expired = false;
         if self.hud_kind != HudKind::None && now_ms >= self.hud_until_ms {
             self.hud_kind = HudKind::None;
-            full = true;
+            hud_expired = true;
+            tween_dirty = true;
+        }
+        if hf_ch || hud_was_active || hud_expired {
+            dirty_rect = Self::merge_opt_rect(dirty_rect, Self::HUD_DIRTY_RECT);
         }
         if self.notif_banner_until_ms != 0 && now_ms >= self.notif_banner_until_ms {
             self.notif_banner_until_ms = 0;
@@ -1230,6 +1323,15 @@ impl MotionState {
 
         let any = full || tween_dirty || sp_ch;
         (any, full, dirty_rect)
+    }
+
+    pub fn step_with_dirty(
+        &mut self,
+        now_ms: u64,
+        reduced_motion: bool,
+        active_audio_playing: bool,
+    ) -> (bool, bool, Option<(usize, usize, usize, usize)>) {
+        self.step_with_dirty_at_hz(now_ms, reduced_motion, active_audio_playing, 60)
     }
 
     /// Advances active animations cleanly (~60fps cadence). Returns true if a UI frame repaint is warranted.

@@ -6,6 +6,8 @@
 
 #![forbid(unsafe_code)]
 
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
 use crate::ui::app_runtime::{seal_ui_block, verify_ui_block, UI_BLOCK_HDR_LEN};
 use crate::ui::components::format_u64_buf;
 
@@ -13,6 +15,14 @@ pub const MAX_SCREENSHOTS: usize = 8;
 pub const THUMB_W: usize = 24;
 pub const THUMB_H: usize = 54;
 pub const THUMB_LEN: usize = THUMB_W * THUMB_H;
+pub const PREVIEW_W: usize = 144;
+pub const PREVIEW_H: usize = 328;
+const PREVIEW_WORDS: usize = (PREVIEW_W * PREVIEW_H) / 2;
+const ATOMIC_ZERO: AtomicU32 = AtomicU32::new(0);
+static PREVIEW_SLAB: [AtomicU32; PREVIEW_WORDS] = [ATOMIC_ZERO; PREVIEW_WORDS];
+static PREVIEW_ENTRY_ID: AtomicU32 = AtomicU32::new(0);
+static PREVIEW_ENTRY_CRC: AtomicU32 = AtomicU32::new(0);
+static PREVIEW_READY: AtomicBool = AtomicBool::new(false);
 pub const SHOTS_BLOCK_BYTES: usize = 4096;
 pub const SHOTS_MAGIC: [u8; 4] = *b"ISHT";
 pub const SHOTS_FORMAT_VER: u32 = 1;
@@ -142,6 +152,11 @@ impl ScreenshotShortcut {
 pub enum ScreenshotError {
     BufferOverflow,
     StorageFullOrUnavailable,
+    StorageNotMounted,
+    StorageReadOnly,
+    StorageInodeTableFull,
+    StorageOutOfSpace,
+    StorageIoError,
     FramebufferUnavailable,
     CorruptOutput,
     NotFound,
@@ -152,6 +167,11 @@ impl ScreenshotError {
         match self {
             Self::BufferOverflow => "Screenshot exceeds encoder buffer",
             Self::StorageFullOrUnavailable => "IndFS persistent storage unavailable or full",
+            Self::StorageNotMounted => "IndFS storage not mounted or UFS partition missing",
+            Self::StorageReadOnly => "IndFS underlying partition or device is read-only",
+            Self::StorageInodeTableFull => "IndFS inode table full (file limit reached)",
+            Self::StorageOutOfSpace => "IndFS partition data blocks exhausted",
+            Self::StorageIoError => "Storage block-device I/O or checksum failure",
             Self::FramebufferUnavailable => "Active framebuffer unavailable on host",
             Self::CorruptOutput => "Screenshot integrity check failed",
             Self::NotFound => "Screenshot entry not found",
@@ -413,7 +433,76 @@ pub fn format_unique_filename(seq: u32, fmt: ScreenshotFormat, out: &mut [u8; 24
     pos as u8
 }
 
-/// Samples a sharp `24x54` RGB565 miniature preview directly from the framebuffer reader.
+#[inline]
+fn rgb888_to_rgb565(r: u32, g: u32, b: u32) -> u16 {
+    let r5 = ((r >> 3) & 0x1F) as u16;
+    let g6 = ((g >> 2) & 0x3F) as u16;
+    let b5 = ((b >> 3) & 0x1F) as u16;
+    (r5 << 11) | (g6 << 5) | b5
+}
+
+#[inline]
+fn rgb565_to_rgb888_u32(px: u16) -> u32 {
+    let r = (((px >> 11) & 0x1F) as u32 * 255 + 15) / 31;
+    let g = (((px >> 5) & 0x3F) as u32 * 255 + 31) / 63;
+    let b = ((px & 0x1F) as u32 * 255 + 15) / 31;
+    (r << 16) | (g << 8) | b
+}
+
+/// Returns `true` if the shared high-resolution static preview cache holds `(id, crc32c)`.
+pub fn preview_cache_matches(id: u32, crc32c: u32) -> bool {
+    PREVIEW_READY.load(Ordering::Acquire)
+        && PREVIEW_ENTRY_ID.load(Ordering::Relaxed) == id
+        && PREVIEW_ENTRY_CRC.load(Ordering::Relaxed) == crc32c
+}
+
+/// Invalidates the high-resolution preview cache if it currently holds deleted entry `id`.
+pub fn invalidate_preview_cache_if_id(id: u32) {
+    if PREVIEW_ENTRY_ID.load(Ordering::Relaxed) == id {
+        PREVIEW_READY.store(false, Ordering::Release);
+    }
+}
+
+/// Reads row `py` (`0..PREVIEW_H`) from the high-resolution RGB565 cache into `out`,
+/// duplicating each pixel horizontally by `scale` (`out.len() >= PREVIEW_W * scale`).
+pub fn read_preview_row_rgb888(py: usize, scale: usize, out: &mut [u32]) {
+    if py >= PREVIEW_H || scale == 0 {
+        return;
+    }
+    let word_base = (py * PREVIEW_W) / 2;
+    let mut dst = 0usize;
+    for wx in 0..(PREVIEW_W / 2) {
+        if dst + 2 * scale > out.len() {
+            break;
+        }
+        let packed = PREVIEW_SLAB[word_base + wx].load(Ordering::Relaxed);
+        let c0 = rgb565_to_rgb888_u32((packed & 0xFFFF) as u16);
+        let c1 = rgb565_to_rgb888_u32(((packed >> 16) & 0xFFFF) as u16);
+        for _ in 0..scale {
+            out[dst] = c0;
+            dst += 1;
+        }
+        for _ in 0..scale {
+            out[dst] = c1;
+            dst += 1;
+        }
+    }
+}
+
+#[inline]
+fn store_preview_row(py: usize, row_rgb565: &[u16; PREVIEW_W]) {
+    if py >= PREVIEW_H {
+        return;
+    }
+    let word_base = (py * PREVIEW_W) / 2;
+    for wx in 0..(PREVIEW_W / 2) {
+        let lo = row_rgb565[wx * 2] as u32;
+        let hi = row_rgb565[wx * 2 + 1] as u32;
+        PREVIEW_SLAB[word_base + wx].store(lo | (hi << 16), Ordering::Relaxed);
+    }
+}
+
+/// Samples a `4x4`-averaged `24x54` RGB565 miniature preview directly from the framebuffer reader.
 pub fn sample_thumbnail_rgb565<F>(src_w: usize, src_h: usize, mut read_rgb: F, out: &mut [u16; THUMB_LEN])
 where
     F: FnMut(usize, usize) -> u32,
@@ -422,17 +511,303 @@ where
         out.fill(0);
         return;
     }
+    let box_avg = src_w >= THUMB_W * 4 && src_h >= THUMB_H * 4;
     for ty in 0..THUMB_H {
-        let sy = (ty * src_h) / THUMB_H;
+        let y0 = (ty * src_h) / THUMB_H;
+        let y1 = (((ty + 1) * src_h) / THUMB_H).max(y0 + 1).min(src_h);
         for tx in 0..THUMB_W {
-            let sx = (tx * src_w) / THUMB_W;
-            let px = read_rgb(sx.min(src_w - 1), sy.min(src_h - 1));
-            let r5 = ((px >> 19) & 0x1F) as u16;
-            let g6 = ((px >> 10) & 0x3F) as u16;
-            let b5 = ((px >> 3) & 0x1F) as u16;
-            out[ty * THUMB_W + tx] = (r5 << 11) | (g6 << 5) | b5;
+            let x0 = (tx * src_w) / THUMB_W;
+            let x1 = (((tx + 1) * src_w) / THUMB_W).max(x0 + 1).min(src_w);
+            if box_avg {
+                let mut rs = 0u32;
+                let mut gs = 0u32;
+                let mut bs = 0u32;
+                let cw = x1 - x0;
+                let ch = y1 - y0;
+                for sy_i in 0..4usize {
+                    let sy = (y0 + (sy_i * ch) / 4).min(src_h - 1);
+                    for sx_i in 0..4usize {
+                        let sx = (x0 + (sx_i * cw) / 4).min(src_w - 1);
+                        let px = read_rgb(sx, sy);
+                        rs += (px >> 16) & 0xFF;
+                        gs += (px >> 8) & 0xFF;
+                        bs += px & 0xFF;
+                    }
+                }
+                out[ty * THUMB_W + tx] = rgb888_to_rgb565(rs / 16, gs / 16, bs / 16);
+            } else {
+                let px = read_rgb(x0.min(src_w - 1), y0.min(src_h - 1));
+                out[ty * THUMB_W + tx] = rgb888_to_rgb565((px >> 16) & 0xFF, (px >> 8) & 0xFF, px & 0xFF);
+            }
         }
     }
+}
+
+/// Populates the shared `144x328` static BSS preview cache using `4x4` box averaging.
+pub fn capture_preview_from_reader<F>(
+    entry_id: u32,
+    crc32c: u32,
+    src_w: usize,
+    src_h: usize,
+    mut read_rgb: F,
+) where
+    F: FnMut(usize, usize) -> u32,
+{
+    if src_w == 0 || src_h == 0 {
+        return;
+    }
+    PREVIEW_READY.store(false, Ordering::Release);
+    let mut row = [0u16; PREVIEW_W];
+    let box_avg = src_w >= PREVIEW_W * 4 && src_h >= PREVIEW_H * 4;
+    for py in 0..PREVIEW_H {
+        let y0 = (py * src_h) / PREVIEW_H;
+        let y1 = (((py + 1) * src_h) / PREVIEW_H).max(y0 + 1).min(src_h);
+        let ch = y1 - y0;
+        for px in 0..PREVIEW_W {
+            let x0 = (px * src_w) / PREVIEW_W;
+            let x1 = (((px + 1) * src_w) / PREVIEW_W).max(x0 + 1).min(src_w);
+            let cw = x1 - x0;
+            row[px] = if box_avg {
+                let mut rs = 0u32;
+                let mut gs = 0u32;
+                let mut bs = 0u32;
+                for sy_i in 0..4usize {
+                    let sy = (y0 + (sy_i * ch) / 4).min(src_h - 1);
+                    for sx_i in 0..4usize {
+                        let sx = (x0 + (sx_i * cw) / 4).min(src_w - 1);
+                        let rgb = read_rgb(sx, sy);
+                        rs += (rgb >> 16) & 0xFF;
+                        gs += (rgb >> 8) & 0xFF;
+                        bs += rgb & 0xFF;
+                    }
+                }
+                rgb888_to_rgb565(rs / 16, gs / 16, bs / 16)
+            } else {
+                let rgb = read_rgb(x0.min(src_w - 1), y0.min(src_h - 1));
+                rgb888_to_rgb565((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF)
+            };
+        }
+        store_preview_row(py, &row);
+    }
+    PREVIEW_ENTRY_ID.store(entry_id, Ordering::Relaxed);
+    PREVIEW_ENTRY_CRC.store(crc32c, Ordering::Relaxed);
+    PREVIEW_READY.store(true, Ordering::Release);
+}
+
+struct PreviewBandAccumulator {
+    cur_ty: usize,
+    r: [u32; PREVIEW_W],
+    g: [u32; PREVIEW_W],
+    b: [u32; PREVIEW_W],
+    cnt: [u16; PREVIEW_W],
+}
+
+impl PreviewBandAccumulator {
+    fn new() -> Self {
+        Self {
+            cur_ty: 0,
+            r: [0; PREVIEW_W],
+            g: [0; PREVIEW_W],
+            b: [0; PREVIEW_W],
+            cnt: [0; PREVIEW_W],
+        }
+    }
+
+    fn flush_to(&mut self, next_ty: usize) {
+        if self.cur_ty < PREVIEW_H {
+            let mut out = [0u16; PREVIEW_W];
+            for px in 0..PREVIEW_W {
+                let c = self.cnt[px] as u32;
+                if c > 0 {
+                    out[px] = rgb888_to_rgb565(self.r[px] / c, self.g[px] / c, self.b[px] / c);
+                }
+            }
+            while self.cur_ty < next_ty && self.cur_ty < PREVIEW_H {
+                store_preview_row(self.cur_ty, &out);
+                self.cur_ty += 1;
+            }
+        }
+        self.r.fill(0);
+        self.g.fill(0);
+        self.b.fill(0);
+        self.cnt.fill(0);
+        self.cur_ty = next_ty;
+    }
+
+    fn push(&mut self, sx: usize, sy: usize, img_w: usize, img_h: usize, r: u8, g: u8, b: u8) {
+        let ty = ((sy * PREVIEW_H) / img_h).min(PREVIEW_H - 1);
+        if ty > self.cur_ty {
+            self.flush_to(ty);
+        }
+        let tx0 = ((sx * PREVIEW_W) / img_w).min(PREVIEW_W - 1);
+        let tx1 = (((sx + 1) * PREVIEW_W) / img_w).max(tx0 + 1).min(PREVIEW_W);
+        for tx in tx0..tx1 {
+            self.r[tx] += r as u32;
+            self.g[tx] += g as u32;
+            self.b[tx] += b as u32;
+            self.cnt[tx] = self.cnt[tx].saturating_add(1);
+        }
+    }
+}
+
+/// Decodes a persisted QOI (`"qoif"`) or 24-bit BMP (`"BM"`) screenshot blob directly
+/// into the crisp static `144x328` preview slab with zero heap allocation.
+pub fn decode_qoi_or_bmp24_into_preview(
+    entry_id: u32,
+    crc32c: u32,
+    raw: &[u8],
+) -> Result<(), ScreenshotError> {
+    if raw.len() >= 14 && &raw[0..4] == b"qoif" {
+        let w = u32::from_be_bytes([raw[4], raw[5], raw[6], raw[7]]) as usize;
+        let h = u32::from_be_bytes([raw[8], raw[9], raw[10], raw[11]]) as usize;
+        let channels = raw[12];
+        if w == 0 || h == 0 || w > 4096 || h > 4096 || (channels != 3 && channels != 4) {
+            return Err(ScreenshotError::CorruptOutput);
+        }
+        PREVIEW_READY.store(false, Ordering::Release);
+        let mut band = PreviewBandAccumulator::new();
+        let mut index = [(0u8, 0u8, 0u8, 0u8); 64];
+        let mut cur = (0u8, 0u8, 0u8, 255u8);
+        let mut pos = 14usize;
+        let total = w.saturating_mul(h);
+        let mut dx = 0usize;
+        let mut dy = 0usize;
+        let mut decoded = 0usize;
+        while decoded < total {
+            let mut rep = 1usize;
+            if pos >= raw.len() {
+                break;
+            }
+            let b1 = raw[pos];
+            if b1 == 0xFE {
+                if pos + 4 > raw.len() {
+                    break;
+                }
+                cur.0 = raw[pos + 1];
+                cur.1 = raw[pos + 2];
+                cur.2 = raw[pos + 3];
+                pos += 4;
+            } else if b1 == 0xFF {
+                if pos + 5 > raw.len() {
+                    break;
+                }
+                cur.0 = raw[pos + 1];
+                cur.1 = raw[pos + 2];
+                cur.2 = raw[pos + 3];
+                cur.3 = raw[pos + 4];
+                pos += 5;
+            } else {
+                let tag = b1 & 0xC0;
+                if tag == 0x00 {
+                    cur = index[(b1 & 0x3F) as usize];
+                    pos += 1;
+                } else if tag == 0x40 {
+                    let dr = (((b1 >> 4) & 0x03) as i8) - 2;
+                    let dg = (((b1 >> 2) & 0x03) as i8) - 2;
+                    let db = ((b1 & 0x03) as i8) - 2;
+                    cur.0 = cur.0.wrapping_add_signed(dr);
+                    cur.1 = cur.1.wrapping_add_signed(dg);
+                    cur.2 = cur.2.wrapping_add_signed(db);
+                    pos += 1;
+                } else if tag == 0x80 {
+                    if pos + 2 > raw.len() {
+                        break;
+                    }
+                    let b2 = raw[pos + 1];
+                    let dg = ((b1 & 0x3F) as i8) - 32;
+                    let dr = dg + ((((b2 >> 4) & 0x0F) as i8) - 8);
+                    let db = dg + (((b2 & 0x0F) as i8) - 8);
+                    cur.0 = cur.0.wrapping_add_signed(dr);
+                    cur.1 = cur.1.wrapping_add_signed(dg);
+                    cur.2 = cur.2.wrapping_add_signed(db);
+                    pos += 2;
+                } else {
+                    rep = ((b1 & 0x3F) as usize) + 1;
+                    pos += 1;
+                }
+            }
+            if rep == 1 {
+                let hash = ((cur.0 as usize) * 3
+                    + (cur.1 as usize) * 5
+                    + (cur.2 as usize) * 7
+                    + (cur.3 as usize) * 11)
+                    % 64;
+                index[hash] = cur;
+            }
+            let take = rep.min(total - decoded);
+            for _ in 0..take {
+                band.push(dx, dy, w, h, cur.0, cur.1, cur.2);
+                dx += 1;
+                if dx >= w {
+                    dx = 0;
+                    dy += 1;
+                }
+            }
+            decoded += take;
+        }
+        band.flush_to(PREVIEW_H);
+        PREVIEW_ENTRY_ID.store(entry_id, Ordering::Relaxed);
+        PREVIEW_ENTRY_CRC.store(crc32c, Ordering::Relaxed);
+        PREVIEW_READY.store(true, Ordering::Release);
+        return Ok(());
+    }
+    if raw.len() >= 54 && &raw[0..2] == b"BM" {
+        let data_off = u32::from_le_bytes([raw[10], raw[11], raw[12], raw[13]]) as usize;
+        let raw_w = i32::from_le_bytes([raw[18], raw[19], raw[20], raw[21]]);
+        let raw_h = i32::from_le_bytes([raw[22], raw[23], raw[24], raw[25]]);
+        let bpp = u16::from_le_bytes([raw[28], raw[29]]);
+        if raw_w <= 0 || raw_h == 0 || bpp != 24 || data_off >= raw.len() {
+            return Err(ScreenshotError::CorruptOutput);
+        }
+        let w = raw_w as usize;
+        let h = raw_h.unsigned_abs() as usize;
+        let top_down = raw_h < 0;
+        let row_stride = (w * 3 + 3) & !3;
+        if data_off + row_stride.saturating_mul(h) > raw.len() {
+            return Err(ScreenshotError::CorruptOutput);
+        }
+        PREVIEW_READY.store(false, Ordering::Release);
+        let mut row = [0u16; PREVIEW_W];
+        let box_avg = w >= PREVIEW_W * 4 && h >= PREVIEW_H * 4;
+        for py in 0..PREVIEW_H {
+            let y0 = (py * h) / PREVIEW_H;
+            let y1 = (((py + 1) * h) / PREVIEW_H).max(y0 + 1).min(h);
+            let ch = y1 - y0;
+            for px in 0..PREVIEW_W {
+                let x0 = (px * w) / PREVIEW_W;
+                let x1 = (((px + 1) * w) / PREVIEW_W).max(x0 + 1).min(w);
+                let cw = x1 - x0;
+                row[px] = if box_avg {
+                    let mut rs = 0u32;
+                    let mut gs = 0u32;
+                    let mut bs = 0u32;
+                    for sy_i in 0..4usize {
+                        let sy = (y0 + (sy_i * ch) / 4).min(h - 1);
+                        let src_row = if top_down { sy } else { h - 1 - sy };
+                        let r_base = data_off + src_row * row_stride;
+                        for sx_i in 0..4usize {
+                            let sx = (x0 + (sx_i * cw) / 4).min(w - 1);
+                            let p = r_base + sx * 3;
+                            bs += raw[p] as u32;
+                            gs += raw[p + 1] as u32;
+                            rs += raw[p + 2] as u32;
+                        }
+                    }
+                    rgb888_to_rgb565(rs / 16, gs / 16, bs / 16)
+                } else {
+                    let src_row = if top_down { y0 } else { h - 1 - y0.min(h - 1) };
+                    let p = data_off + src_row * row_stride + x0.min(w - 1) * 3;
+                    rgb888_to_rgb565(raw[p + 2] as u32, raw[p + 1] as u32, raw[p] as u32)
+                };
+            }
+            store_preview_row(py, &row);
+        }
+        PREVIEW_ENTRY_ID.store(entry_id, Ordering::Relaxed);
+        PREVIEW_ENTRY_CRC.store(crc32c, Ordering::Relaxed);
+        PREVIEW_READY.store(true, Ordering::Release);
+        return Ok(());
+    }
+    Err(ScreenshotError::CorruptOutput)
 }
 
 /// Streams a QOI lossless image directly from `read_rgb(x, y) -> 0x00RRGGBB` into `out` without copying the framebuffer.
@@ -664,5 +1039,38 @@ mod tests {
         assert!(!s2.notify_enabled);
         assert_eq!(s2.find(4).unwrap().filename_str(), "shot_0004.bmp");
         assert_eq!(s2.find(4).unwrap().crc32c, 0xDEAD_BEEF);
+    }
+
+    #[test]
+    fn qoi_and_bmp24_decode_populates_crisp_preview_cache() {
+        let mut out = [0u8; 4096];
+        let (qw, qh, qlen) = encode_qoi_from_reader(
+            16,
+            16,
+            1,
+            |x, y| if x < 8 && y < 8 { 0x00FF0000 } else { 0x000080FF },
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!((qw, qh), (16, 16));
+        decode_qoi_or_bmp24_into_preview(77, 0x1234, &out[..qlen]).unwrap();
+        assert!(preview_cache_matches(77, 0x1234));
+        let mut row0 = [0u32; PREVIEW_W * 2];
+        read_preview_row_rgb888(0, 2, &mut row0);
+        assert!(row0[0] & 0xFF0000 > 0xE00000);
+        assert!(row0[PREVIEW_W * 2 - 1] & 0x0000FF > 0xE0);
+
+        let (_, _, blen) = encode_bmp24_from_reader(
+            16,
+            16,
+            1,
+            |x, _y| if x < 8 { 0x0000FF00 } else { 0x000000FF },
+            &mut out,
+        )
+        .unwrap();
+        decode_qoi_or_bmp24_into_preview(78, 0x5678, &out[..blen]).unwrap();
+        assert!(preview_cache_matches(78, 0x5678));
+        invalidate_preview_cache_if_id(78);
+        assert!(!preview_cache_matches(78, 0x5678));
     }
 }

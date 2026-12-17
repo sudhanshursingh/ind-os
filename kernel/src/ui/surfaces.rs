@@ -3,9 +3,9 @@
 //! Design-system surface, gradient, motion-aware widget, and vector illustration primitives
 //! for Ind OS Living Interface 2026. Strictly zero heap allocation and scanline-fast.
 
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-use super::components::{fill_rounded_rect, mix_rgb, PixelSurface};
+use super::components::{clip_overlaps, clip_y_range, fill_rounded_rect, mix_rgb, PixelSurface};
 use super::font::{
     draw_unicode_str_aa, measure_str_px, prop_cell_height_px,
 };
@@ -18,6 +18,9 @@ const BACKDROP_WORDS: usize = (BACKDROP_PIXELS + 1) / 2;
 const ATOMIC_ZERO: AtomicU32 = AtomicU32::new(0);
 static BACKDROP_SLAB: [AtomicU32; BACKDROP_WORDS] = [ATOMIC_ZERO; BACKDROP_WORDS];
 static BACKDROP_GENERATION: AtomicU32 = AtomicU32::new(0);
+static BACKDROP_CACHE_KEY: AtomicU64 = AtomicU64::new(0);
+/// `0` when backdrop holds multi-stop/blurred wallpaper data; `0xFF00_0000 | rgb` when uniform solid.
+static BACKDROP_SOLID_RGBA: AtomicU32 = AtomicU32::new(0);
 
 /// Const 5-tap horizontal tent kernel `[1, 2, 4, 2, 1] / 10` (zero heap).
 const BLUR_TENT_H: [u32; 5] = [1, 2, 4, 2, 1];
@@ -184,7 +187,8 @@ pub fn fill_gradient_v<S: PixelSurface + ?Sized>(
     top_col: u32,
     bot_col: u32,
 ) {
-    if w == 0 || h == 0 {
+    let clip = surf.clip_rect();
+    if w == 0 || h == 0 || !clip_overlaps(clip, x, y, w, h) {
         return;
     }
     if top_col == bot_col {
@@ -198,10 +202,11 @@ pub fn fill_gradient_v<S: PixelSurface + ?Sized>(
     } else {
         1
     };
-    let mut row = 0usize;
+    let (r0, r1) = clip_y_range(clip, y, h);
+    let mut row = (r0 / band) * band;
     let denom = h.saturating_sub(1).max(1);
-    while row < h {
-        let strip_h = band.min(h - row);
+    while row < r1 {
+        let strip_h = band.min(r1 - row);
         let t = (((row + strip_h / 2) * 1000) / denom).min(1000) as u32;
         surf.fill_rect(x, y + row, w, strip_h, lerp_color(top_col, bot_col, t));
         row += strip_h;
@@ -219,7 +224,8 @@ pub fn fill_rounded_gradient_v<S: PixelSurface + ?Sized>(
     top_col: u32,
     bot_col: u32,
 ) {
-    if w == 0 || h == 0 {
+    let clip = surf.clip_rect();
+    if w == 0 || h == 0 || !clip_overlaps(clip, x, y, w, h) {
         return;
     }
     if top_col == bot_col {
@@ -234,9 +240,11 @@ pub fn fill_rounded_gradient_v<S: PixelSurface + ?Sized>(
     let r2 = r * r;
     let denom = h.saturating_sub(1).max(1);
     let band = if h >= 320 { 2 } else { 1 };
+    let (vis0, vis1) = clip_y_range(clip, y, h);
 
     // Top rounded rows (1px for sharp geometry)
-    for dy in 0..r {
+    let top_end = vis1.min(r);
+    for dy in vis0..top_end {
         let cy = r - dy - 1;
         let mut dx = r;
         while dx > 0 && (dx - 1) * (dx - 1) + cy * cy > r2 {
@@ -252,16 +260,19 @@ pub fn fill_rounded_gradient_v<S: PixelSurface + ?Sized>(
 
     // Middle straight rows (banded for CPU speed)
     let mid_end = h.saturating_sub(r);
-    let mut row = r;
-    while row < mid_end {
-        let strip_h = band.min(mid_end - row);
+    let mid_vis0 = vis0.max(r);
+    let mid_vis1 = vis1.min(mid_end);
+    let mut row = mid_vis0;
+    while row < mid_vis1 {
+        let strip_h = band.min(mid_vis1 - row);
         let t = (((row + strip_h / 2) * 1000) / denom).min(1000) as u32;
         surf.fill_rect(x, y + row, w, strip_h, lerp_color(top_col, bot_col, t));
         row += strip_h;
     }
 
     // Bottom rounded rows (1px for sharp geometry)
-    for dy in mid_end..h {
+    let bot_vis0 = vis0.max(mid_end);
+    for dy in bot_vis0..vis1 {
         let cy = dy - mid_end;
         let mut dx = r;
         while dx > 0 && (dx - 1) * (dx - 1) + cy * cy > r2 {
@@ -1092,6 +1103,24 @@ const fn backdrop_micro_noise(qx: usize, qy: usize, seed: u32) -> i32 {
 
 /// Samples & tent-blurs `¼-res` (`270×615`) backdrop rows directly from `surf` (when readable)
 /// or synthesizes matching blurred ambient gradient stops for uncached/banded renderers.
+/// Fast cached solid-color fill for quarter-res backdrop slab (0 FB reads, 0 blurs on cache hit).
+pub fn ensure_solid_backdrop(base0: u32) {
+    let key = 0x534F_4C44_0000_0000u64 | (base0 as u64);
+    let c565 = rgb888_to_565(base0);
+    let solid = rgb565_to_888(c565);
+    if BACKDROP_CACHE_KEY.load(Ordering::Relaxed) == key {
+        BACKDROP_SOLID_RGBA.store(solid, Ordering::Relaxed);
+        return;
+    }
+    let packed = (c565 as u32) | ((c565 as u32) << 16);
+    for word in BACKDROP_SLAB.iter() {
+        word.store(packed, Ordering::Relaxed);
+    }
+    BACKDROP_SOLID_RGBA.store(solid, Ordering::Relaxed);
+    BACKDROP_CACHE_KEY.store(key, Ordering::Relaxed);
+    BACKDROP_GENERATION.fetch_add(1, Ordering::Relaxed);
+}
+
 pub fn capture_and_blur_quarter_backdrop<S: PixelSurface + ?Sized>(
     surf: &S,
     pal: &ThemePalette,
@@ -1104,6 +1133,18 @@ pub fn capture_and_blur_quarter_backdrop<S: PixelSurface + ?Sized>(
     }
     let (sky_top, sky_bot, orb_col) = pal.ambient_header_stops_animated(hour, anim_phase_permille);
     let can_read_full = surf.read_pixel(4, 16).is_some();
+    let full_screen = qy_bands.len() == 1 && qy_bands[0] == (0, BACKDROP_H);
+    let phase_bucket = (anim_phase_permille / 64) as u64;
+    let key = ((pal.base0 as u64) & 0xFFFF_FFFF)
+        ^ ((sky_top as u64) << 32)
+        ^ ((orb_col as u64).rotate_left(17))
+        ^ ((hour as u64) << 52)
+        ^ (phase_bucket << 57)
+        ^ (if can_read_full { 1u64 << 63 } else { 0 });
+    if full_screen && key != 0 && BACKDROP_CACHE_KEY.load(Ordering::Relaxed) == key {
+        return;
+    }
+    BACKDROP_SOLID_RGBA.store(0, Ordering::Relaxed);
 
     for &(qy0, qy1) in qy_bands.iter() {
         let y_start = qy0.min(BACKDROP_H);
@@ -1212,6 +1253,9 @@ pub fn capture_and_blur_quarter_backdrop<S: PixelSurface + ?Sized>(
             cur_row.copy_from_slice(&next_row);
         }
     }
+    if full_screen && key != 0 {
+        BACKDROP_CACHE_KEY.store(key, Ordering::Relaxed);
+    }
     BACKDROP_GENERATION.fetch_add(1, Ordering::Relaxed);
 }
 
@@ -1240,24 +1284,59 @@ pub fn draw_glass_chrome_band<S: PixelSurface + ?Sized>(
     refract_dx: i32,
     refract_dy: i32,
 ) {
-    if w == 0 || h == 0 || x >= surf.width() || y >= surf.height() {
+    let clip = surf.clip_rect();
+    if w == 0
+        || h == 0
+        || x >= surf.width()
+        || y >= surf.height()
+        || !clip_overlaps(clip, x, y, w, h)
+    {
         return;
     }
     let span = w.min(surf.width() - x).min(HANOIP_WIDTH);
-    let end_y = (y + h).min(surf.height());
-    let mut row_buf = [0u32; HANOIP_WIDTH];
+    let (vis0, vis1) = clip_y_range(clip, y, h.min(surf.height() - y));
+    if vis0 >= vis1 {
+        return;
+    }
+    let end_y = y + vis1;
+    let mut py = y + vis0;
+    let abs_top = y;
+    let abs_last = y + h.min(surf.height() - y);
     let spec_tint = mix_rgb(0xFFFF_FFFF, mat.base_tint, mat.specular_alpha as u32);
+    let solid_bd = BACKDROP_SOLID_RGBA.load(Ordering::Relaxed);
+    if solid_bd != 0 {
+        let glass = mix_rgb(mat.base_tint, solid_bd, mat.tint_alpha as u32);
+        let spec_edge = mix_rgb(spec_tint, glass, 175);
+        let has_top = specular_top && py == abs_top;
+        if has_top {
+            surf.fill_rect(x, abs_top, span, 1, spec_edge);
+            py += 1;
+        }
+        let has_bot = specular_bottom && end_y == abs_last && abs_last > py;
+        let bulk_end = if has_bot { abs_last - 1 } else { end_y };
+        if bulk_end > py {
+            surf.fill_rect(x, py, span, bulk_end - py, glass);
+        }
+        if has_bot {
+            surf.fill_rect(x, abs_last - 1, span, 1, spec_edge);
+        }
+        return;
+    }
+
+    let mut row_buf = [0u32; HANOIP_WIDTH];
     let ox_q = (refract_dx / 4) as isize;
     let oy_q = (refract_dy / 4) as isize;
 
-    let mut py = y;
     while py < end_y {
-        let is_top = specular_top && py == y;
-        let is_bot = specular_bottom && py + 1 == end_y;
+        let is_top = specular_top && py == abs_top;
+        let is_bot = specular_bottom && py + 1 == abs_last;
         let strip_h = if is_top || is_bot { 1 } else { 2.min(end_y - py) };
         let qy = ((py as isize / 4 + oy_q).clamp(0, (BACKDROP_H - 1) as isize)) as usize;
 
-        for dx in 0..span {
+        let mut dx = 0usize;
+        while dx < span {
+            let align_rem = 4 - ((x + dx) & 3);
+            let run = (dx + align_rem).min(span);
             let qx = (((x + dx) as isize / 4 + ox_q).clamp(0, (BACKDROP_W - 1) as isize)) as usize;
             let bg = load_bd_px(qx, qy);
             let glass = mix_rgb(mat.base_tint, bg, mat.tint_alpha as u32);
@@ -1266,7 +1345,8 @@ pub fn draw_glass_chrome_band<S: PixelSurface + ?Sized>(
             } else {
                 glass
             };
-            row_buf[dx] = px_c;
+            row_buf[dx..run].fill(px_c);
+            dx = run;
         }
         for off in 0..strip_h {
             surf.blit_row(x, py + off, &row_buf[..span]);
@@ -1291,7 +1371,13 @@ pub fn draw_liquid_glass_rect<S: PixelSurface + ?Sized>(
     velocity_mag: u32,
     shadow_parent_bg: u32,
 ) {
-    if w < 8 || h < 8 || x >= surf.width() || y >= surf.height() {
+    let clip = surf.clip_rect();
+    if w < 8
+        || h < 8
+        || x >= surf.width()
+        || y >= surf.height()
+        || !clip_overlaps(clip, x, y, w, h.saturating_add(4))
+    {
         return;
     }
     let span_max = w.min(surf.width() - x).min(HANOIP_WIDTH);
@@ -1303,19 +1389,88 @@ pub fn draw_liquid_glass_rect<S: PixelSurface + ?Sized>(
         let sx = x + 3;
         let sy = y + h + si;
         let sw = span_max.saturating_sub(6 + si * 2);
-        if sw > 8 && sy < surf.height() {
+        if sw > 8 && sy < surf.height() && clip_overlaps(clip, sx + si, sy, sw, 1) {
             let sc = mix_rgb(0xFF00_0000, shadow_parent_bg, sa as u32);
             surf.fill_rect(sx + si, sy, sw, 1, sc);
         }
     }
 
     // 2. Interior frosted composition + top-edge specular stroke (`blur * (1-a) + tint * a`)
-    let mut row_buf = [0u32; HANOIP_WIDTH];
+    let max_h = h.min(surf.height() - y);
+    let (vis0, vis1) = clip_y_range(clip, y, max_h);
     let spec_boost = ((velocity_mag / 60).min(80) as u32).saturating_add(mat.specular_alpha as u32).min(240);
+    let solid_bd = BACKDROP_SOLID_RGBA.load(Ordering::Relaxed);
+    if solid_bd != 0 {
+        let base_c = mix_rgb(mat.base_tint, solid_bd, mat.tint_alpha as u32);
+        let mut row = vis0;
+        while row < vis1 {
+            let in_top_cap = row < r;
+            let in_bot_cap = row + r >= h;
+            let has_sheen_row = row < 16;
+            let is_top_edge = row <= 1;
+            if !in_top_cap && !in_bot_cap && !has_sheen_row && !is_top_edge {
+                // Bulk rectangular interior: fill all flat interior rows in one `fill_rect` call.
+                let flat_end = vis1.min(h.saturating_sub(r));
+                if flat_end > row {
+                    surf.fill_rect(x, y + row, span_max, flat_end - row, base_c);
+                    row = flat_end;
+                    continue;
+                }
+            }
+            let inset = if in_top_cap {
+                let cy = r - row - 1;
+                let mut dx = r;
+                while dx > 0 && (dx - 1) * (dx - 1) + cy * cy > r2 {
+                    dx -= 1;
+                }
+                r - dx
+            } else if in_bot_cap {
+                let cy = row - (h - r);
+                let mut dx = r;
+                while dx > 0 && (dx - 1) * (dx - 1) + cy * cy > r2 {
+                    dx -= 1;
+                }
+                r - dx
+            } else {
+                0
+            };
+            let sx = x + inset;
+            let rw = span_max.saturating_sub(inset * 2);
+            if rw > 0 {
+                if !is_top_edge && !has_sheen_row {
+                    surf.fill_rect(sx, y + row, rw, 1, base_c);
+                } else {
+                    let mut row_buf = [base_c; HANOIP_WIDTH];
+                    let sheen_cols = if is_top_edge {
+                        rw
+                    } else {
+                        (48usize.saturating_sub(row * 3) * 4).min(rw)
+                    };
+                    for col in 0..sheen_cols {
+                        let diag = (row * 3 + col / 4).min(240);
+                        if is_top_edge || col <= 1 || diag < 48 {
+                            let s_alpha = spec_boost.saturating_sub(diag as u32).min(180);
+                            if s_alpha > 0 {
+                                row_buf[col] = mix_rgb(0xFFFF_FFFF, base_c, s_alpha / 2);
+                            }
+                        }
+                    }
+                    surf.blit_row(sx, y + row, &row_buf[..rw]);
+                }
+            }
+            row += 1;
+        }
+        if clip.is_none() || vis0 <= r || vis1 + r >= h {
+            super::components::draw_rounded_ring(surf, x, y, span_max, h, r, 1, mat.edge_stroke);
+        }
+        return;
+    }
+
+    let mut row_buf = [0u32; HANOIP_WIDTH];
     let ox_q = (refract_dx / 4) as isize;
     let oy_q = (refract_dy / 4) as isize;
 
-    for row in 0..h {
+    for row in vis0..vis1 {
         let inset = if row < r {
             let cy = r - row - 1;
             let mut dx = r;
@@ -1335,16 +1490,13 @@ pub fn draw_liquid_glass_rect<S: PixelSurface + ?Sized>(
         };
         let sx = x + inset;
         let rw = span_max.saturating_sub(inset * 2);
-        if rw == 0 || y + row >= surf.height() {
+        if rw == 0 {
             continue;
         }
         let qy = (((y + row) as isize / 4 + oy_q).clamp(0, (BACKDROP_H - 1) as isize)) as usize;
         let is_top_edge = row <= 1;
         let has_sheen_row = row < 16;
         let mut col = 0usize;
-        if !has_sheen_row && (col >= 16 || rw <= 16) {
-            // Fast 4px quarter-backdrop span fill inside flat card interior
-        }
         while col < rw {
             let px_x = sx + col;
             let qx = ((px_x as isize / 4 + ox_q).clamp(0, (BACKDROP_W - 1) as isize)) as usize;
@@ -1364,22 +1516,29 @@ pub fn draw_liquid_glass_rect<S: PixelSurface + ?Sized>(
                 let align_rem = 4 - (px_x & 3);
                 (col + align_rem).min(rw)
             };
-            while col < block_end {
-                let mut c = base_c;
-                let diag = (row * 3 + col / 4).min(240);
-                if is_top_edge || col <= 1 || diag < 48 {
-                    let s_alpha = spec_boost.saturating_sub(diag as u32).min(180);
-                    if s_alpha > 0 {
-                        c = mix_rgb(0xFFFF_FFFF, c, s_alpha / 2);
+            if !is_top_edge && col > 1 && (row * 3 + col / 4) >= 48 {
+                row_buf[col..block_end].fill(base_c);
+                col = block_end;
+            } else {
+                while col < block_end {
+                    let mut c = base_c;
+                    let diag = (row * 3 + col / 4).min(240);
+                    if is_top_edge || col <= 1 || diag < 48 {
+                        let s_alpha = spec_boost.saturating_sub(diag as u32).min(180);
+                        if s_alpha > 0 {
+                            c = mix_rgb(0xFFFF_FFFF, c, s_alpha / 2);
+                        }
                     }
+                    row_buf[col] = c;
+                    col += 1;
                 }
-                row_buf[col] = c;
-                col += 1;
             }
         }
         surf.blit_row(sx, y + row, &row_buf[..rw]);
     }
-    super::components::draw_rounded_ring(surf, x, y, span_max, h, r, 1, mat.edge_stroke);
+    if clip.is_none() || vis0 <= r || vis1 + r >= h {
+        super::components::draw_rounded_ring(surf, x, y, span_max, h, r, 1, mat.edge_stroke);
+    }
 }
 
 /// Spring-overshoot animated capsule toggle switch (`knob_permille` may overshoot `<0` or `>1000`).

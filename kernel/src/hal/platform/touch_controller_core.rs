@@ -167,6 +167,37 @@ pub fn clamp_touch_to_panel(x: u32, y: u32) -> (u32, u32) {
     (cx, cy)
 }
 
+pub const MAX_TOUCH_CONTACTS: usize = 10;
+
+/// Map 12-bit TDDI raw axis value (`0..=2047`) cleanly across full `[0, max_coord]` bounds
+/// with nearest-integer rounding so all 4 panel corners (`(0,0)` to `(1079, 2459)`) are reachable.
+#[inline]
+pub const fn compute_panel_coord_12bit(raw: u32, max_coord: u32) -> u32 {
+    let clamped = if raw > 2047 { 2047 } else { raw };
+    (clamped.saturating_mul(max_coord).saturating_add(1023)) / 2047
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TouchContactSlot {
+    pub id: u8,
+    pub active: bool,
+    pub x: u32,
+    pub y: u32,
+    pub pressure: u32,
+}
+
+impl TouchContactSlot {
+    pub const fn empty(id: u8) -> Self {
+        Self {
+            id,
+            active: false,
+            x: 0,
+            y: 0,
+            pressure: 0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KernelTouchAction {
     Down,

@@ -10,14 +10,36 @@ pub(super) fn process_service_and_media_actions(
     current_second: u64,
     hw_initialized: bool,
     last_applied_brightness_pct: &mut u8,
+    last_bl_hw_write_ms: &mut u64,
     prev_pmic_batt_sec: &mut u64,
     refresh_wireless_snap: &mut bool,
 ) {
-        // Apply hardware display brightness immediately whenever slider/settings change
+        // Apply synchronous display brightness cleanly (`16ms` ~60Hz during active drag; immediate on click/release)
         let desired_bl = ui_state.settings.brightness_percent();
         if desired_bl != *last_applied_brightness_pct {
-            let _ = super::super::display_panel::apply_display_brightness(desired_bl);
-            *last_applied_brightness_pct = desired_bl;
+            let drag_due = loop_mono_ms.saturating_sub(*last_bl_hw_write_ms) >= 16;
+            if !ui_state.pointer_down || drag_due {
+                let c0 = super::read_cntpct_safe();
+                let _ = super::super::display_panel::apply_display_brightness(desired_bl);
+                let c1 = super::read_cntpct_safe();
+                let freq = super::read_cntfrq_safe().max(1);
+                let dur_us = c1.wrapping_sub(c0).saturating_mul(1_000_000) / freq;
+                super::super::ramoops::PROC_COUNTERS
+                    .last_bl_write_us
+                    .store(dur_us.min(u32::MAX as u64) as u32, core::sync::atomic::Ordering::Relaxed);
+                super::super::ramoops::PROC_COUNTERS
+                    .bl_write_count
+                    .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                *last_applied_brightness_pct = desired_bl;
+                *last_bl_hw_write_ms = loop_mono_ms;
+            }
+        }
+
+        if ui_state.pending_refresh_rate_sync {
+            ui_state.pending_refresh_rate_sync = false;
+            let hw_hz = super::super::display_panel::display_panel_report().detected_hw_hz;
+            let eff_hz = ui_state.settings.refresh_rate().effective_hz(hw_hz);
+            let _ = super::super::display_panel::apply_display_refresh_rate(eff_hz);
             ui_state.full_dirty = true;
         }
 
@@ -51,13 +73,19 @@ pub(super) fn process_service_and_media_actions(
         }
         if ui_state.pending_battery_refresh || (hw_initialized && current_second != *prev_pmic_batt_sec) {
             *prev_pmic_batt_sec = current_second;
+            let forced_batt_req = ui_state.pending_battery_refresh;
             ui_state.pending_battery_refresh = false;
             let _ = crate::services::battery::refresh_from_hardware();
             let _ = crate::services::location::refresh_from_hardware();
             let _ = crate::services::net::refresh_from_hardware();
-            let _ = crate::services::telephony::refresh_from_hardware();
+            let _ = crate::services::telephony::refresh_from_hardware_at(loop_mono_ms);
             let _ = crate::services::messaging::refresh_from_hardware();
-            ui_state.full_dirty = true;
+            if super::super::audio_hanoip::poll_jack_detect_changed() {
+                ui_state.pending_audio_policy_sync = true;
+            }
+            if forced_batt_req {
+                ui_state.full_dirty = true;
+            }
         }
         if ui_state.pending_location_probe {
             ui_state.pending_location_probe = false;
@@ -402,5 +430,28 @@ pub(super) fn process_pending_screenshot_capture(
                 }
             }
             ui_state.full_dirty = true;
+        }
+        if ui_state.screen == crate::ui::shell::ShellScreen::Screenshots {
+            let sel_opt = ui_state
+                .screenshots
+                .selected_id
+                .and_then(|id| ui_state.screenshots.find(id))
+                .or_else(|| ui_state.screenshots.entries.iter().rev().find(|e| e.active));
+            if let Some(sel) = sel_opt.copied() {
+                static LAST_HYDRATE_ID: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+                static LAST_HYDRATE_CRC: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+                let prev_id = LAST_HYDRATE_ID.load(core::sync::atomic::Ordering::Relaxed);
+                let prev_crc = LAST_HYDRATE_CRC.load(core::sync::atomic::Ordering::Relaxed);
+                if sel.persisted
+                    && !crate::ui::screenshot::preview_cache_matches(sel.id, sel.crc32c)
+                    && (prev_id != sel.id || prev_crc != sel.crc32c)
+                {
+                    LAST_HYDRATE_ID.store(sel.id, core::sync::atomic::Ordering::Relaxed);
+                    LAST_HYDRATE_CRC.store(sel.crc32c, core::sync::atomic::Ordering::Relaxed);
+                    if crate::services::screenshot::hydrate_preview_from_indfs(&sel) {
+                        ui_state.full_dirty = true;
+                    }
+                }
+            }
         }
 }

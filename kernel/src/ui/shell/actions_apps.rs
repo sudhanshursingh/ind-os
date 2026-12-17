@@ -519,6 +519,7 @@ pub(super) fn handle_apps_action(ui: &mut IndosShellState, action: UiAction) {
                 }
             }
             if ui.screenshots.delete_entry(id).is_ok() {
+                crate::ui::screenshot::invalidate_preview_cache_if_id(id);
                 if del_name.is_some() {
                     ui.pending_screenshot_delete_name = del_name;
                 }

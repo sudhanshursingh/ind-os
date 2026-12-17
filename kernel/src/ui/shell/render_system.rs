@@ -140,12 +140,12 @@ pub(super) fn render_about<S: PixelSurface + ?Sized>(
     let mut ubuf = [0u8; 8];
     draw_about_kv_row(surf, 1096, "System Uptime", format_mmss(snap.uptime_sec, &mut ubuf), pal.accent, pal.base1, false, pal);
 
-    // 3. Storage, Persistence & Wireless Readiness (`y = 1204..1600`)
-    draw_elevated_card(surf, SCREEN_MARGIN_X, 1204, CONTENT_W, 396, RADIUS_L, pal.base1, false, false, pal);
-    draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1226, "Storage, Integrity & Wireless", pal.text0, pal.base1, sc);
+    // 3. Storage, Persistence, Wireless & Cellular Identity (`y = 1204..1612`)
+    draw_elevated_card(surf, SCREEN_MARGIN_X, 1204, CONTENT_W, 408, RADIUS_L, pal.base1, false, false, pal);
+    draw_string_aa(surf, SCREEN_MARGIN_X + 28, 1222, "Storage, Integrity & Wireless", pal.text0, pal.base1, sc);
     draw_about_kv_row(
         surf,
-        1286,
+        1280,
         "IndFS Persistence",
         ui.settings.persistence_posture().detail_label(),
         if snap.ufs_rw_persistent { pal.ok } else { pal.saffron },
@@ -155,10 +155,10 @@ pub(super) fn render_about<S: PixelSurface + ?Sized>(
     );
     let mut cbuf = [0u8; 19];
     let c_hex = format_hex64_buf(ui.settings.checksum(), &mut cbuf);
-    draw_about_kv_row(surf, 1360, "Settings Checksum", c_hex, if ui.settings.verify_integrity() { pal.ok } else { pal.alert }, pal.base1, true, pal);
+    draw_about_kv_row(surf, 1344, "Settings Checksum", c_hex, if ui.settings.verify_integrity() { pal.ok } else { pal.alert }, pal.base1, true, pal);
     draw_about_kv_row(
         surf,
-        1434,
+        1408,
         "Wi-Fi",
         snap.wifi_status_label,
         if snap.wifi_driver_ready { pal.ok } else { pal.text1 },
@@ -168,10 +168,26 @@ pub(super) fn render_about<S: PixelSurface + ?Sized>(
     );
     draw_about_kv_row(
         surf,
-        1508,
+        1472,
         "Bluetooth",
         snap.bt_status_label,
         if snap.bt_driver_ready { pal.ok } else { pal.text1 },
+        pal.base1,
+        true,
+        pal,
+    );
+    let imei_val = if snap.modem_imei_len > 0 {
+        core::str::from_utf8(&snap.modem_imei[..(snap.modem_imei_len as usize).min(snap.modem_imei.len())])
+            .unwrap_or("IMEI Unavailable")
+    } else {
+        snap.modem_status_label
+    };
+    draw_about_kv_row(
+        surf,
+        1536,
+        "Modem / IMEI",
+        imei_val,
+        if snap.modem_imei_len > 0 || snap.modem_voice_online { pal.ok } else { pal.text1 },
         pal.base1,
         false,
         pal,
@@ -595,6 +611,62 @@ pub(super) fn render_lock_screen<S: PixelSurface + ?Sized>(
             pal,
         );
     }
+
+    // M9 Live Boot & Touch Checkpoint Telemetry Strip (`y = 2104..2178`)
+    draw_elevated_card(surf, SCREEN_MARGIN_X, 2104, CONTENT_W, 74, RADIUS_M, pal.base1, false, false, pal);
+    {
+        let el0_lbl = match snap.m9_el0_stage {
+            1 => "RUN",
+            2 => "OK",
+            3 => "NOGIC",
+            _ => "PEND",
+        };
+        let mut l1 = [0u8; 72];
+        let mut f1 = FixedDiagBuf::new(&mut l1);
+        f1.push_str("M9 HB:");
+        f1.push_u64(snap.m9_loop_hb);
+        f1.push_str(" SMP:");
+        f1.push_u64(snap.m9_smp_online as u64);
+        f1.push_byte(b'/');
+        f1.push_u64(snap.m9_smp_discovered as u64);
+        f1.push_str(" EL0:");
+        f1.push_str(el0_lbl);
+        f1.push_str(" TP:");
+        f1.push_str(snap.m9_tp_tag);
+        f1.push_str(" SCLK:");
+        f1.push_u64(snap.sclk_khz as u64);
+        draw_mono_string(
+            surf,
+            SCREEN_MARGIN_X + 20,
+            2116,
+            f1.finish(),
+            if snap.touch_ap_ready { pal.ok } else { pal.saffron },
+            2,
+        );
+
+        let irq_lbl = if snap.m9_irq240_masked {
+            "MASK"
+        } else if snap.m9_irq240_on {
+            "ON"
+        } else {
+            "OFF"
+        };
+        let mut l2 = [0u8; 72];
+        let mut f2 = FixedDiagBuf::new(&mut l2);
+        f2.push_str("IRQ240:");
+        f2.push_str(irq_lbl);
+        f2.push_byte(b'/');
+        f2.push_u64(snap.m9_irq240_cnt as u64);
+        f2.push_str(" REC:");
+        f2.push_u64(snap.m9_bus_recov as u64);
+        f2.push_str(" PKT:");
+        f2.push_u64(snap.pkt_ok as u64);
+        f2.push_byte(b'/');
+        f2.push_u64(snap.pkt_err as u64);
+        f2.push_str(" UX:");
+        f2.push_u64(snap.m9_ux_pushes as u64);
+        draw_mono_string(surf, SCREEN_MARGIN_X + 20, 2146, f2.finish(), pal.text1, 2);
+    }
 }
 
 pub(super) fn render_power_options<S: PixelSurface + ?Sized>(
@@ -817,20 +889,28 @@ pub(super) fn render_display_test<S: PixelSurface + ?Sized>(
     let top_y = crate::ui::tokens::MAIN_CANVAS_Y;
     let bot_y = crate::ui::tokens::NAV_BAR_Y;
     let canvas_h = bot_y.saturating_sub(top_y);
+    let clip = surf.clip_rect();
+    let (vis0, vis1) = crate::ui::components::clip_y_range(clip, top_y, canvas_h);
 
     match pat {
         0 => {
-            surf.fill_rect(0, top_y, sw, canvas_h, 0xFF06_0911);
+            surf.fill_rect(0, top_y + vis0, sw, vis1.saturating_sub(vis0), 0xFF06_0911);
             // Major & minor calibration grid (`x = 0..1080`, `y = 104..2332`)
             for gx in (90..sw).step_by(90) {
-                surf.fill_rect(gx, top_y, 1, canvas_h, 0xFF1A_263E);
+                if crate::ui::components::clip_overlaps(clip, gx, top_y, 1, canvas_h) {
+                    surf.fill_rect(gx, top_y + vis0, 1, vis1.saturating_sub(vis0), 0xFF1A_263E);
+                }
             }
             for gy in (top_y..bot_y).step_by(120) {
-                surf.fill_rect(0, gy, sw, 1, 0xFF1A_263E);
+                if crate::ui::components::clip_overlaps(clip, 0, gy, sw, 1) {
+                    surf.fill_rect(0, gy, sw, 1, 0xFF1A_263E);
+                }
             }
         }
         1 => {
-            draw_brand_spectrum_bar(surf, 0, top_y, sw, 36);
+            if crate::ui::components::clip_overlaps(clip, 0, top_y, sw, 36) {
+                draw_brand_spectrum_bar(surf, 0, top_y, sw, 36);
+            }
             let bars = [
                 0xFFFF_FFFF, 0xFFFB_BF24, 0xFF22_D3EE, 0xFF10_B981,
                 0xFFD9_46EF, 0xFFF4_3F5E, 0xFF25_63EB, 0xFF00_0000,
@@ -839,7 +919,9 @@ pub(super) fn render_display_test<S: PixelSurface + ?Sized>(
             for (i, &c) in bars.iter().enumerate() {
                 let x = i * bw;
                 let w = if i + 1 == bars.len() { sw - x } else { bw };
-                surf.fill_rect(x, top_y + 36, w, canvas_h.saturating_sub(36), c);
+                if crate::ui::components::clip_overlaps(clip, x, top_y + 36, w, canvas_h.saturating_sub(36)) {
+                    surf.fill_rect(x, top_y + 36, w, canvas_h.saturating_sub(36), c);
+                }
             }
         }
         2 => {
@@ -849,29 +931,37 @@ pub(super) fn render_display_test<S: PixelSurface + ?Sized>(
                 let v = ((b * 255) / (bands - 1)) as u32;
                 let y = top_y + b * bh;
                 let h = if b + 1 == bands { bot_y - y } else { bh };
-                surf.fill_rect(0, y, sw, h, 0xFF00_0000 | (v << 16) | (v << 8) | v);
+                if crate::ui::components::clip_overlaps(clip, 0, y, sw, h) {
+                    surf.fill_rect(0, y, sw, h, 0xFF00_0000 | (v << 16) | (v << 8) | v);
+                }
             }
         }
         _ => {
             let cell = 60usize;
-            for y in (top_y..bot_y).step_by(cell) {
+            let row0 = (vis0 / cell) * cell;
+            let mut y = top_y + row0;
+            while y < top_y + vis1 {
                 let row = (y - top_y) / cell;
                 let h = cell.min(bot_y - y);
                 for x in (0..sw).step_by(cell) {
                     let col = x / cell;
                     let w = cell.min(sw - x);
-                    let c = if (row + col) % 2 == 0 { 0xFF10_1829 } else { 0xFFD9_E2F2 };
-                    surf.fill_rect(x, y, w, h, c);
+                    if crate::ui::components::clip_overlaps(clip, x, y, w, h) {
+                        let c = if (row + col) % 2 == 0 { 0xFF10_1829 } else { 0xFFD9_E2F2 };
+                        surf.fill_rect(x, y, w, h, c);
+                    }
                 }
+                y += cell;
             }
         }
     }
 
-    // Readability telemetry panel centered clear of grid crosshairs (`y = 320..1080`)
+    // Readability telemetry panel centered clear of grid crosshairs (`y = 260..952`)
     let box_x = SCREEN_MARGIN_X + 20;
     let box_w = CONTENT_W - 40;
     let box_y = 260usize;
     let box_h = 692usize;
+    if crate::ui::components::clip_overlaps(clip, box_x, box_y, box_w, box_h) {
     draw_elevated_card(surf, box_x, box_y, box_w, box_h, RADIUS_L, pal.base1, false, false, pal);
 
     let pat_lbl = match pat {
@@ -899,6 +989,14 @@ pub(super) fn render_display_test<S: PixelSurface + ?Sized>(
     };
 
     fmt_line("PANEL / DSI :", snap.dsi_mode, if snap.display_verified { pal.ok } else { pal.warn });
+    let mut rfb = [0u8; 40];
+    let eff_hz = ui.settings.refresh_rate().effective_hz(snap.display_hw_hz) as usize;
+    let rf_str = if snap.display_hw_hz != 0 {
+        format_count_label("MDSS ", snap.display_hw_hz as usize, " Hz / UI OK", &mut rfb)
+    } else {
+        format_count_label("UI ", eff_hz, " Hz (Host)", &mut rfb)
+    };
+    fmt_line("REFRESH HZ  :", rf_str, pal.cyan);
 
     let mut fb_b = [0u8; 10];
     let fb_s = format_hex32_buf(snap.disp_active_fb as u64, &mut fb_b);
@@ -907,34 +1005,16 @@ pub(super) fn render_display_test<S: PixelSurface + ?Sized>(
     fmt_line("COMPOSITOR  :", mode_tag, if snap.disp_shadow_active { pal.ok } else { pal.warn });
 
     let mut vb = [0u8; 40];
-    let v_w = snap.disp_vig0_out & 0xFFFF;
-    let v_h = snap.disp_vig0_out >> 16;
-    let vig_str = if snap.disp_vig0_out != 0 {
-        format_hw_res_pair(v_w, v_h, &mut vb)
-    } else {
-        "INACTIVE (0x0)"
-    };
-    fmt_line("VIG0 OUT    :", vig_str, pal.text0);
+    let vig_str = format_dual_pipe_res(snap.disp_vig0_out, snap.disp_vig1_out, "INACTIVE (0x0)", &mut vb);
+    fmt_line("VIG0/1 OUT  :", vig_str, pal.text0);
 
     let mut db = [0u8; 40];
-    let d_w = snap.disp_dma0_out & 0xFFFF;
-    let d_h = snap.disp_dma0_out >> 16;
-    let dma_str = if snap.disp_dma0_out != 0 {
-        format_hw_res_pair(d_w, d_h, &mut db)
-    } else {
-        "INACTIVE (0x0)"
-    };
-    fmt_line("DMA0 OUT    :", dma_str, pal.text0);
+    let dma_str = format_dual_pipe_res(snap.disp_dma0_out, snap.disp_dma1_out, "INACTIVE (0x0)", &mut db);
+    fmt_line("DMA0/1 OUT  :", dma_str, pal.text0);
 
     let mut lb = [0u8; 40];
-    let l_w = snap.disp_lm0_out & 0xFFFF;
-    let l_h = snap.disp_lm0_out >> 16;
-    let lm_str = if snap.disp_lm0_out != 0 {
-        format_hw_res_pair(l_w, l_h, &mut lb)
-    } else {
-        "UNPROBED"
-    };
-    fmt_line("LM0 MIXER   :", lm_str, pal.text0);
+    let lm_str = format_dual_pipe_res(snap.disp_lm0_out, snap.disp_lm1_out, "UNPROBED", &mut lb);
+    fmt_line("LM0/1 MIXER :", lm_str, pal.text0);
 
     let mut sb = [0u8; 40];
     let st_s = format_count_label("", snap.disp_stride_bytes as usize, " B/row (RGBX8888)", &mut sb);
@@ -947,12 +1027,161 @@ pub(super) fn render_display_test<S: PixelSurface + ?Sized>(
     let mut mb = [0u8; 40];
     let ram_s = format_count_label("", (snap.free_ram_kib / 1024) as usize, " MiB free DMA", &mut mb);
     fmt_line("FREE RAM    :", ram_s, pal.text1);
+    }
+
+    // Telemetry Card 2 (`y = 974..1394`): Boot M1..M8, 120Hz Pacing & End-to-End Touch Pipeline
+    let b2_x = box_x;
+    let b2_w = box_w;
+    let b2_y = 974usize;
+    let b2_h = 420usize;
+    if crate::ui::components::clip_overlaps(clip, b2_x, b2_y, b2_w, b2_h) {
+        use super::render_diagnostics::FixedDiagBuf;
+        draw_elevated_card(surf, b2_x, b2_y, b2_w, b2_h, RADIUS_L, pal.base1, false, false, pal);
+        let mut ry = b2_y + 24;
+        let mut line_row = |lbl: &str, val: &str, col: u32| {
+            draw_mono_string(surf, b2_x + 28, ry, lbl, pal.text1, 2);
+            draw_mono_string(surf, b2_x + 248, ry, val, col, 2);
+            ry += 46;
+        };
+
+        let mut b1 = [0u8; 64];
+        {
+            let mut db = FixedDiagBuf::new(&mut b1);
+            db.push_str("M1:");
+            db.push_u64(snap.boot_m1_handoff_ms as u64);
+            db.push_str(" M2:");
+            db.push_u64(snap.boot_m2_disp_ctrl_ms as u64);
+            db.push_str(" M3:");
+            db.push_u64(snap.boot_m3_panel_bl_ms as u64);
+            db.push_str(" M4:");
+            db.push_u64(snap.boot_m4_fb_map_ms as u64);
+            db.push_str("ms");
+            line_row("BOOT 1-4  :", db.finish(), pal.cyan);
+        }
+
+        let mut b2 = [0u8; 64];
+        {
+            let mut db = FixedDiagBuf::new(&mut b2);
+            db.push_str("M5:");
+            db.push_u64(snap.boot_m5_splash_own_ms as u64);
+            db.push_str(" M6:");
+            db.push_u64(snap.boot_m6_first_frame_ms as u64);
+            db.push_str(" M7:");
+            db.push_u64(snap.boot_m7_dbl_buf_ms as u64);
+            db.push_str(" M8:");
+            db.push_u64(snap.boot_m8_scanout_ms as u64);
+            db.push_str("ms");
+            line_row("BOOT 5-8  :", db.finish(), if snap.boot_m8_scanout_ms <= 1000 { pal.ok } else { pal.saffron });
+        }
+
+        let mut b3 = [0u8; 64];
+        {
+            let mut db = FixedDiagBuf::new(&mut b3);
+            db.push_str("TP:");
+            db.push_u64(snap.boot_touch_init_ms as u64);
+            db.push_str(" FS:");
+            db.push_u64(snap.boot_persist_ms as u64);
+            db.push_str(" BL:");
+            db.push_u64(snap.boot_bl_pct as u64);
+            db.push_str(if snap.boot_theme_dark { "% Dk " } else { "% Lt " });
+            db.push_str(if snap.boot_shadow_is_cached { "RAM" } else { "NC" });
+            line_row("BOOT CFG  :", db.finish(), if snap.boot_shadow_is_cached { pal.ok } else { pal.warn });
+        }
+
+        let mut b4 = [0u8; 64];
+        {
+            let mut db = FixedDiagBuf::new(&mut b4);
+            db.push_str("Req:");
+            db.push_u64(snap.perf_target_hz as u64);
+            db.push_str(" HW:");
+            db.push_u64(snap.perf_panel_hw_hz as u64);
+            db.push_str(" V:");
+            db.push_u64(snap.perf_vsync_period_us as u64);
+            db.push_str("us FPS:");
+            db.push_u64(snap.perf_render_fps as u64);
+            line_row("SCANOUT   :", db.finish(), pal.cyan);
+        }
+
+        let mut b5 = [0u8; 64];
+        {
+            let mut db = FixedDiagBuf::new(&mut b5);
+            db.push_str("Miss:");
+            db.push_u64(snap.perf_missed_frames as u64);
+            db.push_str(" [");
+            db.push_u64(snap.perf_pacing_buckets[0] as u64);
+            db.push_str("/");
+            db.push_u64(snap.perf_pacing_buckets[1] as u64);
+            db.push_str("/");
+            db.push_u64(snap.perf_pacing_buckets[2] as u64);
+            db.push_str("/");
+            db.push_u64(snap.perf_pacing_buckets[3] as u64);
+            db.push_str(if snap.perf_dfps_switched { "] SW" } else { "] NO" });
+            line_row("PACING    :", db.finish(), pal.text0);
+        }
+
+        let mut b6 = [0u8; 64];
+        {
+            let mut db = FixedDiagBuf::new(&mut b6);
+            db.push_str("IRQ:");
+            db.push_u64(snap.perf_touch_irq_hz as u64);
+            db.push_str(" Rep:");
+            db.push_u64(snap.perf_touch_report_hz as u64);
+            db.push_str(" UI:");
+            db.push_u64(snap.perf_touch_ui_hz as u64);
+            db.push_str(" C:");
+            db.push_u64(snap.perf_touch_cadence_us as u64);
+            db.push_str("us");
+            line_row("TOUCH HZ  :", db.finish(), if snap.perf_touch_report_hz >= 60 { pal.ok } else { pal.saffron });
+        }
+
+        let mut b7 = [0u8; 64];
+        {
+            let mut db = FixedDiagBuf::new(&mut b7);
+            db.push_str("SPI:");
+            db.push_u64(snap.perf_touch_spi_us as u64);
+            db.push_str("/");
+            db.push_u64(snap.perf_touch_max_spi_us as u64);
+            db.push_str("u Q:");
+            db.push_u64(snap.perf_touch_q_depth as u64);
+            db.push_str("/");
+            db.push_u64(snap.perf_touch_q_max as u64);
+            db.push_str(" D:");
+            db.push_u64(snap.perf_touch_q_drops as u64);
+            db.push_str(" C:");
+            db.push_u64(snap.perf_touch_coalesced as u64);
+            line_row("SPI & Q   :", db.finish(), pal.text0);
+        }
+
+        let mut b8 = [0u8; 64];
+        {
+            let mut db = FixedDiagBuf::new(&mut b8);
+            db.push_str("I2R:");
+            db.push_u64(snap.perf_touch_in_to_render_us as u64);
+            db.push_str("/");
+            db.push_u64(snap.perf_touch_max_in_to_render_us as u64);
+            db.push_str(" L:");
+            db.push_u64(snap.perf_loop_last_us as u64);
+            db.push_str(" ");
+            db.push_str(super::types::block_stage_label(snap.perf_longest_block_tag));
+            db.push_str(":");
+            db.push_u64(snap.perf_longest_block_us as u64);
+            line_row("LAT/BLK   :", db.finish(), pal.cyan);
+        }
+    }
 
     // Subtle badge hints at the 4 corners (`inset past R=103 bezel`)
-    draw_pill_badge(surf, 68, top_y + 16, 42, "TL (0,0)", pal.base1, pal.cyan, 2);
-    draw_pill_badge(surf, sw - 260, top_y + 16, 42, "TR (1079,0)", pal.base1, pal.cyan, 2);
-    draw_pill_badge(surf, 68, 2046, 42, "BL (0,2459)", pal.base1, pal.cyan, 2);
-    draw_pill_badge(surf, sw - 284, 2046, 42, "BR (1079,2459)", pal.base1, pal.cyan, 2);
+    if crate::ui::components::clip_overlaps(clip, 68, top_y + 16, 220, 42) {
+        draw_pill_badge(surf, 68, top_y + 16, 42, "TL (0,0)", pal.base1, pal.cyan, 2);
+    }
+    if crate::ui::components::clip_overlaps(clip, sw - 260, top_y + 16, 240, 42) {
+        draw_pill_badge(surf, sw - 260, top_y + 16, 42, "TR (1079,0)", pal.base1, pal.cyan, 2);
+    }
+    if crate::ui::components::clip_overlaps(clip, 68, bot_y - 58, 240, 42) {
+        draw_pill_badge(surf, 68, bot_y - 58, 42, "BL (0,2459)", pal.base1, pal.cyan, 2);
+    }
+    if crate::ui::components::clip_overlaps(clip, sw - 284, bot_y - 58, 260, 42) {
+        draw_pill_badge(surf, sw - 284, bot_y - 58, 42, "BR (1079,2459)", pal.base1, pal.cyan, 2);
+    }
 
     let cap = ui.captured_target_idx;
     let k_focus = if ui.pointer_k58 { Some(ui.focus_idx) } else { None };
@@ -962,15 +1191,17 @@ pub(super) fn render_display_test<S: PixelSurface + ?Sized>(
         {
             continue;
         }
-        draw_pill_button(
-            surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_M, t.label,
-            if t.action == UiAction::NextDisplayPattern {
-                ButtonRole::Primary
-            } else {
-                ButtonRole::Secondary
-            },
-            cap == Some(idx), k_focus == Some(idx), 3, pal,
-        );
+        if crate::ui::components::clip_overlaps(clip, t.x as usize, t.y as usize, t.w as usize, t.h as usize) {
+            draw_pill_button(
+                surf, t.x as usize, t.y as usize, t.w as usize, t.h as usize, RADIUS_M, t.label,
+                if t.action == UiAction::NextDisplayPattern {
+                    ButtonRole::Primary
+                } else {
+                    ButtonRole::Secondary
+                },
+                cap == Some(idx), k_focus == Some(idx), 3, pal,
+            );
+        }
     }
 }
 
@@ -984,58 +1215,90 @@ pub(super) fn render_display_calibration_overlay<S: PixelSurface + ?Sized>(
 ) {
     let sw = surf.width();
     let sh = surf.height();
+    let clip = surf.clip_rect();
     let edge_c = pal.cyan;
     let corner_c = pal.saffron;
     let mid_c = 0xFFFF_FFFF;
 
     // 1. Active boundary lines at the literal outermost physical pixel rows & columns
-    surf.fill_rect(0, 0, sw, 4, edge_c);
-    surf.fill_rect(0, sh - 4, sw, 4, edge_c);
-    surf.fill_rect(0, 0, 4, sh, edge_c);
-    surf.fill_rect(sw - 4, 0, 4, sh, edge_c);
+    if crate::ui::components::clip_overlaps(clip, 0, 0, sw, 4) {
+        surf.fill_rect(0, 0, sw, 4, edge_c);
+    }
+    if crate::ui::components::clip_overlaps(clip, 0, sh - 4, sw, 4) {
+        surf.fill_rect(0, sh - 4, sw, 4, edge_c);
+    }
+    if crate::ui::components::clip_overlaps(clip, 0, 0, 4, sh) {
+        surf.fill_rect(0, 0, 4, sh, edge_c);
+    }
+    if crate::ui::components::clip_overlaps(clip, sw - 4, 0, 4, sh) {
+        surf.fill_rect(sw - 4, 0, 4, sh, edge_c);
+    }
 
     // Chrome boundary markers (`y=104`, `y=2332`)
-    surf.fill_rect(0, crate::ui::tokens::MAIN_CANVAS_Y, sw, 2, pal.ok);
-    surf.fill_rect(0, crate::ui::tokens::NAV_BAR_Y, sw, 2, pal.ok);
+    if crate::ui::components::clip_overlaps(clip, 0, crate::ui::tokens::MAIN_CANVAS_Y, sw, 2) {
+        surf.fill_rect(0, crate::ui::tokens::MAIN_CANVAS_Y, sw, 2, pal.ok);
+    }
+    if crate::ui::components::clip_overlaps(clip, 0, crate::ui::tokens::NAV_BAR_Y, sw, 2) {
+        surf.fill_rect(0, crate::ui::tokens::NAV_BAR_Y, sw, 2, pal.ok);
+    }
 
     // 2. Full-width horizontal lines & full-height vertical lines
     for &hy in &[615usize, 1230, 1845] {
         let th = if hy == 1230 { 4 } else { 2 };
         let col = if hy == 1230 { corner_c } else { 0xFF38_BDF8 };
-        surf.fill_rect(0, hy.saturating_sub(th / 2), sw, th, col);
+        let y0 = hy.saturating_sub(th / 2);
+        if crate::ui::components::clip_overlaps(clip, 0, y0, sw, th) {
+            surf.fill_rect(0, y0, sw, th, col);
+        }
     }
     // Left/right quarter verticals run full `0..2460`; center line runs below top cutout zone (`>=53`)
-    surf.fill_rect(270, 0, 2, sh, 0xFF38_BDF8);
-    surf.fill_rect(810, 0, 2, sh, 0xFF38_BDF8);
-    surf.fill_rect(538, 0, 4, 10, corner_c);
-    surf.fill_rect(538, 54, 4, sh - 54, corner_c);
+    if crate::ui::components::clip_overlaps(clip, 270, 0, 2, sh) {
+        surf.fill_rect(270, 0, 2, sh, 0xFF38_BDF8);
+    }
+    if crate::ui::components::clip_overlaps(clip, 810, 0, 2, sh) {
+        surf.fill_rect(810, 0, 2, sh, 0xFF38_BDF8);
+    }
+    if crate::ui::components::clip_overlaps(clip, 538, 0, 4, 10) {
+        surf.fill_rect(538, 0, 4, 10, corner_c);
+    }
+    if crate::ui::components::clip_overlaps(clip, 538, 54, 4, sh - 54) {
+        surf.fill_rect(538, 54, 4, sh - 54, corner_c);
+    }
 
     // Camera cutout alignment ticks (`x=505..575, y=103` physical bezel check, below y=52 invariant)
-    surf.fill_rect(505, 101, 70, 3, pal.alert);
+    if crate::ui::components::clip_overlaps(clip, 505, 101, 70, 3) {
+        surf.fill_rect(505, 101, 70, 3, pal.alert);
+    }
 
     // 3. Center Crosshair (`540, 1230`)
     let cx = sw / 2;
     let cy = sh / 2;
-    surf.fill_rect(cx.saturating_sub(96), cy.saturating_sub(3), 192, 6, mid_c);
-    surf.fill_rect(cx.saturating_sub(3), cy.saturating_sub(96), 6, 192, mid_c);
-    draw_rounded_ring(surf, cx.saturating_sub(64), cy.saturating_sub(64), 128, 128, 64, 4, pal.cyan);
-    draw_rounded_ring(surf, cx.saturating_sub(18), cy.saturating_sub(18), 36, 36, 18, 3, corner_c);
+    if crate::ui::components::clip_overlaps(clip, cx.saturating_sub(96), cy.saturating_sub(96), 192, 192) {
+        surf.fill_rect(cx.saturating_sub(96), cy.saturating_sub(3), 192, 6, mid_c);
+        surf.fill_rect(cx.saturating_sub(3), cy.saturating_sub(96), 6, 192, mid_c);
+        draw_rounded_ring(surf, cx.saturating_sub(64), cy.saturating_sub(64), 128, 128, 64, 4, pal.cyan);
+        draw_rounded_ring(surf, cx.saturating_sub(18), cy.saturating_sub(18), 36, 36, 18, 3, corner_c);
+    }
 
-    // 4. Four corner L-markers (`72x72`, thickness `8px` at `(0,0)`, `(sw-1,0)`, `(0,sh-1)`, `(sw-1,sh-1)`)
+    // 4. Four corner L-markers (`76x76`, thickness `8px` at corners)
     let len = 76usize;
     let tk = 8usize;
-    // Top-Left
-    surf.fill_rect(0, 0, len, tk, corner_c);
-    surf.fill_rect(0, 0, tk, len, corner_c);
-    // Top-Right
-    surf.fill_rect(sw - len, 0, len, tk, corner_c);
-    surf.fill_rect(sw - tk, 0, tk, len, corner_c);
-    // Bottom-Left
-    surf.fill_rect(0, sh - tk, len, tk, corner_c);
-    surf.fill_rect(0, sh - len, tk, len, corner_c);
-    // Bottom-Right
-    surf.fill_rect(sw - len, sh - tk, len, tk, corner_c);
-    surf.fill_rect(sw - tk, sh - len, tk, len, corner_c);
+    if crate::ui::components::clip_overlaps(clip, 0, 0, len, len) {
+        surf.fill_rect(0, 0, len, tk, corner_c);
+        surf.fill_rect(0, 0, tk, len, corner_c);
+    }
+    if crate::ui::components::clip_overlaps(clip, sw - len, 0, len, len) {
+        surf.fill_rect(sw - len, 0, len, tk, corner_c);
+        surf.fill_rect(sw - tk, 0, tk, len, corner_c);
+    }
+    if crate::ui::components::clip_overlaps(clip, 0, sh - len, len, len) {
+        surf.fill_rect(0, sh - tk, len, tk, corner_c);
+        surf.fill_rect(0, sh - len, tk, len, corner_c);
+    }
+    if crate::ui::components::clip_overlaps(clip, sw - len, sh - len, len, len) {
+        surf.fill_rect(sw - len, sh - tk, len, tk, corner_c);
+        surf.fill_rect(sw - tk, sh - len, tk, len, corner_c);
+    }
 
     // Live Touch Target Crosshair inside Display Calibration
     if ui.pointer_x > 0 || ui.pointer_y > 0 {
@@ -1075,27 +1338,70 @@ fn format_hw_res_pair<'a>(w: u32, h: u32, buf: &'a mut [u8; 40]) -> &'a str {
     core::str::from_utf8(&buf[..pos]).unwrap_or("0 x 0")
 }
 
+fn format_dual_pipe_res<'a>(
+    p0: u32,
+    p1: u32,
+    empty_lbl: &'static str,
+    buf: &'a mut [u8; 40],
+) -> &'a str {
+    if p0 == 0 && p1 == 0 {
+        return empty_lbl;
+    }
+    let w0 = p0 & 0xFFFF;
+    let h0 = p0 >> 16;
+    let w1 = p1 & 0xFFFF;
+    let h1 = p1 >> 16;
+    let (w, h, split) = if w0 > 0 && w1 > 0 && h0 == h1 {
+        (w0 + w1, h0, true)
+    } else if p0 != 0 {
+        (w0, h0, false)
+    } else {
+        (w1, h1, false)
+    };
+    let res_len = format_hw_res_pair(w, h, buf).len();
+    let mut pos = res_len;
+    if split {
+        let suffix: &[u8] = if w0 == 540 && w1 == 540 {
+            b" (540x2 split)"
+        } else {
+            b" (split)"
+        };
+        for &b in suffix {
+            if pos < buf.len() {
+                buf[pos] = b;
+                pos += 1;
+            }
+        }
+    }
+    core::str::from_utf8(&buf[..pos]).unwrap_or(empty_lbl)
+}
+
 pub(super) fn render_touch_test<S: PixelSurface + ?Sized>(
     surf: &mut S,
     ui: &IndosShellState,
     targets: &[UiTarget],
     pal: &ThemePalette,
 ) {
-    render_screen_title(surf, ui.screen.title(ui.locale()), Some("Draw continuously across canvas"), ui, pal);
+    let clip = surf.clip_rect();
+    if crate::ui::components::clip_overlaps(clip, 0, crate::ui::tokens::MAIN_CANVAS_Y, HANOIP_WIDTH, 144) {
+        render_screen_title(surf, ui.screen.title(ui.locale()), Some("Draw continuously across canvas"), ui, pal);
+    }
 
-    let mut bx = [0u8; 20];
-    let mut by = [0u8; 20];
-    let mut bs = [0u8; 20];
+    if crate::ui::components::clip_overlaps(clip, SCREEN_MARGIN_X, 248, CONTENT_W, 70) {
+        let mut bx = [0u8; 20];
+        let mut by = [0u8; 20];
+        let mut bs = [0u8; 20];
 
-    // Minimalist stone status pill (`y = 248..318`)
-    fill_rounded_rect(surf, SCREEN_MARGIN_X, 248, CONTENT_W, 70, 35, pal.surface_alt);
-    draw_string_aa(surf, 68, 266, "X:", pal.text1, pal.surface_alt, 2);
-    draw_mono_string(surf, 108, 266, format_u64_buf(ui.pointer_x as u64, &mut bx), pal.text0, 2);
-    draw_string_aa(surf, 238, 266, "Y:", pal.text1, pal.surface_alt, 2);
-    draw_mono_string(surf, 278, 266, format_u64_buf(ui.pointer_y as u64, &mut by), pal.text0, 2);
-    draw_string_aa(surf, 430, 266, "Strokes:", pal.text1, pal.surface_alt, 2);
-    draw_mono_string(surf, 560, 266, format_u64_buf(ui.stroke_count as u64, &mut bs), pal.accent, 2);
-    draw_string_aa(surf, 720, 266, ui.status_banner, pal.ok, pal.surface_alt, 2);
+        // Minimalist stone status pill (`y = 248..318`)
+        fill_rounded_rect(surf, SCREEN_MARGIN_X, 248, CONTENT_W, 70, 35, pal.surface_alt);
+        draw_string_aa(surf, 68, 266, "X:", pal.text1, pal.surface_alt, 2);
+        draw_mono_string(surf, 108, 266, format_u64_buf(ui.pointer_x as u64, &mut bx), pal.text0, 2);
+        draw_string_aa(surf, 238, 266, "Y:", pal.text1, pal.surface_alt, 2);
+        draw_mono_string(surf, 278, 266, format_u64_buf(ui.pointer_y as u64, &mut by), pal.text0, 2);
+        draw_string_aa(surf, 430, 266, "Strokes:", pal.text1, pal.surface_alt, 2);
+        draw_mono_string(surf, 560, 266, format_u64_buf(ui.stroke_count as u64, &mut bs), pal.accent, 2);
+        draw_string_aa(surf, 720, 266, ui.status_banner, pal.ok, pal.surface_alt, 2);
+    }
 
     // Expansive soft studio canvas
     let Some(c_tgt) = targets
@@ -1109,30 +1415,40 @@ pub(super) fn render_touch_test<S: PixelSurface + ?Sized>(
     let cy = c_tgt.y as usize;
     let cw = c_tgt.w as usize;
     let ch = c_tgt.h as usize;
-    draw_elevated_card(surf, cx, cy, cw, ch, RADIUS_L, pal.base1, false, false, pal);
+    if crate::ui::components::clip_overlaps(clip, cx, cy, cw, ch) {
+        draw_elevated_card(surf, cx, cy, cw, ch, RADIUS_L, pal.base1, false, false, pal);
 
-    // Delicate calibration reference dots instead of harsh full lines
-    for gy in (cy + 160..cy + ch - 40).step_by(160) {
-        for gx in (cx + 160..cx + cw - 40).step_by(160) {
-            fill_rounded_rect(surf, gx - 2, gy - 2, 5, 5, 2, pal.border_subtle);
+        // Delicate calibration reference dots instead of harsh full lines
+        for gy in (cy + 160..cy + ch - 40).step_by(160) {
+            for gx in (cx + 160..cx + cw - 40).step_by(160) {
+                if crate::ui::components::clip_overlaps(clip, gx - 2, gy - 2, 5, 5) {
+                    fill_rounded_rect(surf, gx - 2, gy - 2, 5, 5, 2, pal.border_subtle);
+                }
+            }
         }
-    }
 
-    if ui.trace_count == 0 {
-        draw_string_centered_aa(surf, cx, cy, cw, ch, "Touch and drag anywhere inside canvas", pal.text1, pal.base1, 2);
-    } else {
-        for i in 0..ui.trace_count {
-            let p = ui.trace_pts[i];
-            let dot_col = if p.is_real_finger { pal.ok } else { pal.accent };
-            let px = (p.x as usize).clamp(cx + 8, cx + cw - 8);
-            let py = (p.y as usize).clamp(cy + 8, cy + ch - 8);
-            if p.connected && i + 1 < ui.trace_count {
-                let prev = ui.trace_pts[i + 1];
-                let qx = (prev.x as usize).clamp(cx + 8, cx + cw - 8);
-                let qy = (prev.y as usize).clamp(cy + 8, cy + ch - 8);
-                draw_line_segment(surf, qx, qy, px, py, 9, dot_col);
-            } else {
-                fill_rounded_rect(surf, px - 6, py - 6, 12, 12, 6, dot_col);
+        if ui.trace_count == 0 {
+            draw_string_centered_aa(surf, cx, cy, cw, ch, "Touch and drag anywhere inside canvas", pal.text1, pal.base1, 2);
+        } else {
+            for i in 0..ui.trace_count {
+                let p = ui.trace_pts[i];
+                let dot_col = if p.is_real_finger { pal.ok } else { pal.accent };
+                let px = (p.x as usize).clamp(cx + 8, cx + cw - 8);
+                let py = (p.y as usize).clamp(cy + 8, cy + ch - 8);
+                if p.connected && i + 1 < ui.trace_count {
+                    let prev = ui.trace_pts[i + 1];
+                    let qx = (prev.x as usize).clamp(cx + 8, cx + cw - 8);
+                    let qy = (prev.y as usize).clamp(cy + 8, cy + ch - 8);
+                    let sx = qx.min(px).saturating_sub(8);
+                    let sy = qy.min(py).saturating_sub(8);
+                    let sw = qx.max(px).saturating_add(8).saturating_sub(sx);
+                    let sh = qy.max(py).saturating_add(8).saturating_sub(sy);
+                    if crate::ui::components::clip_overlaps(clip, sx, sy, sw, sh) {
+                        draw_line_segment(surf, qx, qy, px, py, 9, dot_col);
+                    }
+                } else if crate::ui::components::clip_overlaps(clip, px - 6, py - 6, 12, 12) {
+                    fill_rounded_rect(surf, px - 6, py - 6, 12, 12, 6, dot_col);
+                }
             }
         }
     }
@@ -1140,11 +1456,33 @@ pub(super) fn render_touch_test<S: PixelSurface + ?Sized>(
     let cap = ui.captured_target_idx;
     let k_focus = if ui.pointer_k58 { Some(ui.focus_idx) } else { None };
     if let Some((c_idx, clr)) = find_target_by_action(targets, UiAction::ClearTouchPad) {
-        draw_pill_button(
-            surf, clr.x as usize, clr.y as usize, clr.w as usize, clr.h as usize, 52, clr.label,
-            ButtonRole::Secondary, cap == Some(c_idx), k_focus == Some(c_idx), ui.text_scale().body_scale(), pal,
-        );
+        if crate::ui::components::clip_overlaps(clip, clr.x as usize, clr.y as usize, clr.w as usize, clr.h as usize) {
+            draw_pill_button(
+                surf, clr.x as usize, clr.y as usize, clr.w as usize, clr.h as usize, 52, clr.label,
+                ButtonRole::Secondary, cap == Some(c_idx), k_focus == Some(c_idx), ui.text_scale().body_scale(), pal,
+            );
+        }
     }
-    render_viewport_footer(surf, ui.status_banner, pal);
+    if let Some((d_idx, dbg_t)) = find_target_by_action(targets, UiAction::ToggleTouchDebugOverlay) {
+        if crate::ui::components::clip_overlaps(clip, dbg_t.x as usize, dbg_t.y as usize, dbg_t.w as usize, dbg_t.h as usize) {
+            draw_pill_button(
+                surf,
+                dbg_t.x as usize,
+                dbg_t.y as usize,
+                dbg_t.w as usize,
+                dbg_t.h as usize,
+                52,
+                if ui.touch_debug_overlay { "Debug: ON" } else { "Debug: OFF" },
+                if ui.touch_debug_overlay { ButtonRole::Primary } else { ButtonRole::Secondary },
+                cap == Some(d_idx),
+                k_focus == Some(d_idx),
+                ui.text_scale().body_scale(),
+                pal,
+            );
+        }
+    }
+    if crate::ui::components::clip_overlaps(clip, 0, crate::ui::tokens::NAV_BAR_Y - 60, HANOIP_WIDTH, 60) {
+        render_viewport_footer(surf, ui.status_banner, pal);
+    }
 }
 

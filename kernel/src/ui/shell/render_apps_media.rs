@@ -43,6 +43,7 @@ fn fmt_mmss_u16(sec: u16, buf: &mut [u8; 8]) -> &str {
     core::str::from_utf8(&buf[..5]).unwrap_or("00:00")
 }
 
+#[allow(dead_code)]
 fn fmt_i16_dbm(val: i16, buf: &mut [u8; 16]) -> &str {
     let mut pos = 0usize;
     let mut n = if val < 0 {
@@ -139,10 +140,19 @@ pub(super) fn render_music_app<S: PixelSurface + ?Sized>(
     let k_focus = if ui.pointer_k58 { Some(ui.focus_idx) } else { None };
     let sc = ui.text_scale().body_scale().min(3);
 
+    let route_sub = if snap.audio_hw_path.is_pcm_ready() || ui.audio_svc.hw_path == crate::ui::audio_service::AudioHardwarePath::Unavailable {
+        if snap.wired_headset_present {
+            "Wired Headphones"
+        } else {
+            ui.audio_svc.hw_path.consumer_label()
+        }
+    } else {
+        ui.audio_svc.hw_path.consumer_label()
+    };
     render_screen_title(
         surf,
         ui.screen.title(ui.locale()),
-        Some(ui.audio_svc.hw_path.consumer_label()),
+        Some(route_sub),
         ui,
         pal,
     );
@@ -520,28 +530,20 @@ pub(super) fn render_phone_app<S: PixelSurface + ?Sized>(
                     }
                 }
             } else {
-                // Live Voice / SIM Capsule (`y = 288..354`) - Signal Bars + Honest Status (zero Standby walls)
+                // Clean call-readiness capsule (`y = 288..354`); SIM & signal belong exclusively in StatusBar.
                 let sig_glass = GlassMaterial::card(pal, 0);
                 let sig_bg = mix_rgb(sig_glass.base_tint, pal.base0, sig_glass.tint_alpha as u32);
                 draw_liquid_glass_rect(surf, SCREEN_MARGIN_X, 288, CONTENT_W, 64, 32, &sig_glass, 0, 0, 0, pal.base0);
-                let mut sbuf = [0u8; 16];
-                for bi in 0..4usize {
-                    let bh = 10 + bi * 5;
-                    let bx = SCREEN_MARGIN_X + 28 + bi * 10;
-                    let by = 332usize.saturating_sub(bh);
-                    let lit = snap.modem_voice_online && bi < 3;
-                    surf.fill_rect(bx, by, 6, bh, if lit { pal.ok } else { pal.border_subtle });
-                }
                 let sig_txt = if snap.modem_voice_online {
-                    snap.modem_signal_dbm.map(|v| fmt_i16_dbm(v, &mut sbuf)).unwrap_or("Mobile Voice Active")
+                    "Modem Voice Ready | Enter number or pick contact"
                 } else {
-                    "No SIM Inserted  |  Modem Idle | Tap Contacts or keypad to stage"
+                    "Modem Offline | Stage local call or open Contacts"
                 };
                 draw_text_clipped_aa(
                     surf,
-                    SCREEN_MARGIN_X + 82,
+                    SCREEN_MARGIN_X + 28,
                     306,
-                    CONTENT_W - 110,
+                    CONTENT_W - 56,
                     sig_txt,
                     if snap.modem_voice_online { pal.ok } else { pal.text1 },
                     Some(sig_bg),
@@ -1017,10 +1019,11 @@ pub(super) fn render_store_app<S: PixelSurface + ?Sized>(
                     }
                 }
 
-                // Store Summary, Recently Installed Count & Verified Security Notice below cards (`<= 2196`)
+                // Store Summary, Recently Installed Count & Verified Security Notice aligned to `max_scroll_y = 400`
                 let tail_y = if mcnt <= 1 { 792usize } else { 792 + (mcnt - 1) * 256 };
-                if tail_y + 220 <= 2200 {
-                    let card_h = 2196usize.saturating_sub(tail_y);
+                let card_end = crate::ui::tokens::VIEWPORT_BODY_BOTTOM_Y + 400;
+                if tail_y + 220 <= card_end {
+                    let card_h = card_end.saturating_sub(tail_y);
                     let sum_top = pal.surface_elevated();
                     fill_rounded_gradient_v(surf, SCREEN_MARGIN_X, tail_y, CONTENT_W, card_h, RADIUS_L, sum_top, pal.base1);
                     draw_rounded_ring(surf, SCREEN_MARGIN_X, tail_y, CONTENT_W, card_h, RADIUS_L, 1, pal.hairline());
@@ -1046,9 +1049,10 @@ pub(super) fn render_store_app<S: PixelSurface + ?Sized>(
                         Some(pal.base1),
                         2,
                     );
-                    if tail_y + 420 <= 2196 {
-                        fill_rounded_rect(surf, SCREEN_MARGIN_X + 28, 2066, CONTENT_W - 56, 86, 20, pal.surface_alt);
-                        draw_string_centered_aa(surf, SCREEN_MARGIN_X + 40, 2088, CONTENT_W - 80, 42, "Sandboxed packages  |  Explicit permissions before install", pal.text0, pal.surface_alt, 2);
+                    if tail_y + 420 <= card_end {
+                        let note_y = card_end - 130;
+                        fill_rounded_rect(surf, SCREEN_MARGIN_X + 28, note_y, CONTENT_W - 56, 86, 20, pal.surface_alt);
+                        draw_string_centered_aa(surf, SCREEN_MARGIN_X + 40, note_y + 22, CONTENT_W - 80, 42, "Sandboxed packages  |  Explicit permissions before install", pal.text0, pal.surface_alt, 2);
                     }
                 }
             } else {
@@ -1305,14 +1309,21 @@ pub(super) fn render_camera_app<S: PixelSurface + ?Sized>(
                 draw_line_segment(surf, bx, by, bx, y2, 3, pal.cyan);
             }
 
-            // Honest Camera Lens Pill & Status Chip Top (`Rear Camera` / `Camera Pending` - zero Standby walls)
+            // Honest Camera Lens Pill & Stage Chip (`Rear Camera` / `CALIBRATING` / `STAGE 1` - zero Standby walls)
             draw_pill_badge(surf, 324, vf_y + 24, 38, ui.camera.facing.label(), 0xFF14_1E33, pal.cyan, 2);
+            let cam_chip = if streaming {
+                "LIVE"
+            } else if snap.camera_hw.cci0_hw_version != 0 {
+                "CALIBRATING"
+            } else {
+                "STAGE 1"
+            };
             draw_pill_badge(
                 surf,
                 564,
                 vf_y + 24,
                 38,
-                if streaming { "LIVE" } else { "NO SENSOR" },
+                cam_chip,
                 if streaming { pal.success_soft() } else { pal.saffron_soft },
                 if streaming { pal.ok } else { pal.saffron },
                 2,
@@ -1340,12 +1351,14 @@ pub(super) fn render_camera_app<S: PixelSurface + ?Sized>(
                 let scan_y = vf_y + 120 + (((ui.last_mono_ms as usize / 6) % (vf_h.saturating_sub(360))).min(vf_h.saturating_sub(360)));
                 surf.fill_rect(vf_x + 48, scan_y, vf_w - 96, 2, 0xFF1A_334D);
                 draw_camera_aperture_art(surf, HANOIP_WIDTH / 2, vf_y + vf_h / 2 - 60, 96, false, pal);
-                let cam_stage_txt = if snap.camera_hw.stage.label() == "Unavailable" {
-                    "Sensor Hardware Not Connected"
+                let (cam_title, cam_stage_txt) = if snap.camera_hw.cci0_hw_version != 0 {
+                    ("Sensor detected - calibrating", "Tap shutter for test-pattern snap | Refresh to probe")
+                } else if snap.camera_hw.stage.label() == "Unavailable" {
+                    ("Optical Pipeline Ready", "Camera sensor unprobed | Tap Refresh to probe CCI0")
                 } else {
-                    snap.camera_hw.stage.label()
+                    ("Optical Pipeline Ready", snap.camera_hw.stage.label())
                 };
-                draw_string_centered_aa(surf, 80, vf_y + vf_h / 2 + 68, 920, 46, "Optical Pipeline Ready", pal.text0, frame_bg, 3);
+                draw_string_centered_aa(surf, 80, vf_y + vf_h / 2 + 68, 920, 46, cam_title, pal.text0, frame_bg, 3);
                 draw_string_centered_aa(surf, 80, vf_y + vf_h / 2 + 124, 920, 36, cam_stage_txt, pal.saffron, frame_bg, 2);
                 draw_string_centered_aa(surf, 80, vf_y + vf_h / 2 + 168, 920, 34, "Tap frame to focus  |  Tap Refresh to probe sensor", pal.cyan, frame_bg, 2);
             }

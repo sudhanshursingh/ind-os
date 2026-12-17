@@ -284,6 +284,7 @@ pub(super) fn dispatch_modal_action(ui: &mut IndosShellState, modal: ConfirmModa
         | UiAction::CycleTheme
         | UiAction::SelectTheme(_)
         | UiAction::CycleTextScale
+        | UiAction::CycleRefreshRate
         | UiAction::CycleLocale
         | UiAction::ToggleReticle
         | UiAction::ToggleReducedMotion
@@ -320,6 +321,7 @@ pub(super) fn dispatch_modal_action(ui: &mut IndosShellState, modal: ConfirmModa
         | UiAction::NextDisplayPattern
         | UiAction::PrevDisplayPattern
         | UiAction::ClearTouchPad
+        | UiAction::ToggleTouchDebugOverlay
         | UiAction::TouchCanvasSample
         | UiAction::CycleTimezone
         | UiAction::ToggleClock24h
@@ -412,6 +414,13 @@ pub(super) fn dispatch_modal_action(ui: &mut IndosShellState, modal: ConfirmModa
         | UiAction::BtDisconnect(_)
         | UiAction::BtPairScanned(_)
         | UiAction::BtUnpairDevice(_)
+        | UiAction::BtSetView(_)
+        | UiAction::BtOpenSendPicker
+        | UiAction::BtSendPickedFile(_)
+        | UiAction::BtAcceptIncomingTransfer
+        | UiAction::BtDeclineIncomingTransfer
+        | UiAction::BtCancelTransfer
+        | UiAction::BtDismissTransferBanner
         | UiAction::StepStreamVolume(_, _)
         | UiAction::SetSoundMode(_)
         | UiAction::SelectAudioRoute(_)
@@ -556,6 +565,7 @@ pub(super) const fn is_action_allowed_while_locked(action: UiAction) -> bool {
         | UiAction::CycleTheme
         | UiAction::SelectTheme(_)
         | UiAction::CycleTextScale
+        | UiAction::CycleRefreshRate
         | UiAction::CycleLocale
         | UiAction::ToggleReticle
         | UiAction::ToggleReducedMotion
@@ -593,6 +603,7 @@ pub(super) const fn is_action_allowed_while_locked(action: UiAction) -> bool {
         | UiAction::NextDisplayPattern
         | UiAction::PrevDisplayPattern
         | UiAction::ClearTouchPad
+        | UiAction::ToggleTouchDebugOverlay
         | UiAction::TouchCanvasSample
         | UiAction::CycleTimezone
         | UiAction::ToggleClock24h
@@ -685,6 +696,13 @@ pub(super) const fn is_action_allowed_while_locked(action: UiAction) -> bool {
         | UiAction::BtDisconnect(_)
         | UiAction::BtPairScanned(_)
         | UiAction::BtUnpairDevice(_)
+        | UiAction::BtSetView(_)
+        | UiAction::BtOpenSendPicker
+        | UiAction::BtSendPickedFile(_)
+        | UiAction::BtAcceptIncomingTransfer
+        | UiAction::BtDeclineIncomingTransfer
+        | UiAction::BtCancelTransfer
+        | UiAction::BtDismissTransferBanner
         | UiAction::StepStreamVolume(_, _)
         | UiAction::SetSoundMode(_)
         | UiAction::SelectAudioRoute(_)

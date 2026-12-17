@@ -64,26 +64,33 @@ pub(super) fn handle_system_action(
             let lbl = next_t.label();
             let hr = ui.current_local_hour();
             ui.learner.record_theme_change(hr);
-            apply_settings_persist_result(ui, res, lbl);
+            apply_settings_persist_result(ui, res.map(|_| ()), lbl);
         }
         UiAction::SelectTheme(t) => {
             let res = ui.settings.set_theme(STORE_ALL_CAPS, t);
             let lbl = t.label();
             let hr = ui.current_local_hour();
             ui.learner.record_theme_change(hr);
-            apply_settings_persist_result(ui, res, lbl);
+            apply_settings_persist_result(ui, res.map(|_| ()), lbl);
         }
         UiAction::CycleTextScale => {
             let next_s = ui.text_scale().toggle();
             let res = ui.settings.set_text_scale(STORE_ALL_CAPS, next_s);
             let lbl = next_s.label();
-            apply_settings_persist_result(ui, res, lbl);
+            apply_settings_persist_result(ui, res.map(|_| ()), lbl);
+        }
+        UiAction::CycleRefreshRate => {
+            let next_r = ui.settings.refresh_rate().next();
+            let res = ui.settings.set_refresh_rate(STORE_ALL_CAPS, next_r);
+            ui.pending_refresh_rate_sync = true;
+            let lbl = next_r.banner();
+            apply_settings_persist_result(ui, res.map(|_| ()), lbl);
         }
         UiAction::CycleLocale => {
             let next_l = ui.locale().next();
             let res = ui.settings.set_locale(STORE_ALL_CAPS, next_l);
             let lbl = next_l.name();
-            apply_settings_persist_result(ui, res, lbl);
+            apply_settings_persist_result(ui, res.map(|_| ()), lbl);
         }
         UiAction::CycleTimezone => {
             let next_tz = ui.settings.timezone().next();
@@ -126,6 +133,9 @@ pub(super) fn handle_system_action(
         UiAction::SetSettingsCategory(cat) => {
             ui.settings_category = cat;
             ui.settings_scroll_y = 0;
+            ui.screen_scroll_y = 0;
+            ui.scroll_vel_y_q8 = 0;
+            ui.drag_scrolling = false;
             ui.motion.on_screen_push(ui.last_mono_ms, ui.settings.reduced_motion());
             ui.focus_idx = 0;
             ui.captured_target_idx = None;
@@ -448,6 +458,15 @@ pub(super) fn handle_system_action(
             ui.full_dirty = true;
         }
         UiAction::ClearTouchPad => ui.clear_trace(),
+        UiAction::ToggleTouchDebugOverlay => {
+            ui.touch_debug_overlay = !ui.touch_debug_overlay;
+            ui.status_banner = if ui.touch_debug_overlay {
+                "Touch debug overlay on"
+            } else {
+                "Touch debug overlay off"
+            };
+            ui.full_dirty = true;
+        }
         UiAction::TouchCanvasSample => {
             ui.record_trace_point(ui.pointer_x, ui.pointer_y, is_real_finger, false);
             ui.status_banner = "Point sampled";
@@ -684,29 +703,46 @@ pub(super) fn record_brightness_update(ui: &mut IndosShellState, pct: u8) {
         ui.last_mono_ms,
         ui.settings.reduced_motion(),
     );
-    ui.status_banner = if pct <= 10 {
+    let next_banner = if pct <= 10 {
         "Brightness at 10% safety floor"
     } else if pct >= 100 {
         "Brightness at 100% max"
     } else {
         "Brightness updated (10-100%)"
     };
-    if ui.screen == ShellScreen::Settings && ui.settings_category == SettingsCategory::Appearance {
+    let banner_changed = ui.status_banner != next_banner;
+    ui.status_banner = next_banner;
+    // Isolate brightness drags to slider + HUD pill unless status footer text also changed.
+    let hud_band = DirtyRect { x: 276, y: 112, w: 528, h: 100 };
+    if banner_changed
+        && ((ui.screen == ShellScreen::Settings && ui.settings_category == SettingsCategory::Appearance)
+            || ui.screen == ShellScreen::QuickSettings)
+    {
         ui.mark_region_dirty(DirtyRect {
             x: 0,
             y: 108,
             w: HANOIP_WIDTH,
-            h: 2210,
+            h: 2224,
         });
+    } else if ui.screen == ShellScreen::Settings && ui.settings_category == SettingsCategory::Appearance {
+        let sy = (1076i32 - ui.settings_scroll_y).clamp(104, 2120) as usize;
+        ui.mark_region_dirty(DirtyRect {
+            x: SCREEN_MARGIN_X,
+            y: sy,
+            w: CONTENT_W,
+            h: 204,
+        });
+        ui.mark_region_dirty(hud_band);
     } else if ui.screen == ShellScreen::QuickSettings {
         ui.mark_region_dirty(DirtyRect {
-            x: 0,
-            y: 108,
-            w: HANOIP_WIDTH,
-            h: 2210,
+            x: SCREEN_MARGIN_X,
+            y: 616,
+            w: CONTENT_W,
+            h: 260,
         });
+        ui.mark_region_dirty(hud_band);
     } else {
-        ui.full_dirty = true;
+        ui.mark_region_dirty(hud_band);
     }
 }
 

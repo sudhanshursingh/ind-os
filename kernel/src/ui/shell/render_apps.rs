@@ -869,24 +869,56 @@ pub(super) fn render_screenshots<S: PixelSurface + ?Sized>(
     if let Some(sel) = sel_opt {
         let tx = SCREEN_MARGIN_X + 28;
         let ty: usize = 336;
-        let scale = 12usize;
-        surf.fill_rect(
-            tx.saturating_sub(2),
-            ty.saturating_sub(2),
-            crate::ui::screenshot::THUMB_W * scale + 4,
-            crate::ui::screenshot::THUMB_H * scale + 4,
-            pal.border_subtle,
-        );
-        if sel.thumb_rgb565.iter().any(|&px| px != 0) {
+        if crate::ui::screenshot::preview_cache_matches(sel.id, sel.crc32c) {
+            let scale = 2usize;
+            let pw = crate::ui::screenshot::PREVIEW_W * scale;
+            let ph = crate::ui::screenshot::PREVIEW_H * scale;
+            surf.fill_rect(
+                tx.saturating_sub(2),
+                ty.saturating_sub(2),
+                pw + 4,
+                ph + 4,
+                pal.border_subtle,
+            );
+            let mut row = [0u32; crate::ui::screenshot::PREVIEW_W * 2];
+            for py in 0..crate::ui::screenshot::PREVIEW_H {
+                crate::ui::screenshot::read_preview_row_rgb888(py, scale, &mut row);
+                surf.blit_row(tx, ty + py * scale, &row);
+                surf.blit_row(tx, ty + py * scale + 1, &row);
+            }
+        } else if sel.thumb_rgb565.iter().any(|&px| px != 0) {
+            let scale = 12usize;
+            surf.fill_rect(
+                tx.saturating_sub(2),
+                ty.saturating_sub(2),
+                crate::ui::screenshot::THUMB_W * scale + 4,
+                crate::ui::screenshot::THUMB_H * scale + 4,
+                pal.border_subtle,
+            );
+            let mut row = [0u32; crate::ui::screenshot::THUMB_W * 12];
             for py in 0..crate::ui::screenshot::THUMB_H {
                 for px in 0..crate::ui::screenshot::THUMB_W {
                     let rgb = rgb565_to_rgb888(sel.thumb_rgb565[py * crate::ui::screenshot::THUMB_W + px]);
-                    surf.fill_rect(tx + px * scale, ty + py * scale, scale, scale, rgb);
+                    for k in 0..scale {
+                        row[px * scale + k] = rgb;
+                    }
+                }
+                for dy in 0..scale {
+                    surf.blit_row(tx, ty + py * scale + dy, &row);
                 }
             }
         } else {
-            surf.fill_rect(tx, ty, crate::ui::screenshot::THUMB_W * scale, crate::ui::screenshot::THUMB_H * scale, pal.surface_alt);
-            draw_string_centered_aa(surf, tx + 8, ty + 288, crate::ui::screenshot::THUMB_W * scale - 16, 40, "IndFS", pal.cyan, pal.surface_alt, 2);
+            let pw = crate::ui::screenshot::PREVIEW_W * 2;
+            let ph = crate::ui::screenshot::PREVIEW_H * 2;
+            surf.fill_rect(
+                tx.saturating_sub(2),
+                ty.saturating_sub(2),
+                pw + 4,
+                ph + 4,
+                pal.border_subtle,
+            );
+            surf.fill_rect(tx, ty, pw, ph, pal.surface_alt);
+            draw_string_centered_aa(surf, tx + 8, ty + 288, pw - 16, 40, "IndFS", pal.cyan, pal.surface_alt, 2);
         }
 
         let rx = SCREEN_MARGIN_X + 360;

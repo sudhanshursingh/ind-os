@@ -123,6 +123,7 @@ fn init_finalized_touch_subsystem(touch_harness: &mut KernelTouchControllerHarne
     let rep = super::ilitek_tddi::probe_and_init_touch();
     if !rep.ap_ready {
         delay_ms(20);
+        let _ = super::geni_spi::recover_se6_bus();
         touch_harness.init_hardware_pins();
         let _ = super::ilitek_tddi::probe_and_init_touch();
     }

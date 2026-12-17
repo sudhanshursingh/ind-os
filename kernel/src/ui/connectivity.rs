@@ -758,6 +758,7 @@ pub enum BtDeviceClass {
     Keyboard = 1,
     Wearable = 2,
     Peripheral = 3,
+    Phone = 4,
 }
 
 impl BtDeviceClass {
@@ -766,7 +767,8 @@ impl BtDeviceClass {
             Self::Audio => "Audio",
             Self::Keyboard => "Keyboard",
             Self::Wearable => "Wearable",
-            Self::Peripheral => "Peripheral",
+            Self::Peripheral => "Device",
+            Self::Phone => "Phone",
         }
     }
 
@@ -775,9 +777,271 @@ impl BtDeviceClass {
             0 => Self::Audio,
             1 => Self::Keyboard,
             2 => Self::Wearable,
+            4 => Self::Phone,
             _ => Self::Peripheral,
         }
     }
+}
+
+pub const MAX_BT_PICKER_FILES: usize = 6;
+pub const MAX_BT_TRANSFER_HISTORY: usize = 4;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BtSettingsView {
+    Main,
+    FilePicker,
+    Transfer,
+    Diagnostics,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BtTransferDirection {
+    Send,
+    Receive,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BtTransferKindTag {
+    Image,
+    Video,
+    Pdf,
+    Document,
+    Audio,
+    File,
+}
+
+impl BtTransferKindTag {
+    pub const fn badge(self) -> &'static str {
+        match self {
+            Self::Image => "IMG",
+            Self::Video => "VID",
+            Self::Pdf => "PDF",
+            Self::Document => "DOC",
+            Self::Audio => "AUD",
+            Self::File => "FILE",
+        }
+    }
+
+    pub fn from_filename(name: &str) -> Self {
+        let b = name.as_bytes();
+        let dot = b.iter().rposition(|&c| c == b'.');
+        let ext = match dot {
+            Some(i) if i + 1 < b.len() => &b[i + 1..],
+            _ => return Self::File,
+        };
+        let eq = |target: &[u8]| -> bool {
+            if ext.len() != target.len() {
+                return false;
+            }
+            let mut k = 0;
+            while k < ext.len() {
+                if ext[k].to_ascii_lowercase() != target[k] {
+                    return false;
+                }
+                k += 1;
+            }
+            true
+        };
+        if eq(b"qoi") || eq(b"bmp") || eq(b"jpg") || eq(b"jpeg") || eq(b"png") || eq(b"gif") || eq(b"webp") {
+            Self::Image
+        } else if eq(b"mp4") || eq(b"mkv") || eq(b"mov") || eq(b"webm") {
+            Self::Video
+        } else if eq(b"pdf") {
+            Self::Pdf
+        } else if eq(b"txt") || eq(b"md") || eq(b"doc") || eq(b"docx") || eq(b"csv") {
+            Self::Document
+        } else if eq(b"mp3") || eq(b"wav") || eq(b"ogg") || eq(b"flac") || eq(b"aac") {
+            Self::Audio
+        } else {
+            Self::File
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BtTransferUiPhase {
+    Idle,
+    Negotiating,
+    Sending,
+    AwaitingPeerConfirm,
+    IncomingOffer,
+    Receiving,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+impl BtTransferUiPhase {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Idle => "Idle",
+            Self::Negotiating => "Connecting File Share...",
+            Self::Sending => "Sending file...",
+            Self::AwaitingPeerConfirm => "Waiting for confirmation...",
+            Self::IncomingOffer => "Incoming file request",
+            Self::Receiving => "Receiving file...",
+            Self::Completed => "Transfer complete",
+            Self::Failed => "Transfer failed",
+            Self::Cancelled => "Transfer cancelled",
+        }
+    }
+
+    pub const fn is_active(self) -> bool {
+        matches!(
+            self,
+            Self::Negotiating
+                | Self::Sending
+                | Self::AwaitingPeerConfirm
+                | Self::IncomingOffer
+                | Self::Receiving
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BtTransferOutcome {
+    Sent,
+    Received,
+    Declined,
+    Failed,
+    Cancelled,
+}
+
+impl BtTransferOutcome {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Sent => "Sent",
+            Self::Received => "Received",
+            Self::Declined => "Declined",
+            Self::Failed => "Failed",
+            Self::Cancelled => "Cancelled",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BtPickableFileEntry {
+    pub active: bool,
+    pub name: [u8; 24],
+    pub name_len: u8,
+    pub size_bytes: u64,
+    pub kind: BtTransferKindTag,
+}
+
+impl BtPickableFileEntry {
+    pub const fn empty() -> Self {
+        Self {
+            active: false,
+            name: [0; 24],
+            name_len: 0,
+            size_bytes: 0,
+            kind: BtTransferKindTag::File,
+        }
+    }
+
+    pub fn name_str(&self) -> &str {
+        core::str::from_utf8(&self.name[..(self.name_len as usize).min(24)]).unwrap_or("")
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BtTransferRecord {
+    pub active: bool,
+    pub direction: BtTransferDirection,
+    pub peer_name: [u8; BT_NAME_CAP],
+    pub peer_name_len: u8,
+    pub filename: [u8; 24],
+    pub filename_len: u8,
+    pub kind: BtTransferKindTag,
+    pub bytes_done: u64,
+    pub total_bytes: u64,
+    pub outcome: Option<BtTransferOutcome>,
+    pub status_msg: &'static str,
+}
+
+impl BtTransferRecord {
+    pub const fn empty() -> Self {
+        Self {
+            active: false,
+            direction: BtTransferDirection::Send,
+            peer_name: [0; BT_NAME_CAP],
+            peer_name_len: 0,
+            filename: [0; 24],
+            filename_len: 0,
+            kind: BtTransferKindTag::File,
+            bytes_done: 0,
+            total_bytes: 0,
+            outcome: None,
+            status_msg: "",
+        }
+    }
+
+    pub fn peer_str(&self) -> &str {
+        core::str::from_utf8(&self.peer_name[..(self.peer_name_len as usize).min(BT_NAME_CAP)]).unwrap_or("Phone")
+    }
+
+    pub fn filename_str(&self) -> &str {
+        core::str::from_utf8(&self.filename[..(self.filename_len as usize).min(24)]).unwrap_or("")
+    }
+
+    pub fn percent_u8(&self) -> u8 {
+        if self.total_bytes == 0 {
+            return if self.outcome == Some(BtTransferOutcome::Sent) || self.outcome == Some(BtTransferOutcome::Received) {
+                100
+            } else {
+                0
+            };
+        }
+        ((self.bytes_done.saturating_mul(100)) / self.total_bytes).min(100) as u8
+    }
+}
+
+pub fn format_bytes_compact<'a>(bytes: u64, out: &'a mut [u8; 20]) -> &'a str {
+    let mut pos = 0usize;
+    let push_u64 = |mut v: u64, buf: &mut [u8], p: &mut usize| {
+        if v == 0 {
+            if *p < buf.len() {
+                buf[*p] = b'0';
+                *p += 1;
+            }
+            return;
+        }
+        let mut tmp = [0u8; 20];
+        let mut n = 0usize;
+        while v > 0 && n < tmp.len() {
+            tmp[n] = b'0' + (v % 10) as u8;
+            v /= 10;
+            n += 1;
+        }
+        while n > 0 && *p < buf.len() {
+            n -= 1;
+            buf[*p] = tmp[n];
+            *p += 1;
+        }
+    };
+    let push_s = |s: &[u8], buf: &mut [u8], p: &mut usize| {
+        for &c in s {
+            if *p < buf.len() {
+                buf[*p] = c;
+                *p += 1;
+            }
+        }
+    };
+    if bytes < 1024 {
+        push_u64(bytes, out, &mut pos);
+        push_s(b" B", out, &mut pos);
+    } else if bytes < 1024 * 1024 {
+        let kb = bytes / 1024;
+        push_u64(kb.max(1), out, &mut pos);
+        push_s(b" KB", out, &mut pos);
+    } else {
+        let mb_tenths = (bytes.saturating_mul(10)) / (1024 * 1024);
+        push_u64(mb_tenths / 10, out, &mut pos);
+        push_s(b".", out, &mut pos);
+        push_u64(mb_tenths % 10, out, &mut pos);
+        push_s(b" MB", out, &mut pos);
+    }
+    core::str::from_utf8(&out[..pos]).unwrap_or("0 B")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -924,6 +1188,13 @@ pub struct BtConfigState {
     pub last_error: Option<&'static str>,
     pub last_notice: Option<&'static str>,
     pub saved_crc32c: u32,
+    pub view: BtSettingsView,
+    pub transfer_phase: BtTransferUiPhase,
+    pub active_transfer: BtTransferRecord,
+    pub picker_files: [BtPickableFileEntry; MAX_BT_PICKER_FILES],
+    pub picker_count: usize,
+    pub history: [BtTransferRecord; MAX_BT_TRANSFER_HISTORY],
+    pub history_count: usize,
 }
 
 impl BtConfigState {
@@ -943,6 +1214,13 @@ impl BtConfigState {
             last_error: None,
             last_notice: None,
             saved_crc32c: 0,
+            view: BtSettingsView::Main,
+            transfer_phase: BtTransferUiPhase::Idle,
+            active_transfer: BtTransferRecord::empty(),
+            picker_files: [BtPickableFileEntry::empty(); MAX_BT_PICKER_FILES],
+            picker_count: 0,
+            history: [BtTransferRecord::empty(); MAX_BT_TRANSFER_HISTORY],
+            history_count: 0,
         }
     }
 
@@ -952,6 +1230,140 @@ impl BtConfigState {
 
     pub fn find_device(&self, id: u32) -> Option<&BtPairedDevice> {
         self.devices.iter().find(|d| d.active && d.id == id)
+    }
+
+    pub fn connected_device(&self) -> Option<&BtPairedDevice> {
+        if self.phase != BtRadioPhase::Connected {
+            return None;
+        }
+        self.selected_device_id.and_then(|id| self.find_device(id))
+    }
+
+    pub fn refresh_picker_files(&mut self, entries: &[([u8; 24], u8, u64)]) {
+        self.picker_files = [BtPickableFileEntry::empty(); MAX_BT_PICKER_FILES];
+        let mut cnt = 0usize;
+        for &(name, name_len, size_bytes) in entries {
+            if cnt >= MAX_BT_PICKER_FILES || name_len == 0 {
+                continue;
+            }
+            let nstr = core::str::from_utf8(&name[..(name_len as usize).min(24)]).unwrap_or("");
+            if nstr.ends_with(".db")
+                || nstr.starts_with('~')
+                || nstr == "diag_boot.log"
+                || nstr == "kpan"
+                || size_bytes == 0
+            {
+                continue;
+            }
+            self.picker_files[cnt] = BtPickableFileEntry {
+                active: true,
+                name,
+                name_len,
+                size_bytes,
+                kind: BtTransferKindTag::from_filename(nstr),
+            };
+            cnt += 1;
+        }
+        self.picker_count = cnt;
+    }
+
+    pub fn begin_outgoing_transfer_ui(
+        &mut self,
+        peer_name: &str,
+        filename: &str,
+        total_bytes: u64,
+        kind: BtTransferKindTag,
+    ) {
+        let mut rec = BtTransferRecord::empty();
+        rec.active = true;
+        rec.direction = BtTransferDirection::Send;
+        rec.peer_name_len = copy_ascii_clean(peer_name, &mut rec.peer_name);
+        let fb = filename.as_bytes();
+        let fl = fb.len().min(rec.filename.len());
+        rec.filename[..fl].copy_from_slice(&fb[..fl]);
+        rec.filename_len = fl as u8;
+        rec.kind = kind;
+        rec.bytes_done = 0;
+        rec.total_bytes = total_bytes;
+        rec.status_msg = "Connecting OPP file transfer...";
+        self.active_transfer = rec;
+        self.transfer_phase = BtTransferUiPhase::Negotiating;
+        self.view = BtSettingsView::Transfer;
+        self.last_error = None;
+        self.last_notice = Some("Starting file transfer...");
+    }
+
+    pub fn present_incoming_offer_ui(
+        &mut self,
+        peer_name: &str,
+        filename: &str,
+        total_bytes: u64,
+        kind: BtTransferKindTag,
+    ) {
+        let mut rec = BtTransferRecord::empty();
+        rec.active = true;
+        rec.direction = BtTransferDirection::Receive;
+        rec.peer_name_len = copy_ascii_clean(peer_name, &mut rec.peer_name);
+        let fb = filename.as_bytes();
+        let fl = fb.len().min(rec.filename.len());
+        rec.filename[..fl].copy_from_slice(&fb[..fl]);
+        rec.filename_len = fl as u8;
+        rec.kind = kind;
+        rec.bytes_done = 0;
+        rec.total_bytes = total_bytes;
+        rec.status_msg = "Accept incoming file?";
+        self.active_transfer = rec;
+        self.transfer_phase = BtTransferUiPhase::IncomingOffer;
+        self.last_error = None;
+        self.last_notice = Some("Incoming Bluetooth file");
+    }
+
+    pub fn update_transfer_progress_ui(
+        &mut self,
+        phase: BtTransferUiPhase,
+        bytes_done: u64,
+        total_bytes: u64,
+        status_msg: &'static str,
+    ) {
+        self.transfer_phase = phase;
+        self.active_transfer.bytes_done = bytes_done;
+        if total_bytes > 0 {
+            self.active_transfer.total_bytes = total_bytes;
+        }
+        self.active_transfer.status_msg = status_msg;
+        if phase == BtTransferUiPhase::Failed {
+            self.last_error = Some(status_msg);
+        } else {
+            self.last_notice = Some(status_msg);
+        }
+    }
+
+    pub fn finish_transfer_ui(&mut self, outcome: BtTransferOutcome, status_msg: &'static str) {
+        self.active_transfer.outcome = Some(outcome);
+        self.active_transfer.status_msg = status_msg;
+        self.transfer_phase = match outcome {
+            BtTransferOutcome::Sent | BtTransferOutcome::Received => BtTransferUiPhase::Completed,
+            BtTransferOutcome::Cancelled => BtTransferUiPhase::Cancelled,
+            BtTransferOutcome::Declined | BtTransferOutcome::Failed => BtTransferUiPhase::Failed,
+        };
+        if matches!(outcome, BtTransferOutcome::Sent | BtTransferOutcome::Received) {
+            self.active_transfer.bytes_done = self.active_transfer.total_bytes;
+            self.last_error = None;
+            self.last_notice = Some(status_msg);
+        } else if outcome == BtTransferOutcome::Cancelled {
+            self.last_error = None;
+            self.last_notice = Some(status_msg);
+        } else {
+            self.last_error = Some(status_msg);
+        }
+        // Shift history newest-first
+        let mut i = MAX_BT_TRANSFER_HISTORY - 1;
+        while i > 0 {
+            self.history[i] = self.history[i - 1];
+            i -= 1;
+        }
+        self.history[0] = self.active_transfer;
+        self.history_count = (self.history_count + 1).min(MAX_BT_TRANSFER_HISTORY);
     }
 
     pub fn add_paired_record(

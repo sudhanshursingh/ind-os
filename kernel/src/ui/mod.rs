@@ -74,7 +74,7 @@ pub use connectivity::{
     MAX_WIFI_PROFILES, NETCFG_BLOCK_BYTES,
 };
 
-pub use components::{PixelSurface, UiConditionKind};
+pub use components::{PixelSurface, StatusBarData, UiConditionKind};
 pub use font::{measure_str_px, AppIconKind, IconKind};
 pub use notifications::{
     AisSafetyMode, ConsentReceiptEntry, NotifError, NotifPriority, NotificationEntry,
@@ -84,9 +84,9 @@ pub use notifications::{
 pub use security::{UiSecurityHooks, UiSecuritySyncResult};
 pub use settings_store::{
     AudioOutputRoute, AudioPcmRingSpec, AudioStreamKind, ConsentRecord, ConsentScope,
-    PersistencePosture, SettingsCategory, ShellReticleMode, SoundMode, StoreError,
-    SystemSettingsStore, CAP_CONSENT_ADMIN, CAP_STORE_ADMIN, CAP_STORE_READ, CAP_STORE_WRITE,
-    STORE_ALL_CAPS,
+    DisplayRefreshRate, PersistencePosture, SettingsCategory, ShellReticleMode, SoundMode,
+    StoreError, SystemSettingsStore, CAP_CONSENT_ADMIN, CAP_STORE_ADMIN, CAP_STORE_READ,
+    CAP_STORE_WRITE, STORE_ALL_CAPS,
 };
 pub use shell::{
     tick_active_gesture, ActiveGestureKind, ConfirmModalKind, IndosShellState, LauncherCategory,

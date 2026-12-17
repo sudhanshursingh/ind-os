@@ -420,15 +420,26 @@ pub(super) fn push_touch_test_targets(t: &mut TargetList, next_id_out: &mut u8, 
         next_id += 1;
         t.push(UiTarget {
             id: next_id,
-            x: mx + 220,
+            x: mx,
             y: 2092,
-            w: 568,
+            w: col_w,
             h: 120,
             label: "Clear Canvas",
             role: UiRole::ActionBtn,
             action: UiAction::ClearTouchPad,
         });
-        let _ = next_id;
+        next_id += 1;
+        t.push(UiTarget {
+            id: next_id,
+            x: col2_x,
+            y: 2092,
+            w: col_w,
+            h: 120,
+            label: "Debug Overlay",
+            role: UiRole::ActionBtn,
+            action: UiAction::ToggleTouchDebugOverlay,
+        });
+        next_id += 1;
     *next_id_out = next_id;
 }
 
